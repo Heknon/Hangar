@@ -132,7 +132,7 @@ environment are listed only there.
 
 | Command | Does |
 | --- | --- |
-| `hangar port preview <env> <port> [--link 1h]` | a preview URL; `--link` makes a share link that expires |
+| `hangar port preview <env> <port> [--link 1h \| --private]` | a preview URL; `--link` makes a share link that expires, `--private` revokes them |
 | `hangar port forward <env> <port> [--local-port N]` | tunnel to `localhost`, nothing public |
 | `hangar port list <env>` / `hangar port close <env> <port>` | |
 
@@ -251,6 +251,19 @@ for the idle reaper. A long `run` also touches the busy-signal file.
   Policy can turn `link` off entirely.
 - `hangar port forward <env> 5432 --local-port 15432` opens a local listener and tunnels each connection over the
   control runtime's `tcp` channel. Nothing is exposed publicly.
+
+Built in phase 2e as above (docs/architecture.md, "Ports and previews"), with these decisions: a preview is the
+control runtime's `tcp` channel (its token is scoped to its port), so it needs no provider change; a browser
+without a token on a private preview is sent to the console's `/open/<envId>/p<port>`; share links need
+`gatewayHostSuffix` (a path shares the gateway's origin), and with a suffix set previews are served at their
+hostnames only; a link's secret is redeemed by the gateway, which keeps the token, so revoking takes at most 30 s,
+for open WebSockets and streams too (rechecked on the same clock), and every preview tunnel ends after 12 h;
+share links' visitors share one pool of 16 channels per environment; policy is `ports.links` and
+`ports.linkMaxTtl` (24h); `forwardPorts` is met by the broker on every provider (create, recreate, resume of a
+deleted environment) and no longer reaches providers, and an entry it cannot preview is refused at create; the
+gateway's cross-origin check never trusts a client's `X-Forwarded-Host`, nor with a suffix the gateway's public
+host, where a browser then opens no runtime at all (the path form takes header tokens only, for programs). The operator's `gatewayHostSuffix` must
+be a domain of its own, ideally on the Public Suffix List, since previews' pages can set cookies for all of it.
 
 ## 5. Pause and resume
 
@@ -1197,7 +1210,10 @@ Found in review, not blocking, each owned by the phase named:
 - Bundle (from phase B): the components (Node, Python, uv, the agents, T3 Code, gh, glab) are
   linux-x64 builds, so an arm64 environment gets Hangar's program alone; the arm64 bundle image has
   been built and inspected but not run on arm64 hardware. musl images (Alpine) are not supported.
-- Phase 2b (from 2c): `shell`, `run`, `ssh`, `logs` and the `port` verbs are `planned(...)` lines in
+- Phase 2e: one tcp channel (a WebSocket to the control runtime) per preview request; a page of many small
+  files pays a handshake each. Pooling channels per token would cut it. Sharing roles (phase 4) should decide
+  who may expose ports and make share links (today anyone who may connect).
+- Phase 2b (from 2c): `shell`, `run`, `ssh` and `logs` (the `port` verbs came in 2e) are `planned(...)` lines in
   `apps/cli/src/commands/planned.ts`; each is replaced by its command in place, and `new`, `resume` and
   `status` then name `hangar shell` as the next step on their own (`workNext`). The old `connect --ssh`
   (a direct ssh endpoint with its certificate, `sshArgs` and `writeSshFiles` in

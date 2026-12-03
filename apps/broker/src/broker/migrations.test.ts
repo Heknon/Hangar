@@ -83,4 +83,29 @@ describe("migrations", () => {
     expect(new Set(names).size).toBe(2);
     await pg.close();
   });
+
+  it("exposes the forwardPorts of environments from before ports, privately, as create would", async () => {
+    const pg = new PGlite();
+    const db = adaptPglite(pg);
+    await db.query("create table schema_migrations (version integer primary key, applied_at timestamptz not null default now())");
+    for (const [index, statements] of MIGRATIONS.slice(0, 17).entries()) {
+      for (const statement of statements) await db.query(statement);
+      await db.query("insert into schema_migrations (version) values ($1)", [index + 1]);
+    }
+    const insert = (id: string, state: string, spec: object) =>
+      db.query(
+        `insert into environments (env_id, name, provider_scope, provider, owner, request_id, spec_hash, spec, runtimes, labels, state, created_at, last_active_at)
+         values ($1, $1, 'shared', 'local', 'alice', $1, 'h', $2, '[]', '{}', $3, now(), now())`,
+        [id, JSON.stringify(spec), state],
+      );
+    await insert("env-live", "ready", { forwardPorts: [5173, "localhost:8080", "127.0.0.1:9000", "5173", "db:5432", 7022, 70000, { port: 1 }, "x"] });
+    await insert("env-none", "ready", {});
+    await insert("env-odd", "ready", { forwardPorts: "3000" });
+    await insert("env-gone", "deleted", { forwardPorts: [3000] });
+
+    expect(await migrate(db)).toEqual(from(18));
+    const { rows } = await db.query<{ env_id: string; port: number; visibility: string; source: string; created_by: string }>("select env_id, port, visibility, source, created_by from env_ports order by env_id, port");
+    expect(rows).toEqual([5173, 8080, 9000].map((port) => ({ env_id: "env-live", port, visibility: "private", source: "forwardPorts", created_by: "alice" })));
+    await pg.close();
+  });
 });

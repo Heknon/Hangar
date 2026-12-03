@@ -2,6 +2,7 @@ import { planned, type Command } from "../registry.ts";
 import { runCommand } from "./run.ts";
 import { shellCommand } from "./shell.ts";
 import { sshCommand } from "./ssh.ts";
+import { portCommands } from "./ports.ts";
 
 /**
  * Section 2 commands whose backend does not exist yet. Each is one line: the phase that builds the backend
@@ -18,10 +19,8 @@ export const plannedCommands: Command[] = [
   runCommand,
   sshCommand,
 
-  planned(["port", "preview"], "Ports", "2b", "preview URLs"),
-  planned(["port", "forward"], "Ports", "2b", "port forwarding"),
-  planned(["port", "list"], "Ports", "2b", "ports"),
-  planned(["port", "close"], "Ports", "2b", "ports"),
+  // Ports and previews (phase 2e).
+  ...portCommands,
 
   planned(["network", "create"], "Networks", "4b", "environment networks"),
   planned(["network", "list"], "Networks", "4b", "environment networks"),

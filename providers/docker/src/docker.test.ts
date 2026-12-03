@@ -151,7 +151,7 @@ describe("createArgs", () => {
     expect(argv.slice(-3)).toEqual(["img", "environment", "boot"]);
   });
 
-  it("maps resources, network, forwardPorts and env, but never passes secret references", () => {
+  it("maps resources, network and env, never publishes forwardPorts (previews are Hangar's), and never passes secret references", () => {
     const argv = createArgs({
       ...base,
       network: "none",
@@ -165,7 +165,8 @@ describe("createArgs", () => {
     const joined = argv.join(" ");
     expect(joined).toContain("--cpus 2 --memory 4000000000");
     expect(joined).toContain("--network none");
-    expect(joined).toContain("-p 127.0.0.1::5432 -p 127.0.0.1::3000");
+    expect(joined).not.toContain("::5432");
+    expect(joined).not.toContain("::3000");
     expect(joined).toContain("-e PLAIN=1");
     const env = argv.filter((_, i) => argv[i - 1] === "-e");
     expect(env).toEqual(["HANGAR_HOME=/opt/hangar", "HANGAR_ENV_ID=env-abc", "PLAIN=1"]);
@@ -420,7 +421,6 @@ describe("docker provider with a fake runner", () => {
     ["build without a build root", { image: undefined, build: { dockerfile: "Dockerfile" } }, "build"],
     ["unknown fields", { privileged: true }, "privileged"],
     ["GPUs", { hostRequirements: { gpu: true } }, "hostRequirements.gpu"],
-    ["named forwardPorts", { forwardPorts: ["db:5432"] }, "forwardPorts.0"],
   ])("refuses %s", async (_, patch, path) => {
     const { client, calls } = setup();
     await expect(client.call("create", { ...createRequest, spec: { ...spec, ...patch } })).rejects.toMatchObject({ code: "unsupported_field", path });

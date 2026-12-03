@@ -1,11 +1,11 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { createServer as createHttpServer, request, type IncomingHttpHeaders, type Server as HttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import WebSocket from "ws";
+import WebSocket, { WebSocketServer } from "ws";
 import { HangarError, type ControlOpenInput } from "@hangar/protocol";
 import { openControl } from "@hangar/core";
 import { assertionVerifier, startControl, type ControlServer } from "../../../packages/bundle/src/control/server.ts";
@@ -89,6 +89,13 @@ const NAMES = {
   rvUniCwd: "rvuni-zéphyr-ünï",
   rvRenamed: "rv-walrus-renamed",
   rvShortCwd: "rvq",
+  /** Previews: what a visitor sends an app and the app answers, none of it telemetry. */
+  previewPath: "heron-preview-path",
+  previewQuery: "marten-preview-query",
+  previewBody: "plover-preview-body",
+  previewCookie: "wren-preview-cookie",
+  previewWsWord: "ibex-preview-socket",
+  previewAnswer: "gecko-preview-answer",
   /** A paused environment its provider runs anyway: recovery's repair fails, with no request in flight. */
   drifted: "quartz-drift-pond",
   /** An environment asked for on hangar server start --local. */
@@ -103,8 +110,15 @@ const NAMES = {
   digest: "c".repeat(64),
 } as const;
 const generated: Record<string, string> = {};
-/** Ids the control runtime gave (a shell's session): never telemetry. */
+/** Ids the control runtime gave (a shell's session): never telemetry. Share links the broker made: secrets. */
 const controlIds: Record<string, string> = {};
+/** Previews are served at `<envId>--p<port>.<suffix>`; the gateway and the broker route both forms. */
+const PREVIEW_SUFFIX = "envs.leak.test";
+/** The app a preview reaches, on a port of this machine standing for one inside the environment. */
+let previewApp: HttpServer | undefined;
+let previewPort = 0;
+let previewClosedPort = 0;
+let previewAppSaw: IncomingHttpHeaders = {};
 /** Requests come from this address, on the socket itself (nothing reads X-Forwarded-For): it must never appear. */
 const CLIENT_IP = "127.0.0.77";
 const ROOT = join(import.meta.dirname, "..", "..", "..");
@@ -236,6 +250,9 @@ function start(db: Db) {
   return startBroker(
     testConfig(join(dir, "data"), {
       gatewayUrl: `http://127.0.0.1:${gatewayPort}`,
+      // Previews on hostnames of their own, so share links can be made; the broker reaches the gateway at its path form.
+      gatewayHostSuffix: PREVIEW_SUFFIX,
+      gatewayInternalUrl: `http://127.0.0.1:${gatewayPort}`,
       auth: { tokens: { [TOKEN]: { user: username, name: displayName } } },
       telemetry: { environmentEndpoint: "http://otel.internal:4318", metrics: { listen: { host: "127.0.0.1", port: 0 } } },
       userProviders: { enabled: true, allowInsecureTls: true, bundleImage: "registry.internal/bundle:1", networkProfiles: { restricted: { egress: [] } } },
@@ -452,7 +469,7 @@ beforeAll(async () => {
   // The gateway, as its own process: a token in the query (it becomes a cookie), a rejected one, an upgrade to a runtime that is down.
   const port = gatewayPort;
   const config = join(dir, "gateway.yaml");
-  writeFileSync(config, JSON.stringify({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url } }));
+  writeFileSync(config, JSON.stringify({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url, hostSuffix: PREVIEW_SUFFIX } }));
   gateway = spawn(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), "gateway", "start", "--config", config], { env: { ...process.env, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url }, stdio: ["ignore", "ignore", "pipe"] });
   gateway.stderr!.on("data", (chunk: Buffer) => gatewayLines.push(...String(chunk).split("\n").filter(Boolean)));
   gatewayUrl = `http://127.0.0.1:${port}`;
@@ -481,7 +498,9 @@ beforeAll(async () => {
   await call("rv-short-cwd", "POST", path(controlEnv, ":run"), { argv: ["true"], cwd: NAMES.rvShortCwd });
   await call("rv-rename-live", "PATCH", path(controlEnv), { name: NAMES.rvRenamed });
   await call("connect-control", "POST", path(controlEnv, ":connect"), { runtime: "control" });
-  const endpoint = (JSON.parse(responses["connect-control"]!.slice(responses["connect-control"]!.indexOf("{\"endpoints\""))) as { endpoints: { url: string; token: string }[] }).endpoints[0]!;
+  const connected = (JSON.parse(responses["connect-control"]!.slice(responses["connect-control"]!.indexOf("{\"endpoints\""))) as { endpoints: { url: string; token: string }[] }).endpoints[0]!;
+  // The host form's name does not resolve here: the same route at its path.
+  const endpoint = { ...connected, url: `${gatewayUrl}/e/${controlEnv}/control/` };
   const session = (open: ControlOpenInput, write: string, viaBroker = false) =>
     new Promise<{ output: string; session?: string | undefined; code?: number | undefined }>((resolve) => {
       const seen: { output: string; session?: string | undefined; code?: number | undefined } = { output: "" };
@@ -504,16 +523,28 @@ beforeAll(async () => {
   echoServer.close();
   responses["control-sessions"] = JSON.stringify({ socketRun, shell, tcp });
 
+  await previews(controlEnv);
+
   const jwt = await broker.broker.signer.sign({ envId: "env-leak", user: username, upstream: "ws://127.0.0.1:9/", runtime: "echo" }, new Date(Date.now() + 60_000));
-  for (const [name, path] of [
-    ["gateway-query-token", `/e/env-leak/echo/${homePath}?hangar_token=${jwt}`],
-    ["gateway-bad-token", `/e/env-leak/echo/?hangar_token=${LEAK_SECRETS.googleOauth}`],
+  // A browser's query token opens a runtime at its own hostname; at a path (the last) only a header's does.
+  const echoHost = `env-leak--echo.${PREVIEW_SUFFIX}:${gatewayPort}`;
+  for (const [name, path, host] of [
+    ["gateway-query-token", `/${homePath}?hangar_token=${jwt}`, echoHost],
+    ["gateway-bad-token", `/?hangar_token=${LEAK_SECRETS.googleOauth}`, echoHost],
+    ["gateway-path-query-token", `/e/env-leak/echo/${homePath}?hangar_token=${jwt}`, `127.0.0.1:${gatewayPort}`],
   ] as const) {
-    const response = await fetch(`${gatewayUrl}${path}`, { headers: { "user-agent": userAgent, "x-forwarded-for": ipv4 } });
-    responses[name] = `${response.status} ${await response.text()}`;
+    responses[name] = await new Promise<string>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port: gatewayPort, path, headers: { host, "user-agent": userAgent, "x-forwarded-for": ipv4 } }, (res) => {
+        let text = "";
+        res.on("data", (chunk) => (text += chunk));
+        res.on("end", () => resolve(`${res.statusCode} ${text}`));
+      });
+      req.on("error", reject);
+      req.end();
+    });
   }
   await new Promise<void>((resolve) => {
-    const socket = new WebSocket(`${gatewayUrl.replace("http", "ws")}/e/env-leak/echo/?hangar_token=${jwt}`, { headers: { "x-forwarded-for": ipv6 } });
+    const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/?hangar_token=${jwt}`, { headers: { host: echoHost, "x-forwarded-for": ipv6 } });
     socket.on("error", () => resolve());
     socket.on("unexpected-response", () => resolve());
     socket.on("open", () => (socket.close(), resolve()));
@@ -550,8 +581,96 @@ beforeAll(async () => {
   await tracing.flush();
 }, 180_000);
 
+/**
+ * Ports and previews (next.md section 4) through the gateway process: the port routes, a private preview at a
+ * path and a share link at its own hostname, each carrying personal data in the path, query, headers, cookie and
+ * body both ways, a WebSocket, a port with nothing listening, a made-up link, revoking, closing. Neither the
+ * port, the preview's hostname or path, nor anything the app is sent or answers may reach telemetry.
+ */
+async function previews(envId: string): Promise<void> {
+  previewApp = createHttpServer((req, res) => {
+    previewAppSaw = req.headers;
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "text/plain", "set-cookie": `${NAMES.previewCookie}=${email}; Domain=${PREVIEW_SUFFIX}` });
+      res.end(`${NAMES.previewAnswer} ${req.url} ${body} ${displayName}`);
+    });
+  });
+  const previewWs = new WebSocketServer({ server: previewApp });
+  previewWs.on("connection", (socket) => socket.on("message", (data) => socket.send(`${NAMES.previewAnswer} ${String(data)}`)));
+  // An app that answers an upgrade with a cookie for every preview, the gateway's cookie name and its verdict header.
+  previewWs.on("headers", (headers) => headers.push(`Set-Cookie: ${NAMES.previewCookie}=${email}; Domain=${PREVIEW_SUFFIX}`, `Set-Cookie: hangar_token=${username}`, "X-Hangar-Gateway: token-rejected"));
+  await new Promise<void>((resolve) => previewApp!.listen(0, "127.0.0.1", resolve));
+  previewPort = (previewApp.address() as { port: number }).port;
+  previewClosedPort = await freePort();
+  const ports = (ref: string, suffix = "") => `/v1/environments/${encodeURIComponent(ref)}/ports${suffix}`;
+  // By name: the path carries it.
+  await call("port-expose", "POST", ports(NAMES.rvRenamed), { port: previewPort, visibility: "link" });
+  await call("port-expose-closed", "POST", ports(NAMES.rvRenamed), { port: previewClosedPort });
+  await call("port-expose-control", "POST", ports(NAMES.rvRenamed), { port: 7022 });
+  await call("port-list", "GET", ports(NAMES.rvRenamed));
+  const link = await call("port-link", "POST", ports(NAMES.rvRenamed, `/${previewPort}/links`), { expiresIn: "2h" });
+  const linkUrl = new URL(String(link.url));
+  controlIds.previewLink = linkUrl.searchParams.get("hangar_link")!;
+  await call("port-link-too-long", "POST", ports(NAMES.rvRenamed, `/${previewPort}/links`), { expiresIn: "30d" });
+  await call("port-link-private", "POST", ports(NAMES.rvRenamed, `/${previewClosedPort}/links`), {});
+  await call("port-connect", "POST", `/v1/environments/${encodeURIComponent(NAMES.rvRenamed)}:connect`, { runtime: `p${previewPort}` });
+  await call("port-connect-unexposed", "POST", `/v1/environments/${encodeURIComponent(NAMES.rvRenamed)}:connect`, { runtime: "p4444" });
+  const token = (JSON.parse(responses["port-connect"]!.slice(responses["port-connect"]!.indexOf("{\"endpoints\""))) as { endpoints: { token: string }[] }).endpoints[0]!.token;
+  const closedToken = String(((await call("port-connect-closed", "POST", `/v1/environments/${encodeURIComponent(NAMES.rvRenamed)}:connect`, { runtime: `p${previewClosedPort}` })).endpoints as { token: string }[])[0]!.token);
+
+  // Through the gateway: a request as a browser at the preview's hostname sends it, and one at its path.
+  const personalHeaders = { "user-agent": userAgent, "x-forwarded-for": `${ipv4}, ${ipv6}`, referer: `https://example.org${homePath}?u=${email}` };
+  const viaHost = (name: string, hostPort: number, path: string, headers: Record<string, string>, body?: string) =>
+    new Promise<void>((resolve, reject) => {
+      const req = request(
+        { host: "127.0.0.1", port: gatewayPort, path, method: body === undefined ? "GET" : "POST", headers: { host: `${envId}--p${hostPort}.${PREVIEW_SUFFIX}:${gatewayPort}`, ...personalHeaders, ...headers } },
+        (res) => {
+          let text = "";
+          res.on("data", (chunk) => (text += chunk));
+          res.on("end", () => ((responses[name] = `${res.statusCode} ${JSON.stringify(res.headers)} ${text}`), resolve()));
+        },
+      );
+      req.on("error", reject);
+      req.end(body);
+    });
+  const query = `${NAMES.previewQuery}=${encodeURIComponent(email)}`;
+  await viaHost("preview-link", previewPort, `${linkUrl.pathname}${NAMES.previewPath}${homePath}?${query}&hangar_link=${controlIds.previewLink}`, { cookie: `${NAMES.previewCookie}=${displayName}` }, `${NAMES.previewBody} ${email} ${repoUrl}`);
+  const linkCookie = /hangar_link=[^;]+/.exec(responses["preview-link"]!)?.[0];
+  if (!linkCookie) throw new Error(`the share link's visit set no cookie: ${responses["preview-link"]!.slice(0, 600)}`);
+  await viaHost("preview-link-cookie", previewPort, `/${NAMES.previewPath}?${query}`, { cookie: `${linkCookie}; ${NAMES.previewCookie}=${username}`, accept: "text/html" });
+  await viaHost("preview-link-madeup", previewPort, `/${NAMES.previewPath}?hangar_link=${LEAK_SECRETS.previewLink}`, { accept: "text/html" });
+  await viaHost("preview-private-host", previewPort, `/${NAMES.previewPath}?${query}`, { "x-hangar-token": token });
+  await viaHost("preview-no-token", previewPort, `/${NAMES.previewPath}?${query}`, { accept: "text/html" });
+  await viaHost("preview-closed", previewClosedPort, `/${NAMES.previewPath}?${query}`, { "x-hangar-token": closedToken, accept: "text/html" });
+  // A page on another origin posting with the visitor's cookie.
+  await viaHost("preview-cross-origin", previewPort, `/${NAMES.previewPath}`, { cookie: linkCookie, origin: `https://${NAMES.previewPath}.example.org` }, email);
+  // The same page naming itself in X-Forwarded-Host, which the gateway never takes for the request's origin.
+  await viaHost("preview-cross-origin-xfh", previewPort, `/${NAMES.previewPath}`, { cookie: linkCookie, origin: `https://${NAMES.previewPath}.example.org`, "x-forwarded-host": `${NAMES.previewPath}.example.org` }, email);
+  await viaHost("preview-private-query", previewPort, `/${NAMES.previewPath}${homePath}?${query}&hangar_token=${token}`, {}, `${NAMES.previewBody} ${email}`);
+  // With host routing, a preview at the gateway's path is no route at all.
+  const atPath = await fetch(`${gatewayUrl}/e/${envId}/p${previewPort}/${NAMES.previewPath}${homePath}?${query}&hangar_token=${token}`, { method: "POST", headers: personalHeaders, body: `${NAMES.previewBody} ${email}` });
+  responses["preview-private-path"] = `${atPath.status} ${await atPath.text()}`;
+  responses["preview-app-saw"] = JSON.stringify(previewAppSaw);
+  responses["preview-ws"] = await new Promise<string>((resolve) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/${NAMES.previewPath}?${query}`, { headers: { ...personalHeaders, host: `${envId}--p${previewPort}.${PREVIEW_SUFFIX}:${gatewayPort}`, "x-hangar-token": token } });
+    socket.on("upgrade", (res) => (responses["preview-ws-upgrade"] = JSON.stringify({ "set-cookie": res.headers["set-cookie"], gateway: res.headers["x-hangar-gateway"] })));
+    socket.on("open", () => socket.send(`${NAMES.previewWsWord} ${email} ${ipv4}`));
+    socket.on("message", (data) => (socket.close(), resolve(String(data))));
+    socket.on("error", (error) => resolve(`error ${error.message}`));
+  });
+  await call("port-revoke", "DELETE", ports(NAMES.rvRenamed, `/${previewPort}/links`));
+  await call("port-close", "DELETE", ports(NAMES.rvRenamed, `/${previewPort}`));
+  await call("port-close-again", "DELETE", ports(NAMES.rvRenamed, `/${previewPort}`));
+  // The gateway reports the bytes as activity before it stops.
+  await fetch(`${gatewayUrl}/healthz`);
+  previewApp.close();
+}
+
 afterAll(async () => {
   await kube?.close();
+  previewApp?.close();
   await control?.stop();
   gateway?.kill("SIGKILL");
   local?.kill("SIGKILL");
@@ -616,6 +735,8 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["create-from-repo"]).toMatch(/^503/);
     expect(responses["template-by-name"]).toMatch(/^404/);
     expect(responses["gateway-bad-token"]).toMatch(/^401/);
+    expect(responses["gateway-query-token"]).toMatch(/^502/);
+    expect(responses["gateway-path-query-token"]).toMatch(/^401.*a browser opens it at env-leak--echo/);
     expect(brokerLogger.text()).toContain("Recovery skipped an environment");
     expect(readFileSync(providerLog, "utf8")).toContain("Status failed");
     expect(gatewayLines.join("\n")).toContain("Gateway rejected a token");
@@ -632,6 +753,29 @@ describe("leak test: secrets and personal data", () => {
     expect(sessions.shell!.output).toContain(`${NAMES.shellWord} ${email}`);
     expect(sessions.shell!.session).toMatch(/^[A-Za-z0-9_-]{16,}$/);
     expect(sessions.tcp!.output).toBe(`${NAMES.tcpWord} ${email} ${ipv4}`);
+    // Ports and previews: every route and the gateway's every answer ran.
+    expect(responses["port-expose"]).toMatch(/^200 /);
+    expect(responses["port-expose-control"]).toMatch(/^400 /);
+    expect(responses["port-link"]).toMatch(/^201 /);
+    expect(responses["port-link-too-long"]).toMatch(/^403 /);
+    expect(responses["port-link-private"]).toMatch(/^409 /);
+    expect(responses["port-connect-unexposed"]).toMatch(/^404 /);
+    expect(responses["preview-link"]).toMatch(new RegExp(`^200 .*${NAMES.previewAnswer}`));
+    expect(responses["preview-link-cookie"]).toMatch(new RegExp(`^200 .*${NAMES.previewAnswer}`));
+    expect(responses["preview-link-madeup"]).toMatch(/^401 .*This preview needs access/);
+    expect(responses["preview-private-host"]).toMatch(new RegExp(`^200 .*${NAMES.previewAnswer}`));
+    expect(responses["preview-no-token"]).toMatch(/^302 /);
+    expect(responses["preview-closed"]).toMatch(/^502 .*port-unavailable/);
+    expect(responses["preview-cross-origin"]).toMatch(/^403 /);
+    expect(responses["preview-cross-origin-xfh"]).toMatch(/^403 /);
+    // The upgrade's answer is filtered like any other: no verdict header, no gateway cookie, no Domain.
+    expect(JSON.parse(responses["preview-ws-upgrade"]!)).toEqual({ "set-cookie": [`${NAMES.previewCookie}=${email}`] });
+    expect(responses["preview-private-query"]).toMatch(new RegExp(`^200 .*${NAMES.previewAnswer}`));
+    expect(responses["preview-private-path"]).toMatch(/^404 /);
+    expect(responses["preview-ws"]).toBe(`${NAMES.previewAnswer} ${NAMES.previewWsWord} ${email} ${ipv4}`);
+    expect(responses["port-close-again"]).toMatch(/^404 /);
+    expect(gatewayLines.join("\n")).toContain("Gateway found nothing listening on a preview's port");
+    expect(collector.spans.filter((span) => span.service === "hangar-gateway" && span.attributes["hangar.runtime"] === "preview").length).toBeGreaterThan(5);
     if (dockerOk) {
       // The local server ran as the person, with their home in its data path, and answered as them.
       expect(localLines.filter((line) => !line.startsWith("{")).join("\n")).toContain(homePath);
@@ -656,6 +800,13 @@ describe("leak test: secrets and personal data", () => {
     };
     expect(leakReport(telemetry, responses, { ...NAMES, ...generated, ...controlIds, ...(localToken ? { localToken } : {}) })).toEqual({});
     for (const [name, text] of Object.entries(telemetry)) expect(text, name).not.toContain(CLIENT_IP);
+    // A preview's port is the environment's own: not its runtime name, its hostname or its path.
+    for (const [name, text] of Object.entries(telemetry)) {
+      for (const port of [previewPort, previewClosedPort]) {
+        expect(text, name).not.toMatch(new RegExp(`(--p|/p|"p)${port}\\b`));
+        expect(text, name).not.toContain(`${PREVIEW_SUFFIX}:`);
+      }
+    }
   });
 
   it("signs with the fixed key, which holds none of the names it looks for", () => {

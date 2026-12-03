@@ -76,8 +76,10 @@ beforeAll(async () => {
   gateway = await startGateway(
     GatewayFileConfig.parse({
       publicUrl: "https://hangar.test",
+      gatewayUrl: "https://gw.public.test",
       gatewaySecret: GATEWAY_SECRET,
-      gateway: { listen: { host: "127.0.0.1", port: 0 }, brokerUrl: broker.url, hostSuffix: "envs.test" },
+      // Every route at a path of the gateway's origin; the host routing test starts a gateway of its own.
+      gateway: { listen: { host: "127.0.0.1", port: 0 }, brokerUrl: broker.url },
       telemetry: { metrics: { listen: { host: "127.0.0.1", port: 0 } } },
     }),
     { logger: silentLogger },
@@ -130,6 +132,15 @@ describe("gateway", () => {
     expect(preflight.headers["access-control-allow-origin"]).toBe("http://localhost:5733");
     expect(preflight.headers["access-control-allow-headers"]).toBe("traceparent, b3");
     expect((await get("/e/env-abc/echo/.well-known/t3/environment", origin)).status).toBe(401);
+  });
+
+  it("takes the configured public host as its own origin behind a proxy that rewrites Host, and nothing a client claims", async () => {
+    const token = await mint();
+    const post = (origin: string, extra: Record<string, string> = {}) =>
+      rawRequest(`${gateway.url}/e/env-abc/echo/change`, { method: "POST", headers: { cookie: `hangar_token=${token}`, origin, ...extra } });
+    expect((await post("https://gw.public.test")).status).toBe(200);
+    expect((await post("https://elsewhere.test")).status).toBe(403);
+    expect((await post("https://elsewhere.test", { "x-forwarded-host": "elsewhere.test" })).status).toBe(403);
   });
 
   it("proxies HTTP by path with a bearer token, forwarding the assertion and stripping client hangar headers", async () => {
@@ -244,25 +255,45 @@ describe("gateway", () => {
     socket.close();
   });
 
-  it("routes by host without rewriting the path, for HTTP and WebSocket", async () => {
-    const token = await mint();
-    const host = "env-abc--echo.envs.test:9999";
-    const { status, echo } = await get(`/ws?hangar_token=${token}&q=1`, { host });
-    expect(status).toBe(200);
-    expect(echo!.url).toBe("/base/ws?q=1");
-    expect(echo!.headers["x-forwarded-host"]).toBe(host);
+  it("routes by host without rewriting the path, for HTTP and WebSocket; at a path only for a token in a header", async () => {
+    const hosts = await startGateway(
+      GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewayUrl: "https://gw.public.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: 0 }, brokerUrl: broker.url, hostSuffix: "envs.test" } }),
+      { logger: silentLogger },
+    );
+    const at = async (path: string, headers: Record<string, string> = {}) => {
+      const response = await rawRequest(`${hosts.url}${path}`, { headers });
+      return { ...response, echo: response.status === 200 ? (JSON.parse(response.body) as Echo) : undefined };
+    };
+    try {
+      const token = await mint();
+      const host = "env-abc--echo.envs.test:9999";
+      const { status, echo } = await at(`/ws?hangar_token=${token}&q=1`, { host });
+      expect(status).toBe(200);
+      expect(echo!.url).toBe("/base/ws?q=1");
+      expect(echo!.headers["x-forwarded-host"]).toBe(host);
 
-    const { socket, first } = await wsOpen(`${gateway.url.replace("http", "ws")}/ws`, { host, authorization: `Bearer ${token}` });
-    expect(first).toBe("hello from upstream");
-    expect(lastUpgrade.url).toBe("/base/ws");
-    expect(lastUpgrade.authorization).toBeUndefined();
-    socket.send("over host");
-    expect(String((await nextMessage(socket)).data)).toBe("over host");
-    socket.close();
+      const { socket, first } = await wsOpen(`${hosts.url.replace("http", "ws")}/ws`, { host, authorization: `Bearer ${token}` });
+      expect(first).toBe("hello from upstream");
+      expect(lastUpgrade.url).toBe("/base/ws");
+      expect(lastUpgrade.authorization).toBeUndefined();
+      socket.send("over host");
+      expect(String((await nextMessage(socket)).data)).toBe("over host");
+      socket.close();
 
-    expect((await get("/ws", { host: "env--abc--echo.envs.test", authorization: `Bearer ${token}` })).status).toBe(404);
-    const wrongEnv = await get("/ws", { host: "env-other--echo.envs.test", authorization: `Bearer ${token}` });
-    expect(wrongEnv.status).toBe(401);
+      expect((await at("/ws", { host: "env--abc--echo.envs.test", authorization: `Bearer ${token}` })).status).toBe(404);
+      const wrongEnv = await at("/ws", { host: "env-other--echo.envs.test", authorization: `Bearer ${token}` });
+      expect(wrongEnv.status).toBe(401);
+
+      // At a path a program's header token still works; a browser's query token or cookie does not, and the answer says where to go.
+      expect((await at("/e/env-abc/echo/x", { authorization: `Bearer ${token}` })).echo!.url).toBe("/base/x");
+      const byQuery = await at(`/e/env-abc/echo/x?hangar_token=${token}`);
+      expect(byQuery.status).toBe(401);
+      expect(byQuery.body).toContain("env-abc--echo.envs.test");
+      expect((await at("/e/env-abc/echo/x", { cookie: `hangar_token=${token}` })).status).toBe(401);
+      await expect(wsOpen(`${hosts.url.replace("http", "ws")}/e/env-abc/echo/?hangar_token=${token}`)).rejects.toThrow("HTTP 401");
+    } finally {
+      await hosts.close();
+    }
   });
 
   it("connect after a restart returns the new upstream; the old token's upstream answers 502 upstream-unavailable", async () => {
