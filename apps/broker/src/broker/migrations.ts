@@ -499,6 +499,42 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `alter table snapshots add column checked_at timestamptz`,
     `create index snapshots_failed_recheck on snapshots (created_at) where failed is not null and handle is not null`,
   ],
+  // Phase 8 (billing.md): an org's subscription, by Hangar's org id, with the payment provider's own ids as opaque
+  // strings; `state_at` and `payment_at` are when the provider said what is recorded, so an older event never undoes
+  // a newer one; `seats_dirty_at` debounces seat changes. Webhook events are recorded once by their id. Billing
+  // switches: when this deployment first saw each payment provider on, which starts the owners' notice period.
+  // Only cloud mode reads or writes them.
+  [
+    `create table subscriptions (
+      org_id text primary key,
+      payment_provider text not null,
+      customer_ref text,
+      subscription_ref text unique,
+      status text not null check (status in ('active', 'trialing', 'past_due', 'paused', 'canceled')),
+      plan text not null default 'team',
+      seats integer not null,
+      interval text not null check (interval in ('month', 'year')),
+      current_period_end timestamptz,
+      cancel_at_period_end boolean not null default false,
+      grace_until timestamptz,
+      state_at timestamptz not null,
+      payment_at timestamptz,
+      seats_dirty_at timestamptz,
+      updated_at timestamptz not null default now()
+    )`,
+    `create index subscriptions_seats_dirty on subscriptions (seats_dirty_at) where seats_dirty_at is not null`,
+    `create table billing_webhook_events (
+      payment_provider text not null,
+      event_id text not null,
+      type text not null,
+      occurred_at timestamptz,
+      received_at timestamptz not null default now(),
+      processed_at timestamptz,
+      error text,
+      primary key (payment_provider, event_id)
+    )`,
+    `create table billing_switches (payment_provider text primary key, first_seen_at timestamptz not null default now())`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"
