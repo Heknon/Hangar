@@ -104,6 +104,11 @@ const provider = defineProvider("leaky", {
   },
   // Its environments' control runtime: one the test runs, at the URL in LEAK_CONTROL_URL once that file exists.
   connect: async (request) => {
+    if (on("LEAK_FAIL_CONNECT")) {
+      // A peer's route asked of it (environment networks): its answer repeats the record, name included.
+      logger.warn("Connect failed", { error: `connect of ${JSON.stringify(request)} failed | ${noise}` });
+      throw new HangarError("backend_unavailable", `connect of ${JSON.stringify(request)} (${await record(request.envId)}) failed at 10.42.7.9 | ${noise}`);
+    }
     const { endpoints } = await inner.connect(request);
     const file = process.env.LEAK_CONTROL_URL;
     if (!file || !existsSync(file)) return { endpoints };
