@@ -113,6 +113,14 @@ export function pinnedLookup(pinned: { address: string; family: 4 | 6 }) {
  * at most `maxBytes` of the body are read. `ws:`/`wss:` are asked over `http:`/`https:`.
  */
 export async function checkedGet(url: URL, options: { headers: Record<string, string>; allow: BlockList; timeoutMs: number; maxBytes?: number }): Promise<{ status: number; body: string }> {
+  return checkedRequest(url, { ...options, method: "GET" });
+}
+
+/** `checkedGet` for any method, with a body (a JSON API's POST: Cost Explorer's). */
+export async function checkedRequest(
+  url: URL,
+  options: { method: string; headers: Record<string, string>; body?: string; allow: BlockList; timeoutMs: number; maxBytes?: number },
+): Promise<{ status: number; body: string }> {
   if (url.username || url.password || url.search || url.hash) throw new OutboundRefused("a URL with credentials, a query or a fragment");
   const secure = url.protocol === "https:" || url.protocol === "wss:";
   const pinned = await resolveAllowed(url.hostname, options.allow);
@@ -123,7 +131,7 @@ export async function checkedGet(url: URL, options: { headers: Record<string, st
         host: url.hostname.replace(/^\[|\]$/g, ""),
         port: url.port || (secure ? 443 : 80),
         path: url.pathname,
-        method: "GET",
+        method: options.method,
         headers: options.headers,
         timeout: options.timeoutMs,
         // The address checked above, not a second lookup that could answer otherwise.
@@ -142,6 +150,6 @@ export async function checkedGet(url: URL, options: { headers: Record<string, st
     );
     request.on("timeout", () => request.destroy(new OutboundRefused("no answer in time")));
     request.on("error", reject);
-    request.end();
+    request.end(options.body);
   });
 }

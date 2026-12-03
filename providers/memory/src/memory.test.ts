@@ -31,6 +31,19 @@ describe("memory provider conformance", () => {
     await expectConformant(httpClient(url, "secret-token"));
   });
 
+  it("passes with prices, estimating from its bundled sheet over the CLI too", async () => {
+    await expectConformant(inProcessClient(memoryProvider({ readyAfterMs: 150, pricing: { cloud: "aws", region: "eu-west-1" } })));
+    const stateFile = join(mkdtempSync(join(tmpdir(), "hangar-mem-")), "state.json");
+    const bin = join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts");
+    const client = cliClient([process.execPath, bin, "provider", "serve", "memory"], { env: { ...process.env, HANGAR_MEMORY_STATE: stateFile, HANGAR_MEMORY_PRICING: "aws/eu-west-1" } });
+    expect((await client.call("capabilities", {})).estimate).toEqual({ sources: ["bundled"] });
+    const estimate = await client.call("estimate", { spec, sources: ["live", "bundled"] });
+    expect(estimate).toMatchObject({ pricingSource: "bundled", label: "sample prices as of 2026-11-01", size: { region: "eu-west-1" } });
+    expect(estimate.levels.map((l) => l.level)).toEqual(["stop"]);
+    // Without prices it has no estimate verb: the kit answers `unsupported`, and the broker uses a rate card.
+    await expect(inProcessClient(memoryProvider({})).call("estimate", { spec, sources: ["bundled"] })).rejects.toMatchObject({ code: "unsupported" });
+  });
+
   it("passes over the CLI stdio contract", async () => {
     const stateFile = join(mkdtempSync(join(tmpdir(), "hangar-mem-")), "state.json");
     const bin = join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts");

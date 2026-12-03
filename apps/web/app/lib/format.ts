@@ -65,3 +65,30 @@ export function failureSummary(env: { phase?: string | undefined; message?: stri
     .trim();
   return { ...(step ? { step } : {}), text, ...(log ? { log } : {}) };
 }
+
+/**
+ * An amount in the deployment's currency: `$1.23`, `€1.23`. Hourly rates take 4 decimals (a small machine is
+ * a few cents an hour), monthly amounts 2. Every amount the console shows is an estimate, and says so nearby.
+ */
+export function money(amount: number, currency = "USD", digits = 2): string {
+  try {
+    return new Intl.NumberFormat("en-US", { style: "currency", currency, minimumFractionDigits: digits, maximumFractionDigits: digits }).format(amount);
+  } catch {
+    return `${currency} ${amount.toFixed(digits)}`;
+  }
+}
+
+/** `$0.0416/hr`. */
+export const hourly = (amount: number, currency = "USD") => `${money(amount, currency, 4)}/hr`;
+
+/** `December 2026` for `2026-12`. */
+export function monthName(month: string): string {
+  const [year, m] = month.split("-").map(Number);
+  return new Date(Date.UTC(year!, m! - 1, 1)).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+}
+
+/** The current month and the `count - 1` before it, newest first, as `2026-12` (UTC, as the ledger counts). */
+export function recentMonths(now = Date.now(), count = 12): string[] {
+  const d = new Date(now);
+  return Array.from({ length: count }, (_, i) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - i, 1)).toISOString().slice(0, 7));
+}

@@ -48,6 +48,11 @@ import {
   type ProviderUpdate,
   type TemplateInput,
   SpecCheckResponse,
+  BudgetStatus,
+  CostReport,
+  EnvironmentCostDetail,
+  type BudgetKind,
+  type BudgetRequest,
   type SpecCheckRequest,
   type PauseLevel,
   type PortVisibility,
@@ -309,6 +314,22 @@ export function createClient(options: ClientOptions = {}) {
     },
     snapshots: {
       remove: (id: string) => call("DELETE", `/v1/snapshots/${seg(id)}`),
+    },
+    costs: {
+      /** A month of the caller's own cost, or an org's (`org`, its admins); the current month by default. */
+      report: (query: { month?: string | undefined; org?: string | undefined } = {}) => {
+        const params = new URLSearchParams();
+        if (query.month) params.set("month", query.month);
+        if (query.org) params.set("org", query.org);
+        return call("GET", `/v1/costs${params.size ? `?${params}` : ""}`, { schema: CostReport });
+      },
+      /** An environment's ledger: each state it was in, its rate and what it came to. */
+      environment: (envId: string) => call("GET", `/v1/environments/${seg(envId)}/cost`, { schema: EnvironmentCostDetail }),
+    },
+    budgets: {
+      list: () => call("GET", "/v1/budgets", { schema: list(BudgetStatus) }).then((r) => r.items),
+      put: (kind: BudgetKind, subject: string, budget: BudgetRequest) => call("PUT", `/v1/budgets/${kind}/${seg(subject)}`, { body: budget, schema: BudgetStatus }),
+      remove: (kind: BudgetKind, subject: string) => call("DELETE", `/v1/budgets/${kind}/${seg(subject)}`),
     },
     shares: {
       list: (envId: string) => call("GET", `/v1/environments/${seg(envId)}/shares`, { schema: ShareList }),

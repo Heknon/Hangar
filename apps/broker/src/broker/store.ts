@@ -58,6 +58,31 @@ export interface EnvRow {
   createdBy: string;
   /** Its maker left the org that owns it: when it is archived, then deleted, unless an admin takes it over. */
   offboarding?: Offboarding | undefined;
+  /** Its prices, from its estimate (costs.ts): what the cost ledger's trigger reads its rates from. */
+  cost?: StoredCost | undefined;
+  /** Why nothing prices it, and the pricing settings that said so (costs.ts): not asked again until they change. */
+  unpriced?: Unpriced | undefined;
+}
+
+/** Why an environment has no prices (`priced in USD; policy is EUR`), and under which pricing settings. */
+export interface Unpriced {
+  reason: string;
+  key: string;
+}
+
+/**
+ * An environment's prices as the ledger's trigger reads them (migration 37): per hour, per GB-hour of disk and
+ * of snapshot, and per pause level what compute still bills and how much disk it keeps.
+ */
+export interface StoredCost {
+  currency: string;
+  source: "live" | "bundled" | "ratecard";
+  label?: string | undefined;
+  computeHourly: number;
+  storageGbHourly: number;
+  snapshotGbHourly?: number | undefined;
+  diskGb: number;
+  levels: Record<string, { computeHourly: number; diskGb: number }>;
 }
 
 export interface Offboarding {
@@ -406,7 +431,7 @@ type Raw = Record<string, unknown>;
  * the default, clamped to policy's bounds (a choice made before policy narrowed them still obeys them).
  * `column` must be qualified by its table: the retention table has an `owner` column too.
  */
-function keptFor(p: (value: unknown) => string, column: string, kind: RetentionKind, rule: RetentionRule): string {
+export function keptFor(p: (value: unknown) => string, column: string, kind: RetentionKind, rule: RetentionRule): string {
   const chosen = `(select (r.settings->>'${kind}')::int from retention r where r.owner = ${column})`;
   return `make_interval(days => greatest(${p(rule.min)}::int, least(${p(rule.max)}::int, coalesce(${chosen}, ${p(rule.default)}::int))))`;
 }
@@ -449,6 +474,8 @@ const envFrom = (r: Raw): EnvRow => ({
   generation: Number(r.generation ?? 0),
   createdBy: String(r.created_by ?? r.owner),
   offboarding: (r.offboarding ?? undefined) as Offboarding | undefined,
+  cost: (r.cost ?? undefined) as StoredCost | undefined,
+  unpriced: (r.unpriced ?? undefined) as Unpriced | undefined,
 });
 
 const zoneFrom = (r: Raw): ZoneRow => ({
@@ -631,9 +658,9 @@ export class Store {
   async insertEnv(row: Omit<EnvRow, "desiredState" | "recovery" | "generation" | "offboarding">): Promise<void> {
     await this.db.query(
       `insert into environments (env_id, provider_scope, provider_owner, provider, owner, template, request_id, spec_hash, spec, runtimes, labels, state, created_at, last_active_at,
-         idle_timeout, ttl, idle_seconds, ttl_seconds, idle_at, ttl_at, name, created_by)
+         idle_timeout, ttl, idle_seconds, ttl_seconds, idle_at, ttl_at, name, created_by, cost, unpriced)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::integer, $18::integer,
-         $14::timestamptz + make_interval(secs => $17::integer), $14::timestamptz + make_interval(secs => $18::integer), $19, $20) on conflict do nothing`,
+         $14::timestamptz + make_interval(secs => $17::integer), $14::timestamptz + make_interval(secs => $18::integer), $19, $20, $21::jsonb, $22::jsonb) on conflict do nothing`,
       [
         row.envId,
         row.providerScope,
@@ -655,8 +682,29 @@ export class Store {
         seconds(row.ttl),
         row.name,
         row.createdBy,
+        row.cost ? jsonb(row.cost) : null,
+        row.unpriced ? jsonb(row.unpriced) : null,
       ],
     );
+  }
+
+  /** The prices of these environments, for their cost at a glance, or why they have none. */
+  async costsOf(envIds: string[]): Promise<Pick<EnvRow, "envId" | "cost" | "unpriced">[]> {
+    const { rows } = await this.db.query<{ env_id: string; cost: StoredCost | null; unpriced: Unpriced | null }>(
+      "select env_id, cost, unpriced from environments where env_id = any($1::text[]) and (cost is not null or unpriced is not null)",
+      [envIds],
+    );
+    return rows.map((row) => ({ envId: row.env_id, cost: row.cost ?? undefined, unpriced: row.unpriced ?? undefined }));
+  }
+
+  /** New prices for an environment (a fresh estimate): the ledger's trigger starts an interval at them. */
+  async setCost(envId: string, cost: StoredCost): Promise<void> {
+    await this.db.query("update environments set cost = $2::jsonb, unpriced = null where env_id = $1 and (cost is distinct from $2::jsonb or unpriced is not null)", [envId, jsonb(cost)]);
+  }
+
+  /** No prices for an environment, and why: the ledger's trigger ends its open interval. */
+  async setUnpriced(envId: string, unpriced: Unpriced): Promise<void> {
+    await this.db.query("update environments set cost = null, unpriced = $2::jsonb where env_id = $1", [envId, jsonb(unpriced)]);
   }
 
   /** The owner's environment with this name that is not deleted. */

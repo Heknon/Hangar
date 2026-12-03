@@ -104,12 +104,12 @@ environment are listed only there.
 
 | Command | Does |
 | --- | --- |
-| `hangar new <name> [--cpus 4] [--memory 8gb] [--disk 20gb] [--arch arm64] [--region eu] [--provider aws] [--capacity spot] [--repo URL] [--template T]` | create and wait until ready; print the spec, the provider and the hourly rate |
+| `hangar new <name> [--cpus 4] [--memory 8gb] [--disk 20gb] [--arch arm64] [--region eu] [--provider aws] [--capacity spot] [--repo URL] [--template T]` | print the hourly estimate on that provider before creating (`estimate: $0.0416/hr on aws (sample prices as of 2026-11-01)`; `hangar spec` shows it for each provider), then create and wait until ready; print the spec, the provider and the hourly rate |
 | `hangar list [--all]` | your environments (`--all`: also those shared with you, and deleted ones that can be resumed) |
 | `hangar status <env> [--watch]` | state, pause level, cost so far, problem and recent events |
 | `hangar logs <env> [-f] [--runtime NAME]` | bootstrap and runtime logs |
-| `hangar pause <env> [--level suspend\|stop\|park\|archive]` | pause (section 5); print `paused (Park) · disk kept · $0.0011/hr · so far $0.0014` |
-| `hangar resume <env>` | from any pause level, or restore a deleted environment; print `my-app is running again, same files · so far $0.0014` |
+| `hangar pause <env> [--level suspend\|stop\|park\|archive]` | pause (section 5); print `my-app paused (Park) · disk kept · billed for storage · $0.0011/hr`, then `so far $0.0014 (estimate)` on its own line |
+| `hangar resume <env>` | from any pause level, or restore a deleted environment; print `my-app is running again, same files`, then `cost: $0.0416/hr (estimate, sample prices as of 2026-11-01) · so far $0.0014` |
 | `hangar fork <env> <new-name> [--from SNAPSHOT] [--personal] [--provider P]` | section 6; to another provider, section 19. A fork of an org's environment is the org's; `--personal` (the org's admins only) makes it yours |
 | `hangar move <env> --provider <name> [--region eu]` | move to another provider or region, keeping the envId, name, shares and networks (section 19) |
 | `hangar rename <env> <new-name>` | rename |
@@ -163,9 +163,9 @@ environment are listed only there.
 
 | Command | Does |
 | --- | --- |
-| `hangar cost [<env>] [--month 2026-11]` | accrued and forecast, by environment and provider |
+| `hangar cost [<env>] [--month 2026-11] [--org <slug>]` | accrued and forecast, by environment and provider; with `<env>`, its ledger |
 | `hangar storage` | snapshot storage per environment, largest first, against your quota (section 6) |
-| `hangar budget list` / `hangar budget set <scope> <amount>` | section 10 |
+| `hangar budget list` / `hangar budget set <scope> <amount>` / `hangar budget remove <scope>` | section 10; scope is `user`, `user:<id>`, `org:<slug>` or `template:<name>` |
 
 **Account**
 
@@ -181,7 +181,7 @@ environment are listed only there.
 | Command | Does |
 | --- | --- |
 | `hangar init` | write `.hangar/devcontainer.json` for the current repository, asking a few questions |
-| `hangar spec [--repo URL] [--template T] [--provider P \| --portable]` | show the resolved spec, whether policy allows it, and what a provider (or each one) cannot meet (section 19) |
+| `hangar spec [--repo URL] [--template T] [--provider P \| --portable]` | show the resolved spec, whether policy allows it, what a provider (or each one) cannot meet (section 19), and, where something prices environments, each provider's hourly estimate and the prices it comes from |
 | `hangar template list` / `show <name>` / `publish <file>` | templates |
 
 **Administration**
@@ -551,7 +551,7 @@ environment networks; everything else uses the relay (section 19).
 
 - **Auth:** an IAM role created from a CloudFormation template Hangar generates, linked with a
   Quick-Create URL. Hangar assumes it with a unique `ExternalId`. Write actions are scoped to
-  resources tagged `hangar:managed=true`. Describe, Pricing and Cost Explorer actions cannot be scoped
+  resources tagged `hangar-managed=true`. Describe, Pricing and Cost Explorer actions cannot be scoped
   by tag. The template and the docs say so plainly, and the provider returns that as a note in its
   connection-test result, so the wizard shows it like any other note. The connection test checks `AssumeRole` and
   simulates each required action. IAM Identity Center device flow is an option for interactive use,
@@ -562,7 +562,7 @@ environment networks; everything else uses the relay (section 19).
   the bundle. Inputs are delivered over SSM or the control channel, never in user data, so secrets
   never reach the console output or the instance metadata service.
 - **Disk:** one encrypted `gp3` data volume per persistent environment (`DeleteOnTermination: false`,
-  tagged `hangar:envId`, `hangar:owner`, `hangar:template`) holding `$HOME` and the workspace.
+  tagged `hangar-env`, `hangar-owner`, `hangar-template`) holding `$HOME` and the workspace.
   Pause levels: `suspend` (EC2 hibernate, where `probe` confirms the instance type and root volume
   allow it) and `stop` (stop the instance). Neither bills compute. A Spot interruption maps to `evicted`; recovery launches a replacement in
   the volume's AZ and reattaches it.
@@ -718,7 +718,10 @@ never from the broker's keys.
   `so far $0.0014` comes from. The UI and CLI label it an estimate.
 - **Billed cost (optional):** a daily sync of what the cloud actually charged for resources with Hangar's
   labels, so the console shows estimated next to billed. Sources:
-  - AWS: Cost Explorer `GetCostAndUsage` and `GetCostForecast`;
+  - AWS: Cost Explorer `GetCostAndUsage`, per environment by the `hangar-env` tag. Its `GetCostForecast` cannot
+    filter by tag, so it would forecast the whole account: the billed forecast is the owner's billed days, plus
+    the ledger's amounts since the last billed day, plus the current rate to the month's end, of the
+    environments a cloud bills;
   - Azure: the Cost Management query API;
   - GCP: the customer's billing export.
 
@@ -1276,8 +1279,8 @@ Found in review, not blocking, each owned by the phase named:
   `status` then name `hangar shell` as the next step on their own (`workNext`). The old `connect --ssh`
   (a direct ssh endpoint with its certificate, `sshArgs` and `writeSshFiles` in
   `apps/cli/src/commands/env.ts` at abe89cf) went with `connect`; `hangar ssh` brings the direct path back.
-- CLI (from 2c), not built yet, each with its phase: the hourly rate in `new` and `pause` (7); `provider add`
-  (6a); `move` (4b), `network`, `cost`, `storage`, `budget`, `webhook`, `identity token`. (`fork`,
+- CLI (from 2c), not built yet, each with its phase: `provider add` (6a); `move` (4b), `network`, `storage`,
+  `webhook`, `identity token`. (The hourly rate in `new` and `pause`, `cost` and `budget` came with phase 7.) (`fork`,
   `snapshot save|restore|delete` and `delete --keep-snapshots` came with phase 3.) `hangar init` asks only for
   the image and the user.
   `recreate` (a deleted environment's spec, without its snapshot) left the CLI; the route and the console
@@ -1304,9 +1307,29 @@ Found in review, not blocking, each owned by the phase named:
   templates and providers, org policy and budgets (section 17's list) wait for their phases; per-owner
   KMS data keys (section 11) are not built, self-hosted keeps the single key; on user clusters the
   kubernetes provider's network policy admits one gateway selector for all of them
-  (`userProviders.gateway`), not one per registered gateway, so a registered gateway's pods must match it; the cost ledger has a retention
-  setting but no ledger yet (phase 7). Port exposure and preview share links (phase 2e) are gated by
+  (`userProviders.gateway`), not one per registered gateway, so a registered gateway's pods must match it. The cost ledger
+  and its retention came with phase 7 (org budgets too). Port exposure and preview share links (phase 2e) are gated by
   sharing roles once 2e is merged.
+- Phase 7, not built:
+  - Budget alerts reach a `BudgetNotifier` and the console's banner; delivering them as `budget.warning` and
+    `budget.exceeded` webhooks waits for webhooks (phase 5). Until then a deployment without a notifier
+    has the banner, the log line and the metric.
+  - Section 10's Costs page lists zones as a breakdown; zones are not priced, so the page has none. The
+    Template Builder shows no live estimate (New environment does).
+  - Billed cost is AWS only (Cost Explorer, tested against a fake); Azure's Cost Management query and GCP's
+    billing export come with their providers. The tags must be activated as cost allocation tags in the
+    AWS billing console, or every group comes back untagged. `GetCostForecast` is not used (it cannot filter by
+    tag, so it forecasts the whole account).
+  - A deployment that changed currency keeps the old amounts, and anything billed in another currency, apart
+    (`otherCurrencies`), not converted. Its environments are priced again in the new currency, or stop being
+    priced (and say why) where nothing prices them in it; a hard cap refuses for the rest of that month, as the
+    old currency's spend cannot be counted against it.
+  - The bundled sheet covers AWS in four regions; other clouds' sheets come with their providers (6b's
+    live pricing replaces it for AWS). A rate card prices everything else.
+  - Budgets and costs are not gated by plan; entitlements are phase 8's.
+  - A team budget (section 10 says "user, team or template") is an org budget: there are no teams.
+  - The console's Costs page shows your own and your orgs' months; another person's (operator admins) is
+    the CLI's `--owner` and the API's `?owner=` only.
 - From the wave 5 reviews (2e, 3, 4), not blocking:
   - The docker provider and testkit removed containers with `docker rm -f` and no `-v`, which left
     anonymous volumes behind (testkit fixed in fbeec71). Check the docker provider does the same.

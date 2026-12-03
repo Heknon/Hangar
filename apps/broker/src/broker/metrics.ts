@@ -28,6 +28,10 @@ export function brokerMetrics(options: { env?: NodeJS.ProcessEnv; db: Db }) {
     auditDropped: metrics.counter("hangar_audit_dropped", "Audit entries the HTTP sink dropped because its queue was full"),
     capabilityDrift: metrics.counter("hangar_capability_drift", "A provider answered unsupported for a capability its probe said worked, by provider (user-defined ones count as `user`) and capability (the `kind` label)"),
     forks: metrics.counter("hangar_forks", "Fork attempts by method (volume-clone, volume-snapshot, light) and result (ok, unsupported, or the error code)"),
+    // Cost (phase 7): counts only, by bounded labels. No amount is ever a metric: an amount tied to a person is personal.
+    budgetAlerts: metrics.counter("hangar_budget_alerts", "Budget thresholds passed, by budget kind (user, org, template) and level (warning, exceeded)"),
+    estimates: metrics.counter("hangar_estimates", "Environments priced, by the pricing source that answered (live, bundled, ratecard, none)"),
+    costSyncs: metrics.counter("hangar_cost_syncs", "Billed-cost syncs by billing source kind and result"),
     forkDuration: metrics.histogram("hangar_fork_duration_seconds", "Time for a fork's create to be accepted, by the method that made it", { unit: "s", buckets: SECONDS_BUCKETS }),
     /** Re-reads the row counts the gauges report: on a timer, never on a scrape, untraced, and never two at once. */
     refresh: () => {
