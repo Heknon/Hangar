@@ -337,7 +337,7 @@ describe("billed cost", () => {
       const report = (await t.as("alice")<CostReport>("GET", "/v1/costs")).body;
       expect(report.byEnvironment[0]!.billed).toBe(1);
       expect(report.billed).toMatchObject({ amount: 1, sources: ["aws-cost-explorer"] });
-      expect(report.billed!.forecast).toBeCloseTo(1 + report.byEnvironment[0]!.hourly * hoursAfterToday(), 3);
+      expect(report.billed!.forecast).toBeCloseTo(1 + report.byEnvironment[0]!.hourly * hoursLeft(), 3);
       expect((await t.as("alice")<EnvironmentCostDetail>("GET", `/v1/environments/${envId}/cost`)).body.billed).toMatchObject({ amount: 1, source: "aws-cost-explorer" });
     } finally {
       server.close();
@@ -354,6 +354,12 @@ describe("billed cost", () => {
 });
 
 /** A fake Cost Explorer: each environment's billed amount today (by envId), and what it answers first, if not 200. */
+/** Hours from now to the first of next month (UTC): what billing has not covered yet, as Cost Explorer bills today in part. */
+const hoursLeft = () => {
+  const now = new Date();
+  return (Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) - Date.now()) / 3_600_000;
+};
+
 async function fakeCostExplorer(billed: () => Record<string, number>, first?: { status: number; body: string }) {
   const targets: string[] = [];
   let pending = first;
@@ -388,13 +394,6 @@ async function fakeCostExplorer(billed: () => Record<string, number>, first?: { 
   };
 }
 
-/** Hours from the start of tomorrow (UTC) to the first of next month: what billing has not covered yet. */
-function hoursAfterToday(): number {
-  const now = new Date();
-  const tomorrow = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
-  return Math.max(0, (Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) - tomorrow) / 3_600_000);
-}
-
 describe("review round 1", () => {
   it("forecasts what was billed per owner, from their billed days and their ledger's rate, never the account's forecast (B1, S6)", async () => {
     const ids: string[] = [];
@@ -406,9 +405,9 @@ describe("review round 1", () => {
       const bob = (await t.as("bob")<CostReport>("GET", "/v1/costs")).body;
       const hourly = bob.byEnvironment[0]!.hourly;
       expect(bob.billed!.amount).toBe(0.01);
-      expect(bob.billed!.forecast).toBeCloseTo(0.01 + hourly * hoursAfterToday(), 3);
+      expect(bob.billed!.forecast).toBeCloseTo(0.01 + hourly * hoursLeft(), 3);
       const alice = (await t.as("alice")<CostReport>("GET", "/v1/costs")).body;
-      expect(alice.billed!.forecast).toBeCloseTo(480 + hourly * hoursAfterToday(), 3);
+      expect(alice.billed!.forecast).toBeCloseTo(480 + hourly * hoursLeft(), 3);
       // Cost Explorer's forecast is the whole account's (its Filter takes no tags): it is not asked for.
       expect(ce.targets.filter((target) => target.endsWith("GetCostForecast"))).toEqual([]);
     } finally {
@@ -788,11 +787,6 @@ function countingProvider(counter: { calls: number }) {
   return { description: inner.description, call: ((verb: string, request: unknown) => (verb === "estimate" && counter.calls++, (inner.call as (v: string, r: unknown) => Promise<unknown>)(verb, request))) as typeof inner.call };
 }
 
-/** Hours from now to the first of next month (UTC). */
-const hoursLeft = () => {
-  const now = new Date();
-  return (Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) - Date.now()) / 3_600_000;
-};
 /** `offset` days from today, never before this month began. */
 const dayInMonth = (offset: number) => {
   const day = new Date(Date.now() + offset * DAY).toISOString().slice(0, 10);
@@ -889,5 +883,97 @@ describe("follow-up", () => {
     } finally {
       ce.close();
     }
+  });
+
+  it("forecasts the rest of today when the cloud billed part of today (nit N1)", async () => {
+    const ids: string[] = [];
+    const today = new Date().toISOString().slice(0, 10);
+    const ce = await fakeBilledDays(() => [[today, ids[0]!, 1]]);
+    try {
+      const t = await setup(ce.options);
+      const env = await t.create();
+      ids.push(env.envId);
+      await t.age(env.envId, 72);
+      await t.broker.broker.jobs.tick("cost-sync");
+      const report = (await t.as("alice")<CostReport>("GET", "/v1/costs")).body;
+      expect(report.billed!.through).toBe(today);
+      expect(report.billed!.forecast).toBeCloseTo(1 + report.byEnvironment[0]!.hourly * hoursLeft(), 3);
+    } finally {
+      ce.close();
+    }
+  });
+
+  it("counts each environment's own days since it was last billed (nit N2)", async () => {
+    const ids: string[] = [];
+    const [early, late] = [dayInMonth(-2), dayInMonth(-1)];
+    const ce = await fakeBilledDays(() => [[early, ids[0]!, 1], [late, ids[0]!, 1], [early, ids[1]!, 1]]);
+    try {
+      const t = await setup(ce.options);
+      const a = await t.create("alice", { name: "a" });
+      const b = await t.create("alice", { name: "b" });
+      ids.push(a.envId, b.envId);
+      await t.age(a.envId, 72);
+      await t.age(b.envId, 72);
+      await t.broker.broker.jobs.tick("cost-sync");
+      const report = (await t.as("alice")<CostReport>("GET", "/v1/costs")).body;
+      const rate = (name: string) => report.byEnvironment.find((line) => line.name === name)!.hourly;
+      expect(report.billed!.through).toBe(late);
+      expect(report.billed!.forecast).toBeCloseTo(3 + rate("a") * hoursAfter(late) + rate("b") * hoursAfter(early), 3);
+    } finally {
+      ce.close();
+    }
+  });
+
+  it("sends nothing again when a budget lowered before a check is raised back (nit N8b)", async () => {
+    const alerts: BudgetAlert[] = [];
+    const t = await setup({ notify: async (alert) => void alerts.push(alert) });
+    const env = await t.create();
+    await t.age(env.envId, 20);
+    await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1.2, thresholds: [50, 100] });
+    await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 0.5 });
+    await t.broker.broker.budgetTick();
+    expect(alerts.map((alert) => [alert.event, alert.threshold])).toEqual([
+      ["budget.warning", 50],
+      ["budget.exceeded", 100],
+    ]);
+    await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1.2 });
+    await t.broker.broker.budgetTick();
+    // Half of 1.2 was already spent when it warned at half of 0.5: nothing new to say.
+    expect(alerts).toHaveLength(2);
+  });
+
+  it("asks nothing to show an environment's cost when nothing priced it under these settings (nit)", async () => {
+    const counter = { calls: 0 };
+    const t = await setup({ policy: { cost: { currency: "EUR" } }, providers: { euro: countingProvider(counter) } });
+    const env = await t.create("alice", { provider: "euro" });
+    counter.calls = 0;
+    for (let i = 0; i < 2; i++) expect((await t.as("alice")<EnvironmentCostDetail>("GET", `/v1/environments/${env.envId}/cost`)).body.unpriced).toBe("priced in USD; policy is EUR");
+    expect(counter.calls).toBe(0);
+  });
+
+  it("marks the provider a token with limits creates on, for its estimate (nit L1b)", async () => {
+    const t = await setup({ config: { defaultProvider: "rack" }, providers: { rack: inProcessClient(memoryProvider({ readyAfterMs: 0 })) } });
+    const limited = (await t.as("alice")<ApiToken & { token: string }>("POST", "/v1/me/tokens", { name: "ci", scopes: ["envs:read", "envs:create"], expiresIn: "1d", limits: { provider: "local" } })).body.token;
+    const check = (await t.as(limited)<SpecCheckResponse>("POST", "/v1/specs:check", { template: "default" })).body;
+    expect(check.providers.filter((each) => each.default).map((each) => each.provider)).toEqual(["local"]);
+    const made = await t.as(limited)<Environment>("POST", "/v1/environments", { template: "default" });
+    expect(made.body.provider).toBe("local");
+  });
+
+  it("logs a source in another currency with its kind and a provider's name only when it is shared (nit)", async () => {
+    const logger = capturingLogger("hangar-broker");
+    const t = await setup({ logger, policy: { cost: { currency: "EUR" } } });
+    const client = inProcessClient(memoryProvider({ readyAfterMs: 0, pricing: { cloud: "aws", region: "us-east-1" } }));
+    const capabilities = await t.broker.broker.providers.capabilities(client);
+    const spec = (await t.as("alice")<SpecCheckResponse>("POST", "/v1/specs:check", { template: "default" })).body.resolved! as ResolvedSpec;
+    await t.broker.broker.costs.price({ key: "user:alice:quiet-cluster", name: "quiet-cluster", client }, capabilities, spec, capabilities.pause);
+    await t.broker.broker.costs.price({ key: "shared::local", name: "local", client }, capabilities, spec, capabilities.pause);
+    const warned = logger.lines.filter((line) => line.includes("another currency")).map((line) => JSON.parse(line) as Record<string, unknown>);
+    // The spec check warned about `local` already: once under this policy.
+    expect(warned.map(({ provider, source }) => ({ provider, source }))).toEqual([
+      { provider: "local", source: "bundled" },
+      { provider: "user", source: "bundled" },
+    ]);
+    expect(logger.lines.join("\n")).not.toContain("quiet-cluster");
   });
 });

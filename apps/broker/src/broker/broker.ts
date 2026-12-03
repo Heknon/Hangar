@@ -861,7 +861,9 @@ export class Broker {
       error = { code: cause.code, message: cause.message, ...(cause.path ? { path: cause.path } : {}) };
     }
     const targets = request.provider === undefined ? await this.#usableProviders(user) : [await this.providers.resolve(user, request.provider)];
-    const fallback = this.providers.defaultName;
+    // What a create naming no provider would use: a token's own provider (its limits), or the default.
+    const limited = user.limits?.provider ? await this.providers.resolve(user, user.limits.provider).catch(() => undefined) : undefined;
+    const usedByDefault = (target: { name: string; scope: string }) => (limited ? target.name === limited.name && target.scope === limited.scope : target.scope === "shared" && target.name === this.providers.defaultName);
     const providers = spec
       ? await Promise.all(
           targets.map(async (target): Promise<SpecCheckProvider> => {
@@ -884,7 +886,7 @@ export class Broker {
               ...(unsupported.length ? {} : { placement: placementFor(spec!, capabilities) }),
               ...(priced.estimate ? { estimate: priced.estimate } : priced.unpriced ? { unpriced: priced.unpriced.reason } : {}),
               // What a create naming no provider would use: its estimate is the one to show.
-              ...(target.scope === "shared" && target.name === fallback ? { default: true } : {}),
+              ...(usedByDefault(target) ? { default: true } : {}),
             };
           }),
         )
@@ -1476,8 +1478,10 @@ export class Broker {
   /** GET /v1/environments/{id}/cost: its ledger and its estimate, for anyone who may see it (viewer and up). */
   async envCost(user: Principal, ref: string): Promise<EnvironmentCostDetail> {
     const row = await this.#access(user, ref, { includeDeleted: true });
+    // Nothing priced it under today's pricing settings: asked again only by the cost-refresh job once they change.
+    const settled = !row.cost && row.unpriced?.key === this.costs.pricingKey;
     const estimate =
-      row.state === "deleted"
+      row.state === "deleted" || settled
         ? undefined
         : await this.providers
             .forEnv(row)

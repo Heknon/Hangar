@@ -89,8 +89,8 @@ function nextMonth(month: string): string {
 /** Why an environment has no prices when its provider has no source for it and no rate card covers it. */
 export const NO_SOURCE = "its provider does not price environments";
 
-/** What billing sources charged, in one currency. */
-type Billed = { total: number; byEnv: Map<string, number>; through: string; sources: string[] };
+/** What billing sources charged, in one currency: in all, per environment, and through which day (in all, and per environment). */
+type Billed = { total: number; byEnv: Map<string, number>; through: string; throughByEnv: Map<string, string>; sources: string[] };
 
 /** An estimate, or why there is none: `unpriced` when asking again would answer the same (until the pricing settings change). */
 export type Priced = { estimate: Estimate; unpriced?: undefined } | { estimate?: undefined; unpriced?: Unpriced | undefined };
@@ -378,11 +378,12 @@ export class Costs {
     );
     const kinds = new Map(this.billedSources.map((source) => [source.provider, source.kind]));
     for (const each of rows) {
-      const billed = found.get(each.currency) ?? { total: 0, byEnv: new Map<string, number>(), through: "", sources: [] };
+      const billed = found.get(each.currency) ?? { total: 0, byEnv: new Map<string, number>(), through: "", throughByEnv: new Map<string, string>(), sources: [] };
       billed.total += Number(each.amount);
       billed.byEnv.set(each.env_id, (billed.byEnv.get(each.env_id) ?? 0) + Number(each.amount));
       const through = iso(each.through).slice(0, 10);
       if (through > billed.through) billed.through = through;
+      if (through > (billed.throughByEnv.get(each.env_id) ?? "")) billed.throughByEnv.set(each.env_id, through);
       const kind = kinds.get(each.provider) ?? each.provider;
       if (!billed.sources.includes(kind)) billed.sources.push(kind);
       found.set(each.currency, billed);
@@ -442,7 +443,7 @@ export class Costs {
     }
     // What was billed in the month, its own days only; in the report's currency, and in others apart.
     const billedAll = await this.#billedFor(within.map((row) => row.env_id), `${month}-01`, nextMonth(month));
-    const billed = billedAll.get(currency) ?? { total: 0, byEnv: new Map<string, number>(), through: "", sources: [] };
+    const billed = billedAll.get(currency) ?? { total: 0, byEnv: new Map<string, number>(), through: "", throughByEnv: new Map<string, string>(), sources: [] };
     for (const [other, amount] of billedAll) {
       if (other === currency) continue;
       const sum = others.get(other) ?? { currency: other, accrued: 0, forecast: 0 };
@@ -490,11 +491,11 @@ export class Costs {
     const budgetKind: BudgetKind = slug !== undefined ? "org" : "user";
     // A budget is this month's: a past month's report shows none rather than this month's standing.
     const budget = current && !user.limits ? await this.#budgetRow(budgetKind, slug ?? owner) : undefined;
-    // What was billed for these environments, then the ledger's amounts from the day after the last billed one to
-    // now, then their rate to the month's end: theirs alone, and only of what a cloud bills (a rate card's
-    // environments are never on a cloud's bill). Cost Explorer's own forecast is the whole account's: its filter
-    // takes no tags.
-    const billedForecast = billed.total && current ? billed.total + (await this.#notBilledYet(lines, billed.through, nextMonth(month), currency)) : undefined;
+    // What was billed for these environments, then each one's ledger amounts from the day after its last billed
+    // one to now, then their rate from now to the month's end: theirs alone, and only of what a cloud bills (a
+    // rate card's environments are never on a cloud's bill). Cost Explorer's own forecast is the whole account's:
+    // its filter takes no tags.
+    const billedForecast = billed.total && current ? billed.total + (await this.#notBilledYet(lines, billed, month, currency)) : undefined;
     personalAmounts(accrued, forecast, ...(billedForecast !== undefined ? [billedForecast] : []));
     return {
       owner,
@@ -513,17 +514,24 @@ export class Costs {
     };
   }
 
-  /** The ledger's amounts after the day `through` until now, and the current rate from then to `end`, of the lines a billing source covers. */
-  async #notBilledYet(lines: CostEnvironmentLine[], through: string, end: string, currency: string): Promise<number> {
+  /**
+   * Of the lines a billing source covers, what was not billed yet in `month` (the current one): each one's ledger
+   * amounts from the day after its own last billed day (the month's start, if none) to now, and the current rate
+   * from now to the month's end. A day billed in part (Cost Explorer's today) is billed up to about now.
+   */
+  async #notBilledYet(lines: CostEnvironmentLine[], billed: Billed, month: string, currency: string): Promise<number> {
     const billable = new Set(this.billedSources.map((source) => source.provider));
     const covered = lines.filter((line) => billable.has(line.provider));
     if (!covered.length) return 0;
-    const after = new Date(Date.parse(`${through}T00:00:00Z`) + 86_400_000).toISOString();
+    const after = (envId: string) => {
+      const through = billed.throughByEnv.get(envId);
+      return through ? new Date(Date.parse(`${through}T00:00:00Z`) + 86_400_000).toISOString() : `${month}-01T00:00:00Z`;
+    };
     const { rows } = await this.#db.query<{ since: number; rest_hours: number }>(
-      `select coalesce(sum(${HOURS("$2::timestamptz", "now()")} * ${RATE}), 0) as since,
-         greatest(0, extract(epoch from (($3::date::timestamp at time zone 'UTC') - greatest(now(), $2::timestamptz)))::double precision) / 3600 as rest_hours
-       from cost_ledger where env_id = any($1::text[]) and currency = $4`,
-      [covered.map((line) => line.envId), after, end, currency],
+      `select coalesce(sum(${HOURS("a.after", "now()")} * ${RATE}), 0) as since,
+         greatest(0, extract(epoch from (($3::date::timestamp at time zone 'UTC') - now()))::double precision) / 3600 as rest_hours
+       from cost_ledger l join unnest($1::text[], $2::timestamptz[]) as a(id, after) on a.id = l.env_id where l.currency = $4`,
+      [covered.map((line) => line.envId), covered.map((line) => after(line.envId)), nextMonth(month), currency],
     );
     const hourly = covered.reduce((sum, line) => sum + line.hourly, 0);
     return Number(rows[0]?.since ?? 0) + hourly * Number(rows[0]?.rest_hours ?? 0);
@@ -702,12 +710,14 @@ export class Costs {
         // Whose budget it is, and who last set it (an org's or a template's is set by someone else).
         addPersonal([status.subject, status.updatedBy], { idShaped: true });
         for (const threshold of status.reached) {
-          // Once per threshold a month; again only when the budget was raised above the amount it warned at.
+          // Once per threshold a month, with what was spent then (budget_alerts.amount); again only once the
+          // budget was raised so far that the threshold lies above that, and spend passed it again. Lowering the
+          // budget and raising it back, in any order with the checks, says nothing twice.
           const { rows: fresh } = await this.#db.query(
             `insert into budget_alerts (kind, subject, month, threshold, amount) values ($1, $2, $3, $4, $5)
-             on conflict (kind, subject, month, threshold) do update set amount = excluded.amount, at = now() where budget_alerts.amount < excluded.amount
+             on conflict (kind, subject, month, threshold) do update set amount = excluded.amount, at = now() where budget_alerts.amount < $6
              returning threshold`,
-            [status.kind, status.subject, status.month, threshold, status.amount],
+            [status.kind, status.subject, status.month, threshold, status.spent, (threshold / 100) * status.amount],
           );
           if (!fresh.length) continue;
           alerts++;

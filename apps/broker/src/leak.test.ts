@@ -825,6 +825,10 @@ beforeAll(async () => {
   // naming the provider, while background passes look at the environment with no request in flight.
   await call("user-provider", "POST", "/v1/providers", { name: NAMES.userProvider, kind: "kubernetes", apiServer: kubeUrl, namespace: SPARE_NS, auth: { method: "token", token: kube.token } });
   await call("user-provider-create", "POST", "/v1/environments", { template: "default", provider: NAMES.userProvider });
+  // Its config changes: what nothing priced on it is asked again, by the cost-refresh job with no request in flight.
+  await call("user-provider-update", "PUT", `/v1/providers/${NAMES.userProvider}`, { kind: "kubernetes", apiServer: kubeUrl, namespace: SPARE_NS, description: "spare" });
+  await broker.broker.store.db.query("update jobs set last_started_at = null where name = 'cost-refresh'");
+  await call("user-provider-reprice", "POST", "/internal/tick/cost-refresh", undefined, { authorization: `Bearer ${CRON_SECRET}` });
   breakSpare = true;
   await broker.broker.recover();
   await broker.broker.reap();
@@ -1171,6 +1175,8 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["rename-former"]).toMatch(/^200/);
     expect(responses["user-provider"]).toMatch(/^201/);
     expect(responses["user-provider-create"]).toMatch(/^202/);
+    expect(responses["user-provider-update"]).toMatch(/^200/);
+    expect(responses["user-provider-reprice"]).toMatch(/^200 .*"ran":true/);
     expect(brokerLogger.text()).toMatch(/the cluster behind \[name\] is down/);
     expect(brokerLogger.text()).toMatch(/provider \[name\]\/\[name\] no longer exists/);
     expect(responses["resume-deleted-fails"]).toMatch(/^503/);
@@ -1238,7 +1244,11 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["cost-create-unpriced"]).not.toContain('"cost":{');
     expect(responses["cost-spec-check-euro"]).toContain('"unpriced":"priced in EUR; policy is USD"');
     expect(responses["cost-create-euro"]).toContain('"unpriced":"priced in EUR; policy is USD"');
-    expect(brokerLogger.text()).toContain("A pricing source prices in another currency than policy's");
+    // Said once, with which kind of source and the shared provider's name: nothing of the spec or the request.
+    const warned = brokerLogger.lines.filter((line) => line.includes("prices in another currency than policy's")).map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(warned).toHaveLength(1);
+    expect(Object.keys(warned[0]!).sort()).toEqual(["level", "msg", "provider", "request_id", "service", "source", "span_id", "time", "trace_id", "user_id", "version"]);
+    expect(warned[0]).toMatchObject({ level: "warn", provider: "leaky", source: "bundled" });
     expect(readFileSync(providerLog, "utf8")).toContain("Estimate failed");
     expect(brokerLogger.text()).toContain("A pricing source could not price an environment");
     expect(brokerLogger.text()).toContain("A budget passed a threshold");
