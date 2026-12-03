@@ -328,10 +328,13 @@ Decisions:
     left the org or stopped being an owner or admin. The member change itself tries that at once, but
     never fails for it: a removal or a demotion that is done answers 200, and what it could not close
     (the org's checkout lock busy, Paddle unreachable) is left to `billing-sync`; one by someone who
-    opened no checkout does not touch the lock. A checkout is serialized per org by a row in
-    `billing_checkout_locks` (stale after a minute), not by holding the org row's lock across the call
-    to Paddle. A lock dated more than a minute ahead (a broker whose clock runs fast) is stale at once,
-    and one dated less far ahead counts as taken when first seen;
+    opened no checkout does not touch the lock. Once a checkout is recorded, its admin's role is read
+    again: one removed or demoted while Paddle answered (the member change found no checkout of theirs
+    yet) is refused 403, and the checkout is canceled at Paddle. A checkout is serialized per org by a
+    row in `billing_checkout_locks` (stale after a minute), not by holding the org row's lock across
+    the call to Paddle. Each holder releases it by a random token of its own, never by its date, so no
+    clock skew between brokers can leave it held. A lock dated ahead of a broker's clock counts as
+    taken when that broker first sees it, and goes stale a minute later; the row is never rewritten;
   - an unknown status keeps the recorded one.
 
   Each case that does not fit (no Hangar checkout, custom data naming another org, a second
@@ -349,8 +352,10 @@ Decisions:
   `bind` asks Paddle for the subscription first and binds it only if it is live, at a Team price,
   not bound to another org, not made by a checkout Hangar opened for another org (whose webhooks
   may be late), its custom data not naming another org of this Hangar's, and the org has no live
-  subscription of its own; it then applies its state, closes the org's checkout that made it if
-  there is one, and marks the subscription's conflicts resolved. `resolve` marks one conflict
+  subscription of its own; then, under the org's checkout lock, it cancels the org's other open
+  checkouts at Paddle (one paid meanwhile refuses the bind: the org's own purchase stands), applies
+  its state, closes the org's checkout that made it if there is one, and marks the subscription's
+  conflicts resolved. `resolve` marks one conflict
   resolved (`resolved_at`, `resolved_by`) after the operator handled it by hand (a refund, a cancel
   in Paddle's dashboard). Both are audited; the bind's audit entry names the subscription by an
   opaque id of Hangar's (`sub-` and a keyed hash), never Paddle's. The routes are 404 without a payment provider and 403 for anyone
@@ -365,12 +370,19 @@ Decisions:
   webhook bound in the moment the org was being deleted, is a `deleted-org` conflict: it is
   canceled at Paddle at once and its payments are refunded in full (Paddle adjustments).
   `billing-sync` also looks for live subscriptions recorded for deleted orgs each run, and treats
-  them the same way. Only completed transactions are refunded, each once: one Paddle already has a
-  refund for (an earlier try whose answer was lost) is counted, not refunded again. A refusal of one
-  transaction is kept and the others go on; the outcome is kept on the conflict (`refund`), naming
-  each transaction refunded or refused with Paddle's code, for the operator to finish by hand. An
-  outage (a 5xx, a 429, no answer), or nothing paid yet, records nothing, and `billing-sync` tries
-  again for a week.
+  them the same way, one at a time: a Paddle error on one is logged in that subscription's own
+  telemetry context (its id scrubbed) and the others go on. The seats step leaves deleted orgs'
+  subscriptions to it. Only completed transactions (every page of them) are refunded, each asked
+  once: one Paddle already has a refund for (an earlier try whose answer was lost) is read, not
+  asked again. A refund asked is not a refund made: Paddle approves or rejects it afterwards, so the
+  conflict says "refund requested" until Paddle's `adjustment.updated` webhook (or `billing-sync`,
+  which reads open ones again for a week) says it was approved ("refunded in full") or rejected
+  ("refund rejected by the provider ... refund it by hand"; not asked again). A transaction support
+  refunded in part before is noted "partly refunded by support before ... refund the rest by hand"
+  rather than asked in full. A refusal of one transaction is kept (and never asked again) and the
+  others go on; the outcome is kept on the conflict (`refund`), naming each transaction with where
+  its refund stands or Paddle's code, for the operator to finish by hand. An outage (a 5xx, a 429,
+  no answer), or nothing paid yet, records nothing, and `billing-sync` tries again for a week.
 - **Pay page** content security policy: Paddle.js from `cdn.paddle.com` (and the page's one nonced
   script), Paddle's checkout frame, requests and images on `*.paddle.com`, and styles from
   `cdn.paddle.com` and `sandbox-cdn.paddle.com` (Paddle.js injects its stylesheet from the CDN of
