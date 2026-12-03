@@ -826,7 +826,9 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (path === "/v1/environments") {
         if (method === "POST") return sendJson(res, 202, await broker.create(user, await readJson(req)));
         if (method === "GET") {
-          const query = { ...Object.fromEntries(url.searchParams), label: url.searchParams.getAll("label") };
+          // `label` and `state` may each be repeated; `state` also takes commas.
+          const states = url.searchParams.getAll("state").join(",");
+          const query = { ...Object.fromEntries(url.searchParams), label: url.searchParams.getAll("label"), ...(states ? { state: states } : {}) };
           return sendJson(res, 200, await broker.list(user, query));
         }
       }

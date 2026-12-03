@@ -13,8 +13,7 @@ const ROOT = join(import.meta.dir, "../../../..");
 
 /** Every generated file, by its path from the repository root, and its content as of now. */
 export function generated(): Record<string, string> {
-  const version = (JSON.parse(readFileSync(join(ROOT, "apps/broker/package.json"), "utf8")) as { version: string }).version;
-  const document = openApiDocument(API_ROUTES, { version });
+  const document = openApiDocument(API_ROUTES);
   const doc = document as unknown as Document;
   return {
     "docs/api/openapi.json": `${JSON.stringify(document, null, 2)}\n`,

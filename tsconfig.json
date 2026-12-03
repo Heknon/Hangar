@@ -12,6 +12,7 @@
     "verbatimModuleSyntax": true,
     "noEmit": true,
     "skipLibCheck": true,
+    "resolveJsonModule": true,
     "types": ["bun"]
   },
   "include": ["packages/*/src", "providers/*/src", "apps/*/src", "apps/web/dev/dev-real.ts", "test", "sdks/*/*.ts", "examples/*/*.ts"]

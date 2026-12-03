@@ -7,10 +7,6 @@ export type AcceptInviteRequest = {
   token: string;
 };
 
-export type ActivityReport = {
-  envIds: string[];
-};
-
 export type ApiToken = {
   createdAt: string;
   expiresAt?: string;
@@ -23,6 +19,14 @@ export type ApiToken = {
 
 export type ApiTokenList = {
   items: ApiToken[];
+};
+
+export type AppLogs = {
+  /** Each source's last lines (pods, containers). */
+  sources: {
+    lines: string[];
+    source: string;
+  }[];
 };
 
 export type Arch = "amd64" | "arm64";
@@ -443,6 +447,13 @@ export type GatewayRequest = {
   url: string;
 };
 
+export type GatewaySelf = {
+  hostSuffix?: string;
+  id: string;
+  issuer: string;
+  jwksUrl: string;
+};
+
 export type GatewayView = {
   createdAt: string;
   hostSuffix?: string;
@@ -701,6 +712,15 @@ export type NamedCredential = {
 
 export type NamedCredentialList = {
   items: NamedCredential[];
+};
+
+export type NetworkProfile = {
+  default: boolean;
+  name: string;
+};
+
+export type NetworkProfileList = {
+  items: NetworkProfile[];
 };
 
 export type Note = {
@@ -1059,19 +1079,12 @@ export type Recovery = {
   startedAt: string;
 };
 
-export type RedeemPreviewLinkRequest = {
-  envId: string;
-  link: string;
-  port: number;
-};
-
-export type RedeemPreviewLinkResponse = {
-  expiresAt: string;
-  token: string;
-  tokenExpiresAt: string;
-};
-
 export type Region = string;
+
+export type RemovedApps = {
+  /** The names of the apps removed. */
+  removed: string[];
+};
 
 export type RenameEnvironmentRequest = {
   name: EnvironmentName;
@@ -1197,6 +1210,16 @@ export type RuntimeRequest = {
 export type SaveSnapshotRequest = {
   kind?: SnapshotKind;
   name: SnapshotName;
+};
+
+export type SecretSource = {
+  /** Where the broker reads it (env, file, vault, ...). */
+  from: string;
+  name: string;
+};
+
+export type SecretSourceList = {
+  items: SecretSource[];
 };
 
 export type SessionRequest = {
@@ -1407,8 +1430,15 @@ export type State = "pending" | "provisioning" | "bootstrapping" | "ready" | "pa
 
 export type StorageScope = "environment" | "template" | "user";
 
-export type TelemetryKey = {
-  key: string;
+export type StorageVolume = {
+  access: string;
+  name: string;
+  scope: string;
+  size?: string;
+};
+
+export type StorageVolumeList = {
+  items: StorageVolume[];
 };
 
 export type TemplateCatalog = {
@@ -1443,10 +1473,6 @@ export type TemplateViewList = {
 };
 
 export type TemplateVisibility = "private" | "public";
-
-export type TickResult = {
-  [key: string]: unknown;
-};
 
 export type TokenLimits = {
   name?: string;
@@ -1685,6 +1711,11 @@ export type ZoneCredentials = {
   }[];
   kind: "env";
   message?: string;
+};
+
+export type ZoneDecision = {
+  /** Why, shown to the requester. */
+  note?: string;
 };
 
 export type ZoneDeploy = {
@@ -1977,8 +2008,6 @@ export const OPERATIONS = {
   ready: { method: "GET", path: "/readyz", params: [], query: [], status: 200, content: "json" },
   /** Make a deleted environment again from its spec */
   recreateEnvironment: { method: "POST", path: "/v1/environments/{env}:recreate", params: ["env"], query: [], status: 202, content: "json", scope: "envs:create" },
-  /** A gateway redeems a preview link */
-  redeemPreviewLink: { method: "POST", path: "/v1/internal/preview-links", params: [], query: [], status: 200, content: "json" },
   /** Send a failed or waiting delivery again now */
   redeliverWebhook: { method: "POST", path: "/v1/webhooks/{webhook}/deliveries/{delivery}:redeliver", params: ["webhook", "delivery"], query: [], status: 200, content: "json", scope: "webhooks:manage" },
   /** Release a zone */
@@ -1991,14 +2020,10 @@ export const OPERATIONS = {
   renameEnvironment: { method: "PATCH", path: "/v1/environments/{env}", params: ["env"], query: [], status: 200, content: "json", scope: "admin" },
   /** Rename an org */
   renameOrg: { method: "PATCH", path: "/v1/orgs/{org}", params: ["org"], query: [], status: 200, content: "json", scope: "admin" },
-  /** A gateway reports which environments had traffic */
-  reportActivity: { method: "POST", path: "/v1/internal/activity", params: [], query: [], status: 200, content: "json" },
   /** Restore one of an environment's snapshots into it */
   restoreSnapshot: { method: "POST", path: "/v1/environments/{env}:restore", params: ["env"], query: [], status: 202, content: "json", scope: "snapshots:write" },
   /** Resume a paused environment, or bring back a deleted one */
   resumeEnvironment: { method: "POST", path: "/v1/environments/{env}:resume", params: ["env"], query: [], status: 202, content: "json", scope: "envs:pause" },
-  /** Whose access was taken away since `after` */
-  revocations: { method: "GET", path: "/v1/internal/revocations", params: [], query: ["after"], status: 200, content: "json" },
   /** Revoke a port's share links */
   revokePreviewLinks: { method: "DELETE", path: "/v1/environments/{env}/ports/{port}/links", params: ["env", "port"], query: [], status: 200, content: "json", scope: "admin" },
   /** Replace a webhook's signing secret; the new one is shown once */
@@ -2021,8 +2046,6 @@ export const OPERATIONS = {
   startForgeOAuth: { method: "POST", path: "/v1/forges/{host}/oauth:start", params: ["host"], query: [], status: 200, content: "json", scope: "admin" },
   /** Take over what a member who left made (org admins) */
   takeoverEnvironment: { method: "POST", path: "/v1/environments/{env}:takeover", params: ["env"], query: [], status: 200, content: "json", scope: "admin" },
-  /** The deployment's telemetry key, for its own gateway */
-  telemetryKey: { method: "GET", path: "/v1/internal/telemetry-key", params: [], query: [], status: 200, content: "json" },
   /** Published templates */
   templateCatalog: { method: "GET", path: "/v1/catalog/templates", params: [], query: ["q", "tag", "sort", "limit", "offset"], status: 200, content: "json", scope: "envs:read" },
   /** Test a provider */
@@ -2031,10 +2054,6 @@ export const OPERATIONS = {
   testProviderInput: { method: "POST", path: "/v1/providers:test", params: [], query: [], status: 200, content: "json", scope: "admin" },
   /** Send a webhook.test event now, once, and answer what came of it */
   testWebhook: { method: "POST", path: "/v1/webhooks/{webhook}:test", params: ["webhook"], query: [], status: 200, content: "json", scope: "webhooks:manage" },
-  /** Run one background job now */
-  tick: { method: "POST", path: "/internal/tick/{job}", params: ["job"], query: [], status: 200, content: "json" },
-  /** Run one background job now (Vercel Cron calls with GET) */
-  tickGet: { method: "GET", path: "/internal/tick/{job}", params: ["job"], query: [], status: 200, content: "json" },
   /** Keep a zone past the environment going idle */
   touchZone: { method: "POST", path: "/v1/environments/{env}/zones/{zone}:touch", params: ["env", "zone"], query: [], status: 200, content: "json", scope: "zones:request" },
   /** Stop sharing an environment with someone */
@@ -2062,7 +2081,7 @@ export type OperationId = keyof typeof OPERATIONS;
 /** Each operation's path parameters, query, body and response types. */
 export interface Operations {
   acceptInvite: { params: {}; query: {}; body: AcceptInviteRequest; bodyRequired: true; response: ConsoleSession };
-  approveZoneRequest: { params: { request: string }; query: {}; body: never; bodyRequired: false; response: Record<string, unknown> };
+  approveZoneRequest: { params: { request: string }; query: {}; body: ZoneDecision; bodyRequired: false; response: ZoneApproval };
   artifactory: { params: {}; query: {}; body: never; bodyRequired: false; response: ArtifactoryView };
   artifactoryRepositories: { params: {}; query: { type?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: ArtifactoryRepositoryList };
   authProviders: { params: {}; query: {}; body: never; bodyRequired: false; response: AuthProviderInfoList };
@@ -2096,7 +2115,7 @@ export interface Operations {
   deleteTemplate: { params: { template: string }; query: {}; body: never; bodyRequired: false; response: Empty };
   deleteToken: { params: { token: string }; query: {}; body: never; bodyRequired: false; response: Empty };
   deleteWebhook: { params: { webhook: string }; query: {}; body: never; bodyRequired: false; response: Empty };
-  denyZoneRequest: { params: { request: string }; query: {}; body: never; bodyRequired: false; response: Record<string, unknown> };
+  denyZoneRequest: { params: { request: string }; query: {}; body: ZoneDecision; bodyRequired: false; response: ZoneApproval };
   deployZoneApp: { params: { env: string; zone: string }; query: {}; body: ZoneDeploy; bodyRequired: true; response: ZoneApp };
   disconnectArtifactory: { params: {}; query: {}; body: never; bodyRequired: false; response: Empty };
   disconnectForge: { params: { host: string }; query: {}; body: never; bodyRequired: false; response: Empty };
@@ -2106,13 +2125,13 @@ export interface Operations {
   environmentExtendZone: { params: { zone: string }; query: {}; body: never; bodyRequired: false; response: Zone };
   environmentForgeTokens: { params: {}; query: {}; body: never; bodyRequired: false; response: EnvironmentForgeTokens };
   environmentReleaseZone: { params: { zone: string }; query: {}; body: never; bodyRequired: false; response: Zone };
-  environmentRemoveZoneApp: { params: { zone: string; app: string }; query: {}; body: never; bodyRequired: false; response: Record<string, unknown> };
+  environmentRemoveZoneApp: { params: { zone: string; app: string }; query: {}; body: never; bodyRequired: false; response: RemovedApps };
   environmentRequestZone: { params: {}; query: {}; body: ZoneRequest; bodyRequired: true; response: Zone };
   environmentResizeZone: { params: { zone: string }; query: {}; body: never; bodyRequired: false; response: Zone };
   environmentSnapshot: { params: {}; query: {}; body: never; bodyRequired: false; response: void };
   environmentTouchZone: { params: { zone: string }; query: {}; body: never; bodyRequired: false; response: Zone };
   environmentZone: { params: { zone: string }; query: { wait?: string | number | boolean | string[]; state?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: Zone };
-  environmentZoneAppLogs: { params: { zone: string; app: string }; query: { tail?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: Record<string, unknown> };
+  environmentZoneAppLogs: { params: { zone: string; app: string }; query: { tail?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: AppLogs };
   environmentZoneApps: { params: { zone: string }; query: {}; body: never; bodyRequired: false; response: ZoneAppList };
   environmentZoneCredentials: { params: { zone: string }; query: {}; body: never; bodyRequired: false; response: ZoneCredentials };
   environmentZoneKinds: { params: {}; query: {}; body: never; bodyRequired: false; response: ZoneKindInfoList };
@@ -2121,7 +2140,7 @@ export interface Operations {
   extendZone: { params: { env: string; zone: string }; query: {}; body: never; bodyRequired: false; response: Zone };
   forgeOAuthCallback: { params: {}; query: {}; body: never; bodyRequired: false; response: void };
   forkEnvironment: { params: { env: string }; query: {}; body: ForkRequest; bodyRequired: true; response: ForkResponse };
-  gatewaySelf: { params: {}; query: {}; body: never; bodyRequired: false; response: Record<string, unknown> };
+  gatewaySelf: { params: {}; query: {}; body: never; bodyRequired: false; response: GatewaySelf };
   getEnvironment: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: Environment };
   getOrg: { params: { org: string }; query: {}; body: never; bodyRequired: false; response: Org };
   getProvider: { params: { provider: string }; query: {}; body: never; bodyRequired: false; response: ProviderView };
@@ -2136,15 +2155,15 @@ export interface Operations {
   listForges: { params: {}; query: {}; body: never; bodyRequired: false; response: ForgeViewList };
   listGateways: { params: {}; query: {}; body: never; bodyRequired: false; response: GatewayViewList };
   listImages: { params: {}; query: {}; body: never; bodyRequired: false; response: ImageViewList };
-  listNetworkProfiles: { params: {}; query: {}; body: never; bodyRequired: false; response: Record<string, unknown> };
+  listNetworkProfiles: { params: {}; query: {}; body: never; bodyRequired: false; response: NetworkProfileList };
   listOrgs: { params: {}; query: {}; body: never; bodyRequired: false; response: OrgList };
   listPorts: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: PortList };
   listProviders: { params: {}; query: {}; body: never; bodyRequired: false; response: ProviderViewList };
   listResumable: { params: {}; query: {}; body: never; bodyRequired: false; response: ResumableList };
-  listSecrets: { params: {}; query: {}; body: never; bodyRequired: false; response: Record<string, unknown> };
+  listSecrets: { params: {}; query: {}; body: never; bodyRequired: false; response: SecretSourceList };
   listShares: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: ShareList };
   listSnapshots: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: SnapshotList };
-  listStorageVolumes: { params: {}; query: {}; body: never; bodyRequired: false; response: Record<string, unknown> };
+  listStorageVolumes: { params: {}; query: {}; body: never; bodyRequired: false; response: StorageVolumeList };
   listTemplates: { params: {}; query: {}; body: never; bodyRequired: false; response: TemplateViewList };
   listTokens: { params: {}; query: {}; body: never; bodyRequired: false; response: ApiTokenList };
   listWebhookDeliveries: { params: { webhook: string }; query: {}; body: never; bodyRequired: false; response: WebhookDeliveryList };
@@ -2170,17 +2189,14 @@ export interface Operations {
   putOrgMember: { params: { org: string }; query: {}; body: OrgMemberRequest; bodyRequired: true; response: Org };
   ready: { params: {}; query: {}; body: never; bodyRequired: false; response: Readiness };
   recreateEnvironment: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: Environment };
-  redeemPreviewLink: { params: {}; query: {}; body: RedeemPreviewLinkRequest; bodyRequired: true; response: RedeemPreviewLinkResponse };
   redeliverWebhook: { params: { webhook: string; delivery: string }; query: {}; body: never; bodyRequired: false; response: WebhookDelivery };
   releaseZone: { params: { env: string; zone: string }; query: {}; body: never; bodyRequired: false; response: Zone };
   removeOrgMember: { params: { org: string; member: string }; query: {}; body: never; bodyRequired: false; response: Empty };
-  removeZoneApp: { params: { env: string; zone: string; app: string }; query: {}; body: never; bodyRequired: false; response: Record<string, unknown> };
+  removeZoneApp: { params: { env: string; zone: string; app: string }; query: {}; body: never; bodyRequired: false; response: RemovedApps };
   renameEnvironment: { params: { env: string }; query: {}; body: RenameEnvironmentRequest; bodyRequired: true; response: Environment };
   renameOrg: { params: { org: string }; query: {}; body: CreateOrgRequest; bodyRequired: true; response: Org };
-  reportActivity: { params: {}; query: {}; body: ActivityReport; bodyRequired: true; response: Ok };
   restoreSnapshot: { params: { env: string }; query: {}; body: RestoreSnapshotRequest; bodyRequired: true; response: Environment };
   resumeEnvironment: { params: { env: string }; query: {}; body: Empty; bodyRequired: false; response: Environment };
-  revocations: { params: {}; query: { after?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: Record<string, unknown> };
   revokePreviewLinks: { params: { env: string; port: number }; query: {}; body: never; bodyRequired: false; response: Revoked };
   rotateWebhookSecret: { params: { webhook: string }; query: {}; body: never; bodyRequired: false; response: WebhookCreated };
   runCommand: { params: { env: string }; query: {}; body: RunRequest; bodyRequired: true; response: RunEvent };
@@ -2192,21 +2208,18 @@ export interface Operations {
   share: { params: { env: string }; query: {}; body: ShareRequest; bodyRequired: true; response: ShareList };
   startForgeOAuth: { params: { host: string }; query: {}; body: never; bodyRequired: false; response: OAuthStartResponse };
   takeoverEnvironment: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: Environment };
-  telemetryKey: { params: {}; query: {}; body: never; bodyRequired: false; response: TelemetryKey };
   templateCatalog: { params: {}; query: { q?: string | number | boolean | string[]; tag?: string | number | boolean | string[]; sort?: string | number | boolean | string[]; limit?: string | number | boolean | string[]; offset?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: TemplateCatalog };
   testProvider: { params: { provider: string }; query: {}; body: ProviderUpdate; bodyRequired: true; response: ProviderTestResult };
   testProviderInput: { params: {}; query: {}; body: ProviderInput; bodyRequired: true; response: ProviderTestResult };
   testWebhook: { params: { webhook: string }; query: {}; body: never; bodyRequired: false; response: WebhookDelivery };
-  tick: { params: { job: string }; query: {}; body: never; bodyRequired: false; response: TickResult };
-  tickGet: { params: { job: string }; query: {}; body: never; bodyRequired: false; response: TickResult };
   touchZone: { params: { env: string; zone: string }; query: {}; body: never; bodyRequired: false; response: Zone };
   unshare: { params: { env: string; subject: string }; query: {}; body: never; bodyRequired: false; response: ShareList };
   updateProvider: { params: { provider: string }; query: {}; body: ProviderUpdate; bodyRequired: true; response: ProviderView };
   updateTemplate: { params: { template: string }; query: {}; body: TemplateInput; bodyRequired: true; response: TemplateView };
   updateWebhook: { params: { webhook: string }; query: {}; body: WebhookUpdate; bodyRequired: false; response: Webhook };
-  uploadEnvironmentSnapshot: { params: {}; query: { reason?: string | number | boolean | string[] }; body: never; bodyRequired: true; response: Record<string, unknown> };
+  uploadEnvironmentSnapshot: { params: {}; query: { reason?: string | number | boolean | string[] }; body: never; bodyRequired: true; response: Snapshot };
   watchEnvironment: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: EnvironmentEvent };
   watchEnvironments: { params: {}; query: {}; body: never; bodyRequired: false; response: EnvironmentEvent };
   watchZoneRequests: { params: {}; query: {}; body: never; bodyRequired: false; response: unknown };
-  zoneAppLogs: { params: { env: string; zone: string; app: string }; query: { tail?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: Record<string, unknown> };
+  zoneAppLogs: { params: { env: string; zone: string; app: string }; query: { tail?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: AppLogs };
 }

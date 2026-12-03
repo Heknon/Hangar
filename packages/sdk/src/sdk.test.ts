@@ -40,6 +40,8 @@ describe("@hangar/sdk", () => {
     expect(made.envId).toMatch(/^env-/);
     await hangar.environments.create({ name: "sdk-two", template: "default" });
     expect((await hangar.environments.waitFor("sdk-one", "ready", { intervalMs: 20 })).state).toBe("ready");
+    // A repeated query parameter, as the document describes `state` and `label`, is every value, not the last.
+    expect((await hangar.environments.list({ state: ["ready", "failed"] })).items.map((env) => env.name)).toContain("sdk-one");
     const page = await hangar.environments.list({ limit: 1 });
     expect(page.items).toHaveLength(1);
     expect(page.nextCursor).toBeString();

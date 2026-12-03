@@ -6,15 +6,19 @@ import { memoryProvider } from "@hangar/provider-memory";
 import { silentLogger } from "@hangar/telemetry";
 import { API_ROUTES } from "../broker/http.ts";
 import { requiredScope } from "../broker/scopes.ts";
-import { operations, type Document } from "./codegen.ts";
+import { operations, typescript, type Document } from "./codegen.ts";
 import { generated, stale } from "./generate.ts";
 import { ROUTE_DOCS } from "./routes.ts";
-import { derivedOperationId, namedPath, openApiDocument, routeAuth } from "./spec.ts";
+import { derivedOperationId, internalRoute, namedPath, openApiDocument, routeAuth } from "./spec.ts";
+import brokerPackage from "../../package.json" with { type: "json" };
 
 type Operation = { operationId: string; security: Record<string, string[]>[]; "x-hangar-scope"?: string; "x-hangar-undocumented"?: boolean; parameters?: { name: string; in: string }[]; requestBody?: unknown; responses: Record<string, unknown> };
 type Doc = { openapi: string; paths: Record<string, Record<string, Operation>>; components: { schemas: Record<string, unknown>; securitySchemes: Record<string, unknown> } };
 
-const doc = openApiDocument(API_ROUTES) as unknown as Doc;
+/** Every route, the internal ones too (what the tests check); `published` is what is served and committed. */
+const doc = openApiDocument(API_ROUTES, { internal: true }) as unknown as Doc;
+const published = openApiDocument(API_ROUTES) as unknown as Doc & { info: { version: string } };
+const PUBLIC_ROUTES = [...API_ROUTES].filter((route) => !internalRoute(route));
 const methods = (path: string) => Object.entries(doc.paths[path] ?? {});
 
 describe("the OpenAPI document", () => {
@@ -59,7 +63,7 @@ describe("the OpenAPI document", () => {
     ];
     const more = openApiDocument([...API_ROUTES, ...added]) as unknown as Doc;
     const ops = operations(more as unknown as Document);
-    expect(ops.length).toBe(API_ROUTES.size + added.length);
+    expect(ops.length).toBe(PUBLIC_ROUTES.length + added.length);
     expect(new Set(ops.map((op) => op.id)).size).toBe(ops.length);
     for (const route of added) {
       const [method, template] = route.split(" ") as [string, string];
@@ -130,12 +134,56 @@ describe("the OpenAPI document", () => {
     const more = openApiDocument([...API_ROUTES, "POST /v1/widgets/{id}:polish"]) as unknown as Doc;
     const op = more.paths["/v1/widgets/{widget}:polish"]!.post!;
     expect(op).toMatchObject({ operationId: "postWidgetsPolish", "x-hangar-undocumented": true, "x-hangar-scope": "admin" });
+    // The TypeScript SDK takes any object as its body, and none at all.
+    expect(typescript(more as unknown as Document)).toContain("postWidgetsPolish: { params: { widget: string }; query: {}; body: Record<string, unknown>; bodyRequired: false;");
     expect(derivedOperationId("GET /v1/environments/{id}/zones")).toBe("getEnvironmentsZones");
   });
 
-  it("gives the SDKs one operation per route", () => {
-    const ops = operations(doc as unknown as Document);
-    expect(ops.length).toBe(API_ROUTES.size);
+  it("publishes every route but those only the deployment's own gateway and scheduler call, with the broker's version", () => {
+    const listed = Object.entries(published.paths).flatMap(([path, ops]) => Object.keys(ops).map((method) => `${method.toUpperCase()} ${path}`));
+    expect(listed.sort()).toEqual(PUBLIC_ROUTES.map((route) => `${route.split(" ")[0]} ${namedPath(route.split(" ")[1]!).path}`).sort());
+    expect([...API_ROUTES].filter(internalRoute).sort()).toEqual([
+      "GET /internal/tick/{id}",
+      "GET /v1/internal/revocations",
+      "GET /v1/internal/telemetry-key",
+      "POST /internal/tick/{id}",
+      "POST /v1/internal/activity",
+      "POST /v1/internal/preview-links",
+    ]);
+    expect(JSON.stringify(published)).not.toContain("/internal/");
+    expect(published.info.version).toBe(brokerPackage.version);
+  });
+
+  it("describes what every published route answers: no operation answers just any JSON object", () => {
+    const vague: string[] = [];
+    for (const [path, ops] of Object.entries(published.paths))
+      for (const [method, op] of Object.entries(ops))
+        for (const [status, answer] of Object.entries(op.responses as Record<string, { content?: Record<string, { schema?: unknown }> }>))
+          if (status !== "default" && JSON.stringify(answer.content?.["application/json"]?.schema) === JSON.stringify({ type: "object" })) vague.push(`${method.toUpperCase()} ${path}`);
+    expect(vague).toEqual([]);
+    expect(published.paths["/v1/secrets"]!.get!.responses["200"]).toMatchObject({ content: { "application/json": { schema: { $ref: "#/components/schemas/SecretSourceList" } } } });
+    expect(published.paths["/v1/zone-requests/{request}:approve"]!.post!).toMatchObject({ requestBody: { content: { "application/json": { schema: { $ref: "#/components/schemas/ZoneDecision" } } } }, responses: { "200": { content: { "application/json": { schema: { $ref: "#/components/schemas/ZoneApproval" } } } } } });
+  });
+
+  it("says a fork answers 202, or 200 for a dry run, and the SDKs keep 202", () => {
+    const fork = published.paths["/v1/environments/{env}:fork"]!.post!;
+    expect(Object.keys(fork.responses).sort()).toEqual(["200", "202", "default"]);
+    expect(fork.responses["200"]).toMatchObject({ description: expect.stringContaining("dry run"), "x-hangar-also": true, content: { "application/json": { schema: { $ref: "#/components/schemas/ForkResponse" } } } });
+    expect(operations(published as unknown as Document).find((op) => op.id === "forkEnvironment")).toMatchObject({ status: 202, response: "ForkResponse" });
+  });
+
+  it("reads the environment list's query from the protocol's own schema: label and state repeat", () => {
+    const query = Object.fromEntries((published.paths["/v1/environments"]!.get!.parameters ?? []).filter((p) => p.in === "query").map((p) => [p.name, p as unknown as { schema: { type: string; items?: unknown; default?: unknown } }]));
+    expect(Object.keys(query).sort()).toEqual(["all", "cursor", "deleted", "label", "limit", "provider", "q", "scope", "state", "template"]);
+    expect(query.label!.schema).toEqual({ type: "array", items: { type: "string", pattern: "^[^=]+=" } });
+    expect(query.state!.schema.type).toBe("array");
+    expect(query.limit!.schema.default).toBe(50);
+  });
+
+  it("gives the SDKs one operation per published route", () => {
+    expect(operations(doc as unknown as Document).length).toBe(API_ROUTES.size);
+    const ops = operations(published as unknown as Document);
+    expect(ops.length).toBe(PUBLIC_ROUTES.length);
     expect(ops.find((op) => op.id === "createWebhook")).toMatchObject({ method: "POST", path: "/v1/webhooks", status: 201, body: "WebhookRequest", response: "WebhookCreated", bodyRequired: true, scope: "webhooks:manage" });
     expect(ops.find((op) => op.id === "runCommand")).toMatchObject({ content: "ndjson", response: "RunEvent", params: ["env"] });
   });

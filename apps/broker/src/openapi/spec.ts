@@ -1,6 +1,7 @@
 import * as P from "@hangar/protocol";
 import { z } from "zod";
 import { requiredScope } from "../broker/scopes.ts";
+import brokerPackage from "../../package.json" with { type: "json" };
 import { routeAuth } from "../broker/route-auth.ts";
 import { LOCAL_SCHEMAS, ROUTE_DOCS, type RouteDoc } from "./routes.ts";
 
@@ -215,14 +216,22 @@ function security(route: string, method: string): Json[] {
 }
 
 export interface OpenApiOptions {
-  /** The document's `info.version`. */
+  /** The document's `info.version`; the broker's own (its package.json), as served and as committed. */
   version?: string;
+  /** Also the routes only the deployment's own parts call (internalRoute): for tests, never served or committed. */
+  internal?: boolean;
 }
 
-/** The OpenAPI 3.1 document for `routes` (API_ROUTES). */
+/** Routes only the deployment's own gateway and scheduler call, under /v1/internal/ and /internal/: not in the public document. */
+export function internalRoute(route: string): boolean {
+  const path = route.slice(route.indexOf(" ") + 1);
+  return path.startsWith("/v1/internal/") || path.startsWith("/internal/");
+}
+
+/** The OpenAPI 3.1 document for `routes` (API_ROUTES), without the internal ones unless asked. */
 export function openApiDocument(routes: Iterable<string>, options: OpenApiOptions = {}): JsonObject {
   const names = namedSchemas();
-  const all = [...routes].sort((a, b) => {
+  const all = [...routes].filter((route) => options.internal || !internalRoute(route)).sort((a, b) => {
     const [ma, pa] = a.split(" ") as [string, string];
     const [mb, pb] = b.split(" ") as [string, string];
     return pa.localeCompare(pb) || ma.localeCompare(mb);
@@ -322,6 +331,7 @@ export function openApiDocument(routes: Iterable<string>, options: OpenApiOption
       ...(doc ? {} : { "x-hangar-undocumented": true }),
       responses: {
         [successStatus]: success,
+        ...(doc?.also ? { [String(doc.also.status)]: { ...success, description: doc.also.description, "x-hangar-also": true } } : {}),
         ...(route === "GET /v1/environment/snapshot" ? { "204": { description: "No snapshot to restore." }, "410": ERROR_RESPONSE } : {}),
         default: ERROR_RESPONSE,
       },
@@ -340,7 +350,7 @@ export function openApiDocument(routes: Iterable<string>, options: OpenApiOption
     openapi: "3.1.1",
     info: {
       title: "Hangar API",
-      version: options.version ?? "0.1.0",
+      version: options.version ?? brokerPackage.version,
       description:
         "The Hangar broker's API. Generated from the broker's routes and the protocol's schemas: `bun run generate` writes this file and the SDKs' generated code, and `bun run check` fails when either is stale.",
     },

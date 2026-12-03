@@ -1549,7 +1549,13 @@ operation table (`packages/sdk/src/generated.ts`), Python `TypedDict`s and opera
 Terraform provider uses (`sdks/terraform/internal/client/generated.go`, gofmt-clean). `bun run generate`
 writes all four files; a test fails when any committed file differs from what it would write, so
 `bun run check` catches drift. The broker serves the document at `GET /v1/openapi.json`, without
-credentials (it describes routes, not data), built once per process.
+credentials (it describes routes, not data), built once per process, with the broker's package version
+as `info.version`, the same as the committed copy. Routes only the deployment's own gateway and scheduler
+call (`/v1/internal/*`, `/internal/tick/*`) are left out of the published document; tests build a copy
+with them (`internal: true`) to check their security. The environment list's query comes from the
+protocol's own `ListEnvironmentsQuery`, where `label` and `state` repeat. A route answering a second
+success status (a fork's dry run answers 200, not 202) lists it marked `x-hangar-also`, and the SDKs keep
+the first.
 
 The SDKs are a thin layer over that: a client with a base URL and a token, a generic call by operation
 id, and named methods for what people do most (create and wait, run and stream, pause and resume, fork,

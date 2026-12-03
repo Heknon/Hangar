@@ -23,20 +23,6 @@
         ],
         "type": "object"
       },
-      "ActivityReport": {
-        "properties": {
-          "envIds": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "envIds"
-        ],
-        "type": "object"
-      },
       "ApiToken": {
         "properties": {
           "createdAt": {
@@ -86,6 +72,36 @@
         },
         "required": [
           "items"
+        ],
+        "type": "object"
+      },
+      "AppLogs": {
+        "properties": {
+          "sources": {
+            "description": "Each source's last lines (pods, containers).",
+            "items": {
+              "properties": {
+                "lines": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source",
+                "lines"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sources"
         ],
         "type": "object"
       },
@@ -1625,6 +1641,28 @@
         ],
         "type": "object"
       },
+      "GatewaySelf": {
+        "properties": {
+          "hostSuffix": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "jwksUrl": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "issuer",
+          "jwksUrl"
+        ],
+        "type": "object"
+      },
       "GatewayView": {
         "properties": {
           "createdAt": {
@@ -2630,6 +2668,35 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/NamedCredential"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "NetworkProfile": {
+        "properties": {
+          "default": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "default"
+        ],
+        "type": "object"
+      },
+      "NetworkProfileList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NetworkProfile"
             },
             "type": "array"
           }
@@ -3923,49 +3990,24 @@
         ],
         "type": "object"
       },
-      "RedeemPreviewLinkRequest": {
-        "properties": {
-          "envId": {
-            "type": "string"
-          },
-          "link": {
-            "type": "string"
-          },
-          "port": {
-            "maximum": 9007199254740991,
-            "minimum": -9007199254740991,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "envId",
-          "port",
-          "link"
-        ],
-        "type": "object"
-      },
-      "RedeemPreviewLinkResponse": {
-        "properties": {
-          "expiresAt": {
-            "type": "string"
-          },
-          "token": {
-            "type": "string"
-          },
-          "tokenExpiresAt": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "token",
-          "tokenExpiresAt",
-          "expiresAt"
-        ],
-        "type": "object"
-      },
       "Region": {
         "pattern": "^[a-z0-9][a-z0-9-]{0,40}$",
         "type": "string"
+      },
+      "RemovedApps": {
+        "properties": {
+          "removed": {
+            "description": "The names of the apps removed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "type": "object"
       },
       "RenameEnvironmentRequest": {
         "properties": {
@@ -4441,6 +4483,36 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "SecretSource": {
+        "properties": {
+          "from": {
+            "description": "Where the broker reads it (env, file, vault, ...).",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "from"
+        ],
+        "type": "object"
+      },
+      "SecretSourceList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SecretSource"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -5308,14 +5380,39 @@
         ],
         "type": "string"
       },
-      "TelemetryKey": {
+      "StorageVolume": {
         "properties": {
-          "key": {
+          "access": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "size": {
             "type": "string"
           }
         },
         "required": [
-          "key"
+          "name",
+          "scope",
+          "access"
+        ],
+        "type": "object"
+      },
+      "StorageVolumeList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/StorageVolume"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -5449,11 +5546,6 @@
           "public"
         ],
         "type": "string"
-      },
-      "TickResult": {
-        "additionalProperties": {},
-        "properties": {},
-        "type": "object"
       },
       "TokenLimits": {
         "properties": {
@@ -6393,6 +6485,16 @@
           }
         ]
       },
+      "ZoneDecision": {
+        "properties": {
+          "note": {
+            "description": "Why, shown to the requester.",
+            "maxLength": 500,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ZoneDeploy": {
         "additionalProperties": false,
         "properties": {
@@ -6793,98 +6895,6 @@
         "summary": "Whether the process is up",
         "tags": [
           "System"
-        ]
-      }
-    },
-    "/internal/tick/{job}": {
-      "get": {
-        "operationId": "tickGet",
-        "parameters": [
-          {
-            "description": "A background job's name.",
-            "in": "path",
-            "name": "job",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TickResult"
-                }
-              }
-            },
-            "description": "Run one background job now (Vercel Cron calls with GET)"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "The error: its code, a message and whether retrying may help."
-          }
-        },
-        "security": [
-          {
-            "cronSecret": []
-          }
-        ],
-        "summary": "Run one background job now (Vercel Cron calls with GET)",
-        "tags": [
-          "Internal"
-        ]
-      },
-      "post": {
-        "operationId": "tick",
-        "parameters": [
-          {
-            "description": "A background job's name.",
-            "in": "path",
-            "name": "job",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TickResult"
-                }
-              }
-            },
-            "description": "Run one background job now"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "The error: its code, a message and whether retrying may help."
-          }
-        },
-        "security": [
-          {
-            "cronSecret": []
-          }
-        ],
-        "summary": "Run one background job now",
-        "tags": [
-          "Internal"
         ]
       }
     },
@@ -7895,11 +7905,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/Snapshot"
                 }
               }
             },
-            "description": "A JSON object."
+            "description": "Upload the environment's snapshot (a gzip archive)"
           },
           "default": {
             "content": {
@@ -8238,11 +8248,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/RemovedApps"
                 }
               }
             },
-            "description": "A JSON object."
+            "description": "Remove an app from a zone"
           },
           "default": {
             "content": {
@@ -8302,11 +8312,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/AppLogs"
                 }
               }
             },
-            "description": "A JSON object."
+            "description": "An app's logs"
           },
           "default": {
             "content": {
@@ -8559,6 +8569,7 @@
             "name": "limit",
             "required": false,
             "schema": {
+              "default": 50,
               "maximum": 200,
               "minimum": 1,
               "type": "integer"
@@ -8570,16 +8581,30 @@
             "name": "cursor",
             "required": false,
             "schema": {
+              "minLength": 1,
               "type": "string"
             }
           },
           {
-            "description": "Comma-separated states.",
+            "description": "Only these states: repeat the parameter, or separate them with commas.",
             "in": "query",
             "name": "state",
             "required": false,
             "schema": {
-              "type": "string"
+              "items": {
+                "enum": [
+                  "pending",
+                  "provisioning",
+                  "bootstrapping",
+                  "ready",
+                  "pausing",
+                  "paused",
+                  "failed",
+                  "deleted"
+                ],
+                "type": "string"
+              },
+              "type": "array"
             }
           },
           {
@@ -8587,6 +8612,7 @@
             "name": "template",
             "required": false,
             "schema": {
+              "minLength": 1,
               "type": "string"
             }
           },
@@ -8595,24 +8621,30 @@
             "name": "provider",
             "required": false,
             "schema": {
+              "minLength": 1,
               "type": "string"
             }
           },
           {
-            "description": "key=value; repeat the parameter for more than one.",
+            "description": "key=value; repeat the parameter for more than one (all must match).",
             "in": "query",
             "name": "label",
             "required": false,
             "schema": {
-              "type": "string"
+              "items": {
+                "pattern": "^[^=]+=",
+                "type": "string"
+              },
+              "type": "array"
             }
           },
           {
-            "description": "A substring of the name, the envId, a label or the template.",
+            "description": "A substring of the name, the envId, a label key or value, or the template.",
             "in": "query",
             "name": "q",
             "required": false,
             "schema": {
+              "minLength": 1,
               "type": "string"
             }
           },
@@ -8626,10 +8658,12 @@
             }
           },
           {
+            "description": "own: yours and your orgs'; shared: those shared with you; any: both.",
             "in": "query",
             "name": "scope",
             "required": false,
             "schema": {
+              "default": "any",
               "enum": [
                 "own",
                 "shared",
@@ -8639,7 +8673,7 @@
             }
           },
           {
-            "description": "Recently deleted environments instead of live ones.",
+            "description": "Recently deleted environments instead of live ones, newest deletion first.",
             "in": "query",
             "name": "deleted",
             "required": false,
@@ -9913,11 +9947,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/RemovedApps"
                 }
               }
             },
-            "description": "A JSON object."
+            "description": "Remove an app from a zone"
           },
           "default": {
             "content": {
@@ -9993,11 +10027,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/AppLogs"
                 }
               }
             },
-            "description": "A JSON object."
+            "description": "An app's logs"
           },
           "default": {
             "content": {
@@ -10240,6 +10274,17 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForkResponse"
+                }
+              }
+            },
+            "description": "A dry run (`dryRun: true`): the plan, nothing made.",
+            "x-hangar-also": true
+          },
           "202": {
             "content": {
               "application/json": {
@@ -10951,11 +10996,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/GatewaySelf"
                 }
               }
             },
-            "description": "A JSON object."
+            "description": "A registered gateway: who it is and whose keys to trust"
           },
           "default": {
             "content": {
@@ -11373,180 +11418,6 @@
           "Templates"
         ],
         "x-hangar-scope": "admin"
-      }
-    },
-    "/v1/internal/activity": {
-      "post": {
-        "operationId": "reportActivity",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ActivityReport"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Ok"
-                }
-              }
-            },
-            "description": "A gateway reports which environments had traffic"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "The error: its code, a message and whether retrying may help."
-          }
-        },
-        "security": [
-          {
-            "gatewaySecret": []
-          }
-        ],
-        "summary": "A gateway reports which environments had traffic",
-        "tags": [
-          "Internal"
-        ]
-      }
-    },
-    "/v1/internal/preview-links": {
-      "post": {
-        "operationId": "redeemPreviewLink",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RedeemPreviewLinkRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RedeemPreviewLinkResponse"
-                }
-              }
-            },
-            "description": "A gateway redeems a preview link"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "The error: its code, a message and whether retrying may help."
-          }
-        },
-        "security": [
-          {
-            "gatewaySecret": []
-          }
-        ],
-        "summary": "A gateway redeems a preview link",
-        "tags": [
-          "Internal"
-        ]
-      }
-    },
-    "/v1/internal/revocations": {
-      "get": {
-        "operationId": "revocations",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "after",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            },
-            "description": "A JSON object."
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "The error: its code, a message and whether retrying may help."
-          }
-        },
-        "security": [
-          {
-            "gatewaySecret": []
-          }
-        ],
-        "summary": "Whose access was taken away since `after`",
-        "tags": [
-          "Internal"
-        ]
-      }
-    },
-    "/v1/internal/telemetry-key": {
-      "get": {
-        "operationId": "telemetryKey",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TelemetryKey"
-                }
-              }
-            },
-            "description": "The deployment's telemetry key, for its own gateway"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "The error: its code, a message and whether retrying may help."
-          }
-        },
-        "security": [
-          {
-            "gatewaySecret": []
-          }
-        ],
-        "summary": "The deployment's telemetry key, for its own gateway",
-        "tags": [
-          "Internal"
-        ]
       }
     },
     "/v1/me": {
@@ -12179,11 +12050,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/NetworkProfileList"
                 }
               }
             },
-            "description": "A JSON object."
+            "description": "Network profiles"
           },
           "default": {
             "content": {
@@ -13205,11 +13076,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/SecretSourceList"
                 }
               }
             },
-            "description": "A JSON object."
+            "description": "Secrets environments can be given"
           },
           "default": {
             "content": {
@@ -13406,11 +13277,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/StorageVolumeList"
                 }
               }
             },
-            "description": "A JSON object."
+            "description": "Storage volumes you can mount"
           },
           "default": {
             "content": {
@@ -14270,16 +14141,26 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ZoneDecision"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/ZoneApproval"
                 }
               }
             },
-            "description": "A JSON object."
+            "description": "Approve a zone request"
           },
           "default": {
             "content": {
@@ -14323,16 +14204,26 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ZoneDecision"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/ZoneApproval"
                 }
               }
             },
-            "description": "A JSON object."
+            "description": "Deny a zone request"
           },
           "default": {
             "content": {

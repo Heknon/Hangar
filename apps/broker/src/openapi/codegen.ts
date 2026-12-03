@@ -21,8 +21,10 @@ export interface Operation {
   params: string[];
   query: string[];
   status: number;
-  /** The body's component, when it reads JSON. */
+  /** The body's component, when it reads JSON described by one. */
   body?: string;
+  /** It reads a JSON body: described (`body`) or any object (a route nobody has documented yet). */
+  hasBody: boolean;
   bodyRequired: boolean;
   /** The success response's component. */
   response?: string;
@@ -41,7 +43,8 @@ export function operations(doc: Document): Operation[] {
     for (const [method, op] of Object.entries(methods)) {
       const parameters = (op.parameters as Schema[] | undefined) ?? [];
       const responses = op.responses as Record<string, Schema>;
-      const [status, success] = Object.entries(responses).find(([code]) => code !== "default")!;
+      // The success answer; one marked x-hangar-also is another status of the same (a fork's dry run).
+      const [status, success] = Object.entries(responses).find(([code, answer]) => code !== "default" && !answer["x-hangar-also"])!;
       const content = (success.content ?? {}) as Record<string, Schema>;
       const type = Object.keys(content)[0];
       const kind: Operation["content"] =
@@ -57,6 +60,7 @@ export function operations(doc: Document): Operation[] {
         query: parameters.filter((p) => p.in === "query").map((p) => String(p.name)),
         status: Number(status),
         ...(refName(bodySchema?.$ref) ? { body: refName(bodySchema!.$ref) } : {}),
+        hasBody: !!bodySchema,
         bodyRequired: requestBody?.required === true,
         ...(refName(responseSchema?.$ref) ? { response: refName(responseSchema!.$ref) } : {}),
         content: kind,
@@ -143,7 +147,7 @@ export function typescript(doc: Document): string {
   for (const op of ops) {
     const params = op.params.length ? `{ ${op.params.map((p) => `${tsKey(p)}: ${p === "port" ? "number" : "string"}`).join("; ")} }` : "{}";
     const query = op.query.length ? `{ ${op.query.map((q) => `${tsKey(q)}?: string | number | boolean | string[]`).join("; ")} }` : "{}";
-    const body = op.body ? op.body : "never";
+    const body = op.body ? op.body : op.hasBody ? "Record<string, unknown>" : "never";
     const response = op.content === "json" ? (op.response ?? "Record<string, unknown>") : op.content === "ndjson" || op.content === "event-stream" ? (op.response ?? "unknown") : "void";
     lines.push(`  ${op.id}: { params: ${params}; query: ${query}; body: ${body}; bodyRequired: ${op.bodyRequired}; response: ${response} };`);
   }

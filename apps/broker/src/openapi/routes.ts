@@ -22,6 +22,8 @@ export interface RouteDoc {
   response?: z.ZodType;
   /** The success status; 200 unless it says otherwise. */
   status?: number;
+  /** Another success status answering the same schema, and when (marked `x-hangar-also`; SDKs keep `status`). */
+  also?: { status: number; description: string };
   /** A response that is not JSON. */
   content?: "ndjson" | "event-stream" | "gzip" | "redirect" | "websocket";
   /** Query parameters, as an object schema whose properties are the parameters. */
@@ -46,24 +48,19 @@ const TelemetryKey = z.object({ key: z.string() });
 const TickResult = z.object({}).catchall(z.unknown());
 const Readiness = z.object({ ready: z.boolean(), checks: z.record(z.string(), z.unknown()) }).catchall(z.unknown());
 const Catalog = z.object({ items: z.array(P.TemplateView), nextOffset: z.number().int().optional() });
+const RemovedApps = z.object({ removed: z.array(z.string()).describe("The names of the apps removed.") });
+const AppLogs = z.object({ sources: z.array(z.object({ source: z.string(), lines: z.array(z.string()) })).describe("Each source's last lines (pods, containers).") });
+const GatewaySelf = z.object({ id: z.string(), issuer: z.string(), jwksUrl: z.string(), hostSuffix: z.string().optional() });
+const SecretSource = z.object({ name: z.string(), from: z.string().describe("Where the broker reads it (env, file, vault, ...).") });
+const StorageVolume = z.object({ name: z.string(), scope: z.string(), access: z.string(), size: z.string().optional() });
+const NetworkProfile = z.object({ name: z.string(), default: z.boolean() });
+const ZoneDecision = z.object({ note: z.string().max(500).optional().describe("Why, shown to the requester.") });
 const CatalogQuery = z.object({
   q: z.string().max(100).optional(),
   tag: z.string().max(30).optional(),
   sort: z.enum(["uses", "newest"]).optional(),
   limit: z.number().int().min(1).max(100).optional(),
   offset: z.number().int().min(0).optional(),
-});
-const ListEnvironmentsQuery = z.object({
-  limit: z.number().int().min(1).max(200).optional(),
-  cursor: z.string().optional().describe("The previous page's nextCursor."),
-  state: z.string().optional().describe("Comma-separated states."),
-  template: z.string().optional(),
-  provider: z.string().optional(),
-  label: z.string().optional().describe("key=value; repeat the parameter for more than one."),
-  q: z.string().optional().describe("A substring of the name, the envId, a label or the template."),
-  all: z.boolean().optional().describe("Everyone's environments (admins)."),
-  scope: z.enum(["own", "shared", "any"]).optional(),
-  deleted: z.boolean().optional().describe("Recently deleted environments instead of live ones."),
 });
 const DeleteQuery = z.object({
   keepDisk: z.boolean().optional().describe("Keep the environment's disk (where the provider keeps disks)."),
@@ -93,6 +90,13 @@ export const LOCAL_SCHEMAS: Record<string, z.ZodType> = {
   Readiness,
   TemplateCatalog: Catalog,
   Credential,
+  RemovedApps,
+  AppLogs,
+  GatewaySelf,
+  SecretSource,
+  StorageVolume,
+  NetworkProfile,
+  ZoneDecision,
 };
 
 const env = "Environments";
@@ -121,13 +125,13 @@ export const ROUTE_DOCS: Record<string, RouteDoc> = {
   "POST /internal/tick/{id}": { operationId: "tick", summary: "Run one background job now", tag: internal, response: TickResult },
   "POST /v1/internal/activity": { operationId: "reportActivity", summary: "A gateway reports which environments had traffic", tag: internal, body: Activity, response: Ok },
   "GET /v1/internal/revocations": { operationId: "revocations", summary: "Whose access was taken away since `after`", tag: internal, query: RevocationsQuery },
-  "GET /v1/gateway/self": { operationId: "gatewaySelf", summary: "A registered gateway: who it is and whose keys to trust", tag: internal },
+  "GET /v1/gateway/self": { operationId: "gatewaySelf", summary: "A registered gateway: who it is and whose keys to trust", tag: internal, response: GatewaySelf },
   "GET /v1/internal/telemetry-key": { operationId: "telemetryKey", summary: "The deployment's telemetry key, for its own gateway", tag: internal, response: TelemetryKey },
   "POST /v1/internal/preview-links": { operationId: "redeemPreviewLink", summary: "A gateway redeems a preview link", tag: internal, body: P.RedeemPreviewLinkRequest, response: P.RedeemPreviewLinkResponse },
 
   "GET /v1/environment/credentials": { operationId: "environmentCredentials", summary: "The owner's forge and Artifactory credentials", tag: inside, response: P.EnvironmentCredentials },
   "GET /v1/environment/snapshot": { operationId: "environmentSnapshot", summary: "The snapshot to restore at start (204 when none, 410 when gone)", tag: inside, content: "gzip" },
-  "PUT /v1/environment/snapshot": { operationId: "uploadEnvironmentSnapshot", summary: "Upload the environment's snapshot (a gzip archive)", tag: inside, status: 201, query: UploadQuery },
+  "PUT /v1/environment/snapshot": { operationId: "uploadEnvironmentSnapshot", summary: "Upload the environment's snapshot (a gzip archive)", tag: inside, status: 201, query: UploadQuery, response: P.Snapshot },
   "GET /v1/environment/forge-tokens": { operationId: "environmentForgeTokens", summary: "The owner's forge tokens", tag: inside, response: P.EnvironmentForgeTokens },
   "GET /v1/environment/zones:kinds": { operationId: "environmentZoneKinds", summary: "Zone kinds this environment may ask for", tag: inside, response: listOf(P.ZoneKindInfo) },
   "GET /v1/environment/zones": { operationId: "environmentZones", summary: "This environment's zones", tag: inside, response: listOf(P.Zone) },
@@ -140,8 +144,8 @@ export const ROUTE_DOCS: Record<string, RouteDoc> = {
   "POST /v1/environment/zones/{id}:touch": { operationId: "environmentTouchZone", summary: "Keep a zone past the environment going idle", tag: inside, response: P.Zone },
   "GET /v1/environment/zones/{id}/apps": { operationId: "environmentZoneApps", summary: "A zone's apps", tag: inside, response: listOf(P.ZoneApp) },
   "POST /v1/environment/zones/{id}/apps": { operationId: "environmentDeployZoneApp", summary: "Deploy an app into a zone", tag: inside, body: P.ZoneDeploy, response: P.ZoneApp },
-  "DELETE /v1/environment/zones/{id}/apps/{id}": { operationId: "environmentRemoveZoneApp", summary: "Remove an app from a zone", tag: inside },
-  "GET /v1/environment/zones/{id}/apps/{id}/logs": { operationId: "environmentZoneAppLogs", summary: "An app's logs", tag: inside, query: LogsQuery },
+  "DELETE /v1/environment/zones/{id}/apps/{id}": { operationId: "environmentRemoveZoneApp", summary: "Remove an app from a zone", tag: inside, response: RemovedApps },
+  "GET /v1/environment/zones/{id}/apps/{id}/logs": { operationId: "environmentZoneAppLogs", summary: "An app's logs", tag: inside, query: LogsQuery, response: AppLogs },
 
   "GET /v1/oauth/callback": { operationId: "forgeOAuthCallback", summary: "Where a forge sends the browser back after Connect", tag: conn, content: "redirect" },
   "POST /v1/auth/login": { operationId: "login", summary: "Sign in with a password; answers an API session token", tag: auth, body: P.LoginRequest, response: P.LoginResponse },
@@ -193,9 +197,9 @@ export const ROUTE_DOCS: Record<string, RouteDoc> = {
   "PUT /v1/artifactory/token": { operationId: "putArtifactoryToken", summary: "Connect Artifactory with a token", tag: conn, body: P.ArtifactoryTokenRequest, response: P.ArtifactoryView },
   "GET /v1/artifactory/repositories": { operationId: "artifactoryRepositories", summary: "Artifactory repositories you can reach", tag: conn, response: listOf(P.ArtifactoryRepository), query: RepositoriesQuery },
 
-  "GET /v1/secrets": { operationId: "listSecrets", summary: "Secrets environments can be given", tag: sys },
-  "GET /v1/network-profiles": { operationId: "listNetworkProfiles", summary: "Network profiles", tag: sys },
-  "GET /v1/storage-volumes": { operationId: "listStorageVolumes", summary: "Storage volumes you can mount", tag: sys },
+  "GET /v1/secrets": { operationId: "listSecrets", summary: "Secrets environments can be given", tag: sys, response: listOf(SecretSource) },
+  "GET /v1/network-profiles": { operationId: "listNetworkProfiles", summary: "Network profiles", tag: sys, response: listOf(NetworkProfile) },
+  "GET /v1/storage-volumes": { operationId: "listStorageVolumes", summary: "Storage volumes you can mount", tag: sys, response: listOf(StorageVolume) },
   "GET /v1/environments/events": { operationId: "watchEnvironments", summary: "Every visible environment's changes, as server-sent events", tag: env, content: "event-stream", response: P.EnvironmentEvent },
   "GET /v1/zone-requests/events": { operationId: "watchZoneRequests", summary: "Zone requests waiting for you, as server-sent events", tag: zone, content: "event-stream" },
   "POST /v1/hello": { operationId: "hello", summary: "Who you are, the protocol and your quotas", tag: sys, body: P.HelloRequest, response: P.HelloResponse },
@@ -224,10 +228,10 @@ export const ROUTE_DOCS: Record<string, RouteDoc> = {
   "POST /v1/providers/{id}:check": { operationId: "probeProvider", summary: "Probe what a provider can snapshot and fork", tag: prov, response: ProbeAnswer },
 
   "GET /v1/zone-requests": { operationId: "listZoneRequests", summary: "Zone requests waiting for your approval", tag: zone, response: listOf(P.ZoneApproval) },
-  "POST /v1/zone-requests/{id}:approve": { operationId: "approveZoneRequest", summary: "Approve a zone request", tag: zone },
-  "POST /v1/zone-requests/{id}:deny": { operationId: "denyZoneRequest", summary: "Deny a zone request", tag: zone },
+  "POST /v1/zone-requests/{id}:approve": { operationId: "approveZoneRequest", summary: "Approve a zone request", tag: zone, body: ZoneDecision, response: P.ZoneApproval },
+  "POST /v1/zone-requests/{id}:deny": { operationId: "denyZoneRequest", summary: "Deny a zone request", tag: zone, body: ZoneDecision, response: P.ZoneApproval },
 
-  "GET /v1/environments": { operationId: "listEnvironments", summary: "Environments you can see, a page at a time", tag: env, response: P.EnvironmentPage, query: ListEnvironmentsQuery },
+  "GET /v1/environments": { operationId: "listEnvironments", summary: "Environments you can see, a page at a time", tag: env, response: P.EnvironmentPage, query: P.ListEnvironmentsQuery },
   "POST /v1/environments": { operationId: "createEnvironment", summary: "Create an environment; it starts in the background", tag: env, body: P.CreateEnvironmentRequest, response: P.Environment, status: 202 },
   "GET /v1/environments:resumable": { operationId: "listResumable", summary: "Deleted environments that can be brought back", tag: env, response: listOf(P.Resumable) },
   "GET /v1/environments/{id}": { operationId: "getEnvironment", summary: "One environment, by envId, name or owner/name", tag: env, response: P.Environment },
@@ -253,7 +257,7 @@ export const ROUTE_DOCS: Record<string, RouteDoc> = {
   "GET /v1/environments/{id}:run": { operationId: "runCommandSocket", summary: "Run a command over a WebSocket (an upgrade; a plain GET finds nothing)", tag: env, content: "websocket" },
   "POST /v1/environments/{id}:recreate": { operationId: "recreateEnvironment", summary: "Make a deleted environment again from its spec", tag: env, response: P.Environment, status: 202 },
   "POST /v1/environments/{id}:takeover": { operationId: "takeoverEnvironment", summary: "Take over what a member who left made (org admins)", tag: env, response: P.Environment },
-  "POST /v1/environments/{id}:fork": { operationId: "forkEnvironment", summary: "Fork an environment (202; 200 for a dry run)", tag: snap, body: P.ForkRequest, response: P.ForkResponse, status: 202 },
+  "POST /v1/environments/{id}:fork": { operationId: "forkEnvironment", summary: "Fork an environment (202; 200 for a dry run)", tag: snap, body: P.ForkRequest, response: P.ForkResponse, status: 202, also: { status: 200, description: "A dry run (`dryRun: true`): the plan, nothing made." } },
   "POST /v1/environments/{id}:restore": { operationId: "restoreSnapshot", summary: "Restore one of an environment's snapshots into it", tag: snap, body: P.RestoreSnapshotRequest, response: P.Environment, status: 202 },
   "GET /v1/environments/{id}/ports": { operationId: "listPorts", summary: "An environment's exposed ports", tag: ports, response: P.PortList },
   "POST /v1/environments/{id}/ports": { operationId: "exposePort", summary: "Expose a port", tag: ports, body: P.ExposePortRequest, response: P.ExposedPort },
@@ -266,8 +270,8 @@ export const ROUTE_DOCS: Record<string, RouteDoc> = {
   "POST /v1/environments/{id}/zones/{id}:touch": { operationId: "touchZone", summary: "Keep a zone past the environment going idle", tag: zone, response: P.Zone },
   "GET /v1/environments/{id}/zones/{id}/apps": { operationId: "listZoneApps", summary: "A zone's apps", tag: zone, response: listOf(P.ZoneApp) },
   "POST /v1/environments/{id}/zones/{id}/apps": { operationId: "deployZoneApp", summary: "Deploy an app into a zone", tag: zone, body: P.ZoneDeploy, response: P.ZoneApp },
-  "DELETE /v1/environments/{id}/zones/{id}/apps/{id}": { operationId: "removeZoneApp", summary: "Remove an app from a zone", tag: zone },
-  "GET /v1/environments/{id}/zones/{id}/apps/{id}/logs": { operationId: "zoneAppLogs", summary: "An app's logs", tag: zone, query: LogsQuery },
+  "DELETE /v1/environments/{id}/zones/{id}/apps/{id}": { operationId: "removeZoneApp", summary: "Remove an app from a zone", tag: zone, response: RemovedApps },
+  "GET /v1/environments/{id}/zones/{id}/apps/{id}/logs": { operationId: "zoneAppLogs", summary: "An app's logs", tag: zone, query: LogsQuery, response: AppLogs },
   "DELETE /v1/snapshots/{id}": { operationId: "deleteSnapshot", summary: "Delete a snapshot", tag: snap, response: Empty },
 
   "GET /v1/webhooks": { operationId: "listWebhooks", summary: "Your webhooks and those of orgs you administer", tag: hook, response: P.WebhookList },

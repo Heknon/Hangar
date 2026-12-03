@@ -10,10 +10,6 @@ AcceptInviteRequest = TypedDict("AcceptInviteRequest", {
     "token": Required[str],
 }, total=False)
 
-ActivityReport = TypedDict("ActivityReport", {
-    "envIds": Required[list[str]],
-}, total=False)
-
 ApiToken = TypedDict("ApiToken", {
     "createdAt": Required[str],
     "expiresAt": NotRequired[str],
@@ -26,6 +22,10 @@ ApiToken = TypedDict("ApiToken", {
 
 ApiTokenList = TypedDict("ApiTokenList", {
     "items": Required[list["ApiToken"]],
+}, total=False)
+
+AppLogs = TypedDict("AppLogs", {
+    "sources": Required[list[dict[str, Any]]],
 }, total=False)
 
 Arch = Literal["amd64", "arm64"]
@@ -354,6 +354,13 @@ GatewayRequest = TypedDict("GatewayRequest", {
     "url": Required[str],
 }, total=False)
 
+GatewaySelf = TypedDict("GatewaySelf", {
+    "hostSuffix": NotRequired[str],
+    "id": Required[str],
+    "issuer": Required[str],
+    "jwksUrl": Required[str],
+}, total=False)
+
 GatewayView = TypedDict("GatewayView", {
     "createdAt": Required[str],
     "hostSuffix": NotRequired[str],
@@ -533,6 +540,15 @@ NamedCredential = TypedDict("NamedCredential", {
 
 NamedCredentialList = TypedDict("NamedCredentialList", {
     "items": Required[list["NamedCredential"]],
+}, total=False)
+
+NetworkProfile = TypedDict("NetworkProfile", {
+    "default": Required[bool],
+    "name": Required[str],
+}, total=False)
+
+NetworkProfileList = TypedDict("NetworkProfileList", {
+    "items": Required[list["NetworkProfile"]],
 }, total=False)
 
 Note = TypedDict("Note", {
@@ -803,19 +819,11 @@ Recovery = TypedDict("Recovery", {
     "startedAt": Required[str],
 }, total=False)
 
-RedeemPreviewLinkRequest = TypedDict("RedeemPreviewLinkRequest", {
-    "envId": Required[str],
-    "link": Required[str],
-    "port": Required[int],
-}, total=False)
-
-RedeemPreviewLinkResponse = TypedDict("RedeemPreviewLinkResponse", {
-    "expiresAt": Required[str],
-    "token": Required[str],
-    "tokenExpiresAt": Required[str],
-}, total=False)
-
 Region = str
+
+RemovedApps = TypedDict("RemovedApps", {
+    "removed": Required[list[str]],
+}, total=False)
 
 RenameEnvironmentRequest = TypedDict("RenameEnvironmentRequest", {
     "name": Required["EnvironmentName"],
@@ -907,6 +915,15 @@ RuntimeRequest = TypedDict("RuntimeRequest", {
 SaveSnapshotRequest = TypedDict("SaveSnapshotRequest", {
     "kind": NotRequired["SnapshotKind"],
     "name": Required["SnapshotName"],
+}, total=False)
+
+SecretSource = TypedDict("SecretSource", {
+    "from": Required[str],
+    "name": Required[str],
+}, total=False)
+
+SecretSourceList = TypedDict("SecretSourceList", {
+    "items": Required[list["SecretSource"]],
 }, total=False)
 
 SessionRequest = TypedDict("SessionRequest", {
@@ -1043,8 +1060,15 @@ State = Literal["pending", "provisioning", "bootstrapping", "ready", "pausing", 
 
 StorageScope = Literal["environment", "template", "user"]
 
-TelemetryKey = TypedDict("TelemetryKey", {
-    "key": Required[str],
+StorageVolume = TypedDict("StorageVolume", {
+    "access": Required[str],
+    "name": Required[str],
+    "scope": Required[str],
+    "size": NotRequired[str],
+}, total=False)
+
+StorageVolumeList = TypedDict("StorageVolumeList", {
+    "items": Required[list["StorageVolume"]],
 }, total=False)
 
 TemplateCatalog = TypedDict("TemplateCatalog", {
@@ -1079,9 +1103,6 @@ TemplateViewList = TypedDict("TemplateViewList", {
 }, total=False)
 
 TemplateVisibility = Literal["private", "public"]
-
-TickResult = TypedDict("TickResult", {
-}, total=False)
 
 TokenLimits = TypedDict("TokenLimits", {
     "name": NotRequired[str],
@@ -1262,6 +1283,10 @@ ZoneCeilingInput = TypedDict("ZoneCeilingInput", {
 
 ZoneCredentials = Union[dict[str, Any], dict[str, Any], dict[str, Any]]
 
+ZoneDecision = TypedDict("ZoneDecision", {
+    "note": NotRequired[str],
+}, total=False)
+
 ZoneDeploy = TypedDict("ZoneDeploy", {
     "app": Required["ZoneAppName"],
     "manifest": Required[str],
@@ -1427,17 +1452,14 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "putOrgMember": ("POST", "/v1/orgs/{org}/members", ("org",), (), 200, "json", "admin"),
     "ready": ("GET", "/readyz", (), (), 200, "json", None),
     "recreateEnvironment": ("POST", "/v1/environments/{env}:recreate", ("env",), (), 202, "json", "envs:create"),
-    "redeemPreviewLink": ("POST", "/v1/internal/preview-links", (), (), 200, "json", None),
     "redeliverWebhook": ("POST", "/v1/webhooks/{webhook}/deliveries/{delivery}:redeliver", ("webhook", "delivery"), (), 200, "json", "webhooks:manage"),
     "releaseZone": ("DELETE", "/v1/environments/{env}/zones/{zone}", ("env", "zone"), (), 200, "json", "zones:request"),
     "removeOrgMember": ("DELETE", "/v1/orgs/{org}/members/{member}", ("org", "member"), (), 200, "json", "admin"),
     "removeZoneApp": ("DELETE", "/v1/environments/{env}/zones/{zone}/apps/{app}", ("env", "zone", "app"), (), 200, "json", "zones:request"),
     "renameEnvironment": ("PATCH", "/v1/environments/{env}", ("env",), (), 200, "json", "admin"),
     "renameOrg": ("PATCH", "/v1/orgs/{org}", ("org",), (), 200, "json", "admin"),
-    "reportActivity": ("POST", "/v1/internal/activity", (), (), 200, "json", None),
     "restoreSnapshot": ("POST", "/v1/environments/{env}:restore", ("env",), (), 202, "json", "snapshots:write"),
     "resumeEnvironment": ("POST", "/v1/environments/{env}:resume", ("env",), (), 202, "json", "envs:pause"),
-    "revocations": ("GET", "/v1/internal/revocations", (), ("after",), 200, "json", None),
     "revokePreviewLinks": ("DELETE", "/v1/environments/{env}/ports/{port}/links", ("env", "port"), (), 200, "json", "admin"),
     "rotateWebhookSecret": ("POST", "/v1/webhooks/{webhook}:rotate", ("webhook",), (), 200, "json", "webhooks:manage"),
     "runCommand": ("POST", "/v1/environments/{env}:run", ("env",), (), 200, "ndjson", "envs:run"),
@@ -1449,13 +1471,10 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "share": ("POST", "/v1/environments/{env}/shares", ("env",), (), 200, "json", "admin"),
     "startForgeOAuth": ("POST", "/v1/forges/{host}/oauth:start", ("host",), (), 200, "json", "admin"),
     "takeoverEnvironment": ("POST", "/v1/environments/{env}:takeover", ("env",), (), 200, "json", "admin"),
-    "telemetryKey": ("GET", "/v1/internal/telemetry-key", (), (), 200, "json", None),
     "templateCatalog": ("GET", "/v1/catalog/templates", (), ("q", "tag", "sort", "limit", "offset"), 200, "json", "envs:read"),
     "testProvider": ("POST", "/v1/providers/{provider}:test", ("provider",), (), 200, "json", "admin"),
     "testProviderInput": ("POST", "/v1/providers:test", (), (), 200, "json", "admin"),
     "testWebhook": ("POST", "/v1/webhooks/{webhook}:test", ("webhook",), (), 200, "json", "webhooks:manage"),
-    "tick": ("POST", "/internal/tick/{job}", ("job",), (), 200, "json", None),
-    "tickGet": ("GET", "/internal/tick/{job}", ("job",), (), 200, "json", None),
     "touchZone": ("POST", "/v1/environments/{env}/zones/{zone}:touch", ("env", "zone"), (), 200, "json", "zones:request"),
     "unshare": ("DELETE", "/v1/environments/{env}/shares/{subject}", ("env", "subject"), (), 200, "json", "admin"),
     "updateProvider": ("PUT", "/v1/providers/{provider}", ("provider",), (), 200, "json", "admin"),
