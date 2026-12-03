@@ -41,6 +41,11 @@ export const ProviderFormField = z.object({
   when: z.object({ key: z.string(), in: z.array(z.string()) }).optional(),
   /** A warning shown while a boolean is on (skipping TLS verification). */
   caution: z.object({ title: z.string(), text: z.string() }).optional(),
+  /**
+   * A text field whose likely values another field holds: clients offer them as a picker, and still take any text.
+   * `kubeconfigContexts`: the context names in the kubeconfig typed into `key` (read where it is typed; never sent).
+   */
+  choicesFrom: z.object({ key: z.string(), read: z.enum(["kubeconfigContexts"]) }).optional(),
 });
 export type ProviderFormField = z.infer<typeof ProviderFormField>;
 
