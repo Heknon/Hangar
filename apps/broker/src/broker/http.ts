@@ -441,7 +441,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (method === "PUT" && path === "/v1/me/password") {
         const body = (await readJson(req)) as { current?: unknown; password?: unknown } | null;
         addSecrets([body?.current as string | undefined, body?.password as string | undefined]);
-        return (await accounts.changePassword(user, body, cookieSession ?? /^Bearer\s+(hgs_\S+)$/i.exec(authorization ?? "")?.[1]), sendJson(res, 200, {}));
+        return (await accounts.changePassword(user, body, cookieSession ?? /^Bearer\s+(hgs_\S+)$/i.exec(authorization ?? "")?.[1], clientAddress(req, broker.config.trustedProxyHops)), sendJson(res, 200, {}));
       }
       if (method === "GET" && path === "/v1/me") {
       const orgs = [...(await broker.orgs.memberships(user.id))].map(([slug, role]) => ({ slug, role }));

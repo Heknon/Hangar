@@ -326,3 +326,19 @@ describe("the console's cookie and the gateway's host", () => {
     expect((await fetch(`${t.url}/v1/me`, { headers: { cookie: `hangar_session=${cookie.value}` } })).status).toBe(200);
   });
 });
+
+describe("changing a password", () => {
+  it("is rate-limited like a sign-in, so the current password cannot be guessed through it", async () => {
+    const t = await setup({ password: true });
+    const invite = await t.as(TOKENS.root)<Invite>("POST", "/v1/auth/invites", { user: "dora" });
+    const accepted = await fetch(`${t.url}/v1/auth/invites:accept`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: new URL(invite.body.url).hash.slice(1), password: "correct horse battery" }) });
+    const session = cookieOf(accepted, SESSION)!.value;
+    const { csrf } = (await accepted.json()) as ConsoleSession;
+    const change = (current: string) => withCookie(t, session, csrf)("PUT", "/v1/me/password", { current, password: "another long password" }).then((r) => r.status);
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i++) statuses.push(await change(`guess-${i}`));
+    expect(statuses).toEqual([401, 401, 401, 401, 401, 429]);
+    // Blocked for the window, even with the right one.
+    expect(await change("correct horse battery")).toBe(429);
+  });
+});

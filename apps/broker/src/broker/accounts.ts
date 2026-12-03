@@ -573,13 +573,19 @@ export class Accounts {
   }
 
   /** PUT /v1/me/password: a local account changes its password; its other sessions end. */
-  async changePassword(user: Principal, body: unknown, currentSession: string | undefined): Promise<void> {
+  async changePassword(user: Principal, body: unknown, currentSession: string | undefined, clientAddress: string): Promise<void> {
     const request = parseOrThrow(ChangePasswordRequest, body, "password");
     await this.#audited(user.id, "auth.password", async () => {
       const provider = this.#providers.find((p) => p.kind === "password");
       const hash = await this.#store.passwordHash(user.id);
       if (!provider || !hash) throw new HangarError("not_found", "this account has no Hangar password: it signs in through its directory or identity provider");
+      // The current password is a password check like a sign-in's, and counts against the same limits.
+      const retryAfterSeconds = await this.#limiter.reserve(user.id, clientAddress);
+      if (retryAfterSeconds > 0) {
+        throw Object.assign(new HangarError("quota_exceeded", `too many wrong passwords; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
+      }
       if (!(await Bun.password.verify(request.current, hash).catch(() => false))) throw new HangarError("unauthorized", "the current password is wrong");
+      await this.#limiter.succeeded(user.id, clientAddress);
       checkNewPassword(user.id, request.password);
       await this.#store.setPasswordHash(user.id, await hashPassword(request.password));
       await this.#store.deleteSessionsOf(user.id, currentSession ? sha256Hex(currentSession) : undefined);
