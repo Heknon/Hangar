@@ -216,10 +216,12 @@ export class Costs {
         // once under this policy, not for every environment the source would price.
         if (estimate.currency !== cost.currency) {
           reason ??= `priced in ${estimate.currency}; policy is ${cost.currency}`;
-          this.#warnOnce(`${target.key}\0${source}\0${estimate.currency}`, "A pricing source prices in another currency than policy's, so environments it would price are not priced; add a rate card in policy's currency for them", {
-            provider: target.key.startsWith("user:") ? "user" : target.name,
-            source,
-          });
+          if (this.#firstTime(`${target.key}\0${source}\0${estimate.currency}`)) {
+            this.#logger.warn("A pricing source prices in another currency than policy's, so environments it would price are not priced; add a rate card in policy's currency for them", {
+              provider: target.key.startsWith("user:") ? "user" : target.name,
+              source,
+            });
+          }
           continue;
         }
         if (estimate.pricingSource === "live") {
@@ -241,12 +243,13 @@ export class Costs {
     return failed ? {} : { unpriced: { reason: reason ?? NO_SOURCE, key: this.pricingKey } };
   }
 
-  #warnOnce(key: string, message: string, fields: Record<string, unknown>): void {
+  /** Whether `key` is new under the policy in force: a warning is said once per policy, not per environment. */
+  #firstTime(key: string): boolean {
     const policy = this.#policy();
     if (this.#warned.policy !== policy) this.#warned = { policy, keys: new Set() };
-    if (this.#warned.keys.has(key)) return;
+    if (this.#warned.keys.has(key)) return false;
     this.#warned.keys.add(key);
-    this.#logger.warn(message, fields);
+    return true;
   }
 
   /** The `archive` level, when archiving is on: no compute, the disk's size in snapshot storage. */
