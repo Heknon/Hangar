@@ -354,12 +354,11 @@ export class Accounts {
         const matches = await this.#store.usersByEmail(identity.email);
         if (matches.length === 1) userId = matches[0]!.id;
       }
-      userId ??= await this.#freeUserId(identity);
-      const existing = await this.#store.getUser(userId);
-      const admin = (existing?.admin ?? false) || identity.admin || this.#configuredAdmin(userId, identity);
-      if (!existing) await this.#store.upsertUser({ id: userId, name: identity.name, email: identity.email, emailVerified: this.#emailVerified(identity), admin, source: identity.source }, true);
+      const claimed = userId ? undefined : await this.#claimUserId(identity);
+      userId ??= claimed!;
       if (!(await this.#store.insertIdentity(identity.providerId, identity.subject, userId))) {
-        // Another broker (or tab) signed this identity in first: use the user it made.
+        // Another broker (or tab) signed this identity in first: use the user it made, and give back the id claimed.
+        if (claimed) await this.#store.deleteUnusedUser(claimed);
         userId = (await this.#store.identityUser(identity.providerId, identity.subject))!;
       }
     }
@@ -372,14 +371,22 @@ export class Accounts {
     return { id: userId, name, email, admin, via: "session" };
   }
 
-  async #freeUserId(identity: VerifiedIdentity): Promise<string> {
+  /**
+   * A new user for `identity`: the first free candidate that this sign-in itself inserts. Two first sign-ins
+   * racing for one id (on two replicas) cannot both get it: the insert does nothing for the second, which tries
+   * the next candidate.
+   */
+  async #claimUserId(identity: VerifiedIdentity): Promise<string> {
     const preferred = identity.preferredId?.toLowerCase();
     const base = preferred && USER_ID.test(preferred) && !preferred.startsWith("org:") ? preferred : `user-${sha256Hex(`${identity.providerId}\0${identity.subject}`).slice(0, 12)}`;
-    for (let n = 1; n < 50; n++) {
-      const candidate = n === 1 ? base : `${base.slice(0, 58)}-${n}`;
-      if (!(await this.#taken(candidate, identity))) return candidate;
+    const candidates = Array.from({ length: 49 }, (_, i) => (i === 0 ? base : `${base.slice(0, 58)}-${i + 1}`));
+    for (let i = 0; i < 5; i++) candidates.push(`user-${randomBytes(6).toString("hex")}`);
+    for (const candidate of candidates) {
+      if (await this.#taken(candidate, identity)) continue;
+      const admin = identity.admin || this.#configuredAdmin(candidate, identity);
+      if (await this.#store.insertUser({ id: candidate, name: identity.name, email: identity.email, emailVerified: this.#emailVerified(identity), admin, source: identity.source })) return candidate;
     }
-    return `user-${randomBytes(6).toString("hex")}`;
+    throw new HangarError("conflict", "could not find a free user id for this sign-in; try again");
   }
 
   #passwordProvider(id: string | undefined): SignInProvider {

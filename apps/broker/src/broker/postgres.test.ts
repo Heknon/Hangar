@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { Environment } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
+import { startFakeIdp } from "../fake-idp.ts";
 import { startBroker } from "../server.ts";
 import { api, startPostgresContainer, tempDir, testConfig, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 import { postgresDb } from "./db.ts";
@@ -60,6 +61,32 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
       await two.close();
     }
   });
+
+  it("never makes two identities signing in at once with the same preferred id one user", async () => {
+    const idp = await startFakeIdp({ clientId: "c", clientSecret: "s", cliClientId: "hangar-cli", person: { sub: "x" } });
+    // A database of its own, so the broker starts from nothing.
+    const admin = postgresDb(url, { max: 1 });
+    await admin.query("create database identity_race");
+    await admin.close();
+    const db = postgresDb(url.replace(/\/hangar$/, "/identity_race"), { max: 10 });
+    const broker = await startBroker(testConfig(tempDir(), { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "oidc", id: "idp", label: "IdP", issuer: idp.issuer, clientId: "c", clientSecret: "s", cliClientId: "hangar-cli" }] } }), {
+      db,
+      providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
+      policy: testPolicy(),
+      templates: testTemplates(),
+      reaper: false,
+    });
+    try {
+      for (let i = 0; i < 20; i++) {
+        const tokens = await Promise.all(["a", "b", "c"].map((who) => idp.idToken({ sub: `${who}-${i}`, preferred_username: `zed${i}` })));
+        const ids = await Promise.all(tokens.map(async (token) => (await api(broker.url, token)<{ id: string }>("GET", "/v1/me")).body.id));
+        expect(new Set(ids).size, `round ${i}: ${JSON.stringify(ids)}`).toBe(3);
+      }
+    } finally {
+      await broker.close();
+      await idp.close();
+    }
+  }, 120_000);
 
   it("holds at most two probe backends, each for at most the statement timeout, while a table is locked", async () => {
     const db = postgresDb(url);

@@ -1049,6 +1049,20 @@ export class Store {
     return raw && userFrom(raw);
   }
 
+  /** A new user, if nobody has the id yet: false when someone does (a concurrent first sign-in took it). */
+  async insertUser(user: UserRow & { source: UserSource }): Promise<boolean> {
+    const { rows } = await this.db.query(
+      "insert into users (id, name, email, admin, source, last_login_at, email_verified) values ($1, $2, $3, $4, $5, now(), $6) on conflict (id) do nothing returning id",
+      [user.id, user.name ?? null, user.email ?? null, user.admin, user.source, user.emailVerified ?? false],
+    );
+    return rows.length > 0;
+  }
+
+  /** Deletes a user that no identity has (one claimed by a sign-in that lost a race for its identity). */
+  async deleteUnusedUser(id: string): Promise<void> {
+    await this.db.query("delete from users where id = $1 and not exists (select 1 from identities where user_id = $1)", [id]);
+  }
+
   /** Users with this email, verified, compared without case. */
   async usersByEmail(email: string): Promise<UserRow[]> {
     return (await this.db.query("select * from users where lower(email) = lower($1) and email_verified", [email])).rows.map(userFrom);
