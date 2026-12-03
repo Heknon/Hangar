@@ -52,6 +52,11 @@ import {
   type PauseLevel,
   type PortVisibility,
   type SnapshotKind,
+  Webhook,
+  WebhookCreated,
+  WebhookDelivery,
+  type WebhookRequest,
+  type WebhookUpdate,
 } from "@hangar/protocol";
 import { csrfToken } from "./session.ts";
 
@@ -324,6 +329,18 @@ export function createClient(options: ClientOptions = {}) {
       removeMember: (slug: string, user: string) => call("DELETE", `/v1/orgs/${seg(slug)}/members/${seg(user)}`),
       retention: (slug: string) => call("GET", `/v1/orgs/${seg(slug)}/retention`, { schema: RetentionView }),
       putRetention: (slug: string, settings: RetentionSettings) => call("PUT", `/v1/orgs/${seg(slug)}/retention`, { body: settings, schema: RetentionView }),
+    },
+    webhooks: {
+      list: () => call("GET", "/v1/webhooks", { schema: list(Webhook) }).then((r) => r.items),
+      /** Answers the webhook with its signing secret, which is shown this once. */
+      create: (request: WebhookRequest) => call("POST", "/v1/webhooks", { body: request, schema: WebhookCreated }),
+      update: (id: string, update: WebhookUpdate) => call("PATCH", `/v1/webhooks/${seg(id)}`, { body: update, schema: Webhook }),
+      remove: (id: string) => call("DELETE", `/v1/webhooks/${seg(id)}`),
+      /** Sends a webhook.test event now and answers how it went. */
+      test: (id: string) => call("POST", `/v1/webhooks/${seg(id)}:test`, { body: {}, schema: WebhookDelivery }),
+      rotate: (id: string) => call("POST", `/v1/webhooks/${seg(id)}:rotate`, { body: {}, schema: WebhookCreated }),
+      deliveries: (id: string) => call("GET", `/v1/webhooks/${seg(id)}/deliveries`, { schema: list(WebhookDelivery) }).then((r) => r.items),
+      redeliver: (id: string, delivery: string) => call("POST", `/v1/webhooks/${seg(id)}/deliveries/${seg(delivery)}:redeliver`, { body: {}, schema: WebhookDelivery }),
     },
     retention: {
       get: () => call("GET", "/v1/me/retention", { schema: RetentionView }),

@@ -5,6 +5,7 @@
  * or root (admin); the password is `hangar`.
  */
 import { existsSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "vite";
 import { Policy, type Template, type VerbRequest } from "@hangar/protocol";
 import { inProcessClient, type ProviderClient } from "../../../packages/provider-kit/src/index.ts";
@@ -110,6 +111,8 @@ const bundleManifest = new URL("../../../packages/bundle/dist/manifest.json", im
 const config = testConfig(tempDir(), { ...(existsSync(bundleManifest) ? { bundleManifest } : {}), gatewayHostSuffix: "preview.hangar.test", listen: { host: process.env.HANGAR_DEV_DOCKER ? "0.0.0.0" : "127.0.0.1", port }, publicUrl: `http://127.0.0.1:${port}`, corsOrigins: ["*", `http://127.0.0.1:${process.env.PORT ?? 5173}`], environmentBrokerUrl: envBroker, providers: Object.fromEntries(Object.keys(providers).map((name) => [name, { cli: ["unused"] }])) });
 // With HANGAR_DEV_USER_PROVIDERS=1, users can add their own clusters (Providers): a cluster's probe shows there.
 if (process.env.HANGAR_DEV_USER_PROVIDERS) config.userProviders = { ...config.userProviders, enabled: true, bundleImage: "hangar-bundle:dev" };
+// Webhooks go to a receiver on this machine (below): one path takes them, the other answers 503.
+config.webhooks = { ...config.webhooks, allowPrivate: ["127.0.0.1/32"] };
 const passwordBackend = {
   async verify(username: string, password: string) {
     if (password !== "hangar" || !["alice", "bob", "root"].includes(username)) throw Object.assign(new Error("invalid username or password"), { code: "unauthorized" });
@@ -194,6 +197,19 @@ await b.saveSnapshot(alice, perf.envId, { name: "before-cache", kind: "disk" });
 }
 // One whose provider cannot copy disks: its fork plan is light, with the reasons.
 await b.create(alice, { requestId: "seed-small", name: "payments-spike", template: "default", provider: "eu-small", runtimes: ["t3-server"] } as never);
+// Webhooks: one whose receiver takes them, one whose receiver is down, and a paused one.
+{
+  const receiver = createHttpServer((req, res) => (req.resume(), req.on("end", () => res.writeHead(req.url === "/ci" ? 204 : 503).end())));
+  await new Promise<void>((done) => receiver.listen(0, "127.0.0.1", done));
+  const at = `http://127.0.0.1:${(receiver.address() as { port: number }).port}`;
+  const ci = await b.webhooks.create(alice, { url: `${at}/ci`, events: ["env.ready", "env.failed", "env.deleted"], description: "CI pipeline" });
+  await b.webhooks.test(alice, ci.id);
+  const chat = await b.webhooks.create(alice, { url: `${at}/chat`, events: ["env.failed", "zone.requested", "zone.approved", "budget.warning", "budget.exceeded"], description: "Team chat" });
+  await b.webhooks.test(alice, chat.id);
+  await b.webhooks.test(alice, chat.id);
+  const audit = await b.webhooks.create(alice, { url: "https://audit.example.com/hangar/events", events: ["env.deleted"], enabled: false });
+  void audit;
+}
 
 process.env.HANGAR_BROKER_URL = `http://127.0.0.1:${port}`;
 const vite = await createServer({ configFile: new URL("../vite.config.ts", import.meta.url).pathname, server: { port: Number(process.env.PORT ?? 5173), host: "127.0.0.1" } });
