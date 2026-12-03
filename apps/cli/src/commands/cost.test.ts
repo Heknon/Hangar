@@ -22,7 +22,8 @@ describe("the hourly rate", () => {
     expect(made.code).toBe(0);
     expect(made.out).toMatch(/\ncost: \$0\.\d{4}\/hr \(estimate, sample prices as of 2026-11-01\)\n/);
     const status = await cli(["status", "priced"], as(TOKENS.alice));
-    expect(status.out).toMatch(/\ncost\s+\$0\.\d{4}\/hr \(estimate, sample prices as of 2026-11-01\); \$0\.\d\d so far, \$0\.\d\d this month \(estimate\)\n/);
+    expect(status.out).toMatch(/\ncost\s+\$0\.\d{4}\/hr \(estimate, sample prices as of 2026-11-01\)\nspent\s+\$0\.\d\d so far, \$0\.\d\d this month \(estimate\)\n/);
+    expect(Math.max(...status.out.split("\n").map((line) => line.length))).toBeLessThanOrEqual(80);
     // The ledger merges changes less than a second apart; each interval here is made an hour old first.
     await age();
     const paused = await cli(["pause", "priced", "--level", "stop"], as(TOKENS.alice));
