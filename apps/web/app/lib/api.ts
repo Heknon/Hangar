@@ -1,6 +1,11 @@
 import { z } from "zod";
 import {
   ProviderKindView,
+  StorageUsage,
+  StoreTestResult,
+  StoreView,
+  type StorageSort,
+  type StoreInput,
   ApiToken,
   AuthProviderInfo,
   ConsoleSession,
@@ -397,6 +402,17 @@ export function createClient(options: ClientOptions = {}) {
       /** Test an unsaved form. Needs `auth`: stored credentials are write-only, so edits without a new one use testSaved. */
       testDraft: (input: ProviderInput) =>
         call("POST", "/v1/providers:test", { body: input, schema: ProviderTestResult }),
+    },
+    /** What snapshots take, per environment you own or administer, with the hosted quotas (next.md section 6). */
+    storage: {
+      usage: (sort?: StorageSort) => call("GET", `/v1/storage${sort ? `?sort=${sort}` : ""}`, { schema: StorageUsage }),
+    },
+    /** Buckets of your own (and your orgs', for their admins) for snapshots. Keys are write-only. */
+    stores: {
+      list: () => call("GET", "/v1/stores", { schema: list(StoreView) }).then((r) => r.items),
+      test: (input: StoreInput) => call("POST", "/v1/stores:test", { body: input, schema: StoreTestResult }),
+      create: (input: StoreInput) => call("POST", "/v1/stores", { body: input, schema: StoreView }),
+      remove: (name: string, org?: string) => call("DELETE", `/v1/stores/${seg(name)}${org ? `?org=${encodeURIComponent(org)}` : ""}`),
     },
     specs: {
       check: (request: SpecCheckRequest, signal?: AbortSignal) => call("POST", "/v1/specs:check", { body: request, schema: SpecCheckResponse, ...(signal ? { signal } : {}) }),

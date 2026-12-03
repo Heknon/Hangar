@@ -16,6 +16,9 @@ import { checkPolicy, fillPlaceholders, INSTRUCTIONS_TITLE, operatorInstructions
 import {
   HangarError,
   Policy,
+  sortStorage,
+  StorageSort,
+  type StoreView,
   type ApiToken,
   type Environment,
   type ImageView,
@@ -315,6 +318,9 @@ const kubeKind = (kind: "kubernetes" | "openshift", label: string, cli: string):
   },
   permissions: [{ name: "pods", need: "required", why: "Each environment is a pod.", scope: "namespace", group: "", resource: "pods", verbs: ["create", "get", "list", "patch", "delete"] }],
 });
+/** Buckets of people's own for snapshots (GET /v1/stores). */
+const stores: StoreView[] = [{ name: "team-archive", kind: "s3", owner: "bob", ref: "bucket:bob/team-archive", endpoint: "https://s3.eu-central-1.amazonaws.com", region: "eu-central-1", bucket: "acme-hangar", prefix: "snapshots/", forcePathStyle: false, createdAt: ago(60 * 24 * 30), snapshots: 4, bytes: 210_000_000 }];
+
 const PROVIDER_KINDS: ProviderKindView[] = [kubeKind("kubernetes", "Kubernetes", "kubectl"), kubeKind("openshift", "OpenShift", "oc")];
 const passingChecks = (kind: string) => [
   { name: "API server reachable", ok: true, message: "TLS verified, Kubernetes v1.31.4" },
@@ -1053,6 +1059,41 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     const i = images.findIndex((x) => x.id === decodeURIComponent(imgMatch[1]!) && x.owner === user);
     if (i === -1) fail("not_found", "no such image");
     images.splice(i, 1);
+    return send(res, 200, {});
+  }
+
+  // Storage (phase 6a): what each environment's snapshots take (a size made up from its id), the hosted quota, buckets.
+  if (path === "/v1/storage" && method === "GET") {
+    const seed = (envId: string) => parseInt(envId.replace(/\D/g, "").slice(-4) || "7", 10);
+    const mine = [...environments, ...deletedEnvs.slice(0, 1)].filter((e) => e.owner === user);
+    const items = mine.map((e) => {
+      const n = seed(e.envId);
+      const snapshots = e.state === "provisioning" || e.state === "bootstrapping" ? 0 : (n % 4) + (e.state === "paused" ? 1 : 0);
+      return { envId: e.envId, name: e.name, owner: e.owner, state: e.state, snapshots, bytes: snapshots * ((n * 7919) % 90_000_000), diskSnapshots: n % 5 === 0 ? 1 : 0, stores: snapshots ? [n % 6 === 0 ? "Bucket team-archive" : "Hosted"] : [], ...(snapshots ? { lastSnapshotAt: ago((n % 300) * 37) } : {}) };
+    });
+    const sort = new URL(req.url ?? "/", "http://x").searchParams.get("sort") ?? "size";
+    const sorted = sortStorage(items, StorageSort.parse(sort));
+    const used = items.filter((i) => i.stores[0] === "Hosted").reduce((n, i) => n + i.bytes, 0);
+    return send(res, 200, { items: sorted, totalBytes: items.reduce((n, i) => n + i.bytes, 0), quotas: [{ owner: user, usedBytes: used, limitBytes: 1e9, level: used >= 1e9 ? "full" : used >= 8e8 ? "warning" : "ok" }], defaultStore: stores.some((b) => b.owner === user) ? `Bucket ${stores.find((b) => b.owner === user)!.name}` : "Hosted" });
+  }
+  if (path === "/v1/stores" && method === "GET") return send(res, 200, { items: stores.filter((b) => b.owner === user) });
+  if (path === "/v1/stores:test" && method === "POST") {
+    const input = await body(req);
+    const ok = !/denied/.test(String(input.bucket));
+    return send(res, 200, { ok, testedAt: now(), checks: [{ name: "write", ok, message: ok ? "wrote a test object" : "the snapshot store's PUT failed: 403 AccessDenied" }, { name: "read", ok, message: ok ? "read it back" : "skipped: an earlier step failed" }, { name: "delete", ok, message: ok ? "deleted it" : "skipped: an earlier step failed" }] });
+  }
+  if (path === "/v1/stores" && method === "POST") {
+    const input = await body(req);
+    if (stores.some((b) => b.owner === user)) fail("conflict", "you have a bucket already; remove it first to use another");
+    const store = { name: String(input.name), kind: "s3" as const, owner: user, ref: `bucket:${user}/${String(input.name)}`, endpoint: String(input.endpoint), region: String(input.region ?? "us-east-1"), bucket: String(input.bucket), prefix: String(input.prefix ?? ""), forcePathStyle: input.forcePathStyle !== false, createdAt: now(), snapshots: 0, bytes: 0 };
+    stores.push(store);
+    return send(res, 201, store);
+  }
+  const storeMatch = /^\/v1\/stores\/([^/:]+)$/.exec(path);
+  if (storeMatch && method === "DELETE") {
+    const at = stores.findIndex((b) => b.owner === user && b.name === decodeURIComponent(storeMatch[1]!));
+    if (at < 0) fail("not_found", "no such bucket");
+    stores.splice(at, 1);
     return send(res, 200, {});
   }
 
