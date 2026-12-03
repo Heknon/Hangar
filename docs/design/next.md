@@ -1325,6 +1325,10 @@ Found in review, not blocking, each owned by the phase named:
     priced (and say why) where nothing prices them in it. Budgets keep their currency until set again; a hard
     cap refuses for the rest of that month, as the old currency's spend cannot be counted against it, unless
     the cap is dropped.
+  - Upgrading a deployment that ran phase 7 before this follow-up, for the rest of that month: alerts already
+    sent are recorded with the budget's amount then, not what was spent, so a threshold of a budget raised
+    since may not warn again until next month; and every environment nothing priced is asked once more (the
+    key it was decided under changed).
   - The bundled sheet covers AWS in four regions; other clouds' sheets come with their providers (6b's
     live pricing replaces it for AWS). A rate card prices everything else.
   - Budgets and costs are not gated by plan; entitlements are phase 8's.

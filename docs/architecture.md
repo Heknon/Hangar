@@ -1571,18 +1571,26 @@ raising it back says nothing twice). A reached hard cap refuses creates and resu
 else is told who can raise it (an org admin, an operator admin, the budget's owner, or the owner signed in
 when it is their token with limits). A budget keeps the currency it was set in: after policy changes
 currency, a hard-capped one refuses until it is set again, which moves it to policy's (amounts are never
-converted). A hard cap also refuses when this month's spend in its scope includes another currency than the
-budget's, which cannot be counted against it, until next month or until the cap is dropped (pausing does
-not help, so the refusal does not suggest it). Running environments keep running unless
+converted), or, when this month's spend includes the old currency (which a budget in the new one cannot
+count either), until the cap is dropped or next month. A hard cap also refuses when this month's spend in its
+scope includes another currency than the budget's, which cannot be counted against it, until next month or
+until the cap is dropped (pausing does not help, so the refusal does not suggest it). A report gives an
+environment priced in two currencies in one month a line in its own currency, the other apart, as a budget
+counts it. Running environments keep running unless
 `policy.cost.budgets.pauseAtCap`.
 
 **Not priced.** An environment nothing prices says why (`environments.unpriced`, on the environment, its
 ledger and the spec check): `its provider does not price environments`, or `priced in USD; policy is EUR`
 when a source prices in another currency (warned once per source under the policy in force). The
-`cost-refresh` job, and the cost detail page, do not ask again until the pricing settings change: policy's
-cost section, the providers' config or Hangar's version, the same for every broker of a deployment, or a
-user's own provider's config (updating it asks its environments again); a transient failure is asked again. An environment priced in another currency than policy's is priced again,
-and when nothing prices it in policy's currency its prices stop (the ledger's interval ends).
+`cost-refresh` job, and the cost detail page, do not ask again until the pricing settings its provider has
+change: policy's cost section, broker.yaml's providers (the names of their credentials, never the values),
+the bundled price sheet's date, and what the provider says of itself (its version, and the sources it
+prices from), the same for every broker of a deployment; or a user's own provider's config (updating it
+asks its environments again). Hangar's own version is not among them, as it is not a build id: for prices
+that change with nothing Hangar can see, an operator raises `policy.cost.repriceEpoch`, which asks again
+about every environment nothing priced. A provider that cannot answer is not asked; a transient failure is
+asked again. An environment priced in another currency than policy's is priced again, and when nothing
+prices it in policy's currency its prices stop (the ledger's interval ends).
 
 **Billed cost.** `BilledSource` reads what a cloud charged: `costExplorer` calls AWS Cost Explorer's
 `GetCostAndUsage` (daily, grouped by the `hangar-env` tag, filtered to `hangar-managed`, every page), signed
