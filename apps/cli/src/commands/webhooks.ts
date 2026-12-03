@@ -147,8 +147,10 @@ async function deliveries(argv: string[], ctx: Ctx): Promise<number> {
   else if (!items.length) ctx.err(`${id} has no deliveries yet\n${next(`hangar webhook test ${id}`)}`);
   else {
     ctx.out(table(["delivery", "event", "attempts", "result", "when"], items.map((each) => [each.id, each.type, String(each.attempts), outcome(each), `${age(each.lastAttemptAt ?? each.createdAt)} ago`])));
-    const stuck = items.find((each) => each.state !== "delivered");
+    // An event's delivery is sent again; a test is not (the broker refuses), a new one is sent instead.
+    const stuck = items.find((each) => each.state !== "delivered" && each.type !== "webhook.test");
     if (stuck) ctx.out(next(`hangar webhook redeliver ${id} ${stuck.id}`));
+    else if (items[0]?.state === "failed") ctx.out(next(`hangar webhook test ${id}`));
   }
   return 0;
 }

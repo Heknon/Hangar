@@ -37,7 +37,8 @@ const children: ChildProcess[] = [];
 const ports: number[] = [];
 
 beforeAll(async () => {
-  broker = await testBroker({ providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, config: { webhooks: { allowPrivate: ["127.0.0.1/32"] } } });
+  // Three examples' test deliveries, all alice's: more than the default limit of tests per owner a minute.
+  broker = await testBroker({ providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, config: { webhooks: { allowPrivate: ["127.0.0.1/32"], testsPerMinute: 60 } } });
   if (go) {
     const built = spawnSync(go, ["build", "-o", goBinary, join(import.meta.dir, "verify.go")], { env: { ...process.env, ...goEnv }, encoding: "utf8" });
     if (built.status !== 0) throw new Error(`go build verify.go: ${built.stderr}`);

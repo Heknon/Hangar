@@ -18,7 +18,7 @@ beforeAll(async () => {
   receiver = createServer((req, res) => (req.resume(), req.on("end", () => res.writeHead(status).end())));
   await new Promise<void>((done) => receiver.listen(0, "127.0.0.1", done));
   url = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/hooks`;
-  t = await testBroker({ providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, config: { webhooks: { allowPrivate: ["127.0.0.1/32"] } } });
+  t = await testBroker({ providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, config: { webhooks: { allowPrivate: ["127.0.0.1/32"], testsPerMinute: 60 } } });
 });
 afterAll(async () => {
   await t.close();
@@ -43,8 +43,14 @@ describe("hangar webhook", () => {
     status = 503;
     const failed = await cli(["webhook", "test", id], as(TOKENS.alice));
     expect([failed.code, failed.out]).toEqual([1, expect.stringMatching(/\nresult    failed: answered 503\n.*next: check the receiver, then hangar webhook test wh-/s)]);
+    const tests = await cli(["webhook", "deliveries", id], as(TOKENS.alice));
+    // A failed test is not sent again: a new test is.
+    expect(tests.out).toMatch(/^DELIVERY\s+EVENT\s+ATTEMPTS\s+RESULT\s+WHEN\nwhd-\S+\s+webhook\.test\s+1\s+failed: answered 503\s+\d+s ago\nwhd-\S+\s+webhook\.test\s+1\s+delivered 204\s+\d+s ago\nnext: hangar webhook test wh-\S+\n$/);
+    // An event the receiver failed waits for its next attempt; it is the one to send again.
+    await t.broker.webhooks.emit("alice", "env.ready", { environment: { envId: "env-cli" } });
+    await t.broker.webhooks.deliverDue(100);
     const log = await cli(["webhook", "deliveries", id], as(TOKENS.alice));
-    expect(log.out).toMatch(/^DELIVERY\s+EVENT\s+ATTEMPTS\s+RESULT\s+WHEN\nwhd-\S+\s+webhook\.test\s+1\s+failed: answered 503\s+\d+s ago\nwhd-\S+\s+webhook\.test\s+1\s+delivered 204\s+\d+s ago\nnext: hangar webhook redeliver wh-\S+ whd-\S+\n$/);
+    expect(log.out).toMatch(/^DELIVERY\s+EVENT\s+ATTEMPTS\s+RESULT\s+WHEN\nwhd-\S+\s+env\.ready\s+1\s+retrying: answered 503\s+\d+s ago\n.*next: hangar webhook redeliver wh-\S+ whd-\S+\n$/s);
     const stuck = /next: hangar webhook redeliver \S+ (whd-\S+)/.exec(log.out)![1]!;
     status = 200;
     expect(await cli(["webhook", "redeliver", id, stuck], as(TOKENS.alice))).toMatchObject({ code: 0, out: `${stuck} delivered 200\n` });
@@ -83,8 +89,11 @@ describe("hangar webhook", () => {
     status = 500;
     const failed = (await cli(["webhook", "test", hook.id, "--json"], as(TOKENS.alice)));
     expect([failed.code, JSON.parse(failed.out).state]).toEqual([1, "failed"]);
+    await t.broker.webhooks.emit("alice", "env.ready", { environment: { envId: "env-cli-json" } });
+    await t.broker.webhooks.deliverDue(100);
+    const waiting = (await run("webhook", "deliveries", hook.id)).items.find((each: { type: string }) => each.type === "env.ready");
     status = 204;
-    expect(await run("webhook", "redeliver", hook.id, JSON.parse(failed.out).id)).toMatchObject({ state: "delivered" });
+    expect(await run("webhook", "redeliver", hook.id, waiting.id)).toMatchObject({ state: "delivered" });
     expect((await run("webhook", "rotate", hook.id)).secret).not.toBe(hook.secret);
     expect(await run("webhook", "remove", hook.id, "--yes")).toEqual({ id: hook.id, removed: true });
   });

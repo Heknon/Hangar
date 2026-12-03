@@ -188,7 +188,8 @@ export function DeliveryList({ deliveries, now, sending, onRedeliver }: { delive
             <span title={absoluteTime(delivery.lastAttemptAt ?? delivery.createdAt)}>{relativeTime(delivery.lastAttemptAt ?? delivery.createdAt, now)}</span>
             {delivery.state === "pending" && delivery.nextAttemptAt ? ` · next try ${relativeTime(delivery.nextAttemptAt, now)}` : ""}
           </div>
-          {delivery.state !== "delivered" && (
+          {/* A test is not sent again (the broker refuses); the hook's Test button sends a new one. */}
+          {delivery.state !== "delivered" && delivery.type !== "webhook.test" && (
             <Button size="sm" busy={sending === delivery.id} onClick={() => onRedeliver(delivery)} aria-label={`Send ${delivery.id} again`}>
               Send again
             </Button>

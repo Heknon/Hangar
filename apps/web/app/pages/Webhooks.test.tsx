@@ -67,7 +67,7 @@ describe("webhooks page", () => {
     expect(row(renderToStaticMarkup(<WebhookTable hooks={hooks} now={NOW} {...actions} />), "wh-ci")).not.toContain("old secret");
   });
 
-  it("says what each delivery came to and offers to send the ones that did not arrive again", () => {
+  it("says what each delivery came to and offers to send the events that did not arrive again, not tests", () => {
     const deliveries: WebhookDelivery[] = [
       { id: "whd-1", eventId: "evt-1", type: "env.ready", state: "delivered", attempts: 1, createdAt: "2026-11-01T09:59:00Z", lastAttemptAt: "2026-11-01T09:59:00Z", statusCode: 200, durationMs: 41 },
       { id: "whd-2", eventId: "evt-2", type: "env.failed", state: "pending", attempts: 2, createdAt: "2026-11-01T09:00:00Z", lastAttemptAt: "2026-11-01T09:30:00Z", nextAttemptAt: "2026-11-01T10:30:00Z", error: "timeout" },
@@ -83,6 +83,7 @@ describe("webhooks page", () => {
     expect(items[1]).toContain("next try in 30 minutes");
     expect(items[1]).toContain("Send again");
     expect(items[2]).toContain("failed: address refused");
+    expect(items[2]).not.toContain("Send again");
     expect(renderToStaticMarkup(<DeliveryList deliveries={[]} now={NOW} onRedeliver={noop} />)).toContain("No deliveries yet");
   });
 
