@@ -23,11 +23,13 @@ export class Orgs {
   readonly #store: Store;
   readonly #audited: Audited;
   readonly #onLeave: OnLeave;
+  readonly #reserved: (id: string) => Promise<boolean>;
 
-  constructor(options: { store: Store; audited: Audited; onLeave: OnLeave }) {
+  constructor(options: { store: Store; audited: Audited; onLeave: OnLeave; reserved: (id: string) => Promise<boolean> }) {
     this.#store = options.store;
     this.#audited = options.audited;
     this.#onLeave = options.onLeave;
+    this.#reserved = options.reserved;
   }
 
   /** The caller's orgs and their role in each, by slug. */
@@ -49,7 +51,8 @@ export class Orgs {
     const request = parseOrThrow(CreateOrgRequest, body, "org");
     return this.#audited(user.id, `orgs.create:${request.slug}`, async () => {
       // A slug is what `slug/name` addresses an org's environments by, as a user id addresses theirs: never both.
-      if (await this.#store.getUser(request.slug)) throw new HangarError("conflict", `${request.slug} is taken; choose another`, { path: "slug" });
+      // That includes the ids broker.yaml names (static tokens' users, auth.admins), before anyone has used them.
+      if (await this.#reserved(request.slug)) throw new HangarError("conflict", `${request.slug} is taken; choose another`, { path: "slug" });
       const id = `org_${randomBytes(8).toString("hex")}`;
       if (!(await this.#store.insertOrg({ id, slug: request.slug, name: request.name, createdBy: user.id }))) {
         throw new HangarError("conflict", `${request.slug} is taken; choose another`, { path: "slug" });

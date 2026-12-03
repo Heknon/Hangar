@@ -98,7 +98,11 @@ const Auth = z
     tokens: StaticTokens.optional(),
     /** Sign-in providers, in the order the sign-in page offers them. */
     providers: z.array(AuthProviderConfig).default([]),
-    /** User ids that are admins when they sign in (LDAP can also use adminGroup). */
+    /**
+     * Who is an operator admin. A plain user id names a local, LDAP or static-token user (LDAP can also use
+     * adminGroup); an identity provider's person is named `provider:subject` (its `sub`), since whoever signs in
+     * there first could claim any id. A plain id here is never given to a new identity provider's person.
+     */
     admins: z.array(z.string()).default([]),
     sessionTtlHours: z.number().positive().default(12),
   })

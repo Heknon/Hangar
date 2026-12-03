@@ -250,7 +250,9 @@ export async function createBroker(options: BrokerOptions): Promise<Broker> {
   }
   try {
     const store = await Store.open(tracedDb(db), box);
-    return new Broker({ ...options, telemetryKey }, store, await loadSigner(store, config.publicUrl));
+    const broker = new Broker({ ...options, telemetryKey }, store, await loadSigner(store, config.publicUrl));
+    await broker.accounts.init();
+    return broker;
   } catch (error) {
     await db.close().catch(() => undefined);
     throw error;
@@ -424,7 +426,7 @@ export class Broker {
     this.providers = new Providers({ ...common, onCall: (provider, verb, seconds, code) => this.metrics.providerDuration.record(seconds, { provider, verb, code }), shared: options.providers ?? providerClients(config.providers), attachGateway: (user, id) => this.gateways.attachable(user, id), ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}) });
     this.templates = new Templates({ store, shared: options.templates ?? loadTemplates(config.templates), audited: this.#audited, defaultTemplate: config.defaultTemplate });
     this.images = new Images({ store, shared: config.images, audited: this.#audited });
-    this.orgs = new Orgs({ store, audited: this.#audited, onLeave: (slug, member) => this.#offboard(slug, member) });
+    this.orgs = new Orgs({ store, audited: this.#audited, onLeave: (slug, member) => this.#offboard(slug, member), reserved: (id) => this.accounts.reserved(id) });
     this.telemetryKey = options.telemetryKey;
     this.gateways = new Gateways({ store, audited: this.#audited, orgs: this.orgs, signer, publicUrl: config.publicUrl, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.retention = new Retention({ store, policy: () => this.policy, audited: this.#audited, now: this.#now, deletedDaysDefault: config.retention?.deletedDays });
@@ -2560,8 +2562,11 @@ export class Broker {
     if ((byId?.state !== "deleted" || options.includeDeleted) && (await visible(byId))) return byId!;
     const slash = ref.indexOf("/");
     const [owner, name] = slash === -1 ? [user.id, ref] : [ref.slice(0, slash), ref.slice(slash + 1)];
-    // `owner/name`: a user's, or an org's (a slug is never a user id).
-    const byName = (await this.store.liveEnvByName(owner, name)) ?? (slash === -1 ? undefined : await this.store.liveEnvByName(orgOwner(owner), name));
+    // `owner/name`: an org's first, then a user's. A slug is never a new user's id; for a database from before that
+    // held, the org's environment wins, and a user's of the same name is reached only by those who cannot see it.
+    const byOrg = slash === -1 ? undefined : await this.store.liveEnvByName(orgOwner(owner), name);
+    if (await visible(byOrg)) return byOrg!;
+    const byName = await this.store.liveEnvByName(owner, name);
     if (await visible(byName)) return byName!;
     if (options.resume && owner === user.id) {
       const deleted = await this.store.resumableEnvByName(owner, name);

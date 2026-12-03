@@ -991,6 +991,11 @@ runtime or control channel. Limits (`template`, `provider`,
 static token or OIDC bearer can do whatever its user can. The audit entry for each call records the token
 id that acted.
 
+**Ids broker.yaml names are reserved.** Static tokens' users are made at startup, so nobody who signs in
+first takes their ids. `auth.admins` names local, LDAP and static users by id, and an identity provider's
+people as `provider:subject`: a plain id there is never given to a new OIDC identity (it gets `id-2`), since
+whoever signs in at the provider first could otherwise claim it and its admin rights.
+
 **Sharing** (next.md section 17). `POST /v1/environments/{id}/shares {with, role}` shares with a user or
 `org:<slug>` at `viewer`, `user` or `admin`; `roles.ts` says what each may do, and every environment route
 checks the caller's role, owner included, before anything else (a caller with no role gets `not_found`,
@@ -1003,7 +1008,8 @@ with the caller's `access`. A share is not a way to leave out the control runtim
 section 17).
 
 **Orgs** are optional. An org has a slug (from the same namespace as user ids, so `slug/name` addresses
-are unambiguous) and members with `owner`, `admin` or `member`. Environments made with `org` set are owned
+are unambiguous: an org cannot take a user's id, and a new identity, an invite or an LDAP user never gets an
+org's slug; `slug/name` resolves to the org's environment first) and members with `owner`, `admin` or `member`. Environments made with `org` set are owned
 by `org:<slug>`; the org's owners and admins have the admin role on all of them, members only what is
 shared with the org. Nobody outside an org learns anything about it. When a member leaves or is removed,
 what they made in the org is paused at once, archived after `orgs.offboarding.archiveAfter` (7 days) and

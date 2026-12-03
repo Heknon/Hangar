@@ -191,6 +191,11 @@ export class Accounts {
   readonly #limiter: LoginLimiter;
   readonly #touched = new Map<string, number>();
   readonly #policy: () => Policy;
+  /** Static tokens' users: rows from startup, so nobody who signs in first takes their ids. */
+  readonly #staticUsers = new Map<string, { name: string | undefined; admin: boolean }>();
+  /** `auth.admins`: plain user ids, and `provider:subject` bindings for an identity provider's people. */
+  readonly #adminIds = new Set<string>();
+  readonly #adminBindings = new Set<string>();
 
   constructor(options: AccountsOptions) {
     this.#policy = options.policy;
@@ -212,6 +217,8 @@ export class Accounts {
       if (ldap) ldap.password = options.passwordBackend;
       else this.#providers.unshift({ id: "ldap", kind: "ldap", label: "Directory (LDAP)", password: options.passwordBackend });
     }
+    for (const entry of auth.admins) (entry.includes(":") ? this.#adminBindings : this.#adminIds).add(entry);
+    for (const principal of Object.values(auth.tokens ?? {})) this.#staticUsers.set(principal.user, { name: principal.name, admin: principal.admin ?? false });
     const verifiers: Verifier[] = [(token) => this.#session(token, false), (token) => this.#apiToken(token)];
     if (auth.tokens) {
       const verifyStatic = staticTokenVerifier(auth.tokens);
@@ -228,6 +235,35 @@ export class Accounts {
     }
     for (const provider of this.#providers) if (provider.oidc?.bearerAudiences.length) verifiers.push((token) => this.#oidcBearer(provider.oidc!, token));
     this.authenticate = chainAuthenticator(verifiers);
+  }
+
+  /** Makes the static tokens' users, so their ids are taken before anyone signs in. */
+  async init(): Promise<void> {
+    for (const [id, user] of this.#staticUsers) await this.#store.ensureUser({ id, name: user.name, email: undefined, admin: user.admin, source: "static" });
+  }
+
+  /**
+   * Whether `id` is spoken for: a user's, an org's slug (one namespace, so `slug/name` means one thing), a
+   * static token's user, or an `auth.admins` id. An org cannot take it, and a new identity is given another.
+   */
+  async reserved(id: string): Promise<boolean> {
+    return this.#staticUsers.has(id) || this.#adminIds.has(id) || !!(await this.#store.getUser(id)) || !!(await this.#store.orgBySlug(id));
+  }
+
+  /**
+   * An identity provider's person is an admin when `auth.admins` binds them (`provider:subject`); a plain id
+   * there names a local, directory or static user, whose ids the operator controls, never whoever claims it
+   * at an identity provider first.
+   */
+  #configuredAdmin(userId: string, identity: Pick<VerifiedIdentity, "providerId" | "subject" | "source">): boolean {
+    if (this.#adminBindings.has(`${identity.providerId}:${identity.subject}`)) return true;
+    return identity.source !== "oidc" && this.#adminIds.has(userId);
+  }
+
+  /** Whether `candidate` cannot be a new user's id for `identity`. */
+  async #taken(candidate: string, identity: VerifiedIdentity): Promise<boolean> {
+    if (this.#staticUsers.has(candidate) || (await this.#store.getUser(candidate)) || (await this.#store.orgBySlug(candidate))) return true;
+    return identity.source === "oidc" && this.#adminIds.has(candidate);
   }
 
   /** Whether any provider takes a username and password. */
@@ -304,7 +340,7 @@ export class Accounts {
       }
       userId ??= await this.#freeUserId(identity);
       const existing = await this.#store.getUser(userId);
-      const admin = (existing?.admin ?? false) || identity.admin || this.#config.auth.admins.includes(userId);
+      const admin = (existing?.admin ?? false) || identity.admin || this.#configuredAdmin(userId, identity);
       if (!existing) await this.#store.upsertUser({ id: userId, name: identity.name, email: identity.email, admin, source: identity.source }, true);
       if (!(await this.#store.insertIdentity(identity.providerId, identity.subject, userId))) {
         // Another broker (or tab) signed this identity in first: use the user it made.
@@ -312,7 +348,7 @@ export class Accounts {
       }
     }
     const existing = await this.#store.getUser(userId);
-    const admin = identity.admin || this.#config.auth.admins.includes(userId) || (identity.source === "password" && (existing?.admin ?? false));
+    const admin = identity.admin || this.#configuredAdmin(userId, identity) || (identity.source === "password" && (existing?.admin ?? false));
     const name = identity.name ?? existing?.name;
     const email = identity.email ?? existing?.email;
     await this.#store.upsertUser({ id: userId, name, email, admin, source: identity.source }, true);
@@ -324,7 +360,7 @@ export class Accounts {
     const base = preferred && USER_ID.test(preferred) && !preferred.startsWith("org:") ? preferred : `user-${sha256Hex(`${identity.providerId}\0${identity.subject}`).slice(0, 12)}`;
     for (let n = 1; n < 50; n++) {
       const candidate = n === 1 ? base : `${base.slice(0, 58)}-${n}`;
-      if (!(await this.#store.getUser(candidate))) return candidate;
+      if (!(await this.#taken(candidate, identity))) return candidate;
     }
     return `user-${randomBytes(6).toString("hex")}`;
   }
@@ -469,6 +505,8 @@ export class Accounts {
       const provider = this.#providers.find((p) => p.kind === "password");
       if (!provider) throw new HangarError("not_found", "local accounts are not enabled: add a password sign-in provider to auth.providers");
       // An existing user (from LDAP or OIDC) gets a local password only by an admin's choice: this invite is that choice.
+      // An org's slug is never a user's id, nor a static token's user anyone's but that token's.
+      if (this.#staticUsers.has(request.user) || (await this.#store.orgBySlug(request.user))) throw new HangarError("conflict", `${request.user} is taken; choose another id`, { path: "user" });
       const token = newSecret("hgi_");
       const expiresAt = this.#iso(request.expiresInHours * 3_600_000);
       await this.#store.insertInvite(sha256Hex(token), { userId: request.user, name: request.name, email: request.email, admin: request.admin, createdBy: user.id, expiresAt });
@@ -487,6 +525,8 @@ export class Accounts {
       if (!provider) throw new HangarError("not_found", "local accounts are not enabled on this broker");
       // A password that will be refused leaves the invite to try again with; only one that is set uses it up.
       checkNewPassword(peeked.userId, request.password);
+      // An org may have taken the id since the invite was made.
+      if (await this.#store.orgBySlug(peeked.userId)) throw new HangarError("conflict", `${peeked.userId} has since been taken; ask for an invite with another id`);
       const invite = await this.#store.takeInvite(sha256Hex(request.token), this.#iso());
       if (!invite) throw unknown();
       const existing = await this.#store.getUser(invite.userId);
