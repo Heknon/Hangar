@@ -687,6 +687,8 @@ export class Broker {
     let error: SpecCheckResponse["error"];
     try {
       spec = (await this.#resolveRequest(user, request)).spec;
+      // What create refuses for every provider, as create does.
+      checkForwardPorts(spec.forwardPorts);
     } catch (cause) {
       if (!(cause instanceof HangarError) || !["invalid_spec", "locked_field", "policy_denied", "forbidden", "unsupported_field", "not_found"].includes(cause.code)) throw cause;
       error = { code: cause.code, message: cause.message, ...(cause.path ? { path: cause.path } : {}) };

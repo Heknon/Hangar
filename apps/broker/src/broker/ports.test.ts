@@ -65,8 +65,13 @@ describe("exposed ports", () => {
       const refused = await alice()<{ error: { code: string; message: string; path: string } }>("POST", "/v1/environments", { spec: { image: "registry.internal/base:1", forwardPorts: [3000, entry] } });
       expect([refused.status, refused.body.error.code, refused.body.error.path]).toEqual([400, "unsupported_field", "forwardPorts.1"]);
       expect(refused.body.error.message).toContain(says);
+      // A spec check says so too, the same way, rather than ok for a spec create refuses.
+      const checked = await alice()<{ ok: boolean; error?: { code: string; message: string; path: string } }>("POST", "/v1/specs:check", { spec: { image: "registry.internal/base:1", forwardPorts: [3000, entry] } });
+      expect([checked.status, checked.body.ok, checked.body.error?.code, checked.body.error?.path]).toEqual([200, false, "unsupported_field", "forwardPorts.1"]);
+      expect(checked.body.error?.message).toContain(says);
     }
     expect(provider.calls.filter((c) => c.verb === "create").length).toBe(creates);
+    expect((await alice()<{ ok: boolean }>("POST", "/v1/specs:check", { spec: { image: "registry.internal/base:1", forwardPorts: [3000, "localhost:8080"] } })).body.ok).toBe(true);
   });
 
   it("go with their environment when it is deleted", async () => {
