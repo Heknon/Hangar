@@ -47,7 +47,7 @@ export function CostSection({ env }: { env: Environment }) {
           <dt>Now</dt>
           <dd>
             <span>Not priced</span>
-            <span className="muted">its provider does not price environments, and no rate card covers it</span>
+            <span className="muted">{env.unpriced ?? "its provider does not price environments, and no rate card covers it"}</span>
           </dd>
         </dl>
       </section>

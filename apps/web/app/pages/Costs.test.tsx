@@ -178,3 +178,25 @@ describe("review round 1", () => {
     expect(billingText({ level: "archive", billing: "storage", costHourly: 0.0003 })).toBe("storage billed (about $0.0003/hr; charged on the snapshot's real size)");
   });
 });
+
+describe("review round 2", () => {
+  const billed = { amount: 10, forecast: 30, through: "2026-12-02", sources: ["aws-cost-explorer"] };
+  it("forecasts billing at the org's rates on an org's month, at yours on your own (nits)", () => {
+    const org = renderToStaticMarkup(<Report report={{ ...report, owner: "org:acme", billed }} current={true} org="acme" onBudget={() => {}} />);
+    expect(org).toContain("by the end of the month at the org&#x27;s rates");
+    expect(render({ ...report, billed })).toContain("by the end of the month at your rates");
+  });
+
+  it("shows what a cloud billed in another currency apart, not added in (3)", () => {
+    const html = render({ ...report, otherCurrencies: [{ currency: "USD", accrued: 0, forecast: 0, billed: 100 }] });
+    expect(html).toContain("In USD");
+    expect(html).toContain("$100.00");
+    expect(html).toContain("billed, not added in");
+    expect(html).not.toContain("priced before the deployment changed currency");
+  });
+
+  it("says why the drawer's environment is not priced (6)", () => {
+    const env = { envId: "env-1", name: "lab", state: "ready", unpriced: "priced in USD; policy is EUR" } as Environment;
+    expect(renderToStaticMarkup(<CostSection env={env} />)).toContain("priced in USD; policy is EUR");
+  });
+});

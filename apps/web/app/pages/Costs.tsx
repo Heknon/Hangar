@@ -113,7 +113,7 @@ export function Report({ report, current, org, onBudget }: { report: CostReport;
               <span className="num">{money(report.billed.amount, c)}</span>
               <span className="muted">
                 through {report.billed.through}
-                {report.billed.forecast !== undefined && current ? `, ${money(report.billed.forecast, c)} by the end of the month at your rates` : ""} ({report.billed.sources.join(", ")})
+                {report.billed.forecast !== undefined && current ? `, ${money(report.billed.forecast, c)} by the end of the month at ${org ? "the org's" : "your"} rates` : ""} ({report.billed.sources.join(", ")})
               </span>
             </dd>
           </>
@@ -128,8 +128,18 @@ export function Report({ report, current, org, onBudget }: { report: CostReport;
           <Fragment key={other.currency}>
             <dt>In {other.currency}</dt>
             <dd>
-              <span className="num">{money(other.accrued, other.currency)}</span>
-              <span className="muted">more, not added in: priced before the deployment changed currency</span>
+              {(other.accrued > 0 || !other.billed) && (
+                <>
+                  <span className="num">{money(other.accrued, other.currency)}</span>
+                  <span className="muted">more, not added in: priced before the deployment changed currency</span>
+                </>
+              )}
+              {!!other.billed && (
+                <>
+                  <span className="num">{money(other.billed, other.currency)}</span>
+                  <span className="muted">billed, not added in: the cloud bills in {other.currency}</span>
+                </>
+              )}
             </dd>
           </Fragment>
         ))}

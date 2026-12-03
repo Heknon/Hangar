@@ -353,7 +353,9 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
           <EstimateText estimate={verdict.estimate} />
         </p>
       ) : verdict?.ok ? (
-        <p className="small muted">{provider} doesn't price environments, so Hangar can't show what this one costs. Your operator can add a rate card.</p>
+        <p className="small muted">
+          {verdict.unpriced?.startsWith("priced in") ? `${provider}'s prices are in another currency (${verdict.unpriced})` : `${provider} doesn't price environments`}, so Hangar can't show what this one costs. Your operator can add a rate card.
+        </p>
       ) : null}
       {cannotSpec?.length ? (
         <CannotCallout title={`${provider} can't run this template as it is`} unmet={cannotSpec} elsewhere={elsewhere} onUse={useProvider} fix="Pick a template that asks for less." />
