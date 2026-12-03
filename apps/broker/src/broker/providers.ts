@@ -137,7 +137,7 @@ export class Providers {
   readonly #kinds = new Map<string, ProviderKindDefinition>();
   readonly #capabilities = new WeakMap<ProviderClient, { at: number; value: Promise<Capabilities> }>();
   /** Per provider: the placement it last gave, and until when not to wait for it because it was slow. */
-  readonly #placements = new Map<string, { value?: Capabilities["placement"] | undefined; slowUntil?: number | undefined }>();
+  readonly #placements = new Map<string, { value?: Pick<Capabilities, "placement" | "adoptsEnvId" | "envIds"> | undefined; slowUntil?: number | undefined }>();
 
   constructor(options: ProvidersOptions) {
     this.#onCall = options.onCall;
@@ -161,10 +161,15 @@ export class Providers {
     return this.#config.userProviders.enabled;
   }
 
+  /** The shared provider a create that names none uses. */
+  get defaultName(): string | undefined {
+    return this.#config.defaultProvider ?? Object.keys(this.shared)[0];
+  }
+
   /** The user's own provider of that name first, then a shared one; no name means the default shared provider. */
   async resolve(user: Principal, name: string | undefined): Promise<ResolvedProvider> {
     if (name === undefined) {
-      const fallback = this.#config.defaultProvider ?? Object.keys(this.shared)[0];
+      const fallback = this.defaultName;
       if (!fallback) throw new HangarError("invalid_spec", "no provider given and this broker has no shared provider", { path: "provider" });
       return { scope: "shared", owner: "", name: fallback, client: this.shared[fallback]! };
     }
@@ -186,6 +191,12 @@ export class Providers {
     // A user provider's name, even one named like an id before that was refused.
     addPersonal(rows.flatMap((row) => (row.providerScope === "user" ? [row.provider] : [])), { idShaped: true });
     addEnvironmentNames(rows.flatMap((row) => [row.name, ...(row.formerNames ?? [])]));
+  }
+
+  /** Whether a provider is still configured (a shared one in the config, a user's own still saved): one that is not never comes back by itself. */
+  async configured(key: { scope: "shared" | "user"; owner: string; name: string }): Promise<boolean> {
+    if (key.scope === "shared") return !!this.shared[key.name];
+    return this.#enabled && !!(await this.#store.getProvider(key.owner, key.name));
   }
 
   async forEnv(row: EnvRow): Promise<ProviderClient> {
@@ -279,14 +290,15 @@ export class Providers {
   async #placed(view: ProviderListItem, key: string, client: () => ProviderClient): Promise<ProviderListItem> {
     const known = this.#placements.get(key) ?? {};
     this.#placements.set(key, known);
-    const placed = (placement: Capabilities["placement"] | undefined) => (placement ? { ...view, placement } : view);
+    const placed = (said: Pick<Capabilities, "placement" | "adoptsEnvId" | "envIds"> | undefined) =>
+      said ? { ...view, placement: said.placement, ...(said.adoptsEnvId !== undefined ? { adoptsEnvId: said.adoptsEnvId } : {}), ...(said.envIds ? { envIds: said.envIds } : {}) } : view;
     const asked = Promise.resolve()
       .then(() => this.capabilities(client()))
       .then(
         (capabilities) => {
-          known.value = capabilities.placement;
+          known.value = { placement: capabilities.placement, ...(capabilities.adoptsEnvId !== undefined ? { adoptsEnvId: capabilities.adoptsEnvId } : {}), ...(capabilities.envIds ? { envIds: capabilities.envIds } : {}) };
           known.slowUntil = undefined;
-          return capabilities.placement;
+          return known.value;
         },
         () => known.value,
       );
@@ -363,8 +375,9 @@ export class Providers {
       if (input.gateway && input.gateway !== current.settings.gateway) await this.#attachGateway(user, input.gateway);
       const row = await this.#store.updateProvider({ owner: user.id, name, description: input.description, ...definition });
       if (!row) throw new HangarError("not_found", `provider ${name} not found`);
-      // Its config or credentials changed: what was found before no longer holds.
+      // Its config or credentials changed: what was found before no longer holds, nor what it could not price.
       await this.#probes?.forget(userKey(row));
+      await this.#store.forgetUnpriced("user", user.id, name);
       this.#probeSoon(userKey(row), this.#instance(row));
       return this.#view(row, await this.#store.liveEnvsOnUserProvider(user.id, name));
     });

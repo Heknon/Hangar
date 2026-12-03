@@ -164,16 +164,34 @@ export class Ports {
    * The link a secret names, if it opens `port` of `envId` now: not expired or revoked, its port still exposed
    * with visibility link, and links still allowed by policy. Undefined otherwise, without saying which.
    */
-  async redeem(envId: string, port: number, secret: string): Promise<{ id: string; expiresAt: string } | undefined> {
+  async redeem(envId: string, port: number, secret: string): Promise<{ id: string; expiresAt: string; createdBy: string } | undefined> {
     if (!this.#policy.ports.links || !this.#hostRouting || !secret.startsWith(PREVIEW_LINK_PREFIX)) return undefined;
-    const { rows } = await this.#db.query<LinkRow>(
-      `select l.id, l.env_id, l.port, l.created_at, l.expires_at from env_port_links l
+    const { rows } = await this.#db.query<LinkRow & { created_by: string }>(
+      `select l.id, l.env_id, l.port, l.created_at, l.expires_at, l.created_by from env_port_links l
        join env_ports p on p.env_id = l.env_id and p.port = l.port
        where l.secret_hash = $1 and l.env_id = $2 and l.port = $3 and l.revoked_at is null and l.expires_at > $4 and p.visibility = 'link'`,
       [sha256Hex(secret), envId, port, new Date(this.#now()).toISOString()],
     );
     const row = rows[0];
-    return row && { id: row.id, expiresAt: iso(row.expires_at) };
+    return row && { id: row.id, expiresAt: iso(row.expires_at), createdBy: row.created_by };
+  }
+
+  /**
+   * An org lost Team (billing.md "Grace and downgrade"): what anyone but the environment's maker opened of it goes.
+   * The ports they exposed are closed, and every live share link that someone else made, or that opens one of
+   * those ports, is revoked. The link ids, for the gateways.
+   */
+  async cutNotMadeBy(envId: string, maker: string): Promise<string[]> {
+    const now = new Date(this.#now()).toISOString();
+    // The links first: a closed port's go with it (on delete cascade), and the gateways must still hear of them.
+    const { rows } = await this.#db.query<{ id: string }>(
+      `update env_port_links l set revoked_at = $3 where l.env_id = $1 and l.revoked_at is null and l.expires_at > $3
+         and (l.created_by <> $2 or exists (select 1 from env_ports p where p.env_id = l.env_id and p.port = l.port and p.created_by <> $2))
+       returning l.id`,
+      [envId, maker, now],
+    );
+    await this.#db.query("delete from env_ports where env_id = $1 and created_by <> $2", [envId, maker]);
+    return rows.map((row) => row.id);
   }
 
   #linksAllowed(): void {

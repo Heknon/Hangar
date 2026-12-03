@@ -17,6 +17,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@hangar/core": "workspace:*",
+        "@hangar/pricing": "workspace:*",
         "@hangar/protocol": "workspace:*",
         "@hangar/provider-kit": "workspace:*",
         "@hangar/provider-kubernetes": "workspace:*",
@@ -114,6 +115,15 @@
         "zod": "^4.1.12",
       },
     },
+    "packages/pricing": {
+      "name": "@hangar/pricing",
+      "version": "0.1.0",
+      "dependencies": {
+        "@hangar/core": "workspace:*",
+        "@hangar/protocol": "workspace:*",
+        "zod": "^4.1.12",
+      },
+    },
     "packages/protocol": {
       "name": "@hangar/protocol",
       "version": "0.1.0",
@@ -188,6 +198,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@hangar/core": "workspace:*",
+        "@hangar/pricing": "workspace:*",
         "@hangar/protocol": "workspace:*",
         "@hangar/provider-kit": "workspace:*",
       },
@@ -270,6 +281,8 @@
     "@hangar/cli": ["@hangar/cli@workspace:apps/cli"],
 
     "@hangar/core": ["@hangar/core@workspace:packages/core"],
+
+    "@hangar/pricing": ["@hangar/pricing@workspace:packages/pricing"],
 
     "@hangar/protocol": ["@hangar/protocol@workspace:packages/protocol"],
 

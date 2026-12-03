@@ -234,7 +234,7 @@ export function s3Store(options: S3StoreOptions): SnapshotStore {
       if (!response.ok) throw await fail("GET", response);
       const declared = Number(response.headers.get("content-length") ?? Number.NaN);
       if (!response.body) return { body: Readable.from([]), size: 0 };
-      const source = Readable.fromWeb(response.body as WebReadableStream<Uint8Array>);
+      const source = Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>);
       const body = new PassThrough();
       const rearm = () => {
         clearTimeout(idle);

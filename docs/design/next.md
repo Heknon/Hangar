@@ -104,14 +104,14 @@ environment are listed only there.
 
 | Command | Does |
 | --- | --- |
-| `hangar new <name> [--cpus 4] [--memory 8gb] [--disk 20gb] [--arch arm64] [--region eu] [--provider aws] [--capacity spot] [--repo URL] [--template T]` | create and wait until ready; print the spec, the provider and the hourly rate |
+| `hangar new <name> [--cpus 4] [--memory 8gb] [--disk 20gb] [--arch arm64] [--region eu] [--provider aws] [--capacity spot] [--repo URL] [--template T]` | print the hourly estimate on that provider before creating (`estimate: $0.0416/hr on aws (sample prices as of 2026-11-01)`; `hangar spec` shows it for each provider), then create and wait until ready; print the spec, the provider and the hourly rate |
 | `hangar list [--all]` | your environments (`--all`: also those shared with you, and deleted ones that can be resumed) |
 | `hangar status <env> [--watch]` | state, pause level, cost so far, problem and recent events |
 | `hangar logs <env> [-f] [--runtime NAME]` | bootstrap and runtime logs |
-| `hangar pause <env> [--level suspend\|stop\|park\|archive]` | pause (section 5); print `paused (Park) · disk kept · $0.0011/hr · so far $0.0014` |
-| `hangar resume <env>` | from any pause level, or restore a deleted environment; print `my-app is running again, same files · so far $0.0014` |
+| `hangar pause <env> [--level suspend\|stop\|park\|archive]` | pause (section 5); print `my-app paused (Park) · disk kept · billed for storage · $0.0011/hr`, then `so far $0.0014 (estimate)` on its own line |
+| `hangar resume <env>` | from any pause level, or restore a deleted environment; print `my-app is running again, same files`, then `cost: $0.0416/hr (estimate, sample prices as of 2026-11-01) · so far $0.0014` |
 | `hangar fork <env> <new-name> [--from SNAPSHOT] [--personal] [--provider P]` | section 6; to another provider, section 19. A fork of an org's environment is the org's; `--personal` (the org's admins only) makes it yours |
-| `hangar move <env> --provider <name> [--region eu]` | move to another provider or region, keeping the envId, name, shares and networks (section 19) |
+| `hangar move <env> --provider <name> [--region eu]` | move to another provider (`--region`: a region there), keeping the envId, name, shares and networks (section 19) |
 | `hangar rename <env> <new-name>` | rename |
 | `hangar delete <env> [--keep-snapshots]` | delete |
 
@@ -163,9 +163,9 @@ environment are listed only there.
 
 | Command | Does |
 | --- | --- |
-| `hangar cost [<env>] [--month 2026-11]` | accrued and forecast, by environment and provider |
+| `hangar cost [<env>] [--month 2026-11] [--org <slug>]` | accrued and forecast, by environment and provider; with `<env>`, its ledger |
 | `hangar storage` | snapshot storage per environment, largest first, against your quota (section 6) |
-| `hangar budget list` / `hangar budget set <scope> <amount>` | section 10 |
+| `hangar budget list` / `hangar budget set <scope> <amount>` / `hangar budget remove <scope>` | section 10; scope is `user`, `user:<id>`, `org:<slug>` or `template:<name>` |
 
 **Account**
 
@@ -181,7 +181,7 @@ environment are listed only there.
 | Command | Does |
 | --- | --- |
 | `hangar init` | write `.hangar/devcontainer.json` for the current repository, asking a few questions |
-| `hangar spec [--repo URL] [--template T] [--provider P \| --portable]` | show the resolved spec, whether policy allows it, and what a provider (or each one) cannot meet (section 19) |
+| `hangar spec [--repo URL] [--template T] [--provider P \| --portable]` | show the resolved spec, whether policy allows it, what a provider (or each one) cannot meet (section 19), and, where something prices environments, each provider's hourly estimate and the prices it comes from |
 | `hangar template list` / `show <name>` / `publish <file>` | templates |
 
 **Administration**
@@ -551,7 +551,7 @@ environment networks; everything else uses the relay (section 19).
 
 - **Auth:** an IAM role created from a CloudFormation template Hangar generates, linked with a
   Quick-Create URL. Hangar assumes it with a unique `ExternalId`. Write actions are scoped to
-  resources tagged `hangar:managed=true`. Describe, Pricing and Cost Explorer actions cannot be scoped
+  resources tagged `hangar-managed=true`. Describe, Pricing and Cost Explorer actions cannot be scoped
   by tag. The template and the docs say so plainly, and the provider returns that as a note in its
   connection-test result, so the wizard shows it like any other note. The connection test checks `AssumeRole` and
   simulates each required action. IAM Identity Center device flow is an option for interactive use,
@@ -562,7 +562,7 @@ environment networks; everything else uses the relay (section 19).
   the bundle. Inputs are delivered over SSM or the control channel, never in user data, so secrets
   never reach the console output or the instance metadata service.
 - **Disk:** one encrypted `gp3` data volume per persistent environment (`DeleteOnTermination: false`,
-  tagged `hangar:envId`, `hangar:owner`, `hangar:template`) holding `$HOME` and the workspace.
+  tagged `hangar-env`, `hangar-owner`, `hangar-template`) holding `$HOME` and the workspace.
   Pause levels: `suspend` (EC2 hibernate, where `probe` confirms the instance type and root volume
   allow it) and `stop` (stop the instance). Neither bills compute. A Spot interruption maps to `evicted`; recovery launches a replacement in
   the volume's AZ and reattaches it.
@@ -724,7 +724,10 @@ keys.
   `so far $0.0014` comes from. The UI and CLI label it an estimate.
 - **Billed cost (optional):** a daily sync of what the cloud actually charged for resources with Hangar's
   labels, so the console shows estimated next to billed. Sources:
-  - AWS: Cost Explorer `GetCostAndUsage` and `GetCostForecast`;
+  - AWS: Cost Explorer `GetCostAndUsage`, per environment by the `hangar-env` tag. Its `GetCostForecast` cannot
+    filter by tag, so it would forecast the whole account: the billed forecast is the owner's billed days, plus
+    each environment's ledger amounts since its own last billed day, plus the current rate from now to the
+    month's end, of the environments a cloud bills;
   - Azure: the Cost Management query API;
   - GCP: the customer's billing export.
 
@@ -1180,7 +1183,7 @@ provider can call any cloud without a stored key.
   not the gateway's). The control runtime keeps a fresh token at `$HANGAR_HOME/identity/token`
   (15 minutes, refreshed at 10), and `hangar identity token --audience <aud>` prints one for any
   audience.
-- Claims: `sub` = `env:<owner>/<name>`, plus `env_id`, `owner`, `org`, `template` and `networks`.
+- Claims: `sub` = `env:<owner>/<envId>` (the envId moves with the environment, stays through a rename and is never reused, so a new environment with a deleted one's name is another subject), plus `env_id`, `env_name` (its name now), `owner`, `org`, `template` and `networks`.
   There is no provider claim, so a trust policy written for an environment keeps working when the
   environment moves.
 - It works with AWS `AssumeRoleWithWebIdentity`, GCP Workload Identity Federation, Azure federated
@@ -1212,6 +1215,18 @@ The conformance suite grows a cross-provider part that runs every pair of provid
 
 `bun run check` runs it on `memory`, `docker` and `ssh`. Each cloud provider's opt-in e2e runs it paired
 with `docker`.
+
+What each pair checks today (phase 4b). The provider-pair suite cannot carry a workspace, reach a port or mint a
+token: the broker and the bundle do those, so `test/networks.e2e.test.ts` checks them with real ones.
+
+| Pair | Checked | Not checked yet |
+| --- | --- | --- |
+| memory × memory | labels; inside (the memory provider's own view: user, workspace, CPUs, memory, variables); move and back | anything a machine does: it has none |
+| docker × docker, real bundle (`packages/bundle/src/contract.test.ts`) | labels; inside by `exec`: user, workspace, CPU and memory limits (cgroup v1 or v2), the contract's and the spec's variables, the same on both and after the move | |
+| docker × docker, networks e2e | names; direct on a shared bridge and relayed otherwise; published ports answer, unpublished ones are refused (direct and relayed); a relayed connection across a gateway restart; identity token claims and a role assumed on the fake AWS; a move that carries what was written up to its pause | |
+| docker × kubernetes (k3s) | names (`/etc/hosts`, and `HANGAR_PEERS` in a restricted pod); relayed both ways; a move from docker to kubernetes keeping envId, shares, network ports and files; then direct inside the cluster | unpublished ports refused, a relay reconnect, the identity token from a pod, and the inside checks paired (the single-provider contract suite covers user and variables on a real cluster) |
+| docker × memory, ssh × memory | labels; move and back at the provider level | inside checks (not wired for these runs); ssh takes no moved environment (`adoptsEnvId: false`) and names no private network, so its members always relay and it is not in the networks e2e |
+| any pair, fork | a cross-provider fork runs the move's light path into a new environment | comparing the workspace before and after a cross-provider fork end to end (the move's file checks cover the same path) |
 
 ## Phases
 
@@ -1290,9 +1305,10 @@ Found in review, not blocking, each owned by the phase named:
   `status` then name `hangar shell` as the next step on their own (`workNext`). The old `connect --ssh`
   (a direct ssh endpoint with its certificate, `sshArgs` and `writeSshFiles` in
   `apps/cli/src/commands/env.ts` at abe89cf) went with `connect`; `hangar ssh` brings the direct path back.
-- CLI (from 2c), not built yet, each with its phase: the hourly rate in `new` and `pause` (7); `move` (4b),
-  `network`, `cost`, `budget`, `webhook`, `identity token`. (`provider add` and `storage` came with phase 6a; `fork`,
-  `snapshot save|restore|delete` and `delete --keep-snapshots` came with phase 3.) `hangar init` asks only for
+- CLI (from 2c), not built yet, each with its phase: `webhook`. (`provider add` and `storage` came with phase 6a;
+  the hourly rate in `new` and `pause`, `cost` and `budget` with phase 7; `fork`, `snapshot save|restore|delete`
+  and `delete --keep-snapshots` with phase 3; `move`, `network`, `fork --provider`, and inside an environment
+  `network hosts` and `identity token`, with phase 4b.) `hangar init` asks only for
   the image and the user.
   `recreate` (a deleted environment's spec, without its snapshot) left the CLI; the route and the console
   keep it. `list --everyone` (admins) is not in section 2.
@@ -1318,9 +1334,34 @@ Found in review, not blocking, each owned by the phase named:
   templates and providers, org policy and budgets (section 17's list) wait for their phases; per-owner
   KMS data keys (section 11) are not built, self-hosted keeps the single key; on user clusters the
   kubernetes provider's network policy admits one gateway selector for all of them
-  (`userProviders.gateway`), not one per registered gateway, so a registered gateway's pods must match it; the cost ledger has a retention
-  setting but no ledger yet (phase 7). Port exposure and preview share links (phase 2e) are gated by
+  (`userProviders.gateway`), not one per registered gateway, so a registered gateway's pods must match it. The cost ledger
+  and its retention came with phase 7 (org budgets too). Port exposure and preview share links (phase 2e) are gated by
   sharing roles once 2e is merged.
+- Phase 7, not built:
+  - Budget alerts reach a `BudgetNotifier` and the console's banner; delivering them as `budget.warning` and
+    `budget.exceeded` webhooks waits for webhooks (phase 5). Until then a deployment without a notifier
+    has the banner, the log line and the metric.
+  - Section 10's Costs page lists zones as a breakdown; zones are not priced, so the page has none. The
+    Template Builder shows no live estimate (New environment does).
+  - Billed cost is AWS only (Cost Explorer, tested against a fake); Azure's Cost Management query and GCP's
+    billing export come with their providers. The tags must be activated as cost allocation tags in the
+    AWS billing console, or every group comes back untagged. `GetCostForecast` is not used (it cannot filter by
+    tag, so it forecasts the whole account).
+  - A deployment that changed currency keeps the old amounts, and anything billed in another currency, apart
+    (`otherCurrencies`), not converted. Its environments are priced again in the new currency, or stop being
+    priced (and say why) where nothing prices them in it. Budgets keep their currency until set again; a hard
+    cap refuses for the rest of that month, as the old currency's spend cannot be counted against it, unless
+    the cap is dropped.
+  - Upgrading a deployment that ran phase 7 before this follow-up, for the rest of that month: alerts already
+    sent are recorded with the budget's amount then, not what was spent, so a threshold of a budget raised
+    since may not warn again until next month; and every environment nothing priced is asked once more (the
+    key it was decided under changed).
+  - The bundled sheet covers AWS in four regions; other clouds' sheets come with their providers (6b's
+    live pricing replaces it for AWS). A rate card prices everything else.
+  - Budgets and costs are not gated by plan; entitlements are phase 8's.
+  - A team budget (section 10 says "user, team or template") is an org budget: there are no teams.
+  - The console's Costs page shows your own and your orgs' months; another person's (operator admins) is
+    the CLI's `--owner` and the API's `?owner=` only.
 - From the wave 5 reviews (2e, 3, 4), not blocking:
   - The docker provider and testkit removed containers with `docker rm -f` and no `-v`, which left
     anonymous volumes behind (testkit fixed in fbeec71). Check the docker provider does the same.
@@ -1330,6 +1371,46 @@ Found in review, not blocking, each owned by the phase named:
   - A private preview tunnel's access is not rechecked while it is open (the 12 h cap ends it).
   - The control e2e runs without a `hostSuffix`.
   - The `linkChannels` cap (16) is per gateway process, not per deployment.
+- From phase 8 (billing.md "As built"), not built: owner emails about the notice and failed payments
+  (no mailer), `usage_events` and the proxy quota, upgrade prompts at the point of use in the console,
+  and the Stripe adapter. Webhooks, cost dashboards, budgets, SSO, audit export and the storage quota
+  call `entitlements.check` and `limit` when their phases build them. `billing_conflicts` has no
+  operator page or alert yet (a warning by kind only). When an org loses Team, tunnels its owners and
+  admins already hold to others' environments run until their tokens expire (15 minutes); new ones
+  are refused.
+
+- Phase 4b, as built (docs/architecture.md, "Environment networks", "Workload identity", "Move and cross-provider
+  fork"), where it differs from section 19:
+  - The peer channel is Noise_KK_25519_AESGCM_SHA256, not ChaChaPoly: WebCrypto has AES-GCM, and the bundle adds
+    no dependency for it.
+  - The identity token file is `/run/hangar/identity/token` (`HANGAR_IDENTITY_TOKEN_FILE`), not
+    `$HANGAR_HOME/identity/token` (`$HANGAR_HOME` is the read-only bundle), and is for the audience `hangar`,
+    refreshed when 5 minutes of it remain; other audiences come from the broker each time.
+  - The identity subject is the owner and the envId (`env:<owner>/<envId>`), not the name, so a name reused after a
+    delete does not inherit a trust policy written for the old environment, and a rename keeps it; the name is the
+    `env_name` claim.
+  - `HANGAR_PEERS` is always set (the file is always written), whether or not `/etc/hosts` is too.
+  - A move to another region of the same provider is refused with a pointer at `hangar fork --region`: one
+    provider cannot hold one envId twice while the target starts.
+  - A move onto ssh from another provider is refused (`unsupported`): ssh envIds name their host. Fork there.
+    Moving off ssh works: providers say which envIds they adopt (`envIds`: the ssh form too, and how long), and
+    docker, Kubernetes and DevPod take ssh's; a target that would refuse an envId is refused before anything is
+    made there, the dry run included, and the console does not offer it.
+  - A rolled-back move revokes the credential its target was given, and retries the target's delete
+    (`target_delete`) as it does the old copy's after a move. The rollback records `rolling_back` before it
+    revokes or moves anything, so a broker that dies in it leaves a move that is only ever rolled back, and the
+    target's delete is bounded (2 minutes). Identity tokens the target minted before the rollback stay valid until
+    they expire (15 minutes at most). A copy whose provider is no longer configured is abandoned only once it has
+    been missing for `policy.moves.abandonAfter` (24 h), audited as `move.abandon` naming the provider (in the
+    audit log, not the logs); one on a user's own provider shows them a problem.
+  - Taking a member out cuts its relayed connections at the gateways at once; a direct session already open between
+    two private addresses lasts until it closes (new ones are refused, since the peer is no longer in the directory).
+  - ssh names no private network, so ssh members always relay. Docker and Kubernetes name one only when configured
+    (`directNetwork`), since only the operator knows which providers share one.
+  - Relayed bytes are not yet counted toward the owner's proxy quota (billing.md); the pairs' paths and latency are
+    shown.
+  - Not built: publishing the JWKS to a bucket or Vault for issuers behind a firewall, and `/docs` trust policies
+    for each cloud (phase 9). Org networks are not yet a Team-only feature in cloud mode.
 
 ## Open questions
 

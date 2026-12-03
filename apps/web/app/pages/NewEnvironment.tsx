@@ -10,6 +10,8 @@ import { bytes } from "../components/Snapshots.tsx";
 import { Link } from "../lib/router.tsx";
 import { KeyValueRows, type Pairs } from "../components/KeyValueRows.tsx";
 import { Button, Callout, Checkbox, Dialog, Field, Select, StateBadge, TextInput } from "../components/ui.tsx";
+import { EstimateText } from "../components/Cost.tsx";
+import { hourly } from "../lib/format.ts";
 import { canConnect, FailureCallout, Progress, useAlwaysOn } from "./Environments.tsx";
 
 /**
@@ -337,11 +339,24 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
           {(providers.data ?? []).map((p) => (
             <option key={p.name} value={p.name}>
               {p.name} ({p.kind === "operator" ? "shared" : p.kind}){p.lastTest && !p.lastTest.ok ? " (test failed)" : ""}
+              {(() => {
+                const estimate = check?.providers.find((v) => v.provider === p.name)?.estimate;
+                return estimate ? `, about ${hourly(estimate.costHourly, estimate.currency)}` : "";
+              })()}
             </option>
           ))}
         </Select>
       </Field>
 
+      {verdict?.estimate ? (
+        <p className="small muted estimate-line" aria-live="polite">
+          <EstimateText estimate={verdict.estimate} />
+        </p>
+      ) : verdict?.ok ? (
+        <p className="small muted">
+          {verdict.unpriced?.startsWith("priced in") ? `${provider}'s prices are in another currency (${verdict.unpriced})` : `${provider} doesn't price environments`}, so Hangar can't show what this one costs. Your operator can add a rate card.
+        </p>
+      ) : null}
       {cannotSpec?.length ? (
         <CannotCallout title={`${provider} can't run this template as it is`} unmet={cannotSpec} elsewhere={elsewhere} onUse={useProvider} fix="Pick a template that asks for less." />
       ) : null}

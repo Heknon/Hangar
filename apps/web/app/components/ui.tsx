@@ -208,6 +208,7 @@ const ERROR_TITLES: Record<string, string> = {
   forbidden: "You don't have access to this",
   not_found: "Not found",
   quota_exceeded: "A limit was reached",
+  plan_required: "This needs the Team plan",
   internal: "The broker failed to answer",
 };
 function errorTitle(error: unknown): string {

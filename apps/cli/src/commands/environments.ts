@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { EnvironmentName, HangarError, parseRuntimeRef, PauseLevel, StorageUsage, type Spec, type WsEndpoint } from "@hangar/protocol";
+import { EnvironmentName, HangarError, parseRuntimeRef, PauseLevel, SpecCheckResponse, StorageUsage, type Spec, type WsEndpoint } from "@hangar/protocol";
 import { parseSpecText } from "@hangar/core";
 import { clientFor, environments, type ApiEnvironment } from "../api.ts";
 import { parse, parseLabels, parseSeconds, positionals, splitCommand } from "../args.ts";
@@ -9,7 +9,7 @@ import { age, interactive, json, next, table, UsageError, type Ctx } from "../io
 import type { Command } from "../registry.ts";
 import { previewLines } from "./ports.ts";
 import { bytesText } from "./storage.ts";
-import { confirmByName, describe, envArg, madeLine, nextForState, pauseLine, renderEnvironment, stateText, waitFor, workNext } from "./common.ts";
+import { confirmByName, describe, envArg, hourlyLine, madeLine, money, nextForState, pauseLine, renderEnvironment, SOURCE, stateText, waitFor, workNext } from "./common.ts";
 
 const newUsage = `usage: hangar new [<name>] [options]
 
@@ -36,7 +36,23 @@ one (brisk-otter). Names are lower case letters, digits and hyphens.
   --no-wait               return once Hangar has accepted it
   --timeout <seconds>     how long to wait until it is ready (default 600)
   --json                  print the environment as JSON
+
+Before it creates, it prints what it is estimated to cost an hour there;
+hangar spec shows that for each provider without creating anything.
 `;
+
+/** `estimate: $0.0416/hr on aws (sample prices as of 2026-11-01)`, from a spec check of the same request: before anything bills. */
+async function estimateLine(ctx: Ctx, body: Record<string, unknown>, provider: string | undefined): Promise<string | undefined> {
+  const answer = await clientFor(ctx)
+    .json(SpecCheckResponse.loose(), "POST", "/v1/specs:check", { body })
+    .catch(() => undefined);
+  // The provider named, else the one the broker uses when none is: the default it marks.
+  const where = answer?.providers.find((each) => (provider ? each.provider === provider : each.default));
+  // Nothing prices it there: nothing to say before it starts (status and cost say "not priced" after).
+  if (!where?.ok || !where.estimate) return undefined;
+  const e = where.estimate;
+  return `estimate: ${money(e.costHourly, e.currency, 4)}/hr on ${where.provider} (${e.label ?? SOURCE[e.pricingSource]})`;
+}
 
 async function createEnvironment(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(
@@ -83,16 +99,18 @@ async function createEnvironment(argv: string[], ctx: Ctx): Promise<number> {
   }
 
   const api = environments(clientFor(ctx));
-  let env = await api.create({
-    name,
+  const request = {
     template: values.template,
     spec,
     repo: values.repo ? { url: values.repo, ...(values.ref ? { ref: values.ref } : {}) } : undefined,
     useRepoConfig: values["no-repo-config"] ? false : undefined,
     runtimes: (values.runtime ?? []).map(parseRuntimeRef),
-    labels: parseLabels(values.label),
     provider: values.provider,
-  });
+  };
+  const estimate = values.json ? undefined : await estimateLine(ctx, JSON.parse(JSON.stringify(request)) as Record<string, unknown>, values.provider);
+  let env = await api.create({ name, ...request, labels: parseLabels(values.label) });
+  // Once the broker took it (a budget's hard cap may refuse it), before it is ready.
+  if (estimate) ctx.err(`${estimate}\n`);
   if (values["no-wait"]) {
     ctx.out(values.json ? json(env) : `${env.name} is being created on ${env.provider}\n${next(`hangar status ${env.name} --watch`)}`);
     return 0;
@@ -101,7 +119,7 @@ async function createEnvironment(argv: string[], ctx: Ctx): Promise<number> {
   if (values.json) ctx.out(json(env));
   else {
     const size = madeLine(env);
-    ctx.out(`${env.name} is ready on ${env.provider}${size ? ` (${size})` : ""}\n${await previewLines(api.client, env.name)}${next(await workNext(env, api.client))}`);
+    ctx.out(`${env.name} is ready on ${env.provider}${size ? ` (${size})` : ""}\n${env.cost ? `cost: ${hourlyLine(env.cost)}\n` : ""}${await previewLines(api.client, env.name)}${next(await workNext(env, api.client))}`);
   }
   return 0;
 }
@@ -238,7 +256,9 @@ async function statusCommand(argv: string[], ctx: Ctx): Promise<number> {
 const pauseUsage = `usage: hangar pause [<env>] [--level <level>] [options]
 
 Pause an environment. Each level keeps a different amount, and costs a
-different amount while paused; hangar status shows the levels it has.
+different amount while paused; hangar status shows the levels it has. Archive
+is charged on its snapshot's real size, which can be less than the disk the
+estimate prices.
 
   --level <level>       suspend, stop, park or archive (default: the
                         provider's, or your policy's)
@@ -257,7 +277,8 @@ async function pauseCommand(argv: string[], ctx: Ctx): Promise<number> {
   const ref = await envArg(ctx, given, pauseUsage, api);
   let env = await api.pause(ref, level?.data);
   if (!values["no-wait"]) env = await waitFor(ctx, api, env.envId, ["paused"], `pausing ${env.name}`, timeoutMs);
-  ctx.out(values.json ? json(env) : `${env.state === "paused" ? pauseLine(env) : describe(env)}\n${next(`hangar resume ${env.name}`)}`);
+  const soFar = env.cost ? `so far ${money(env.cost.soFar, env.cost.currency)} (estimate)\n` : "";
+  ctx.out(values.json ? json(env) : `${env.state === "paused" ? pauseLine(env) : describe(env)}\n${soFar}${next(`hangar resume ${env.name}`)}`);
   return 0;
 }
 
@@ -286,7 +307,8 @@ async function resumeCommand(argv: string[], ctx: Ctx): Promise<number> {
   }
   const restored = !before || before.envId !== env.envId || before.pause?.survives === "snapshot";
   const how = restored ? "restored from its snapshot" : before?.pause?.survives === "memory" ? "where it left off" : "same files";
-  ctx.out(`${env.state === "ready" ? `${env.name} is running again, ${how}` : describe(env)}\n${next(env.state === "ready" ? await workNext(env, api.client) : `hangar status ${env.name} --watch`)}`);
+  const cost = env.state === "ready" && env.cost ? `cost: ${hourlyLine(env.cost)} · so far ${money(env.cost.soFar, env.cost.currency)}\n` : "";
+  ctx.out(`${env.state === "ready" ? `${env.name} is running again, ${how}` : describe(env)}\n${cost}${next(env.state === "ready" ? await workNext(env, api.client) : `hangar status ${env.name} --watch`)}`);
   return 0;
 }
 

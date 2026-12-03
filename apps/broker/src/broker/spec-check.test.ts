@@ -28,7 +28,8 @@ describe("checking a spec against the environment contract", () => {
     expect(body.ok).toBe(true);
     expect(body.notes).toEqual([]);
     expect(body.providers).toEqual([
-      { provider: "eu", scope: "shared", ok: true, unsupported: [], placement: { region: "eu-de", arch: "amd64", capacity: "on-demand" } },
+      // The one a create naming none would use; nothing prices it, and it says so.
+      { provider: "eu", scope: "shared", ok: true, unsupported: [], placement: { region: "eu-de", arch: "amd64", capacity: "on-demand" }, unpriced: "its provider does not price environments", default: true },
       {
         provider: "us",
         scope: "shared",

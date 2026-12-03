@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type Snapshot, type Template, type Zone } from "@hangar/protocol";
+import { Policy, type Environment, type EnvironmentCostDetail, type Snapshot, type Template, type Zone } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { kubeClient, kubernetesProvider, loadKubeAuth } from "@hangar/provider-kubernetes";
 import { startBroker, type RunningBroker } from "./server.ts";
@@ -9,7 +9,7 @@ import { assertFreshBundleImage } from "../../../packages/bundle/src/source.ts";
 /**
  * Everything together on a real cluster: the broker, the kubernetes provider as a namespace-only admin,
  * and the real bundle in the pods. Snapshots on stop and resume after delete; zones driven from inside an
- * environment with hangar zone. Needs a cluster whose pods reach this machine at HANGAR_E2E_NODE_IP:
+ * environment with hangar zone; cost from the operator's rate card, its ledger following the states. Needs a cluster whose pods reach this machine at HANGAR_E2E_NODE_IP:
  *   HANGAR_K8S_REAL_KUBECONFIG=… HANGAR_E2E_NODE_IP=192.0.2.2 HANGAR_K8S_REAL_FIXED_NAMESPACE=team-perf \
  *   HANGAR_K8S_REAL_CA="$(cat ca.pem)" bun test apps/broker/src/real-cluster.e2e.test.ts
  * HANGAR_TEST_BUNDLE_IMAGE names another bundle image than hangar-bundle:dev, so a branch can test its own.
@@ -62,6 +62,7 @@ describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", ()
       networkProfiles: { open: { egress: ["**"], default: true } },
       snapshots: { enabled: true, interval: "30m", retention: "7d", keep: 3, maxSize: "64mb" },
       zones: { rules: [{ name: "e2e", match: { templates: ["perf"] }, targets: [{ mode: "fixed", namespace: fixed, quota: { cpus: 2, memory: "2gb" } }] }] },
+      cost: { ratecards: [{ providers: ["k8s"], name: "Platform chargeback", cpuHourly: 0.03, memoryGbHourly: 0.004, diskGbMonthly: 0.1 }] },
     });
     const templates = new Map<string, Template>([
       [
@@ -87,6 +88,10 @@ describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", ()
     expect(env.envId).toBeDefined();
     await until("ready", async () => ((await alice<Environment>("GET", `/v1/environments/${env.envId}`)).body.state === "ready" ? true : undefined));
     expect((await sh(env.envId, "mkdir -p ~/notes && echo 'remember the cache key' > ~/notes/todo.txt && cat ~/notes/todo.txt")).stdout.trim()).toBe("remember the cache key");
+    // Priced by the rate card (the kubernetes provider has no estimate verb): 0.5 CPU, 512 MB and a 1 GB disk.
+    const priced = (await alice<Environment>("GET", `/v1/environments/${env.envId}`)).body;
+    expect(priced.cost).toMatchObject({ currency: "USD", pricingSource: "ratecard", label: "Platform chargeback" });
+    expect(priced.cost!.hourly).toBeCloseTo(0.5 * 0.03 + 0.512 * 0.004 + 0.1 / 730, 4);
 
     // The agent, from inside the environment: a zone, an app deployed through Hangar, reached from the environment.
     const zone = JSON.parse((await sh(env.envId, "/opt/hangar/bin/hangar zone request --cpus 1 --memory 512mb --namespace " + fixed + " --reason 'e2e load test'")).stdout) as Zone;
@@ -127,6 +132,13 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
       return items.some((s) => s.reason === "pause") ? items : undefined;
     }, 120_000);
     expect(snapshots[0]).toMatchObject({ reason: "pause", owner: "alice" });
+    // The ledger followed it: running (pausing too, while the pod still runs), then paused at storage only;
+    // so far is the sum of the intervals.
+    await until("paused", async () => ((await alice<Environment>("GET", `/v1/environments/${env.envId}`)).body.state === "paused" ? true : undefined), 120_000);
+    const ledger = (await alice<EnvironmentCostDetail>("GET", `/v1/environments/${env.envId}/cost`)).body;
+    expect(ledger.intervals.some((i) => i.state === "ready" && i.computeRate > 0)).toBe(true);
+    expect(ledger.intervals[0], JSON.stringify(ledger.intervals)).toMatchObject({ state: "paused", level: "stop", computeRate: 0, diskGb: 1 });
+    expect(ledger.soFar).toBeCloseTo(ledger.intervals.reduce((sum, i) => sum + i.amount, 0), 6);
 
     // Delete: the zone goes first, with exactly its app; the team's own objects stay.
     await alice("DELETE", `/v1/environments/${env.envId}`);

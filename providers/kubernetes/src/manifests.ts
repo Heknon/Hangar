@@ -1,4 +1,4 @@
-import { HangarError, type AssertionConfig, type EnvironmentTelemetry, type GitCredential, type HangarAccess, type ResolvedSpec, type RuntimeRequest } from "@hangar/protocol";
+import { CONTROL_PORT, HangarError, type AssertionConfig, type EnvironmentTelemetry, type GitCredential, type HangarAccess, type ResolvedSpec, type RuntimeRequest } from "@hangar/protocol";
 import { COMPONENT_COMMANDS, canonicalJson, componentsScript, neededComponents, parseSize, sha256 } from "@hangar/core";
 import type { KubernetesConfig } from "./config.ts";
 import type { KubeObject } from "./kube.ts";
@@ -389,7 +389,11 @@ function networkRules(spec: ResolvedSpec, config: KubernetesConfig) {
     to: [{ ipBlock: { cidr: rule.cidr } }],
     ...(rule.ports.length ? { ports: rule.ports.map((port) => ({ protocol: "TCP", port })) } : {}),
   }));
-  return { ingress: [{ from: [peer(config.gateway)] }], egress: [dns, ...broker, ...allow] };
+  // Environment networks' direct path: the namespace's other environments, on the control port only.
+  const environments = { podSelector: { matchLabels: { [LABEL.managed]: "true", [LABEL.role]: "environment" } } };
+  const control = [{ protocol: "TCP", port: CONTROL_PORT }];
+  const direct = config.directNetwork ? { ingress: [{ from: [environments], ports: control }], egress: [{ to: [environments], ports: control }] } : { ingress: [], egress: [] };
+  return { ingress: [{ from: [peer(config.gateway)] }, ...direct.ingress], egress: [dns, ...broker, ...allow, ...direct.egress] };
 }
 
 /** Default deny for one environment's pod: DNS, the broker, its network profile, and the gateway in. */

@@ -23,7 +23,7 @@ export const Inputs = z
     /** The trace this bootstrap continues, and where to send its spans; absent, bootstrap exports nothing. */
     telemetry: EnvironmentTelemetry.optional(),
     /** What the environment is told about itself: its name, the Hangar URL, the region its provider picked. */
-    context: z.object({ name: z.string().optional(), url: z.string().optional(), region: z.string().optional() }).optional(),
+    context: z.object({ name: z.string().optional(), url: z.string().optional(), region: z.string().optional(), networks: z.array(z.string()).optional() }).optional(),
   })
   .superRefine((inputs, ctx) => {
     if (inputs.git && !(inputs.git.secret in inputs.secrets)) {

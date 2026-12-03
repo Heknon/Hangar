@@ -9,9 +9,10 @@ export interface ConnectClaims {
   /**
    * For the control runtime: what the token may open (`run` only, `context` for the broker's rename push, `snapshot`
    * for a named snapshot taken now, or `port` for a preview's, whose runtime is `p<port>`: a tcp channel to that
-   * port); absent, run, shell and tcp.
+   * port), or `peer` for another environment of one of its networks (sub `env:<envId>`): a peer channel only;
+   * absent, run, shell and tcp.
    */
-  control?: "run" | "context" | "snapshot" | "port";
+  control?: "run" | "context" | "snapshot" | "port" | "peer";
   /** A registered gateway (POST /v1/gateways): only that gateway accepts the token, and the broker's refuses it. */
   gw?: string;
   /** For a gateway check: what the gateway answers with, keyed by its own token. */

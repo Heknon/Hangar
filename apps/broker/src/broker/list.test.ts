@@ -141,7 +141,7 @@ describe("recently deleted", () => {
     expect(t.ids(await t.broker.list(alice))).toEqual([]);
 
     t.clock.now += 29 * DAY;
-    expect(await t.broker.prune()).toEqual({ environments: 2, audit: 0 });
+    expect(await t.broker.prune()).toEqual({ environments: 2, audit: 0, ledger: 0 });
     expect(t.ids(await t.broker.list(alice, { deleted: "1" }))).toEqual([byTtl]);
     expect(await t.broker.store.getEnv(byUser)).toBeUndefined();
     expect(readAudit(t.dataDir).at(-1)).toMatchObject({ user: "system", action: "retention.prune", result: "ok", count: 2 });

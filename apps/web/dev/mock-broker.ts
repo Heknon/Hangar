@@ -74,6 +74,35 @@ const orgs = new Map<string, OrgRow>([
   ["platform", { slug: "platform", name: "Platform team", createdAt: "2026-09-01T09:00:00Z", members: new Map([["admin", { role: "owner", joinedAt: "2026-09-01T09:00:00Z" }], ["alice", { role: "admin", joinedAt: "2026-09-02T09:00:00Z" }], ["bob", { role: "member", joinedAt: "2026-10-12T09:00:00Z" }]]), retention: { deletedDays: 14 } }],
 ]);
 const retentionByUser = new Map<string, Record<string, number>>();
+/** Environment networks (next.md section 19): members by envId, the ports each exposes, and pairs that talked. */
+type NetworkRow = { id: string; name: string; owner: string; org?: string; createdAt: string; members: { envId: string; addedAt: string; joined: boolean; names?: "hosts" | "file" }[]; pairs: { from: string; to: string; path: "direct" | "relay"; latencyMs?: number; reason?: string; at: string }[] };
+const networks = new Map<string, NetworkRow>([
+  [
+    "staging",
+    {
+      id: "net-5a1e0c7b2d9f4e01",
+      name: "staging",
+      owner: "alice",
+      createdAt: "2026-12-01T09:30:00Z",
+      members: [
+        { envId: "env-7f3a2c", addedAt: "2026-12-01T09:31:00Z", joined: true, names: "hosts" },
+        { envId: "env-4a77e1", addedAt: "2026-12-01T09:32:00Z", joined: true, names: "hosts" },
+        { envId: "env-c2e810", addedAt: "2026-12-02T14:00:00Z", joined: true, names: "file" },
+      ],
+      pairs: [
+        { from: "env-7f3a2c", to: "env-4a77e1", path: "relay", latencyMs: 18.4, at: "2026-12-03T08:58:00Z" },
+        { from: "env-7f3a2c", to: "env-c2e810", path: "relay", latencyMs: 41.2, reason: "direct ws://10.42.0.17:7022/ timed out after 2s; the clusters' pod networks are not routed to each other", at: "2026-12-03T08:59:00Z" },
+        { from: "env-c2e810", to: "env-7f3a2c", path: "relay", latencyMs: 39.9, at: "2026-12-03T08:59:30Z" },
+      ],
+    },
+  ],
+  ["perf-lab", { id: "net-0c3b44e19a7d2f55", name: "perf-lab", owner: "alice", createdAt: "2026-11-20T09:30:00Z", members: [], pairs: [] }],
+]);
+/** Ports exposed to one network, by `${networkId} ${envId}`: the environment's other networks do not get them. */
+const networkPorts = new Map<string, number[]>([
+  ["net-5a1e0c7b2d9f4e01 env-4a77e1", [5432]],
+  ["net-5a1e0c7b2d9f4e01 env-c2e810", [6379, 9092]],
+]);
 const RETENTION_BOUNDS = { deletedDays: { min: 1, max: 90, default: 30 }, costLedgerDays: { default: 400 }, auditDays: { min: 30, default: 365 } } as const;
 const retentionView = (settings: Record<string, number>) => ({
   settings,
@@ -341,6 +370,7 @@ const providers: StoredProvider[] = [
     insecureSkipTlsVerify: false,
     imagePullSecrets: [],
     environments: 0,
+    adoptsEnvId: true,
   },
   {
     name: "prod-k8s",
@@ -357,6 +387,7 @@ const providers: StoredProvider[] = [
     createdAt: ago(60 * 24 * 30),
     updatedAt: ago(60 * 24 * 2),
     environments: 0,
+    adoptsEnvId: true,
     lastTest: { ok: true, testedAt: ago(60 * 3), checks: passingChecks("kubernetes") },
   },
   {
@@ -370,6 +401,7 @@ const providers: StoredProvider[] = [
     authMethod: "kubeconfig",
     insecureSkipTlsVerify: false,
     imagePullSecrets: [],
+    adoptsEnvId: true,
     createdAt: ago(60 * 24 * 6),
     updatedAt: ago(60 * 24 * 1),
     environments: 0,
@@ -843,6 +875,89 @@ async function route(req: IncomingMessage, res: ServerResponse) {
       retentionByUser.set(user, input);
     }
     return send(res, 200, retentionView(retentionByUser.get(user) ?? {}));
+  }
+  // Environment networks: the caller's own, by name.
+  const networkView = (n: NetworkRow, withPairs: boolean) => ({
+    id: n.id,
+    name: n.name,
+    owner: n.owner,
+    ...(n.org ? { org: n.org } : {}),
+    createdAt: n.createdAt,
+    members: n.members.flatMap((m) => {
+      const e = environments.find((x) => x.envId === m.envId);
+      if (!e) return [];
+      return [{ envId: e.envId, name: e.name, ref: e.owner === n.owner ? e.name : `${e.owner}/${e.name}`, host: `${e.name}.${n.name}.hangar`, ports: networkPorts.get(`${n.id} ${e.envId}`) ?? [], provider: e.provider, joined: m.joined, ...(m.names ? { names: m.names } : {}), addedAt: m.addedAt }];
+    }),
+    ...(withPairs ? { pairs: n.pairs } : {}),
+  });
+  if (path === "/v1/networks" && method === "GET") return send(res, 200, { items: [...networks.values()].filter((n) => n.owner === user).map((n) => networkView(n, false)) });
+  if (path === "/v1/networks" && method === "POST") {
+    const input = (await body(req)) as { name?: string; org?: string };
+    const name = input.name ?? "";
+    if (!/^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$/.test(name)) return fail("invalid_spec", "a network name is lowercase letters, digits and dashes", "name");
+    if (networks.has(name)) return fail("conflict", `you have a network called ${name} already`, "name");
+    const n: NetworkRow = { id: `net-${randomBytes(8).toString("hex")}`, name, owner: user, createdAt: now(), members: [], pairs: [] };
+    networks.set(name, n);
+    return send(res, 201, networkView(n, true));
+  }
+  const networkMatch = /^\/v1\/networks\/([^/:]+)(?:\/(members)(?:\/([^/]+))?)?$/.exec(path);
+  if (networkMatch) {
+    const n = networks.get(decodeURIComponent(networkMatch[1]!));
+    if (!n || n.owner !== user) return fail("not_found", `no network ${decodeURIComponent(networkMatch[1]!)}`);
+    if (!networkMatch[2] && method === "GET") return send(res, 200, networkView(n, true));
+    if (!networkMatch[2] && method === "DELETE") return (networks.delete(n.name), send(res, 200, {}));
+    if (networkMatch[2] && !networkMatch[3] && method === "POST") {
+      const ref = ((await body(req)) as { env?: string }).env ?? "";
+      const e = environments.find((x) => (x.envId === ref || x.name === ref || `${x.owner}/${x.name}` === ref) && x.state !== "deleted");
+      if (!e) return fail("not_found", `no environment ${ref}`, "env");
+      if (e.owner !== user) return fail("forbidden", `adding ${ref} to a network needs the admin role on it`, "env");
+      if (!n.members.some((m) => m.envId === e.envId)) n.members.push({ envId: e.envId, addedAt: now(), joined: e.state === "ready", ...(e.state === "ready" ? { names: "hosts" as const } : {}) });
+      return send(res, 200, networkView(n, true));
+    }
+    if (networkMatch[3] && method === "DELETE") {
+      const ref = decodeURIComponent(networkMatch[3]);
+      const e = environments.find((x) => x.envId === ref || x.name === ref || `${x.owner}/${x.name}` === ref);
+      if (!e || !n.members.some((m) => m.envId === e.envId)) return fail("not_found", `${ref} is not in network ${n.name}`);
+      n.members = n.members.filter((m) => m.envId !== e.envId);
+      n.pairs = n.pairs.filter((p) => p.from !== e.envId && p.to !== e.envId);
+      return send(res, 200, {});
+    }
+  }
+  const netPortMatch = /^\/v1\/environments\/([^/:]+)\/network-ports(?:\/([0-9]{1,5}))?$/.exec(path);
+  if (netPortMatch) {
+    const envId = decodeURIComponent(netPortMatch[1]!);
+    const within = [...networks.values()].filter((n) => n.members.some((m) => m.envId === envId));
+    const pick = (given: string | null | undefined) => within.filter((n) => (given ? n.id === given || n.name === given : true));
+    if (method === "POST") {
+      const { port, network } = (await body(req)) as { port?: number; network?: string };
+      const targets = pick(network);
+      if (targets.length !== 1) return send(res, 400, { error: { code: "invalid_spec", message: targets.length ? "say which network the port is for" : "not in that network" } });
+      const key = `${targets[0]!.id} ${envId}`;
+      networkPorts.set(key, [...new Set([...(networkPorts.get(key) ?? []), Number(port)])].sort((a, b) => a - b));
+    }
+    if (method === "DELETE") {
+      for (const n of pick(url.searchParams.get("network"))) {
+        const key = `${n.id} ${envId}`;
+        networkPorts.set(key, (networkPorts.get(key) ?? []).filter((p) => p !== Number(netPortMatch[2])));
+      }
+    }
+    const per = within.map((n) => ({ id: n.id, name: n.name, ...(n.org ? { org: n.org } : {}), ports: networkPorts.get(`${n.id} ${envId}`) ?? [] }));
+    return send(res, 200, { items: [...new Set(per.flatMap((n) => n.ports))].sort((a, b) => a - b), networks: per });
+  }
+  const moveMatch = /^\/v1\/environments\/([^/:]+):move$/.exec(path);
+  if (moveMatch && method === "POST") {
+    const e = environments.find((x) => x.envId === decodeURIComponent(moveMatch[1]!) && x.owner === user);
+    if (!e) return fail("not_found", `no environment ${moveMatch[1]}`);
+    const input = (await body(req)) as { provider?: string; dryRun?: boolean };
+    const to = providers.find((p) => p.name === input.provider);
+    if (!to) return fail("invalid_spec", `no provider ${input.provider}`, "provider");
+    if (to.name === e.provider) return fail("conflict", `${e.name} is already on ${e.provider}`, "provider");
+    if (to.adoptsEnvId === false) return fail("invalid_spec", `${to.name} cannot start an environment under an id it did not choose, so nothing can be moved onto it`, "provider");
+    const result = { envId: e.envId, name: e.name, from: e.provider, to: to.name, fidelity: "workspace", notes: to.name === "ocp-lab" ? ["ocp-lab runs it as the user OpenShift assigns: peers' names go in HANGAR_PEERS, not /etc/hosts."] : [] };
+    if (input.dryRun) return send(res, 200, { ...result, dryRun: true });
+    e.provider = to.name;
+    setPlan(e, BOOT);
+    return send(res, 200, result);
   }
   // Orgs: the caller's, with members for one; owners and admins manage them.
   const orgView = (o: OrgRow, withMembers: boolean) => ({
