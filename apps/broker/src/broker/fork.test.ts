@@ -21,6 +21,8 @@ import { api, GATEWAY_SECRET, readAudit, spyClient, tempDir, testConfig, testDb,
 
 type Items<T> = { items: T[] };
 const DAY = 86_400_000;
+const CAROL = "carol-token-0123456789a";
+const DAVE = "dave-token-0123456789ab";
 
 const freePort = () =>
   new Promise<number>((resolve) => {
@@ -109,7 +111,8 @@ async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-sna
     snapshots: { enabled: options.snapshots ?? true, retention: "7d", keep: options.keep ?? 2, maxSize: "1mb", ...(options.named ? { named: options.named } : {}) },
   });
   const dataDir = tempDir();
-  broker = await startBroker(testConfig(dataDir, { gatewayUrl: `http://127.0.0.1:${gatewayPort}` }), {
+  const auth = { tokens: { [TOKENS.alice]: { user: "alice" }, [TOKENS.bob]: { user: "bob" }, [TOKENS.root]: { user: "root", admin: true }, [CAROL]: { user: "carol" }, [DAVE]: { user: "dave" } } };
+  broker = await startBroker(testConfig(dataDir, { gatewayUrl: `http://127.0.0.1:${gatewayPort}`, auth }), {
     db: testDb(),
     providers: { local: recording },
     policy,
@@ -140,6 +143,8 @@ async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-sna
     alice,
     bob: api(broker.url, TOKENS.bob),
     root: api(broker.url, TOKENS.root),
+    carol: api(broker.url, CAROL),
+    dave: api(broker.url, DAVE),
     tokens,
     restoreFor,
     advance: (ms: number) => (offset += ms),
@@ -148,6 +153,74 @@ async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-sna
     verbs: () => provider.calls.map((c) => c.verb),
   };
 }
+
+describe("an org's data stays in the org", () => {
+  /** carol owns acme, dave is its admin, alice a plain member who made `orgapp` in it (so she owns that one). */
+  const orgSetup = async () => {
+    const t = await setup();
+    for (const who of [t.alice, t.dave]) await who("GET", "/v1/me");
+    expect((await t.carol("POST", "/v1/orgs", { slug: "acme", name: "Acme" })).status).toBe(201);
+    expect((await t.carol("POST", "/v1/orgs/acme/members", { user: "alice" })).status).toBe(200);
+    expect((await t.carol("POST", "/v1/orgs/acme/members", { user: "dave", role: "admin" })).status).toBe(200);
+    const org = (await t.alice<Environment>("POST", "/v1/environments", { name: "orgapp", runtimes: ["echo"], org: "acme" })).body;
+    expect(org.owner).toBe("acme");
+    return { t, org };
+  };
+
+  it("a fork of an org's environment is the org's, and its copy too; a plain member cannot take one personal, its admin can", async () => {
+    const { t, org } = await orgSetup();
+    // The plan says where it will go before it starts.
+    const plan = await t.alice<ForkResponse>("POST", `/v1/environments/${org.envId}:fork`, { name: "mine", dryRun: true });
+    expect([plan.status, plan.body.org]).toEqual([200, "acme"]);
+    const fork = await t.alice<ForkResponse>("POST", `/v1/environments/${org.envId}:fork`, { name: "mine" });
+    expect([fork.status, fork.body.org, fork.body.environment?.owner, fork.body.environment?.org]).toEqual([202, "acme", "acme", "acme"]);
+    const copies = await t.broker.snapshots.list(fork.body.envId!);
+    expect(copies.map((c) => [c.owner, c.reason])).toEqual([["org:acme", "fork"]]);
+
+    const personal = await t.alice("POST", `/v1/environments/${org.envId}:fork`, { name: "mine2", personal: true });
+    expect([personal.status, personal.body.error?.code]).toEqual([403, "forbidden"]);
+    expect(personal.body.error?.message).toContain("acme's admin role");
+    expect(personal.body.error?.message).toContain("without personal");
+    const plain = await t.dave<ForkResponse>("POST", `/v1/environments/${org.envId}:fork`, { name: "daves", personal: true });
+    expect([plain.status, plain.body.org, plain.body.environment?.owner]).toEqual([202, undefined, "dave"]);
+
+    // Once alice leaves acme, what she forked from it is the org's still, not hers.
+    expect((await t.carol("DELETE", "/v1/orgs/acme/members/alice")).status).toBe(200);
+    expect((await t.alice("GET", `/v1/environments/${fork.body.envId}`)).status).toBe(404);
+    expect((await t.carol("GET", `/v1/environments/${fork.body.envId}`)).status).toBe(200);
+  });
+
+  it("a create restoring an org's snapshot lands in that org; taking it personal, or to another org, needs the org's admin role", async () => {
+    const { t, org } = await orgSetup();
+    const saved = await t.alice<Snapshot>("POST", `/v1/environments/${org.envId}/snapshots`, { name: "base" });
+    expect(saved.status).toBe(201);
+    const restored = await t.alice<Environment>("POST", "/v1/environments", { name: "mine", runtimes: ["echo"], restoreFrom: saved.body.id });
+    expect([restored.status, restored.body.owner, restored.body.org]).toEqual([202, "acme", "acme"]);
+    expect(await t.restoreFor(restored.body.envId)).toMatch(/^archive of /);
+
+    const personal = await t.alice("POST", "/v1/environments", { name: "mine2", runtimes: ["echo"], restoreFrom: saved.body.id, personal: true });
+    expect([personal.status, personal.body.error?.code]).toEqual([403, "forbidden"]);
+    expect(personal.body.error?.message).toContain("acme's admin role");
+    // Into another org of hers is taking it out of acme too.
+    expect((await t.alice("POST", "/v1/orgs", { slug: "alices", name: "Alices" })).status).toBe(201);
+    const elsewhere = await t.alice("POST", "/v1/environments", { name: "mine3", runtimes: ["echo"], restoreFrom: saved.body.id, org: "alices" });
+    expect([elsewhere.status, elsewhere.body.error?.code]).toEqual([403, "forbidden"]);
+    const both = await t.alice("POST", "/v1/environments", { name: "mine4", runtimes: ["echo"], restoreFrom: saved.body.id, org: "acme", personal: true });
+    expect([both.status, both.body.error?.path]).toEqual([400, "personal"]);
+    const dave = await t.dave<Environment>("POST", "/v1/environments", { name: "daves", runtimes: ["echo"], restoreFrom: saved.body.id, personal: true });
+    expect([dave.status, dave.body.owner]).toEqual([202, "dave"]);
+
+    expect((await t.carol("DELETE", "/v1/orgs/acme/members/alice")).status).toBe(200);
+    expect((await t.alice("GET", `/v1/environments/${restored.body.envId}`)).status).toBe(404);
+  });
+
+  it("a person's environment forks to the forker, as before, and personal there changes nothing", async () => {
+    const t = await setup();
+    const env = await t.create("app");
+    const fork = await t.alice<ForkResponse>("POST", `/v1/environments/${env.envId}:fork`, { name: "copy", personal: true });
+    expect([fork.status, fork.body.org, fork.body.environment?.owner]).toEqual([202, undefined, "alice"]);
+  });
+});
 
 describe("named snapshots", () => {
   it("are taken now from a running environment, listed by name, never pruned, and limited by policy", async () => {

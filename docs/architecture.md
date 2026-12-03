@@ -935,7 +935,7 @@ paused before the restore stays paused); if
 that start fails too, or the start after a restore does, it is recorded paused as it is, and the error says
 so and to `hangar resume` it. An archived environment has no disk to restore onto, so the answer points at fork.
 
-**Fork.** `POST /v1/environments/{id}:fork` `{name, snapshot?, dryRun?}` makes a new environment with its own
+**Fork.** `POST /v1/environments/{id}:fork` `{name, snapshot?, dryRun?, personal?}` makes a new environment with its own
 envId, disk, credentials and secrets; zones are not copied. The broker picks the best method the provider
 advertises in `capabilities.fork.methods` (`volume-clone`, then `volume-snapshot`) whose stored probe result
 for the environment's scope says available, else `light`: a snapshot taken now (or the newest, when the
@@ -1191,8 +1191,18 @@ snapshot's environment too, deleted or not (`admin` and up). So do saving a name
 /v1/environments/{id}/snapshots`, scope `snapshots:write`), restoring one (`:restore`, `snapshots:write`) and
 forking (`:fork`, `envs:create`): `admin` and up, never a viewer or a user; listing them is anyone who sees it.
 A named snapshot a sharee saves is the environment owner's (a person's or an org's) and counts toward the
-owner's named quota, as it goes with the environment. A fork is the forker's own environment, within their
-token's limits, and so is the copy of the snapshot a light fork starts from. `POST /v1/providers/{name}:check`
+owner's named quota, as it goes with the environment. A fork is made within the forker's token's limits.
+
+**An org's data stays in the org.** A fork of a person's environment is the forker's own, and so is the copy
+of the snapshot a light fork starts from. A fork of an org's environment is that org's (`org:<slug>`, its
+names and quota), as is its copy, whoever in the org made it; so is an environment created with `restoreFrom`
+one of an org environment's snapshots. A member who leaves the org loses it with the rest of the org's
+environments. Making such a copy the caller's own (`personal: true` on the fork or the create; `hangar fork
+--personal`; the console's "Make it mine") or another org's (`org` on the create) takes the data out of the
+org and needs that org's admin role or its owner's (or an operator admin); anyone else gets 403 saying so and
+how to keep it in the org. Someone outside the org it is shared with cannot fork it or restore its snapshots
+into a new environment at all, since the copy would be the org's. The fork's plan (and its dry run) says
+`org` when it lands in one, which the CLI prints and the console shows ("Belongs to") before it starts. `POST /v1/providers/{name}:check`
 is the provider's owner's (an operator admin's for a shared one) and needs the `admin` scope. A deleted environment has no shares: only
 those with the owner role on it (its owner; for an org's, the org's owners and admins and the member who
 made it) see it, and resume or recreate it, as its owner's again.

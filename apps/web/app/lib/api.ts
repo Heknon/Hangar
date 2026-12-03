@@ -297,9 +297,15 @@ export function createClient(options: ClientOptions = {}) {
       saveSnapshot: (envId: string, name: string, kind: SnapshotKind = "light") => call("POST", `/v1/environments/${seg(envId)}/snapshots`, { body: { name, kind }, schema: Snapshot }),
       /** Back to one of its snapshots, by name or id. */
       restore: (envId: string, snapshot: string) => call("POST", `/v1/environments/${seg(envId)}:restore`, { body: { snapshot }, schema: Environment }),
-      /** A new environment from this one (or from one of its snapshots). `dryRun` only says how it would be copied. */
-      fork: (envId: string, name: string, options: { snapshot?: string | undefined; dryRun?: boolean } = {}) =>
-        call("POST", `/v1/environments/${seg(envId)}:fork`, { body: { name, ...(options.snapshot ? { snapshot: options.snapshot } : {}), ...(options.dryRun ? { dryRun: true } : {}) }, schema: ForkResponse }),
+      /**
+       * A new environment from this one (or from one of its snapshots). `dryRun` only says how it would be copied
+       * and whose it would be; `personal` makes a fork of an org's environment the caller's (the org's admins only).
+       */
+      fork: (envId: string, name: string, options: { snapshot?: string | undefined; dryRun?: boolean; personal?: boolean } = {}) =>
+        call("POST", `/v1/environments/${seg(envId)}:fork`, {
+          body: { name, ...(options.snapshot ? { snapshot: options.snapshot } : {}), ...(options.dryRun ? { dryRun: true } : {}), ...(options.personal ? { personal: true } : {}) },
+          schema: ForkResponse,
+        }),
     },
     snapshots: {
       remove: (id: string) => call("DELETE", `/v1/snapshots/${seg(id)}`),

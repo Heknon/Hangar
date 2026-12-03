@@ -101,8 +101,10 @@ export function environments(client: BrokerClient) {
     saveSnapshot: (ref: string, name: string, kind: SnapshotKind) => client.json(Snapshot, "POST", envPath(ref, "/snapshots"), { body: { name, kind } }),
     restore: (ref: string, snapshot: string) => client.json(One, "POST", envPath(ref, ":restore"), { body: { snapshot } }) as Promise<ApiEnvironment>,
     deleteSnapshot: (id: string) => client.json(z.unknown(), "DELETE", `/v1/snapshots/${encodeURIComponent(id)}`),
-    fork: (ref: string, name: string, options: { snapshot?: string | undefined; dryRun?: boolean } = {}) =>
-      client.json(ForkResponse.extend({ environment: ApiEnvironment.optional() }), "POST", envPath(ref, ":fork"), { body: { name, ...(options.snapshot ? { snapshot: options.snapshot } : {}), ...(options.dryRun ? { dryRun: true } : {}) } }),
+    fork: (ref: string, name: string, options: { snapshot?: string | undefined; dryRun?: boolean; personal?: boolean | undefined } = {}) =>
+      client.json(ForkResponse.extend({ environment: ApiEnvironment.optional() }), "POST", envPath(ref, ":fork"), {
+        body: { name, ...(options.snapshot ? { snapshot: options.snapshot } : {}), ...(options.dryRun ? { dryRun: true } : {}), ...(options.personal ? { personal: true } : {}) },
+      }),
     connect: (ref: string) => client.json(ConnectResponse, "POST", envPath(ref, ":connect")),
     /** Feed status changes to `done` until it returns true (it may throw to abort). */
     async follow(ref: string, done: (env: ApiEnvironment) => boolean, timeoutMs: number): Promise<ApiEnvironment> {

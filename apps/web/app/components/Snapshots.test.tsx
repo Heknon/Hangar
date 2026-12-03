@@ -10,13 +10,14 @@ const realApi = { ...(await import("../lib/api.ts")) };
 const { ApiError } = realApi;
 const list = mock(async (): Promise<Snapshot[]> => []);
 const save = mock(async (envId: string, name: string, kind?: string): Promise<Snapshot> => ({ id: "snap-new000", envId, owner: "u", createdAt: new Date().toISOString(), size: 10, reason: "manual", name, kind: kind as "light" }));
-const fork = mock(async (_envId: string, name: string, options: { snapshot?: string; dryRun?: boolean } = {}): Promise<ForkResponse> => ({
+const fork = mock(async (envId: string, name: string, options: { snapshot?: string; dryRun?: boolean; personal?: boolean } = {}): Promise<ForkResponse> => ({
   name,
   method: "light",
   fidelity: "workspace",
   skipped: [{ method: "volume-clone", reason: "storage class local-path is not a CSI driver" }],
   notes: ["A light fork has the repository's files."],
   ...(options.dryRun ? {} : { envId: "env-new" }),
+  ...(envId === "env-org" && !options.personal ? { org: "acme" } : {}),
 }));
 mock.module("../lib/api.ts", () => ({
   ...realApi,
@@ -122,7 +123,7 @@ describe("fork", () => {
     await act(() => wait(350));
     expect(fork.mock.calls[0]).toEqual(["env-1", "my-app-fork", { snapshot: undefined, dryRun: true }]);
     expect(text(host.querySelector(".fork-plan"))).toBe(
-      "Copies The workspace and what its agents keep How Fork from a light snapshot Unavailable Fork by cloning the disk storage class local-path is not a CSI driver A light fork has the repository's files.",
+      "Belongs to You Copies The workspace and what its agents keep How Fork from a light snapshot Unavailable Fork by cloning the disk storage class local-path is not a CSI driver A light fork has the repository's files.",
     );
     await click(button("Fork"));
     expect(fork.mock.calls.at(-1)).toEqual(["env-1", "my-app-fork", { snapshot: undefined }]);
@@ -142,6 +143,19 @@ describe("fork", () => {
     await act(() => wait(350));
     expect(fork.mock.calls.at(-1)).toEqual(["env-1", "try-migration", { snapshot: "before-upgrade", dryRun: true }]);
     expect(button("Fork").disabled).toBe(false);
+  });
+
+  it("says a fork of an org's environment will be the org's, and asks for it to be mine when ticked", async () => {
+    await render(<ForkPanel envId="env-org" envName="org-app" onClose={() => {}} onForked={() => {}} />);
+    await act(() => wait(350));
+    expect(text(host.querySelector(".fork-plan"))).toStartWith("Belongs to Org acme, as its source does Copies");
+    expect(text(host.querySelector(".check"))).toBe("Make it mine, not acme's (needs acme's admin role)");
+    await click(host.querySelector<HTMLInputElement>(".check input")!);
+    await act(() => wait(350));
+    expect(fork.mock.calls.at(-1)).toEqual(["env-org", "org-app-fork", { snapshot: undefined, dryRun: true, personal: true }]);
+    expect(text(host.querySelector(".fork-plan"))).toStartWith("Belongs to You Copies");
+    await click(button("Fork"));
+    expect(fork.mock.calls.at(-1)).toEqual(["env-org", "org-app-fork", { snapshot: undefined, personal: true }]);
   });
 });
 

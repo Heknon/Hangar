@@ -110,7 +110,7 @@ environment are listed only there.
 | `hangar logs <env> [-f] [--runtime NAME]` | bootstrap and runtime logs |
 | `hangar pause <env> [--level suspend\|stop\|park\|archive]` | pause (section 5); print `paused (Park) · disk kept · $0.0011/hr · so far $0.0014` |
 | `hangar resume <env>` | from any pause level, or restore a deleted environment; print `my-app is running again, same files · so far $0.0014` |
-| `hangar fork <env> <new-name> [--from SNAPSHOT] [--provider P]` | section 6; to another provider, section 19 |
+| `hangar fork <env> <new-name> [--from SNAPSHOT] [--personal] [--provider P]` | section 6; to another provider, section 19. A fork of an org's environment is the org's; `--personal` (the org's admins only) makes it yours |
 | `hangar move <env> --provider <name> [--region eu]` | move to another provider or region, keeping the envId, name, shares and networks (section 19) |
 | `hangar rename <env> <new-name>` | rename |
 | `hangar delete <env> [--keep-snapshots]` | delete |
@@ -414,7 +414,9 @@ fidelity: "disk" | "workspace", notes: [...] }`.
 environment that is running is snapshotted first: a light snapshot via the bundle, or a disk snapshot
 via the provider (crash-consistent, the same as a power cut). The new environment gets its own
 envId, disk, credentials and secrets. Secrets are re-resolved for the caller, and zones are not
-copied.
+copied. A fork of an org's environment lands in that org, as does a create restoring one of its
+snapshots: an org's data stays in the org. `personal: true` makes it the caller's own instead, and only
+the org's admins and owners may (built in phase 3; architecture.md, "An org's data stays in the org").
 
 **Named snapshots.** `POST /v1/environments/{id}/snapshots` with `{ name, kind?: "light" | "disk" }`.
 Named snapshots are never pruned by retention. They are removed only explicitly, or when their

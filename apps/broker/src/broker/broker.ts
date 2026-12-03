@@ -720,15 +720,27 @@ export class Broker {
   async create(user: Principal, body: unknown): Promise<Environment> {
     const request = this.#withinLimits(user, parseOrThrow(CreateEnvironmentRequest, body, "request"));
     const requestId = request.requestId ?? randomUUID();
-    // In an org: the caller must be one of its members; anyone else is told there is no such org.
-    const owner = request.org === undefined ? user.id : await this.#orgOwnerFor(user, request.org);
+    if (request.personal && request.org !== undefined) throw new HangarError("invalid_spec", "personal and org each say whose it is: give one", { path: "personal" });
+    // Restoring a snapshot: one the caller may manage (`snapshots` on its environment), and the new environment
+    // lands where that one's data may go (#landing): an org's stays in the org unless its admin takes it out.
+    let restoreFrom: string | undefined;
+    let owner: string;
+    if (request.restoreFrom !== undefined) {
+      if (!this.snapshots.enabled) throw new HangarError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)", { path: "restoreFrom" });
+      const snapshot = await this.#snapshotFor(user, request.restoreFrom, { path: "restoreFrom" });
+      restoreFrom = snapshot.id;
+      owner = await this.#landing(user, (await this.store.getEnv(snapshot.envId))!, request, "restore");
+    } else {
+      // In an org: the caller must be one of its members; anyone else is told there is no such org.
+      owner = request.org === undefined ? user.id : await this.#orgOwnerFor(user, request.org);
+    }
     const existing = await this.store.findByRequest(owner, requestId);
     if (existing) return this.#view(existing);
 
     let specHashForAudit: string | null = null;
     return this.#auditedEnv(user.id, "create", null, () => specHashForAudit, async () => {
       if (request.name !== undefined && (await this.store.nameTaken(owner, request.name))) {
-        throw new HangarError("conflict", owner === user.id ? `you already have an environment named ${request.name}` : `${request.org} already has an environment named ${request.name}`, { path: "name" });
+        throw new HangarError("conflict", owner === user.id ? `you already have an environment named ${request.name}` : `${orgSlugOf(owner)} already has an environment named ${request.name}`, { path: "name" });
       }
       const name = request.name ?? (await this.#freeName(owner, user.limits?.name?.slice(0, -1)));
       const generatedName = request.name === undefined;
@@ -741,13 +753,6 @@ export class Broker {
       if (unmet[0]) throw new HangarError("unsupported_field", unmet[0].reason, { path: unmet[0].field });
       // forwardPorts are Hangar's to meet (previews), so Hangar says what it cannot preview.
       checkForwardPorts(spec.forwardPorts);
-
-      let restoreFrom: string | undefined;
-      if (request.restoreFrom !== undefined) {
-        if (!this.snapshots.enabled) throw new HangarError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)", { path: "restoreFrom" });
-        const snapshot = await this.#snapshotFor(user, request.restoreFrom, { path: "restoreFrom" });
-        restoreFrom = snapshot.id;
-      }
 
       const row = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: request.labels, template: template?.name, requestId, owner, ...(restoreFrom ? { restoreFrom } : {}) });
       if (request.repo && request.useRepoConfig === false) await this.store.setUseRepoConfig(row.envId, false);
@@ -2718,11 +2723,14 @@ export class Broker {
     addPersonal([name, ...(request.snapshot ? [request.snapshot] : [])]);
     addEnvironmentNames([name]);
     return this.#verb(user, "fork", ref, async (row) => {
-      // The fork is the forker's own environment, whoever owns the source: within their token's limits, as a create is.
+      // A fork made by the caller, within their token's limits as a create is. It is the forker's own when the
+      // source is a person's; when it is an org's, the org's, unless its admin takes it out (#landing).
       if (!withinLimits(user.limits, { template: row.template, provider: row.provider, name })) {
         throw new HangarError("forbidden", `this token's limits do not allow an environment named ${name} from template ${row.template ?? "none"} on provider ${row.provider}`, { path: "name" });
       }
-      if (await this.store.nameTaken(user.id, name)) throw new HangarError("conflict", `you already have an environment named ${name}`, { path: "name" });
+      const owner = await this.#landing(user, row, request, "fork");
+      const org = orgSlugOf(owner);
+      if (await this.store.nameTaken(owner, name)) throw new HangarError("conflict", org ? `${org} already has an environment named ${name}` : `you already have an environment named ${name}`, { path: "name" });
       const client = await this.providers.forEnv(row);
       const from = request.snapshot ? await this.#snapshotOf(row, request.snapshot) : undefined;
       const plan = await this.#forkPlan(row, client, from);
@@ -2733,6 +2741,7 @@ export class Broker {
         fidelity: method === "light" ? ("workspace" as const) : ("disk" as const),
         skipped,
         notes: method === "light" ? [...plan.notes, LIGHT_FORK_NOTE] : plan.notes,
+        ...(org ? { org } : {}),
       });
       if (request.dryRun) return describe(plan.methods[0]!);
 
@@ -2747,10 +2756,10 @@ export class Broker {
           let created: EnvRow;
           if (method === "light") {
             const restore = from ?? (await this.#lightSource(row));
-            created = await this.#provision(user, { ...base, requestId: `fork:${row.envId}:${randomUUID()}`, restore, owner: user.id });
+            created = await this.#provision(user, { ...base, requestId: `fork:${row.envId}:${randomUUID()}`, restore, owner });
           } else {
             const source = from?.kind === "disk" ? { method, handle: from.handle! } : { method, envId: row.envId };
-            created = await this.#provision(user, { ...base, requestId: `fork:${row.envId}:${randomUUID()}`, source, owner: user.id });
+            created = await this.#provision(user, { ...base, requestId: `fork:${row.envId}:${randomUUID()}`, source, owner });
           }
           if (row.useRepoConfig === false) await this.store.setUseRepoConfig(created.envId, false);
           this.metrics.forks.add(1, { method, result: "ok" });
@@ -3319,6 +3328,29 @@ export class Broker {
     let direct = (await this.store.shareRoles([row.envId], user.id)).get(row.envId) ?? [];
     if (direct.length && ownerOrgs && !shareOrgs.length) direct = [];
     return highest([...viaOrgs, ...direct]);
+  }
+
+  /**
+   * Whose a copy of `source`'s data is: a fork of it, or a create restoring one of its snapshots. An org's data
+   * stays in the org: the copy of an org's environment is that org's, made by a member of it. Making it the
+   * caller's own (`personal`), or another org's (`org`), takes it out of the org, which needs that org's admin
+   * role or its owner's (or an operator admin). A person's environment's copy is the caller's (or `org`'s).
+   */
+  async #landing(user: Principal, source: EnvRow, wanted: { org?: string | undefined; personal?: boolean | undefined }, what: "fork" | "restore"): Promise<string> {
+    if (wanted.personal && wanted.org !== undefined) throw new HangarError("invalid_spec", "personal and org each say whose it is: give one", { path: "personal" });
+    const asked = wanted.personal ? user.id : wanted.org !== undefined ? await this.#orgOwnerFor(user, wanted.org) : undefined;
+    const slug = orgSlugOf(source.owner);
+    if (!slug) return asked ?? user.id;
+    const role = user.admin ? "owner" : (await this.orgs.memberships(user.id)).get(slug);
+    const copy = what === "fork" ? "a fork of it" : "an environment restored from its snapshot";
+    if ((asked ?? source.owner) === source.owner) {
+      if (role) return source.owner;
+      // Shared with someone outside the org: the copy would be the org's, which is not theirs to make.
+      throw new HangarError("forbidden", `${source.name} is org ${slug}'s, and so is ${copy}, which only ${slug}'s members can make; ask one of them`);
+    }
+    if (role === "owner" || role === "admin") return asked!;
+    const how = what === "fork" ? "fork it without personal (hangar fork, no --personal)" : "create it without personal or org";
+    throw new HangarError("forbidden", `${source.name} is org ${slug}'s, and ${copy} stays in ${slug}: making it ${wanted.personal ? "your own" : `${wanted.org}'s`} needs ${slug}'s admin role. To keep it in ${slug}, ${how}; or ask an admin of ${slug}`, { path: wanted.personal ? "personal" : "org" });
   }
 
   /** `org:<slug>` for a create in an org the caller is in; not found for any other, whether or not it exists. */

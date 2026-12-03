@@ -126,6 +126,9 @@ const NAMES = {
   shareEnv: "lilac-shared-env",
   orgEnv: "fennel-org-env",
   orgTaken: "sorrel-taken-env",
+  /** An org's data stays in the org: a fork of its environment, and a snapshot of it restored into a new one. */
+  orgFork: "yarrow-org-fork",
+  orgSnapshot: "teasel-org-snapshot",
   tokenEnv: "ci-thistle-env",
   tokenRefused: "tansy-refused-name",
   /** Round 2: an environment behind the person's own gateway, which the broker dials at the address it checked. */
@@ -467,8 +470,14 @@ async function phaseFour(): Promise<void> {
   await call("org-view", "GET", `/v1/orgs/${ORG}`);
   await call("org-hidden", "GET", `/v1/orgs/${environmentName}`, undefined, asLocal);
   await call("share-org", "POST", path(shared, "/shares"), { with: `org:${ORG}`, role: "viewer" });
-  await call("org-env", "POST", "/v1/environments", { template: "default", name: NAMES.orgEnv, org: ORG, labels: { task: NAMES.label } }, asLocal);
+  const orgEnv = String((await call("org-env", "POST", "/v1/environments", { template: "default", name: NAMES.orgEnv, org: ORG, labels: { task: NAMES.label } }, asLocal)).envId);
   await call("org-env-taken", "POST", "/v1/environments", { template: "default", name: NAMES.orgTaken, org: ORG }, asLocal);
+  // An org's data stays in the org: the member's fork would be the org's, and taking it, or a restore of one of
+  // its snapshots, as their own is refused naming the environment, the org and the snapshot asked for.
+  await call("org-fork-plan", "POST", path(orgEnv, ":fork"), { name: NAMES.orgFork, dryRun: true }, asLocal);
+  await call("org-fork-personal-refused", "POST", path(orgEnv, ":fork"), { name: NAMES.orgFork, personal: true }, asLocal);
+  await broker.broker.store.insertSnapshot({ id: "snap-leakorg", envId: orgEnv, owner: `org:${ORG}`, key: "k-org", size: 1, reason: "manual", createdAt: new Date().toISOString(), name: NAMES.orgSnapshot });
+  await call("org-restore-personal-refused", "POST", "/v1/environments", { template: "default", name: NAMES.orgFork, restoreFrom: "snap-leakorg", personal: true }, asLocal);
   await call("org-retention", "PUT", `/v1/orgs/${ORG}/retention`, { deletedDays: 9 });
   await call("org-retention-member", "PUT", `/v1/orgs/${ORG}/retention`, { deletedDays: 2 }, asLocal);
   await call("org-retention-view", "GET", `/v1/orgs/${ORG}/retention`, undefined, asLocal);
@@ -1219,6 +1228,10 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["restore-missing"]).toContain(NAMES.snapshotName);
     expect(responses["snapshot-delete-restoring"]).toMatch(/^409 /);
     expect(responses["snapshot-delete-restoring"]).toContain(NAMES.forkName);
+    expect(responses["org-fork-plan"]).toMatch(/^200 /);
+    expect(responses["org-fork-personal-refused"]).toMatch(/^403 .*admin role/);
+    expect(responses["org-fork-personal-refused"]).toContain(NAMES.orgEnv);
+    expect(responses["org-restore-personal-refused"]).toMatch(/^403 .*admin role/);
   });
 
   it("carries the same pseudonym for the same user and one hash for the client address on one day", () => {

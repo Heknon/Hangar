@@ -146,7 +146,12 @@ provider can; elsewhere it copies the repository's files, uncommitted work
 included, and agent history, and says so before it starts. Running programs
 are not copied: the new environment starts its own.
 
+A fork of an org's environment is that org's, as its source is, and says so
+before it starts: an org's data stays in the org. --personal makes it yours
+instead, which needs the org's admin role.
+
   --from <snapshot>     fork from one of its snapshots instead of how it is now
+  --personal            make a fork of an org's environment your own
   --no-wait             return once the fork has started
   --timeout <seconds>   how long to wait until it is ready (default 600)
   --json                print the result as JSON
@@ -163,18 +168,21 @@ function planLines(plan: ForkPlan): string[] {
 }
 
 async function forkCommand(argv: string[], ctx: Ctx): Promise<number> {
-  const { values, positionals: rest } = parse(argv, { from: { type: "string" }, "no-wait": { type: "boolean" }, timeout: { type: "string" }, json: { type: "boolean" } }, forkUsage);
+  const { values, positionals: rest } = parse(argv, { from: { type: "string" }, personal: { type: "boolean" }, "no-wait": { type: "boolean" }, timeout: { type: "string" }, json: { type: "boolean" } }, forkUsage);
   if (rest.length === 1 && ctx.env.HANGAR_ENV_ID) rest.unshift(ctx.env.HANGAR_ENV_ID);
   const [ref, name] = positionals(rest, ["env", "new-name"], forkUsage);
   const timeoutMs = parseSeconds(values.timeout, 600, "timeout");
   const api = environments(clientFor(ctx));
   const source = await envArg(ctx, ref, forkUsage, api);
-  // Said ahead of time when it is less than the whole disk, so nobody is surprised by what is missing.
+  const options = { snapshot: values.from, personal: values.personal };
+  // Said ahead of time when it is less than the whole disk, so nobody is surprised by what is missing, and
+  // when it will be an org's rather than theirs.
   if (!values.json) {
-    const plan = await api.fork(source, name!, { snapshot: values.from, dryRun: true });
+    const plan = await api.fork(source, name!, { ...options, dryRun: true });
+    if (plan.org) ctx.err(`the fork will be org ${plan.org}'s, as ${source} is (--personal makes it yours, with ${plan.org}'s admin role)\n`);
     if (plan.fidelity !== "disk") ctx.err(`${planLines(plan).join("\n")}\n`);
   }
-  const forked = await api.fork(source, name!, { snapshot: values.from });
+  const forked = await api.fork(source, name!, options);
   let env = forked.environment;
   if (env && !values["no-wait"]) env = await waitFor(ctx, api, env.envId, ["ready"], `forking ${source} into ${name}`, timeoutMs);
   if (values.json) {

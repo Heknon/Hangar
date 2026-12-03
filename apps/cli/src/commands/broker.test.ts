@@ -191,8 +191,9 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
     }
     if (sub === "/snapshots") return sendJson(res, 200, { items: snapshots.get(envId) ?? [] });
     if (action === "fork") {
-      const body = req.body as { name: string; dryRun?: boolean; snapshot?: string };
-      const plan = { name: body.name, method: "light", fidelity: "workspace", skipped: [{ method: "volume-clone", reason: "storage class local-path uses provisioner rancher.io/local-path, which is not a CSI driver; cloning a disk needs one" }], notes: ["A light fork has the repository's files, uncommitted work included, and the paths the runtimes and agents keep."] };
+      const body = req.body as { name: string; dryRun?: boolean; snapshot?: string; personal?: boolean };
+      const org = body.personal ? undefined : env.org;
+      const plan = { name: body.name, method: "light", fidelity: "workspace", skipped: [{ method: "volume-clone", reason: "storage class local-path uses provisioner rancher.io/local-path, which is not a CSI driver; cloning a disk needs one" }], notes: ["A light fork has the repository's files, uncommitted work included, and the paths the runtimes and agents keep."], ...(org ? { org } : {}) };
       if (body.dryRun) return sendJson(res, 200, plan);
       const forked = environment(`env-${++counter}`, { name: body.name, template: env.template, pauseLevels: [PARK] });
       envs.set(forked.envId, forked);
@@ -423,6 +424,15 @@ describe("environments", () => {
     const fork = await cli(["fork", "app", "app-try"], { env });
     expect(fork.err).toMatch(/^fork copies the repository's files and uncommitted work, and agent history \(fork from a light snapshot\)\n  not fork by cloning the disk: storage class local-path uses provisioner rancher.io\/local-path, which is not a CSI driver; cloning a disk needs one\n  A light fork has/);
     expect(fork.out).toBe("app-try is ready, forked from app with its files and agent history\nnext: hangar shell app-try\n");
+    expect(fork.err).not.toContain("will be org");
+    // An org's: the fork will be the org's, and it says so first; --personal asks for it to be yours.
+    broker.envs.set(envId, { ...broker.envs.get(envId)!, org: "acme" });
+    const orgFork = await cli(["fork", "app", "app-org"], { env });
+    expect(orgFork.err).toStartWith("the fork will be org acme's, as app is (--personal makes it yours, with acme's admin role)\n");
+    const mine = await cli(["fork", "app", "app-mine", "--personal"], { env });
+    expect(mine.err).not.toContain("will be org");
+    expect(broker.requests.filter((r) => r.path.endsWith(":fork")).at(-1)?.body).toEqual({ name: "app-mine", personal: true });
+    broker.envs.set(envId, { ...broker.envs.get(envId)!, org: undefined } as never);
 
     const gone = await cli(["delete", "app"], { env, answers: ["app"] });
     expect(gone.err).toContain("  - its 1 named snapshot (before-migration); --keep-snapshots keeps them\nIt has no snapshot left, so it cannot be brought back.\n");
