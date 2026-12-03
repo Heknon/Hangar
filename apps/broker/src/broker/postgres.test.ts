@@ -282,4 +282,56 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
       await two.close();
     }
   }, 60_000);
+
+  it("twenty owners saving at once, on two brokers, all finish, and the API answers meanwhile (review 6a r3 B1)", async () => {
+    const admin = postgresDb(url, { max: 1 });
+    await admin.query("create database many_saves");
+    await admin.close();
+    const dir = tempDir();
+    const users = Array.from({ length: 20 }, (_, i) => `saver${String(i).padStart(2, "0")}`);
+    const token = (user: string) => `token-${user}-0123456789abcdef`;
+    const config = testConfig(dir, {
+      mode: "cloud",
+      database: { url: url.replace(/\/hangar$/, "/many_saves") },
+      encryptionKey: randomBytes(32).toString("base64"),
+      auth: { tokens: Object.fromEntries(users.map((user) => [token(user), { user }])) },
+    });
+    const tokens = new Map<string, string>();
+    const memory = memoryProvider({ readyAfterMs: 0 });
+    const provider = inProcessClient({
+      ...memory,
+      async create(request) {
+        const out = await memory.create(request);
+        if (request.hangar) tokens.set(out.envId, request.hangar.token);
+        return out;
+      },
+    });
+    // A copy takes a while, so every save is in flight at once.
+    const disk = filesystemStore(`${dir}/hosted`);
+    const hosted = { ...disk, kind: "hosted", put: async (key: string, body: Buffer) => (await new Promise((resolve) => setTimeout(resolve, 200)), disk.put(key, body)) };
+    const policy = Policy.parse({ ...testPolicy({ running: 10, total: 40 }), snapshots: { enabled: true, retention: "7d", keep: 3, maxSize: "1mb" } });
+    const options = { providers: { local: provider }, policy, templates: testTemplates(), reaper: false, eventPollMs: 1000, hostedStore: hosted, hostedLimit: async () => 1_000_000 };
+    const brokers = [await startBroker(config, options), await startBroker(config, options)];
+    try {
+      const as = (i: number) => api(brokers[i % 2]!.url, token(users[i]!));
+      for (const [i, user] of users.entries()) {
+        await as(i)("GET", "/v1/me");
+        const env = (await as(i)<Environment>("POST", "/v1/environments", { name: "app" })).body;
+        for (let k = 0; k < 200 && !tokens.has(env.envId); k++) await new Promise((resolve) => setTimeout(resolve, 10));
+        const put = await fetch(`${brokers[0]!.url}/v1/environment/snapshot?reason=periodic`, { method: "PUT", headers: { authorization: `Bearer ${tokens.get(env.envId)}` }, body: `state of ${user}` });
+        expect(put.status).toBe(201);
+        expect((await as(i)("POST", "/v1/environments/app:pause", {})).status).toBe(202);
+        for (let k = 0; k < 200 && (await as(i)<Environment>("GET", "/v1/environments/app")).body.state !== "paused"; k++) await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      const late = <T,>(work: Promise<T>, ms: number) => Promise.race([work, new Promise<"waiting">((resolve) => setTimeout(() => resolve("waiting"), ms))]);
+      const saves = users.map((_, i) => as(i)("POST", "/v1/environments/app/snapshots", { name: "save" }).then((r) => r.status, () => "cut off"));
+      // Meanwhile, on each broker, a request that needs the database answers.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(await Promise.all(brokers.map((_, i) => late(as(i)("GET", "/v1/environments").then((r) => r.status), 10_000)))).toEqual([200, 200]);
+      expect(await late(Promise.all(saves), 30_000)).toEqual(users.map(() => 201));
+    } finally {
+      // Bounded: a broker whose pool is stuck would never finish closing.
+      await Promise.race([Promise.all(brokers.map((broker) => broker.close())), new Promise((resolve) => setTimeout(resolve, 10_000))]);
+    }
+  }, 120_000);
 });

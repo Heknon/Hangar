@@ -955,8 +955,9 @@ From 80% the owner sees a warning; at 100% nothing saved is deleted, automatic s
 per environment, and named saves and the `archive` pause level are refused with `quota_exceeded`, which says
 how much to free. A hosted save checks the quota against what is used plus the archive's size before it
 copies, checks again after, and runs one at a time per owner, also across brokers sharing a database (a Postgres
-advisory lock on the owner, taken on a connection of its own, so each save waiting on another broker's holds one
-pool connection). `GET /v1/storage` lists each environment the
+advisory lock on the owner, held on a pool of lock connections of its own, at most 16 per broker, so the API's
+pool is never held while a save waits; a save that waits more than two minutes for the lock, or for a lock
+connection, is refused with `backend_unavailable`, to try again). `GET /v1/storage` lists each environment the
 caller owns or administers (any state, deleted ones with snapshots kept) with its snapshot count, compressed
 size, store, unreachable count and last snapshot, sortable, plus the hosted quotas, a page at a time (`limit`,
 and `nextCursor` to pass back as `cursor`: sealed with the broker's key, so the name it ends at cannot be read
