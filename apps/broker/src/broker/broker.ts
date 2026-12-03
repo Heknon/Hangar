@@ -2055,9 +2055,11 @@ export class Broker {
    * creates it again rather than it falling to deleted with nothing on its provider.
    */
   async #keepArchived(row: EnvRow, client: ProviderClient, snapshot: string, cause: unknown): Promise<void> {
+    // Only a status that finds it keeps it as it is. Not found, or no answer at all, and it is archived: never left
+    // to fall to deleted with nothing kept.
     const there = await client.call("status", { envId: row.envId }).then(
       () => true,
-      (error: unknown) => !(error instanceof HangarError && error.code === "not_found"),
+      () => false,
     );
     if (there) return;
     const since = new Date(this.#now()).toISOString();

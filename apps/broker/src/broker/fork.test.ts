@@ -38,10 +38,10 @@ afterEach(async () => {
 });
 
 /** What the provider does next, per test: fail a create, a disk restore or a resume, report a disk snapshot's size, say it is still being taken, or what its status says. */
-const hooks = { failCreate: false, failRestore: false, failResume: false, diskSize: undefined as number | undefined, diskPending: false, diskStatus: undefined as { state: "pending" | "ready" | "failed"; size?: number; reason?: string } | undefined };
+const hooks = { failCreate: false, failStatus: false, failRestore: false, failResume: false, diskSize: undefined as number | undefined, diskPending: false, diskStatus: undefined as { state: "pending" | "ready" | "failed"; size?: number; reason?: string } | undefined };
 
 async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-snapshot")[]; snapshots?: boolean }; named?: { max: number; maxBytes: string }; snapshots?: boolean; keep?: number } = {}) {
-  Object.assign(hooks, { failCreate: false, failRestore: false, failResume: false, diskSize: undefined, diskPending: false, diskStatus: undefined });
+  Object.assign(hooks, { failCreate: false, failStatus: false, failRestore: false, failResume: false, diskSize: undefined, diskPending: false, diskStatus: undefined });
   const dir = mkdtempSync(join(tmpdir(), "hangar-fork-"));
   const memory = memoryProvider({ readyAfterMs: 0, ...(options.disk ? { disk: options.disk } : {}) });
   const controls = new Map<string, { server: ControlServer; stop: () => void }>();
@@ -87,6 +87,7 @@ async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-sna
     description: provider.description,
     async call(verb: Parameters<typeof provider.call>[0], request: Parameters<typeof provider.call>[1]) {
       if (verb === "create" && hooks.failCreate) throw new Error("the provider is out of capacity");
+      if (verb === "status" && hooks.failStatus) throw new HangarError("backend_unavailable", "the provider's API is not answering");
       if (verb === "snapshotRestore" && hooks.failRestore) throw new HangarError("backend_unavailable", "the volume snapshot is not ready");
       if (verb === "resume" && hooks.failResume) throw new HangarError("backend_unavailable", "no node has room");
       if (verb === "snapshotStatus" && hooks.diskStatus) return hooks.diskStatus as never;
@@ -292,6 +293,15 @@ describe("named snapshots", () => {
     const resumed = await t.alice<Environment>("POST", "/v1/environments/app:resume", {});
     expect([resumed.status, resumed.body.envId]).toEqual([202, env.envId]);
     expect(await t.restoreFor(env.envId)).toBe(`archive of ${env.envId} #1`);
+
+    // The provider cannot say whether it has it either: only a status that finds it keeps it off the archive.
+    Object.assign(hooks, { failCreate: true, failStatus: true });
+    expect((await t.alice("POST", "/v1/environments/app:restore", { snapshot: "good" })).status).toBe(500);
+    Object.assign(hooks, { failCreate: false, failStatus: false });
+    expect((await t.broker.store.getEnv(env.envId))!).toMatchObject({ state: "paused", pause: { level: "archive" } });
+    await t.broker.reap();
+    expect((await t.alice<Environment>("GET", "/v1/environments/app")).body.state).toBe("paused");
+    expect((await t.alice("POST", "/v1/environments/app:resume", {})).status).toBe(202);
   });
 
   it("go with their environment unless kept; automatic ones stay for resume either way", async () => {
