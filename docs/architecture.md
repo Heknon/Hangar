@@ -335,7 +335,10 @@ connect through it answers `backend_unavailable`, and leaving the org detaches i
 detaches it from whatever it served, without telling its owners whose providers those were. Connect
 then returns URLs on it (its `url` and `hostSuffix`) and puts its id in the token as `gw`: a registered
 gateway accepts only tokens with its own id, and the operator's gateway refuses every token that has
-one, so a token handed to one person's gateway opens nothing elsewhere. `:run` dials it too.
+one, so a token handed to one person's gateway opens nothing elsewhere. `:run` dials it too. Previews of
+such an environment go through it as well (`:connect p<port>` and every port's `url`), and it takes no
+share links: they are redeemed with the gateway secret, which only the operator's gateways hold, so making
+a port open to links, making a link and redeeming one are refused for it.
 Before connect uses it, `POST /v1/gateways/{id}:check` must work: the broker sends a token it signed
 (audience `hangar-gateway-check`, which is never an envId, with `gw` and a nonce) to
 `<url>/.hangar/check`; the gateway verifies it and answers with the nonce keyed by its own token's hash,

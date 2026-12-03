@@ -445,7 +445,7 @@ export class Broker {
       audit: (actor, action, envId, result) => this.#audit({ ts: new Date(this.#now()).toISOString(), user: actor, action, envId, specHash: null, result }),
       deletedRule: () => this.retention.rule("deletedDays"),
     });
-    this.ports = new Ports({ db: store.db, policy: this.policy, now: this.#now, gatewayUrl: (envId, runtime) => this.#gatewayUrl(envId, runtime), hostRouting: !!config.gatewayHostSuffix });
+    this.ports = new Ports({ db: store.db, policy: this.policy, now: this.#now, gatewayUrl: (envId, runtime) => this.#servedAt(envId, runtime), hostRouting: !!config.gatewayHostSuffix });
     this.zones = new Zones({
       store,
       policy: this.policy,
@@ -1566,17 +1566,42 @@ export class Broker {
     if (row.pause?.archived || row.desiredState === "paused") throw new HangarError("conflict", `${ref} is paused; resume it first: hangar resume ${ref}`);
     if (!(await this.ports.get(row.envId, port))) throw notExposed(ref, port);
     const runtime = `p${port}`;
+    // Through the gateway that serves the environment: a registered one, for its owner's providers.
+    const gateway = await this.#gatewayFor(row);
     const expiresAt = new Date(this.#now() + TOKEN_TTL_MS);
-    const token = await this.#previewToken(row, user.id, port, expiresAt);
+    const token = await this.#previewToken(row, user.id, port, expiresAt, gateway);
     await this.store.touch([row.envId], new Date(this.#now()).toISOString());
-    return { endpoints: [{ runtime, kind: "ws", url: this.#gatewayUrl(row.envId, runtime), token, expiresAt: expiresAt.toISOString() }] };
+    return { endpoints: [{ runtime, kind: "ws", url: this.#gatewayUrl(row.envId, runtime, gateway), token, expiresAt: expiresAt.toISOString() }] };
   }
 
-  async #previewToken(row: EnvRow, sub: string, port: number, expiresAt: Date): Promise<string> {
+  async #previewToken(row: EnvRow, sub: string, port: number, expiresAt: Date, gateway?: GatewayRow): Promise<string> {
     const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId: row.envId });
     const control = endpoints.find((each): each is Extract<Endpoint, { kind: "ws" }> => each.runtime === CONTROL_RUNTIME && each.kind === "ws");
     if (!control) throw noControl(row.name);
-    return this.signer.sign({ envId: row.envId, user: sub, upstream: control.url, runtime: `p${port}`, control: PREVIEW_CONTROL_SCOPE }, expiresAt);
+    return this.signer.sign({ envId: row.envId, user: sub, upstream: control.url, runtime: `p${port}`, control: PREVIEW_CONTROL_SCOPE, ...(gateway ? { gw: gateway.id } : {}) }, expiresAt);
+  }
+
+  /** The id of the registered gateway the environment's provider names, if any (whether or not it is usable now). */
+  async #registeredGateway(row: EnvRow): Promise<string | undefined> {
+    if (row.providerScope !== "user") return undefined;
+    return (await this.store.getProvider(row.providerOwner, row.provider))?.settings.gateway;
+  }
+
+  /** Where a runtime of `envId` is served: its registered gateway when its provider names one, else the operator's. */
+  async #servedAt(envId: string, runtime: string): Promise<string> {
+    const row = await this.store.getEnv(envId);
+    const id = row && (await this.#registeredGateway(row));
+    return this.#gatewayUrl(envId, runtime, (id && (await this.store.getGateway(id))) || undefined);
+  }
+
+  /**
+   * Share links are redeemed by the operator's gateway with its secret; one registered to its owner serves its
+   * previews only to people signed in. So an environment behind one takes no links.
+   */
+  async #linksServed(row: EnvRow): Promise<void> {
+    if (await this.#registeredGateway(row)) {
+      throw new HangarError("unsupported_field", "share links go through Hangar's own gateway, and this environment is served by your own gateway; open its previews signed in instead", { path: "visibility" });
+    }
   }
 
   /** GET /v1/environments/{id}/ports */
@@ -1589,7 +1614,10 @@ export class Broker {
     return this.#verb(user, "ports.expose", ref, async (row) => {
       if (row.state === "deleted") throw new HangarError("conflict", `${ref} is deleted`);
       // Opening a port to share links is the admin role's; exposing privately, or making a port private, a user's.
-      if ((body as { visibility?: unknown } | null)?.visibility === "link") requireRole(this.#roles.get(row) ?? "owner", "links", ref);
+      if ((body as { visibility?: unknown } | null)?.visibility === "link") {
+        requireRole(this.#roles.get(row) ?? "owner", "links", ref);
+        await this.#linksServed(row);
+      }
       return this.ports.expose(row.envId, user.id, body);
     });
   }
@@ -1601,7 +1629,10 @@ export class Broker {
 
   /** POST /v1/environments/{id}/ports/{port}/links */
   async createPortLink(user: Principal, ref: string, port: number, body: unknown): Promise<PreviewLink> {
-    return this.#verb(user, "ports.link", ref, (row) => this.ports.createLink(row.envId, user.id, port, body, ref));
+    return this.#verb(user, "ports.link", ref, async (row) => {
+      await this.#linksServed(row);
+      return this.ports.createLink(row.envId, user.id, port, body, ref);
+    });
   }
 
   /** DELETE /v1/environments/{id}/ports/{port}/links */
@@ -1623,7 +1654,7 @@ export class Broker {
     addSecrets([request.link]);
     const link = await this.ports.redeem(request.envId, request.port, request.link);
     const row = link && (await this.store.getEnv(request.envId));
-    if (!link || !row || row.state === "deleted") throw new HangarError("unauthorized", "the share link is not valid: it expired, was revoked, or is for another preview");
+    if (!link || !row || row.state === "deleted" || (await this.#registeredGateway(row))) throw new HangarError("unauthorized", "the share link is not valid: it expired, was revoked, or is for another preview");
     if (row.pause?.archived || row.desiredState === "paused") throw new HangarError("conflict", "the environment is paused; its owner can resume it");
     const tokenExpiresAt = new Date(Math.min(this.#now() + LINK_TOKEN_TTL_MS, Date.parse(link.expiresAt)));
     const token = await this.#previewToken(row, `link:${link.id}`, request.port, tokenExpiresAt);

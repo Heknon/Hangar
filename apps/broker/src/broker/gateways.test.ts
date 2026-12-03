@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { ConnectResponse, Environment, GatewayCreated, GatewayView, ProviderView } from "@hangar/protocol";
+import type { ConnectResponse, Environment, ExposedPort, GatewayCreated, GatewayView, ProviderView } from "@hangar/protocol";
+import { decodeJwt } from "jose";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import type { KubeObject } from "@hangar/provider-kubernetes";
@@ -215,6 +216,34 @@ describe("gateways people run", () => {
     const deleted = await t.alice("DELETE", `/v1/gateways/${gw.id}`);
     expect([deleted.status, JSON.stringify(deleted.body)]).toEqual([200, "{}"]);
     expect((await t.bob<ProviderView>("GET", "/v1/providers/team-b")).body.gateway).toBeUndefined();
+  });
+
+  it("serve the previews of what they serve, which take no share links (round 2, S3)", async () => {
+    const t = await testBroker({
+      config: { gatewayUrl: "https://gw.operator.test", gatewayHostSuffix: "envs.test", gateways: { allowPrivate: ["127.0.0.0/8"] }, userProviders: { enabled: true, allowInsecureTls: true, bundleImage: "registry.internal/bundle:1", networkProfiles: { restricted: { egress: [] }, open: { egress: ["0.0.0.0/0"] } } } },
+      providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
+    });
+    closers.push(t.close);
+    const alice = t.as(TOKENS.alice);
+    const gw = (await alice<GatewayCreated>("POST", "/v1/gateways", { url: "https://gw.alice.test", hostSuffix: "alice.test" })).body;
+    await t.broker.store.setGatewayCheck(gw.id, new Date().toISOString(), undefined);
+    expect((await alice("POST", "/v1/providers", provider({ gateway: gw.id }))).status).toBe(201);
+    const env = (await alice<Environment>("POST", "/v1/environments", { provider: "team-a" })).body;
+    // The fake cluster runs no pod: the provider's connect answer stands in for one.
+    const providers = t.broker.providers as unknown as { forEnv: (row: { envId: string }) => Promise<unknown> };
+    const original = providers.forEnv.bind(providers);
+    providers.forEnv = async (row) => (row.envId === env.envId ? { call: async () => ({ endpoints: [{ runtime: "control", kind: "ws", url: "http://10.1.2.3:8080" }] }) } : original(row));
+    await t.broker.store.db.query("update environments set state = 'ready', desired_state = 'running' where env_id = $1", [env.envId]);
+
+    const exposed = await alice<ExposedPort>("POST", `/v1/environments/${env.envId}/ports`, { port: 3000 });
+    expect(exposed.body.url).toBe(`https://${env.envId}--p3000.alice.test/`);
+    expect((await alice<ExposedPort[] & { items: ExposedPort[] }>("GET", `/v1/environments/${env.envId}/ports`)).body.items[0]!.url).toBe(`https://${env.envId}--p3000.alice.test/`);
+    const preview = (await alice<ConnectResponse>("POST", `/v1/environments/${env.envId}:connect`, { runtime: "p3000" })).body.endpoints[0] as { url: string; token: string };
+    expect([preview.url, decodeJwt(preview.token).gw]).toEqual([`https://${env.envId}--p3000.alice.test/`, gw.id]);
+    // A share link is redeemed by the operator's gateway, which does not serve this environment.
+    const link = await alice("POST", `/v1/environments/${env.envId}/ports`, { port: 3000, visibility: "link" });
+    expect([link.status, link.body.error?.code, link.body.error?.path]).toEqual([400, "unsupported_field", "visibility"]);
+    expect(link.body.error?.message).toContain("your own gateway");
   });
 
   it("report activity only for the environments they serve", async () => {
