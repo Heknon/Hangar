@@ -752,8 +752,11 @@ state path) takes the archive, uploads it with the environment's credential and 
 provider (`snapshotCreate`, `snapshotStatus`, `snapshotDelete`, `snapshotRestore`); the broker keeps only its
 row, with the provider's `handle` and no archive, and `pending` while the provider is still taking it. The
 reaper asks `snapshotStatus` about pending ones each pass: ready (with its size) clears `pending`, failed
-records the provider's reason in `failed`, and one still pending an hour after it was saved is failed. A
-failed snapshot is not restored or forked from; the CLI and console say why and point at delete.
+records the provider's reason in `failed`, and one still pending an hour after it was saved, without an answer,
+is failed. Failed is not final for a day: failed ones are asked about again for 24 hours after they were saved,
+and one the provider then calls ready is cleared. A provider without `snapshotStatus` cannot say: its pending
+snapshot is unknown, not failed, and taken as finished after the hour (its restore tells). A failed snapshot
+is not restored or forked from; the CLI and console say why and point at delete.
 
 **Named.** `POST /v1/environments/{id}/snapshots` `{name, kind}` saves one; names follow the environment-name
 rules and are unique per environment. Named snapshots are never pruned, are not counted in `keep`, and

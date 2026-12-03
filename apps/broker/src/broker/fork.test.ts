@@ -266,6 +266,35 @@ describe("named snapshots", () => {
     const refused = await t.alice("POST", "/v1/environments/app:restore", { snapshot: "broken" });
     expect([refused.status, refused.body.error?.code]).toEqual([409, "conflict"]);
     expect(refused.body.error?.message).toContain("hangar snapshot delete app broken");
+    // Failed is not final for a day: a passing error that clears makes it ready after all.
+    statuses.broken = { state: "ready", size: 4096 };
+    await t.broker.reap();
+    expect((await listed()).broken).toEqual({ pending: undefined, failed: undefined, size: 4096 });
+    // A day on, it is no longer asked about.
+    statuses.slow = { state: "ready", size: 1 };
+    t.advance(24 * 60 * 60 * 1000);
+    await t.broker.reap();
+    expect((await listed()).slow!.failed).toContain("did not finish");
+  });
+
+  it("disk ones a provider cannot say about (no snapshotStatus) are unknown, not failed, and taken as finished after an hour", async () => {
+    const t = await setup({ disk: { methods: ["volume-snapshot"], snapshots: true } });
+    await t.create("app");
+    hooks.diskPending = true;
+    expect((await t.alice<Snapshot>("POST", "/v1/environments/app/snapshots", { name: "d", kind: "disk" })).body.pending).toBe(true);
+    hooks.diskPending = false;
+    const real = t.provider.call.bind(t.provider);
+    t.provider.call = (async (verb: string, request: unknown) => {
+      if (verb === "snapshotStatus") throw new HangarError("unsupported", "this provider does not implement snapshotStatus", { retryable: false });
+      return real(verb as never, request as never);
+    }) as typeof t.provider.call;
+    const one = async () => (await t.alice<Items<Snapshot>>("GET", "/v1/environments/app/snapshots")).body.items.find((s) => s.name === "d")!;
+    await t.broker.reap();
+    expect((await one()).pending).toBe(true);
+    t.advance(2 * 60 * 60 * 1000);
+    await t.broker.reap();
+    expect([(await one()).pending, (await one()).failed]).toEqual([undefined, undefined]);
+    expect((await t.alice("POST", "/v1/environments/app:restore", { snapshot: "d" })).status).toBe(202);
   });
 
   it("restore whose new create fails keeps the environment, archived on the snapshot, for a retry or a resume", async () => {

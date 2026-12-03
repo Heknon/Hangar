@@ -1276,7 +1276,7 @@ export class Store {
   }
 
   async setSnapshotReady(id: string, size: number | undefined): Promise<void> {
-    await this.db.query("update snapshots set pending = false, size = coalesce($2, size) where id = $1", [id, size ?? null]);
+    await this.db.query("update snapshots set pending = false, failed = null, size = coalesce($2, size) where id = $1", [id, size ?? null]);
   }
 
   /** A disk snapshot its provider could not finish: no longer pending, and why. */
@@ -1284,9 +1284,15 @@ export class Store {
     await this.db.query("update snapshots set pending = false, failed = $2 where id = $1", [id, reason]);
   }
 
-  /** Disk snapshots their provider is still taking, oldest first (the reaper settles them). */
-  async pendingSnapshots(limit = 100): Promise<SnapshotRow[]> {
-    const { rows } = await this.db.query("select * from snapshots where pending order by created_at limit $1", [limit]);
+  /**
+   * Disk snapshots their provider is still taking, and failed ones taken since `failedSince` (asked again, in
+   * case the failure was passing), oldest first: the reaper settles them.
+   */
+  async pendingSnapshots(failedSince: string, limit = 100): Promise<SnapshotRow[]> {
+    const { rows } = await this.db.query(
+      "select * from snapshots where pending or (failed is not null and handle is not null and created_at >= $1) order by created_at limit $2",
+      [failedSince, limit],
+    );
     return rows.map(snapshotFrom);
   }
 

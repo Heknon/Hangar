@@ -280,6 +280,8 @@ const READINESS_TIMEOUT_MS = 1000;
 const PROBE_RETRY_MS = 30_000;
 /** A disk snapshot still pending this long after it was saved is failed: the provider is not finishing it. */
 const PENDING_SNAPSHOT_MS = 60 * 60 * 1000;
+/** A failed disk snapshot is asked about again for this long after it was taken: a passing error may clear. */
+const FAILED_SNAPSHOT_RECHECK_MS = 24 * 60 * 60 * 1000;
 /** A create or start not seen ready within this long records nothing: it was not waiting, someone was away. */
 const READY_WAIT_MAX_MS = 60 * 60 * 1000;
 /** How often the gauges that count rows in Postgres are refreshed. */
@@ -2360,22 +2362,29 @@ export class Broker {
   /**
    * Disk snapshots their provider answered `pending` for: asked where they stand (`snapshotStatus`), marked
    * ready with their size or failed with the provider's reason, and failed once pending longer than
-   * PENDING_SNAPSHOT_MS. A provider that cannot say (no `snapshotStatus`, or it does not answer) leaves them
-   * pending until then.
+   * PENDING_SNAPSHOT_MS without an answer. Failed ones are asked again for FAILED_SNAPSHOT_RECHECK_MS after
+   * they were taken, and become ready if the provider then says so. A provider without `snapshotStatus` cannot
+   * say: its snapshot is unknown, not failed, and once PENDING_SNAPSHOT_MS has passed it is taken as finished
+   * (its restore then tells).
    */
   async #settleDiskSnapshots(): Promise<void> {
-    for (const snapshot of await this.store.pendingSnapshots()) {
+    const failedSince = new Date(this.#now() - FAILED_SNAPSHOT_RECHECK_MS).toISOString();
+    for (const snapshot of await this.store.pendingSnapshots(failedSince)) {
       const env = await this.store.getEnv(snapshot.envId);
+      let cannotSay = false;
       const answer = env
-        ? await (await this.providers.forKey(probeKey(env))).call("snapshotStatus", { handle: snapshot.handle! }).catch((error: unknown) =>
-            error instanceof HangarError && error.code === "not_found" ? { state: "failed" as const, reason: "the provider no longer has it" } : undefined,
-          )
+        ? await (await this.providers.forKey(probeKey(env))).call("snapshotStatus", { handle: snapshot.handle! }).catch((error: unknown) => {
+            if (error instanceof HangarError && error.code === "not_found") return { state: "failed" as const, reason: "the provider no longer has it" };
+            if (error instanceof HangarError && error.code === "unsupported") cannotSay = true;
+            return undefined;
+          })
         : undefined;
+      const overdue = this.#now() - Date.parse(snapshot.createdAt) > PENDING_SNAPSHOT_MS;
       if (answer?.state === "ready") await this.store.setSnapshotReady(snapshot.id, answer.size);
       else if (answer?.state === "failed") await this.store.setSnapshotFailed(snapshot.id, redactSecrets(answer.reason ?? "the provider could not take it"));
-      else if (this.#now() - Date.parse(snapshot.createdAt) > PENDING_SNAPSHOT_MS) {
-        await this.store.setSnapshotFailed(snapshot.id, `the provider did not finish it within ${PENDING_SNAPSHOT_MS / 3_600_000} hour`);
-      }
+      else if (!snapshot.pending) continue;
+      else if (cannotSay && overdue) await this.store.setSnapshotReady(snapshot.id, undefined);
+      else if (overdue) await this.store.setSnapshotFailed(snapshot.id, `the provider did not finish it within ${PENDING_SNAPSHOT_MS / 3_600_000} hour`);
     }
   }
 
