@@ -19,6 +19,8 @@ export const WellKnown = z.object({
   }),
   /** `cloud` for the hosted service, `self-hosted` otherwise. */
   mode: z.enum(["self-hosted", "cloud"]).optional(),
+  /** Cloud mode only: `none` while the hosted service is a free beta, else the payment provider. */
+  billing: z.object({ payments: z.enum(["none", "paddle"]) }).optional(),
 });
 export type WellKnown = z.infer<typeof WellKnown>;
 
