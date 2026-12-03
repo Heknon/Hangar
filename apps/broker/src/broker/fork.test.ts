@@ -266,8 +266,11 @@ describe("named snapshots", () => {
     const refused = await t.alice("POST", "/v1/environments/app:restore", { snapshot: "broken" });
     expect([refused.status, refused.body.error?.code]).toEqual([409, "conflict"]);
     expect(refused.body.error?.message).toContain("hangar snapshot delete app broken");
-    // Failed is not final for a day: a passing error that clears makes it ready after all.
+    // Failed is not final for a day: a passing error that clears makes it ready after all (asked hourly).
     statuses.broken = { state: "ready", size: 4096 };
+    await t.broker.reap();
+    expect((await listed()).broken!.failed).toBe("the CSI driver ran out of space");
+    t.advance(60 * 60 * 1000);
     await t.broker.reap();
     expect((await listed()).broken).toEqual({ pending: undefined, failed: undefined, size: 4096 });
     // A day on, it is no longer asked about.
@@ -275,6 +278,46 @@ describe("named snapshots", () => {
     t.advance(24 * 60 * 60 * 1000);
     await t.broker.reap();
     expect((await listed()).slow!.failed).toContain("did not finish");
+  });
+
+  it("disk ones being taken are settled first, however many failed ones wait to be asked again, and failed ones hourly", async () => {
+    const t = await setup({ disk: { methods: ["volume-snapshot"], snapshots: true } });
+    const env = await t.create("app");
+    hooks.diskPending = true;
+    const pending = (await t.alice<Snapshot>("POST", "/v1/environments/app/snapshots", { name: "new", kind: "disk" })).body;
+    hooks.diskPending = false;
+    expect(pending.pending).toBe(true);
+    // Many failed ones, older than the one being taken.
+    const taken = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    for (let i = 0; i < 120; i++) {
+      const id = `snap-failed${String(i).padStart(4, "0")}`;
+      await t.broker.store.insertSnapshot({ id, envId: env.envId, owner: "alice", key: "", size: 0, reason: "manual", createdAt: taken, name: `failed-${i}`, kind: "disk", handle: `gone-${i}`, pending: true });
+      await t.broker.store.setSnapshotFailed(id, "the CSI driver ran out of space");
+    }
+    const asked: string[] = [];
+    const real = t.provider.call.bind(t.provider);
+    t.provider.call = (async (verb: string, request: { handle?: string }) => {
+      if (verb !== "snapshotStatus") return real(verb as never, request as never);
+      asked.push(request.handle!);
+      return request.handle!.startsWith("gone-") ? { state: "failed", reason: "the CSI driver ran out of space" } : { state: "ready", size: 2048 };
+    }) as typeof t.provider.call;
+    await t.broker.reap();
+    const one = async () => (await t.alice<Items<Snapshot>>("GET", "/v1/environments/app/snapshots")).body.items.find((s) => s.name === "new")!;
+    expect(await one()).toMatchObject({ size: 2048 });
+    expect((await one()).pending).toBeUndefined();
+    // Failed ones are asked again in a bounded batch, and each at most hourly.
+    const first = asked.filter((h) => h.startsWith("gone-")).length;
+    expect(first).toBeGreaterThan(0);
+    expect(first).toBeLessThan(100);
+    asked.length = 0;
+    await t.broker.reap();
+    // None asked twice within the hour.
+    expect(asked.filter((h) => h.startsWith("gone-")).length).toBe(Math.min(first, 120 - first));
+    expect(asked.length).toBeLessThanOrEqual(first);
+    t.advance(60 * 60 * 1000);
+    asked.length = 0;
+    await t.broker.reap();
+    expect(asked.length).toBeGreaterThan(0);
   });
 
   it("disk ones a provider cannot say about (no snapshotStatus) are unknown, not failed, and taken as finished after an hour", async () => {

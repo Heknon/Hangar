@@ -282,6 +282,9 @@ const PROBE_RETRY_MS = 30_000;
 const PENDING_SNAPSHOT_MS = 60 * 60 * 1000;
 /** A failed disk snapshot is asked about again for this long after it was taken: a passing error may clear. */
 const FAILED_SNAPSHOT_RECHECK_MS = 24 * 60 * 60 * 1000;
+/** ...at most this often each, and at most FAILED_SNAPSHOT_RECHECKS of them in a reaper pass. */
+const FAILED_SNAPSHOT_RECHECK_EVERY_MS = 60 * 60 * 1000;
+const FAILED_SNAPSHOT_RECHECKS = 20;
 /** A create or start not seen ready within this long records nothing: it was not waiting, someone was away. */
 const READY_WAIT_MAX_MS = 60 * 60 * 1000;
 /** How often the gauges that count rows in Postgres are refreshed. */
@@ -2368,13 +2371,18 @@ export class Broker {
    * Disk snapshots their provider answered `pending` for: asked where they stand (`snapshotStatus`), marked
    * ready with their size or failed with the provider's reason, and failed once pending longer than
    * PENDING_SNAPSHOT_MS without an answer. Failed ones are asked again for FAILED_SNAPSHOT_RECHECK_MS after
-   * they were taken, and become ready if the provider then says so. A provider without `snapshotStatus` cannot
+   * they were taken, and become ready if the provider then says so: after the pending ones, in a batch of their
+   * own (FAILED_SNAPSHOT_RECHECKS), each at most every FAILED_SNAPSHOT_RECHECK_EVERY_MS. A provider without `snapshotStatus` cannot
    * say: its snapshot is unknown, not failed, and once PENDING_SNAPSHOT_MS has passed it is taken as finished
    * (its restore then tells).
    */
   async #settleDiskSnapshots(): Promise<void> {
+    const now = new Date(this.#now()).toISOString();
     const failedSince = new Date(this.#now() - FAILED_SNAPSHOT_RECHECK_MS).toISOString();
-    for (const snapshot of await this.store.pendingSnapshots(failedSince)) {
+    const checkedBefore = new Date(this.#now() - FAILED_SNAPSHOT_RECHECK_EVERY_MS + 1).toISOString();
+    const pending = await this.store.pendingSnapshots();
+    const failed = await this.store.failedSnapshotsToRecheck(failedSince, checkedBefore, FAILED_SNAPSHOT_RECHECKS);
+    for (const snapshot of [...pending, ...failed]) {
       const env = await this.store.getEnv(snapshot.envId);
       let cannotSay = false;
       const answer = env
@@ -2386,10 +2394,10 @@ export class Broker {
         : undefined;
       const overdue = this.#now() - Date.parse(snapshot.createdAt) > PENDING_SNAPSHOT_MS;
       if (answer?.state === "ready") await this.store.setSnapshotReady(snapshot.id, answer.size);
-      else if (answer?.state === "failed") await this.store.setSnapshotFailed(snapshot.id, redactSecrets(answer.reason ?? "the provider could not take it"));
-      else if (!snapshot.pending) continue;
+      else if (answer?.state === "failed") await this.store.setSnapshotFailed(snapshot.id, redactSecrets(answer.reason ?? "the provider could not take it"), now);
+      else if (!snapshot.pending) await this.store.setSnapshotFailed(snapshot.id, snapshot.failed!, now);
       else if (cannotSay && overdue) await this.store.setSnapshotReady(snapshot.id, undefined);
-      else if (overdue) await this.store.setSnapshotFailed(snapshot.id, `the provider did not finish it within ${PENDING_SNAPSHOT_MS / 3_600_000} hour`);
+      else if (overdue) await this.store.setSnapshotFailed(snapshot.id, `the provider did not finish it within ${PENDING_SNAPSHOT_MS / 3_600_000} hour`, now);
     }
   }
 

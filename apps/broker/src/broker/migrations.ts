@@ -307,6 +307,12 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   // (phase 3) the snapshot an environment's restore step was served: a light fork's starting copy goes only once
   // the fork has restored it.
   [`alter table environments add column restored_from text`],
+  // (phase 3) when a failed disk snapshot was last asked about again, so failed ones are asked at most hourly,
+  // in their own batch, never in the way of the ones still being taken.
+  [
+    `alter table snapshots add column checked_at timestamptz`,
+    `create index snapshots_failed_recheck on snapshots (created_at) where failed is not null and handle is not null`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

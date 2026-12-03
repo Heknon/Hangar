@@ -1300,19 +1300,25 @@ export class Store {
     await this.db.query("update snapshots set pending = false, failed = null, size = coalesce($2, size) where id = $1", [id, size ?? null]);
   }
 
-  /** A disk snapshot its provider could not finish: no longer pending, and why. */
-  async setSnapshotFailed(id: string, reason: string): Promise<void> {
-    await this.db.query("update snapshots set pending = false, failed = $2 where id = $1", [id, reason]);
+  /** A disk snapshot its provider could not finish: no longer pending, and why; `checkedAt`, when it was asked. */
+  async setSnapshotFailed(id: string, reason: string, checkedAt?: string): Promise<void> {
+    await this.db.query("update snapshots set pending = false, failed = $2, checked_at = $3 where id = $1", [id, reason, checkedAt ?? null]);
+  }
+
+  /** Disk snapshots their provider is still taking, oldest first: the reaper settles them. */
+  async pendingSnapshots(limit = 100): Promise<SnapshotRow[]> {
+    const { rows } = await this.db.query("select * from snapshots where pending order by created_at limit $1", [limit]);
+    return rows.map(snapshotFrom);
   }
 
   /**
-   * Disk snapshots their provider is still taking, and failed ones taken since `failedSince` (asked again, in
-   * case the failure was passing), oldest first: the reaper settles them.
+   * Failed disk snapshots taken since `failedSince` and not asked about since `checkedBefore`, the ones never
+   * asked again first: the reaper asks again, in case the failure was passing.
    */
-  async pendingSnapshots(failedSince: string, limit = 100): Promise<SnapshotRow[]> {
+  async failedSnapshotsToRecheck(failedSince: string, checkedBefore: string, limit = 20): Promise<SnapshotRow[]> {
     const { rows } = await this.db.query(
-      "select * from snapshots where pending or (failed is not null and handle is not null and created_at >= $1) order by created_at limit $2",
-      [failedSince, limit],
+      "select * from snapshots where failed is not null and handle is not null and created_at >= $1 and (checked_at is null or checked_at < $2) order by checked_at nulls first, created_at limit $3",
+      [failedSince, checkedBefore, limit],
     );
     return rows.map(snapshotFrom);
   }

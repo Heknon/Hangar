@@ -754,7 +754,8 @@ row, with the provider's `handle` and no archive, and `pending` while the provid
 reaper asks `snapshotStatus` about pending ones each pass: ready (with its size) clears `pending`, failed
 records the provider's reason in `failed`, and one still pending an hour after it was saved, without an answer,
 is failed. Failed is not final for a day: failed ones are asked about again for 24 hours after they were saved,
-and one the provider then calls ready is cleared. A provider without `snapshotStatus` cannot say: its pending
+each at most hourly and at most 20 a pass, after the pending ones (so failed ones never keep a pending one
+from being asked), and one the provider then calls ready is cleared. A provider without `snapshotStatus` cannot say: its pending
 snapshot is unknown, not failed, and taken as finished after the hour (its restore tells). A failed snapshot
 is not restored or forked from; the CLI and console say why and point at delete.
 
