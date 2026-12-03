@@ -187,11 +187,34 @@ describe("kubernetes disk copies", () => {
     await expect(client.call("snapshotRestore", { envId, handle: taken.handle })).rejects.toMatchObject({ code: "conflict" });
     await client.call("pause", { envId });
     await client.call("snapshotRestore", { envId, handle: taken.handle });
-    expect(fake.objects.get(`${paths.pvcs(NS)}/${diskName(objectName(envId))}`)!.spec).toMatchObject({ dataSource: { kind: "VolumeSnapshot", name: taken.handle } });
+    // The new disk, under a new name the environment now points at; the old one is gone.
+    const claims = fake.list(paths.pvcs(NS));
+    expect(claims.map((c) => c.metadata.name)).toEqual([expect.stringMatching(new RegExp(`^${diskName(objectName(envId))}-r[0-9a-f]{6}$`))]);
+    expect(claims[0]!.spec).toMatchObject({ dataSource: { kind: "VolumeSnapshot", name: taken.handle } });
+    const resumed = await client.call("resume", { envId } as never);
+    expect(resumed).toBeDefined();
+    expect(JSON.stringify(fake.list(paths.pods(NS))[0]!.spec)).toContain(claims[0]!.metadata.name);
     // A disk snapshot outlives its environment until it is deleted itself.
     await client.call("delete", { envId });
     expect(fake.objects.has(`${VS}/${taken.handle}`)).toBe(true);
     await client.call("snapshotDelete", { handle: taken.handle });
     expect(fake.objects.has(`${VS}/${taken.handle}`)).toBe(false);
+  });
+
+  it("keeps the old disk when the restored one cannot be made, so nothing is lost", async () => {
+    csiCluster();
+    const client = provider();
+    const { envId } = await client.call("create", create("restore-refused"));
+    const taken = await client.call("snapshotCreate", { envId, snapshotId: "snap-refused1" });
+    await client.call("pause", { envId });
+    const disk = `${paths.pvcs(NS)}/${diskName(objectName(envId))}`;
+    // A ResourceQuota on requests.storage, or an admission webhook, refuses the new claim.
+    cluster.forbidPost.add(paths.pvcs(NS));
+    await expect(client.call("snapshotRestore", { envId, handle: taken.handle })).rejects.toBeDefined();
+    expect(fake.objects.has(disk)).toBe(true);
+    cluster.forbidPost.clear();
+    // It resumes on the disk it had.
+    await client.call("resume", { envId } as never);
+    expect(JSON.stringify(fake.list(paths.pods(NS))[0]!.spec)).toContain(diskName(objectName(envId)));
   });
 });

@@ -466,13 +466,12 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       if (!disk) throw new HangarError("unsupported", `environment ${envId} has no disk of its own to restore onto`, { retryable: false });
       const from = await prepareSource(disks, { method: "volume-snapshot", handle }, envId, async () => disk, objectName(envId));
       await untilPodGone(env);
+      // The restored disk is a new claim under a new name; the environment points at it only once it exists,
+      // and the old one goes after that. A claim the cluster refuses (a quota, a webhook) leaves the old disk.
+      const restored = `${diskName(objectName(envId))}-r${randomBytes(3).toString("hex")}`;
+      await createOrKeep(paths.pvcs(ns), diskClaim(restored, specOf(env), config, envLabels(envId, identity(env).owner), from));
+      await annotate(envId, { [ANNOTATION.disk]: restored });
       await remove(`${paths.pvcs(ns)}/${disk}`);
-      const deadline = now() + config.suspendTimeoutSeconds * 1000;
-      while (await get(`${paths.pvcs(ns)}/${disk}`)) {
-        if (now() > deadline) throw new HangarError("backend_unavailable", `the old disk of ${envId} did not go within ${config.suspendTimeoutSeconds}s; try again`);
-        await sleep(config.suspendPollMs);
-      }
-      await createOrKeep(paths.pvcs(ns), diskClaim(disk, specOf(env), config, envLabels(envId, identity(env).owner), from));
       return { state: (await status(envId)).state };
     },
 

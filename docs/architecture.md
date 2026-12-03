@@ -613,7 +613,9 @@ class's provisioner and a VolumeSnapshotClass for it. When the class binds at on
 read storage classes, it also makes a 1 Gi test claim, a clone and a VolumeSnapshot of it, waits for them
 (60 s at most) and deletes all three; with `WaitForFirstConsumer` it reports available with an untried note,
 since nothing binds until a pod uses it. Missing `volumesnapshots` rights are a warning in the provider
-test: light snapshots and forks need none.
+test: light snapshots and forks need none. A disk restore (the environment paused, its pod gone) makes a new
+claim from the VolumeSnapshot under a new name (`<disk>-r<hex>`), points the inputs Secret's `hangar.dev/disk`
+at it, and only then deletes the old claim: a claim the cluster refuses leaves the old disk in place.
 
 ## The environment contract
 
