@@ -175,6 +175,9 @@ export class Forges {
   /** Finishes an OAuth flow and returns where to send the browser: the console's account page with the outcome. */
   async callback(query: URLSearchParams, browserNonces: readonly string[]): Promise<string> {
     const back = (params: Record<string, string>) => `${this.#config.publicUrl.replace(/\/$/, "")}/account?${new URLSearchParams(params)}`;
+    // Two flow cookies: one was set by someone else, and which is this browser's own cannot be told. Refused before
+    // the state is looked at, so the flow it names stays for the browser that holds it.
+    if (browserNonces.length > 1) return back({ error: "This browser sent more than one connection cookie, so which is its own cannot be told. Connect again from your account page." });
     const state = query.get("state") ?? "";
     const pending = state ? await this.#store.takeOAuthState(sha256Hex(state)) : undefined;
     if (!pending || Date.parse(pending.expiresAt) <= this.#now()) {
@@ -183,8 +186,6 @@ export class Forges {
     const { owner, host } = pending;
     try {
       return await this.#audited(owner, `forges.connect:${host}`, async () => {
-        // Two flow cookies: one was set by someone else, and which is this browser's own cannot be told.
-        if (browserNonces.length > 1) throw new HangarError("forbidden", "This browser sent more than one connection cookie, so which is its own cannot be told. Connect again from your account page.");
         const browserNonce = browserNonces[0];
         if (!browserNonce || sha256Hex(browserNonce) !== pending.browserHash) {
           throw new HangarError("forbidden", "Finish connecting in the same browser you started from.");

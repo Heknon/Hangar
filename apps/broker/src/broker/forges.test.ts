@@ -223,9 +223,12 @@ describe("forge accounts", () => {
     expect((await t.forges(t.bob)).find((f) => f.host === "github.test")).toMatchObject({ connected: false });
     // Two flow cookies: neither is taken.
     const again = await t.start(TOKENS.bob, "github.test");
-    const twice = await t.callback(t.github.approve(again.body.authorizeUrl, "victim-gh"), undefined, `__Host-hangar_oauth=${again.cookie}; __Host-hangar_oauth=${started.cookie}`);
+    const approved = t.github.approve(again.body.authorizeUrl, "bob-gh");
+    const twice = await t.callback(approved, undefined, `__Host-hangar_oauth=${again.cookie}; __Host-hangar_oauth=${started.cookie}`);
     expect([twice.status, error(twice)]).toEqual([302, "This browser sent more than one connection cookie, so which is its own cannot be told. Connect again from your account page."]);
     expect((await t.forges(t.bob)).find((f) => f.host === "github.test")).toMatchObject({ connected: false });
+    // Refused before its state is used: the flow still finishes in the browser that holds only its own cookie.
+    expect((await t.callback(approved, again.cookie)).location.searchParams.get("connected")).toBe("1");
   });
 
   it("refreshes tokens near expiry, records failures, and shows the account disconnected once the token expires", async () => {
