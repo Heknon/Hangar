@@ -1386,7 +1386,12 @@ export class Broker {
       // Zones go with their environment, before it: nothing of theirs outlives it.
       await this.zones.releaseAll(row, user.id, "its environment was deleted");
       // Disk snapshots are the provider's: they go while the provider still knows the environment.
-      if (!keepSnapshots) for (const snapshot of (await this.snapshots.list(envId)).filter((s) => s.name)) await this.snapshots.remove(snapshot);
+      if (!keepSnapshots) {
+        const kept: string[] = [];
+        for (const snapshot of (await this.snapshots.list(envId)).filter((s) => s.name)) if (!(await this.snapshots.removeWithEnv(snapshot))) kept.push(snapshot.id);
+        // In another kind of store than this broker's now: kept, not lost, rather than the delete failing.
+        if (kept.length) this.logger.warn("Named snapshots in another kind of snapshot store are kept with their deleted environment; delete them once that store is configured again", { env_id: envId, snapshot_ids: kept });
+      }
       await (await this.providers.forEnv(row)).call("delete", { envId, ...(keepDisk ? { keepDisk } : {}) });
       await this.store.markDeleted(envId, user.id, "user", new Date(this.#now()).toISOString(), { keepToken: this.snapshots.enabled });
       return this.#toEnvironment(row, { state: "deleted" });

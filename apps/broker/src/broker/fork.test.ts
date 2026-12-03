@@ -346,6 +346,17 @@ describe("named snapshots", () => {
     // Retention would take the automatic ones past the newest (keep 1); they wait for their store instead.
     await t.broker.reap();
     expect((await t.alice<Items<Snapshot>>("GET", "/v1/environments/app/snapshots")).body.items).toHaveLength(all);
+    // The environment's uploads go on: its keep prunes what is in this store, and leaves the s3 ones waiting.
+    const upload = await fetch(`${t.url}/v1/environment/snapshot?reason=periodic`, { method: "PUT", headers: { authorization: `Bearer ${t.tokens.get(env.envId)}` }, body: "new" });
+    expect(upload.status).toBe(201);
+    expect((await t.alice<Items<Snapshot>>("GET", "/v1/environments/app/snapshots")).body.items.map((s) => s.store).sort()).toEqual(["filesystem", ...Array(all).fill("s3")]);
+    // Deleting it keeps the named one it cannot delete, with the deleted environment, rather than failing.
+    expect((await t.alice("DELETE", "/v1/environments/app")).status).toBe(200);
+    expect((await t.alice<Items<Snapshot>>("GET", `/v1/environments/${env.envId}/snapshots`)).body.items.filter((s) => s.name).map((s) => s.id)).toEqual([saved.id]);
+    expect(readAudit(t.dataDir).map((e) => [e.action, e.result])).toContainEqual([`snapshots.keep:${saved.id}`, "in the s3 store"]);
+    // Once the s3 store is configured again (here: the rows say filesystem again), it is deleted like any kept one.
+    await t.broker.store.db.query("update snapshots set store = 'filesystem' where env_id = $1", [env.envId]);
+    expect((await t.alice("DELETE", `/v1/snapshots/${saved.id}`)).status).toBeLessThan(300);
   });
 
   it("disk restore that fails once the environment stopped starts it again, or records it stopped and says how to start it", async () => {

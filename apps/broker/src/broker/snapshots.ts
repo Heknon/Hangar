@@ -67,8 +67,13 @@ export class Snapshots {
     return body;
   }
 
+  /** Whether this broker's store holds `row`'s archive (a disk snapshot's is the provider's). */
+  #here(row: SnapshotRow): boolean {
+    return row.kind === "disk" || !row.store || row.store === this.kind;
+  }
+
   #sameStore(row: SnapshotRow, verb: "read" | "delete"): void {
-    if (row.kind === "disk" || !row.store || row.store === this.kind) return;
+    if (this.#here(row)) return;
     throw new HangarError("conflict", `snapshot ${row.id} is in the ${row.store} store, but this broker now uses the ${this.kind} store; configure the ${row.store} store again to ${verb} it`);
   }
 
@@ -112,7 +117,8 @@ export class Snapshots {
     this.#o.audit(`env:${env.envId}`, `snapshots.upload:${id}`, env.envId, "ok");
     // Keep each environment to its newest `keep` automatic ones at once (named ones are kept until deleted);
     // age-based expiry is the reaper's. One just taken for a name the broker is about to give it is kept too.
-    const all = (await this.#o.store.listSnapshots(env.envId)).filter((s) => !s.name && s.id !== id);
+    // One in another kind of store is not this broker's to delete: it waits for that store, as in prune().
+    const all = (await this.#o.store.listSnapshots(env.envId)).filter((s) => !s.name && s.id !== id && this.#here(s));
     // A manual one is the broker's request for a named snapshot or a fork: it does not take an automatic one's place.
     for (const old of all.slice(reason === "manual" ? this.#o.policy.snapshots.keep : this.#o.policy.snapshots.keep - 1)) await this.#remove(old);
     return snapshotView(row);
@@ -185,6 +191,20 @@ export class Snapshots {
     await this.#remove(row);
   }
 
+  /**
+   * As its environment is deleted: removes `row`, or, when its archive is in another kind of store, keeps it
+   * (false), audited. It stays listed with the deleted environment, kept, and is deleted like any kept snapshot
+   * once that store is configured again.
+   */
+  async removeWithEnv(row: SnapshotRow): Promise<boolean> {
+    if (this.#here(row)) {
+      await this.#remove(row);
+      return true;
+    }
+    this.#o.audit(`env:${row.envId}`, `snapshots.keep:${row.id}`, row.envId, `in the ${row.store} store`);
+    return false;
+  }
+
   async #remove(row: SnapshotRow): Promise<void> {
     if (row.kind === "disk") {
       if (!this.#o.deleteDisk) throw new HangarError("internal", "this broker cannot delete disk snapshots");
@@ -202,7 +222,7 @@ export class Snapshots {
     const { retention, keep } = this.#o.policy.snapshots;
     const before = new Date(this.#o.now() - durationMs(retention)).toISOString();
     // One in another store waits until that store is configured again.
-    const expired = (await this.#o.store.expiredSnapshots(before, keep)).filter((row) => row.kind === "disk" || !row.store || row.store === this.kind);
+    const expired = (await this.#o.store.expiredSnapshots(before, keep)).filter((row) => this.#here(row));
     for (const row of expired) await this.#remove(row);
     return expired.map((row) => row.id);
   }
