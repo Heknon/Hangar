@@ -10,7 +10,7 @@ import { silentLogger } from "@hangar/telemetry";
 import { assertionVerifier, startControl, type ControlServer } from "../../../../packages/bundle/src/control/server.ts";
 import { GatewayFileConfig } from "../../../broker/src/config.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../../../broker/src/server.ts";
-import { GATEWAY_SECRET, principal, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../../../broker/src/testkit.ts";
+import { GATEWAY_SECRET, principal, shareEnv, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../../../broker/src/testkit.ts";
 import { hostBlock, loginUser, writeHostBlock } from "./ssh.ts";
 import { coalesce } from "./shell.ts";
 
@@ -402,7 +402,8 @@ describe("hangar ssh", () => {
   });
 
   it("names someone else's environment in its Host line with its owner", async () => {
-    const theirs = await broker.broker.create(principal("bob"), { name: envName, runtimes: ["echo"], labels: { "hangar.dev/share-with": "alice" } });
+    const theirs = await broker.broker.create(principal("bob"), { name: envName, runtimes: ["echo"] });
+    await shareEnv(broker.broker.store, theirs.envId, ["alice"]);
     const config = join(dir, "shared_config");
     const key = join(dir, "id_test.pub");
     const mine = await hangar(["ssh", "setup", envName, "--key", key, "--config", config]);

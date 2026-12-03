@@ -40,6 +40,8 @@ export interface ProvidersOptions {
   /** Builds the API client for a cluster; tests substitute one. */
   kubeClient?: (auth: KubeAuth) => KubeClient;
   onCall?: OnProviderCall;
+  /** Refuses a gateway the user may not attach (not theirs, nor an org's they are in). */
+  attachGateway?: (user: Principal, id: string) => Promise<void>;
 }
 
 const CAPABILITIES_TTL_MS = 60_000;
@@ -135,6 +137,7 @@ export class Providers {
   readonly #now: () => number;
   readonly #kubeClient: (auth: KubeAuth) => KubeClient;
   readonly #onCall: OnProviderCall | undefined;
+  readonly #attachGateway: (user: Principal, id: string) => Promise<void>;
   readonly #instances = new Map<string, { updatedAt: string; client: ProviderClient }>();
   readonly #capabilities = new WeakMap<ProviderClient, { at: number; value: Promise<Capabilities> }>();
   /** Per provider: the placement it last gave, and until when not to wait for it because it was slow. */
@@ -148,6 +151,9 @@ export class Providers {
     this.#audited = options.audited;
     this.#now = options.now;
     this.#kubeClient = options.kubeClient ?? ((auth) => kubeClient(auth));
+    this.#attachGateway = options.attachGateway ?? (async (_user, id) => {
+      throw new HangarError("invalid_spec", `no gateway ${id}`, { path: "gateway" });
+    });
     const fallback = options.config.defaultProvider;
     if (fallback && !this.shared[fallback]) throw new Error(`defaultProvider ${fallback} is not configured`);
   }
@@ -203,7 +209,8 @@ export class Providers {
       guarded = {
         description: client.description,
         call: ((verb, request, options) => {
-          assertLeaseHeld();
+          const envId = (request as { envId?: unknown } | undefined)?.envId;
+          assertLeaseHeld(typeof envId === "string" ? envId : undefined);
           return client.call(verb, request, options);
         }) as ProviderClient["call"],
       };
@@ -281,6 +288,7 @@ export class Providers {
     return this.#audited(user.id, `providers.create:${input.name}`, async () => {
       this.#requireEnabled();
       const definition = this.#definition(input, input.auth);
+      if (input.gateway) await this.#attachGateway(user, input.gateway);
       const row = await this.#store.insertProvider({ owner: user.id, name: input.name, description: input.description, ...definition });
       return this.#view(row, 0);
     });
@@ -292,6 +300,7 @@ export class Providers {
       const input = parseOrThrow(ProviderUpdate, body, "provider");
       const current = await this.#own(user, name);
       const definition = this.#definition(input, input.auth ?? current.auth);
+      if (input.gateway && input.gateway !== current.settings.gateway) await this.#attachGateway(user, input.gateway);
       const row = await this.#store.updateProvider({ owner: user.id, name, description: input.description, ...definition });
       if (!row) throw new HangarError("not_found", `provider ${name} not found`);
       return this.#view(row, await this.#store.liveEnvsOnUserProvider(user.id, name));
@@ -358,6 +367,7 @@ export class Providers {
       throw new HangarError("invalid_spec", "this broker does not allow skipping TLS verification", { path: "insecureSkipTlsVerify" });
     }
     const settings: ProviderSettingsRow = {
+      ...(input.gateway ? { gateway: input.gateway } : {}),
       namespace: input.namespace,
       insecureSkipTlsVerify: input.insecureSkipTlsVerify,
       imagePullSecrets: input.imagePullSecrets,

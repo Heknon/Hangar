@@ -105,7 +105,7 @@ environment are listed only there.
 | Command | Does |
 | --- | --- |
 | `hangar new <name> [--cpus 4] [--memory 8gb] [--disk 20gb] [--arch arm64] [--region eu] [--provider aws] [--capacity spot] [--repo URL] [--template T]` | create and wait until ready; print the spec, the provider and the hourly rate |
-| `hangar list [--all]` | your environments (`--all`: shared with you and deleted ones that can be resumed) |
+| `hangar list [--all]` | your environments (`--all`: also those shared with you, and deleted ones that can be resumed) |
 | `hangar status <env> [--watch]` | state, pause level, cost so far, problem and recent events |
 | `hangar logs <env> [-f] [--runtime NAME]` | bootstrap and runtime logs |
 | `hangar pause <env> [--level suspend\|stop\|park\|archive]` | pause (section 5); print `paused (Park) · disk kept · $0.0011/hr · so far $0.0014` |
@@ -157,7 +157,7 @@ environment are listed only there.
 | Command | Does |
 | --- | --- |
 | `hangar share add <env> <user> --role viewer\|user\|admin` | section 17 |
-| `hangar share list <env>` / `hangar share remove <env> <user>` | |
+| `hangar share list [<env>]` / `hangar share remove <env> <user>` | without `<env>`: what is shared with you |
 
 **Cost and storage**
 
@@ -496,6 +496,14 @@ auth:
   instances (section 11).
 - SCIM provisioning is listed in billing.md under Team, and is self-hosted-free like everything else.
 
+Built in phase 4: `oidc` (authorization code with PKCE, state, nonce and a browser-bound flow cookie;
+issuer, audience and clock-skew checks; `linkByEmail` for verified emails), `ldap` and `password` (argon2id,
+admin invites), in any combination and order, plus static tokens; the console signs in with an HttpOnly
+cookie and a CSRF header, the CLI with a bearer token (`hangar login --provider <id>`). The Postgres
+limiter counts per username and address and per username alone. Not built: GitHub's OAuth adapter,
+self-signup, email verification and password reset (all wait for SMTP), SCIM. architecture.md, "Broker
+state, accounts and tokens", has the details.
+
 ## 9. Providers
 
 `ProviderKind` in `packages/protocol/src/console.ts` grows from `kubernetes | openshift` to
@@ -726,10 +734,15 @@ never from the broker's keys.
   billing.md.
 - **Background loops** (reaper, recovery, OAuth refresh, webhook delivery, pricing refresh, billing
   sync) become plain functions, each run under a Postgres advisory lock:
-  - `backgroundMode: in-process` (default): timers in the broker process, as today.
-  - `backgroundMode: external`: `POST /internal/tick/<job>`, authenticated with `CRON_SECRET`, called
-    by Vercel Cron or any scheduler. Recovery's 15 s cadence becomes "at most every N seconds per
-    tick", and a tick processes a bounded batch.
+  - `background.mode: in-process` (default): timers in the broker process, as today.
+  - `background.mode: external`: `POST /internal/tick/<job>` (GET too, as Vercel Cron calls),
+    authenticated with `CRON_SECRET`, called by Vercel Cron or any scheduler. Recovery's 15 s cadence
+    becomes "at most every N seconds per tick", and a tick processes a bounded batch.
+  - Built in phase 4 for `reap`, `recover`, `forge-refresh`, `offboarding` and `retention`. The lock is a
+    claim row taken with the database's clock rather than an advisory lock, which is tied to one
+    connection (PGlite has one). Webhook delivery, pricing refresh and billing sync join when they exist.
+    The end-to-end suite runs with two brokers behind one URL and with external ticks
+    (`HANGAR_E2E_BROKERS=2`, `HANGAR_E2E_BACKGROUND=external`).
 - **Gateway on Vercel:** WebSockets are supported on Vercel Functions, with each connection ending at
   the function's max duration. That is acceptable because:
   - the gateway already gives clean reconnect signals (`X-Hangar-Gateway`);
@@ -912,17 +925,36 @@ bundle ships that compiled binary instead of a Node runtime plus scripts.
 
 | Role | Can |
 | --- | --- |
-| `viewer` | open its previews and see status, logs and cost |
-| `user` | everything a viewer can, plus `shell`, `run`, `ssh`, `port`, and connect to its runtimes (T3 Code, code-server) |
-| `admin` | everything a user can, plus pause, resume, fork, snapshots, port links, re-sharing (up to `user`), delete |
+| `viewer` | see status, logs, cost and its exposed ports (no previews, no runtime) |
+| `user` | everything a viewer can, plus open its private previews, `shell`, `run`, `ssh`, `port forward`, exposing and closing ports privately, and connect to its runtimes (T3 Code, code-server) |
+| `admin` | everything a user can, plus pause, resume, fork, snapshots, port share links (opening a port to links, making and revoking them), re-sharing (up to `user`), delete |
+
+**Ports and roles (decided when ports landed, changed in phase 4 review).** A private preview,
+`:connect {runtime: "p<port>"}`, gives a token whose scope is `port`, which the control runtime lets open
+a tcp channel to that one exposed port and nothing else, and the gateway speaks only HTTP over it. It
+needs the user role, like connecting to a runtime, and an API token needs `envs:run` for it, like every
+`:connect` (a read-only token gets 403 by design). It was the viewer's at first, as no shell and no
+channel of the viewer's choosing; but what a port serves is the environment's to decide, and it can be
+a shell (code-server, a dev server's console, an app that runs what it is sent) running as its Linux
+user. So a viewer sees the exposed ports and opens none. A viewer may not expose, close or forward a port either:
+`hangar port forward` is a tcp channel into the environment through the control runtime (`:connect
+{runtime: "control"}`, the user role). Share links put a preview in front of anyone holding one, so
+making a port `link`-visible, and making or revoking its links, are the admin role's, and a scoped API
+token needs `admin` for the links routes (exposing and closing need `envs:run`).
 
 - Shared environments are addressed as `owner/name` (section 1).
 - Granting `user` or `admin` lets that person run commands as the environment's Linux user, so
   they can read the owner's secrets on its disk, and read, write into and kill the owner's shells
   (one uid: a shell's session id keeps only reattaching to its own user). The share API returns that as
   a warning note, and clients show it verbatim when sharing.
-- Open for phase 4: whether a share can leave out the control runtime (previews and runtimes only, no
-  shell, run, ssh or port), for sharing without sharing the account.
+- **Decided in phase 4: no share leaves out the control runtime and keeps the account.** A share
+  that allowed the runtimes (T3 Code, code-server) but not shell, run, ssh or port would still share
+  the account: code-server's terminal is a shell, T3 Code and the agents run commands, and all of them
+  run as the environment's Linux user, the same uid as the control runtime (the end-to-end suite checks
+  code-server's uid). Separating them would need a second Linux user per person and per runtime, which
+  no provider's contract offers today. So `viewer` is the share that keeps the account: status,
+  events, logs, cost and the list of its ports, no preview, no runtime and no control channel. `user` and `admin` say what they
+  give away in the share's notes, every time.
 - Inside the environment, the forge credential agent serves each person's *own* forge token to the
   shells they open. The control runtime tags each shell and command with the gateway's verified user. So
   bob's `git push` is bob's, even in alice's environment.
@@ -1219,8 +1251,8 @@ Found in review, not blocking, each owned by the phase named:
   (a direct ssh endpoint with its certificate, `sshArgs` and `writeSshFiles` in
   `apps/cli/src/commands/env.ts` at abe89cf) went with `connect`; `hangar ssh` brings the direct path back.
 - CLI (from 2c), not built yet, each with its phase: the hourly rate in `new` and `pause` (7);
-  `delete --keep-snapshots` (3: today every snapshot is kept for the retention period); `token create
-  --scope --template` (4); `provider add` (6a); `fork` (3), `move` (4b), `share`, `network`, `cost`,
+  `delete --keep-snapshots` (3: today every snapshot is kept for the retention period); `provider add`
+  (6a); `fork` (3), `move` (4b), `network`, `cost`,
   `storage`, `budget`, `webhook`, `identity token`. `hangar init` asks only for the image and the user.
   `recreate` (a deleted environment's spec, without its snapshot) left the CLI; the route and the console
   keep it. `list --everyone` (admins) is not in section 2.
@@ -1229,8 +1261,8 @@ Found in review, not blocking, each owned by the phase named:
   serving; `--bundle` names another). Each CLI provider call now loads the CLI's command tree first, about
   25 ms more per verb than the old provider binary. Its Docker provider has no egress control, so only the
   `open` network profile is mapped: a spec asking for `restricted` is refused before create, not run open.
-- `hangar list --all` (from 2c) adds the deleted environments a snapshot can bring back; section 2 also
-  lists environments shared with you there, which come with sharing (phase 4).
+- `hangar list --all` (from 2c) adds the deleted environments a snapshot can bring back and, since phase 4,
+  environments shared with you; plain `list` asks for your own only (`scope=own`).
 - Phase 2b (from 2c review): inside an environment the user CLI cannot sign in by itself. HANGAR_URL is in
   hooks', runtimes' and login shells' environments (not `docker exec`'s), and the environment credential
   only reaches `/v1/environment/*`; `hangar status` there needs `hangar login`, or a route that lets the
@@ -1238,9 +1270,17 @@ Found in review, not blocking, each owned by the phase named:
 - Contract (found in the 2c review, same on master, not reproduced in 2c): on Docker, a remoteUser uid with no passwd entry (uid 1000 in
   a plain image) gets HOME=/ and boot fails with EACCES on `mkdir /.local`; Kubernetes restricted passes.
   Bootstrap should give such a user `/home/<user>` as the contract says.
-- Phase 4: a per-row lifecycle generation for conditional observation writes (the ABA case);
-  `assertLeaseHeld` keyed by envId; reaper and recovery counters under several brokers; audit
-  retention; the standalone gateway's `telemetry.hashKey`.
+- Phase 4 (resolved there): the lifecycle generation for observation writes, `assertLeaseHeld` keyed by
+  envId, reaper and recovery counters under several brokers (one broker runs each pass), audit retention
+  (the `postgres` audit sink follows each owner's `auditDays`), and the standalone gateway's
+  `telemetry.hashKey` (it asks the broker for the deployment's key).
+- From phase 4, not built: orgs have no CLI commands yet (the console and the API only); org-shared
+  templates and providers, org policy and budgets (section 17's list) wait for their phases; per-owner
+  KMS data keys (section 11) are not built, self-hosted keeps the single key; on user clusters the
+  kubernetes provider's network policy admits one gateway selector for all of them
+  (`userProviders.gateway`), not one per registered gateway, so a registered gateway's pods must match it; the cost ledger has a retention
+  setting but no ledger yet (phase 7). Port exposure and preview share links (phase 2e) are gated by
+  sharing roles once 2e is merged.
 
 ## Open questions
 

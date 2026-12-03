@@ -1,9 +1,11 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { HangarError } from "@hangar/protocol";
 import { redactSecrets, type Logger } from "@hangar/telemetry";
 import { otlpRecordSink } from "@hangar/telemetry/otlp-logs";
 import type { BrokerConfig } from "../config.ts";
+import type { Store } from "./store.ts";
 
 export interface AuditEntry {
   ts: string;
@@ -18,6 +20,22 @@ export interface AuditEntry {
   from?: string;
   /** For retention.prune: how many deleted environments were forgotten. */
   count?: number;
+  /** For retention.prune: how many audit entries were forgotten (from the broker's own table). */
+  auditCount?: number;
+  /** The API token that acted, when one did (next.md section 17: every entry records which token acted). */
+  token?: string;
+  /**
+   * Whose entry it is, when not the environment's owner's or the actor's: `org:<slug>` for what was done to an
+   * org (kept, and forgotten, as the org says), once the actor was found to act for it.
+   */
+  owner?: string;
+}
+
+const acting = new AsyncLocalStorage<{ token: string }>();
+
+/** Runs `fn` as the work of API token `token`: every audit entry it causes names the token. */
+export function actingAs<T>(token: string | undefined, fn: () => T): T {
+  return token ? acting.run({ token }, fn) : fn();
 }
 
 export type AuditLog = (entry: AuditEntry) => void;
@@ -104,7 +122,10 @@ export interface AuditSinks {
  * telemetry: entries carry real user ids, so they never go through the log or trace pipelines, and
  * telemetry never carries them. Secrets are removed either way.
  */
-export function auditSinks(config: BrokerConfig, options: { env?: NodeJS.ProcessEnv; logger: Logger; fetch?: typeof fetch; onDrop?: () => void; retryDelaysMs?: number[] }): AuditSinks {
+export function auditSinks(
+  config: BrokerConfig,
+  options: { env?: NodeJS.ProcessEnv; logger: Logger; fetch?: typeof fetch; onDrop?: () => void; retryDelaysMs?: number[]; store?: Pick<Store, "insertAudit"> },
+): AuditSinks {
   const env = options.env ?? process.env;
   const fetchImpl = options.fetch ?? fetch;
   const writers: AuditLog[] = [];
@@ -117,16 +138,32 @@ export function auditSinks(config: BrokerConfig, options: { env?: NodeJS.Process
       const http = httpAuditSink(sink.url, token, { logger: options.logger, fetch: fetchImpl, onDrop: options.onDrop ?? (() => {}), ...(options.retryDelaysMs ? { retryDelaysMs: options.retryDelaysMs } : {}) });
       writers.push((entry) => http.write(entry));
       closers.push(() => http.close());
-    } else {
+    } else if (sink.kind === "otlp") {
       // Its own endpoint only: the audit trail never goes to the telemetry collector by default.
       const records = otlpRecordSink({ service: "hangar-broker", endpoint: sink.endpoint });
       writers.push((entry) => records.emit("hangar.audit", Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== null && value !== undefined)) as Record<string, string | number>));
       closers.push(() => records.shutdown());
+    } else if (sink.kind === "postgres") {
+      // The broker's own table, kept per owner for as long as each owner chooses (auditDays). Written in order,
+      // after the call it records; a failed write is logged and counted, never the caller's failure.
+      if (!options.store) throw new Error("the postgres audit sink needs the broker's database");
+      const store = options.store;
+      let chain: Promise<void> = Promise.resolve();
+      writers.push((entry) => {
+        chain = chain.then(() =>
+          store.insertAudit(entry, entry).catch((error: unknown) => {
+            options.onDrop?.();
+            options.logger.warn("Writing an audit entry to Postgres failed; it is only in the other sinks", { error });
+          }),
+        );
+      });
+      closers.push(() => chain);
     }
   }
   return {
     log: (entry) => {
-      const clean = withoutSecrets(entry);
+      const token = acting.getStore()?.token;
+      const clean = withoutSecrets(token && !entry.token ? { ...entry, token } : entry);
       for (const write of writers) {
         try {
           write(clean);
@@ -139,12 +176,19 @@ export function auditSinks(config: BrokerConfig, options: { env?: NodeJS.Process
   };
 }
 
-/** Runs `fn` and records `action` with its outcome (`ok` or the error code). Never put secret values in `action`. */
-export type Audited = <T>(user: string, action: string, fn: () => Promise<T>) => Promise<T>;
+/**
+ * Runs `fn` and records `action` with its outcome (`ok` or the error code). Never put secret values in `action`.
+ * `owner`, read once `fn` is done, says whose entry it is when not the actor's (an org's, once `fn` found the
+ * actor acts for it: a refused try by an outsider stays the outsider's).
+ */
+export type Audited = <T>(user: string, action: string, fn: () => Promise<T>, owner?: () => string | undefined) => Promise<T>;
 
 export function auditor(log: AuditLog, now: () => number): Audited {
-  return async (user, action, fn) => {
-    const entry = (result: string) => log({ ts: new Date(now()).toISOString(), user, action, envId: null, specHash: null, result });
+  return async (user, action, fn, owner) => {
+    const entry = (result: string) => {
+      const whose = owner?.();
+      log({ ts: new Date(now()).toISOString(), user, action, envId: null, specHash: null, result, ...(whose && whose !== user ? { owner: whose } : {}) });
+    };
     try {
       const out = await fn();
       entry("ok");

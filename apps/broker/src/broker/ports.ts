@@ -51,11 +51,11 @@ export class Ports {
   readonly #db: Db;
   readonly #policy: Policy;
   readonly #now: () => number;
-  readonly #url: (envId: string, runtime: string) => string;
+  readonly #url: (envId: string, runtime: string) => Promise<string>;
   /** Whether previews have their own origin (gatewayHostSuffix): share links need one. */
   readonly #hostRouting: boolean;
 
-  constructor(options: { db: Db; policy: Policy; now: () => number; gatewayUrl: (envId: string, runtime: string) => string; hostRouting: boolean }) {
+  constructor(options: { db: Db; policy: Policy; now: () => number; gatewayUrl: (envId: string, runtime: string) => Promise<string>; hostRouting: boolean }) {
     this.#db = options.db;
     this.#policy = options.policy;
     this.#now = options.now;
@@ -63,15 +63,15 @@ export class Ports {
     this.#hostRouting = options.hostRouting;
   }
 
-  /** The preview's URL, without a token. */
-  url(envId: string, port: number): string {
+  /** The preview's URL, without a token: at the gateway that serves the environment. */
+  url(envId: string, port: number): Promise<string> {
     return this.#url(envId, previewRuntime(port));
   }
 
   async list(envId: string): Promise<ExposedPort[]> {
     const { rows } = await this.#db.query<PortRow>("select * from env_ports where env_id = $1 order by port", [envId]);
     const links = await this.#liveLinks(envId);
-    return rows.map((row) => this.#view(row, links.filter((link) => link.port === row.port)));
+    return Promise.all(rows.map((row) => this.#view(row, links.filter((link) => link.port === row.port))));
   }
 
   async get(envId: string, port: number): Promise<ExposedPort | undefined> {
@@ -137,7 +137,7 @@ export class Ports {
       "insert into env_port_links (id, env_id, port, secret_hash, created_by, created_at, expires_at) values ($1, $2, $3, $4, $5, $6, $7)",
       [id, envId, port, sha256Hex(secret), user, createdAt, expiresAt],
     );
-    const url = new URL(this.url(envId, port).replace(/^ws/, "http"));
+    const url = new URL((await this.url(envId, port)).replace(/^ws/, "http"));
     url.searchParams.set(PREVIEW_LINK_PARAM, secret);
     return { id, port, createdAt, expiresAt, url: url.toString() };
   }
@@ -149,6 +149,15 @@ export class Ports {
       [envId, port, new Date(this.#now()).toISOString()],
     );
     return rows.length;
+  }
+
+  /** Revoke every live link `user` made to `envId`, when they may no longer make them; the ids, for the gateways. */
+  async revokeLinksBy(envId: string, user: string): Promise<string[]> {
+    const { rows } = await this.#db.query<{ id: string }>(
+      "update env_port_links set revoked_at = $3 where env_id = $1 and created_by = $2 and revoked_at is null and expires_at > $3 returning id",
+      [envId, user, new Date(this.#now()).toISOString()],
+    );
+    return rows.map((row) => row.id);
   }
 
   /**
@@ -182,12 +191,12 @@ export class Ports {
     return rows.map((row) => ({ id: row.id, port: row.port, createdAt: iso(row.created_at), expiresAt: iso(row.expires_at) }));
   }
 
-  #view(row: PortRow, links: (PreviewLinkInfo & { port: number })[]): ExposedPort {
+  async #view(row: PortRow, links: (PreviewLinkInfo & { port: number })[]): Promise<ExposedPort> {
     return {
       port: row.port,
       protocol: row.protocol,
       visibility: row.visibility,
-      url: this.url(row.env_id, row.port).replace(/^ws/, "http"),
+      url: (await this.url(row.env_id, row.port)).replace(/^ws/, "http"),
       createdAt: iso(row.created_at),
       source: row.source,
       links: links.map(({ id, createdAt, expiresAt }) => ({ id, createdAt, expiresAt })),

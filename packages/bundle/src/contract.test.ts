@@ -25,7 +25,7 @@ describe.skipIf(!dockerOk)("docker provider and the environment contract, from i
   }, 300_000);
   afterAll(() => {
     const ids = spawnSync("docker", ["ps", "-aq", "--filter", `name=${prefix}`], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
-    if (ids.length) spawnSync("docker", ["rm", "-f", ...ids], { stdio: "ignore" });
+    if (ids.length) spawnSync("docker", ["rm", "-fv", ...ids], { stdio: "ignore" });
     const volumes = spawnSync("docker", ["volume", "ls", "-q", "--filter", `name=${prefix}`], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
     if (volumes.length) spawnSync("docker", ["volume", "rm", "-f", ...volumes], { stdio: "ignore" });
     rmSync(bundleOut, { recursive: true, force: true });

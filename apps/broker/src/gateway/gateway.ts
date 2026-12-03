@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createServer, request as httpRequest, type ClientRequest, type IncomingHttpHeaders, type IncomingMessage, type RequestOptions, type Server, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { randomUUID } from "node:crypto";
@@ -9,14 +10,22 @@ import { HangarError, PREVIEW_CONTROL_SCOPE, PREVIEW_LINK_PARAM, previewPort } f
 import { addContext, context, contextFromCarrier, createLogger, currentCarrier, SpanKind, withContext, withSpan, type Logger, type Span } from "@hangar/telemetry";
 import { ENV_ID } from "../broker/broker.ts";
 import { gatewayMetrics, type GatewayMetrics } from "../broker/metrics.ts";
+import { CHECK_AUDIENCE, CHECK_PATH, checkProof } from "../broker/gateways.ts";
+import { OIDC_COOKIES, SESSION_COOKIES } from "../broker/accounts.ts";
+import { OAUTH_COOKIES } from "../broker/forges.ts";
 import { ChannelError, linkRedeemer, previewChannel, type ChannelStream } from "./preview.ts";
+import { directAddress, guarded } from "../broker/http.ts";
 
 export const TOKEN_COOKIE = "hangar_token";
 const TOKEN_PARAM = "hangar_token";
 /** A share link's secret, in the query of its URL and then in a cookie on the preview's own origin. */
 export const LINK_COOKIE = PREVIEW_LINK_PARAM;
-/** The gateway's own cookies: never passed to an app, and never set by one. */
-const OWN_COOKIES = [TOKEN_COOKIE, LINK_COOKIE];
+/**
+ * Cookies never passed to an app, and never set by one: the gateway's own, and the console's session cookie
+ * (should the gateway share a host name with the console, which it must not: accounts.ts, SESSION_COOKIES).
+ */
+const OWN_COOKIES: readonly string[] = [TOKEN_COOKIE, LINK_COOKIE, ...SESSION_COOKIES, ...OIDC_COOKIES, ...OAUTH_COOKIES];
+const ownCookie = (name: string) => OWN_COOKIES.includes(name) || name.startsWith("__Host-hangar_") || name.startsWith("__Secure-hangar_");
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const HOP_BY_HOP = ["connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"];
 const CLIENT_STRIPPED = ["x-hangar-assertion", "x-hangar-user", "x-hangar-token"];
@@ -26,7 +35,13 @@ export interface GatewayOptions {
   brokerUrl: string;
   /** Expected `iss`: the broker's public URL. */
   issuer: string;
-  gatewaySecret: string;
+  /** The operator's gateway: the deployment's gateway secret, for its activity reports. */
+  gatewaySecret?: string;
+  /**
+   * A registered gateway (`hangar gateway start --broker`): its id and its `hgw_` token. It accepts only
+   * tokens minted for it (`gw` claim), answers the broker's check, and reports activity with the token.
+   */
+  registered?: { id: string; token: string };
   /** Route `<envId>--<runtime>.<hostSuffix>` hosts without path rewriting. */
   hostSuffix?: string | undefined;
   /**
@@ -56,6 +71,34 @@ export interface GatewayOptions {
    * together, before it refuses more without asking the environment (whose own pools they would crowd). Default 16.
    */
   linkChannels?: number;
+  /**
+   * How often the gateway asks the broker whose access to an environment was taken away (unshared, made a viewer,
+   * out of the org it came through): their open tunnels are cut and the tokens they hold refused. Default 10 s.
+   */
+  revocationCheckMs?: number;
+}
+
+/** Someone's access taken away, as GET /v1/internal/revocations answers it. */
+interface Revocation {
+  envId: string;
+  user: string;
+  scope: "connect" | "all";
+  at: string;
+}
+
+/** How long a revocation is remembered: as long as a token the broker issued before it lives (15 minutes), and a minute more. */
+const HELD_TOKEN_MS = 16 * 60_000;
+
+/** How many revocations the broker gives per answer: a full page means there may be more. */
+const REVOCATION_PAGE = 1000;
+
+/** An open tunnel or response: whose, through which token, and what cuts it. */
+interface Live {
+  envId: string;
+  user: string;
+  preview: boolean;
+  issuedAt: number;
+  cut: () => void;
 }
 
 interface Route {
@@ -85,6 +128,8 @@ interface Verified {
   user: string;
   upstream: URL;
   expiresAt: number;
+  /** When the broker issued the token (ms, to the second). */
+  issuedAt: number;
   /** The request path with `hangar_token` (and `hangar_link`) removed. */
   rest: string;
   /** A share link's secret and when the link expires, when that is what let the request in. */
@@ -130,11 +175,11 @@ function readCookies(header: string | undefined, name: string): string[] {
   return out;
 }
 
-function withoutCookies(header: string | undefined, names: readonly string[]): string | undefined {
+function withoutCookies(header: string | undefined, drop: (name: string) => boolean): string | undefined {
   const kept = (header ?? "")
     .split(";")
     .map((part) => part.trim())
-    .filter((part) => part && !names.includes(part.split("=")[0]!));
+    .filter((part) => part && !drop(part.split("=")[0]!));
   return kept.length ? kept.join("; ") : undefined;
 }
 
@@ -172,13 +217,13 @@ function upstreamHeaders(req: IncomingMessage, verified: Verified, target: URL, 
   for (const name of CLIENT_STRIPPED) delete headers[name];
   if (!upgrade) for (const name of HOP_BY_HOP) delete headers[name];
   if (verified.source === "authorization") delete headers.authorization;
-  const cookie = withoutCookies(req.headers.cookie, OWN_COOKIES);
+  const cookie = withoutCookies(req.headers.cookie, ownCookie);
   if (cookie) headers.cookie = cookie;
   else delete headers.cookie;
   headers.host = target.host;
   headers["x-forwarded-host"] = req.headers.host;
   headers["x-forwarded-proto"] = forwardedProto(req);
-  headers["x-forwarded-for"] = [req.headers["x-forwarded-for"], req.socket.remoteAddress].filter(Boolean).join(", ");
+  headers["x-forwarded-for"] = [req.headers["x-forwarded-for"], directAddress(req)].filter(Boolean).join(", ");
   // A share link's visitor is nobody the environment knows: the app gets no identity for them.
   if (!isLink(verified.source)) {
     headers["x-hangar-assertion"] = verified.token;
@@ -195,15 +240,15 @@ function upstreamHeaders(req: IncomingMessage, verified: Verified, target: URL, 
 function downstreamHeaders(headers: IncomingHttpHeaders, preview: boolean): IncomingHttpHeaders {
   const out: IncomingHttpHeaders = { ...headers };
   delete out[GATEWAY_HEADER];
-  if (preview && out["set-cookie"]) out["set-cookie"] = previewCookies(out["set-cookie"]);
+  if (out["set-cookie"]) out["set-cookie"] = appCookies(out["set-cookie"], preview);
   return out;
 }
 
-/** A preview app's Set-Cookie values: none of the gateway's names, and every one host-only. */
-const previewCookies = (cookies: string[]) =>
+/** An app's Set-Cookie values: none of the gateway's or the console's names, and from a preview, every one host-only. */
+const appCookies = (cookies: string[], preview: boolean) =>
   cookies
-    .filter((cookie) => !OWN_COOKIES.includes(cookie.split("=")[0]!.trim()))
-    .map((cookie) => cookie.split(";").filter((attribute, i) => i === 0 || !/^\s*domain\s*=/i.test(attribute)).join(";"));
+    .filter((cookie) => !ownCookie(cookie.split("=")[0]!.trim()))
+    .map((cookie) => (preview ? cookie.split(";").filter((attribute, i) => i === 0 || !/^\s*domain\s*=/i.test(attribute)).join(";") : cookie));
 
 /** The same, for a status line and raw headers written to a socket (an upgrade's answer, taken or refused). */
 function rawDownstream(statusLine: string, raw: string[], preview: boolean): string {
@@ -211,8 +256,8 @@ function rawDownstream(statusLine: string, raw: string[], preview: boolean): str
   for (let i = 0; i < raw.length; i += 2) {
     const name = raw[i]!.toLowerCase();
     if (name === GATEWAY_HEADER) continue;
-    if (preview && name === "set-cookie") {
-      for (const cookie of previewCookies([raw[i + 1]!])) lines.push(`${raw[i]}: ${cookie}`);
+    if (name === "set-cookie") {
+      for (const cookie of appCookies([raw[i + 1]!], preview)) lines.push(`${raw[i]}: ${cookie}`);
       continue;
     }
     lines.push(`${raw[i]}: ${raw[i + 1]}`);
@@ -338,6 +383,67 @@ export function createGateway(options: GatewayOptions): Gateway {
   const upgradeTimeoutMs = options.upgradeTimeoutMs ?? 30_000;
   const linkChannels = options.linkChannels ?? 16;
   const linkChannelsHeld = new Map<string, number>();
+  const revocationCheckMs = options.revocationCheckMs ?? 10_000;
+  /** When each user lost access to each environment's runtimes, or previews: `<envId> <user> runtime|preview`. */
+  const lostAt = new Map<string, number>();
+  const lostKey = (envId: string, user: string, preview: boolean) => `${envId} ${user} ${preview ? "preview" : "runtime"}`;
+  const live = new Set<Live>();
+  /** Tracks an open tunnel or response until what it returns is called. */
+  const opened = (route: Route, verified: Verified, cut: () => void): (() => void) => {
+    const entry: Live = { envId: route.envId, user: verified.user, preview: route.preview !== undefined, issuedAt: verified.issuedAt, cut };
+    live.add(entry);
+    return () => live.delete(entry);
+  };
+  const revoke = (item: Revocation) => {
+    const at = Date.parse(item.at);
+    if (Number.isNaN(at)) return;
+    const previews = item.scope === "all";
+    for (const preview of previews ? [false, true] : [false]) {
+      const key = lostKey(item.envId, item.user, preview);
+      lostAt.set(key, Math.max(lostAt.get(key) ?? 0, at));
+    }
+    let cut = 0;
+    for (const entry of [...live]) {
+      if (entry.envId !== item.envId || entry.user !== item.user || entry.issuedAt >= at || (entry.preview && !previews)) continue;
+      live.delete(entry);
+      entry.cut();
+      cut++;
+    }
+    if (cut) logger.info("Cut the connections of someone whose access to the environment was taken away", { env_id: item.envId, count: cut });
+  };
+  /** Where the next page of revocations starts; none until the first answer, which covers the last 16 minutes. */
+  let cursor: string | undefined;
+  let checking = false;
+  let checkFailing = false;
+  const revocationToken = options.registered?.token ?? options.gatewaySecret;
+  const checkRevocations = async () => {
+    if (checking || !revocationToken) return;
+    checking = true;
+    try {
+      // Page after page while they come back full: many revoked at once (an org share removed) are all read now.
+      for (let pages = 0; pages < 100; pages++) {
+        const response = await fetchImpl(`${brokerUrl}/v1/internal/revocations${cursor ? `?after=${encodeURIComponent(cursor)}` : ""}`, {
+          headers: { authorization: `Bearer ${revocationToken}` },
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!response.ok) throw new Error(`broker returned ${response.status}`);
+        const page = (await response.json()) as { items: Revocation[]; cursor: string };
+        for (const item of page.items) revoke(item);
+        const moved = page.cursor !== cursor;
+        cursor = page.cursor;
+        if (page.items.length < REVOCATION_PAGE || !moved) break;
+      }
+      checkFailing = false;
+    } catch (error) {
+      // Fails open, as a share link's check does: while the broker does not answer, open tunnels stay.
+      if (!checkFailing) logger.warn("Asking the broker whose access was taken away failed; tunnels are cut once it answers again", { error });
+      checkFailing = true;
+    } finally {
+      checking = false;
+      const old = Date.now() - HELD_TOKEN_MS;
+      for (const [key, at] of lostAt) if (at < old) lostAt.delete(key);
+    }
+  };
   /**
    * A share link visitor's place among the environment's link channels through this gateway, taken before a channel
    * is opened: what gives it back (once, whenever called), or the refusal. Anyone else needs none.
@@ -356,7 +462,11 @@ export function createGateway(options: GatewayOptions): Gateway {
       else linkChannelsHeld.delete(route.envId);
     };
   };
-  const redeemLink = linkRedeemer({ brokerUrl, gatewaySecret: options.gatewaySecret, fetch: fetchImpl, ...(options.linkCheckMs !== undefined ? { checkMs: options.linkCheckMs } : {}) });
+  // Share links are redeemed with the gateway secret, which only the operator's gateways hold; a registered
+  // gateway (someone's own) opens previews with tokens only.
+  const redeemLink: ReturnType<typeof linkRedeemer> = options.gatewaySecret
+    ? linkRedeemer({ brokerUrl, gatewaySecret: options.gatewaySecret, fetch: fetchImpl, ...(options.linkCheckMs !== undefined ? { checkMs: options.linkCheckMs } : {}) })
+    : () => Promise.reject(new HangarError("forbidden", "share links open only through the operator's gateway; this one is registered to its owner, so open the preview signed in"));
   /**
    * Keeps a preview's open connection honest: `cut` once it has lived previewTunnelMaxMs, and for a share link's
    * visitor once the link stops opening it (revoked, expired, its port private or closed), asked again every
@@ -443,13 +553,18 @@ export function createGateway(options: GatewayOptions): Gateway {
 
   const verifyOne = async (token: string, route: Route) => {
     const { payload } = await jwtVerify(token, jwks, { issuer: options.issuer, audience: route.envId, algorithms: ["ES256"] });
+    // A token minted for one gateway opens nothing on another: a registered gateway's owner holds its tokens.
+    if ((payload.gw ?? undefined) !== options.registered?.id) throw new Error(payload.gw ? "token is for another gateway" : "token is for the broker's gateway");
     if (payload.runtime !== route.runtime) throw new Error(`token is for runtime ${String(payload.runtime)}`);
     if (typeof payload.upstream !== "string" || typeof payload.sub !== "string") throw new Error("token lacks upstream or sub");
     // A preview's upstream is the control runtime: only a token scoped to the preview's port is taken for one.
     if (route.preview !== undefined && payload.control !== PREVIEW_CONTROL_SCOPE) throw new Error("token is not a preview's");
+    const issuedAt = (payload.iat ?? 0) * 1000;
+    // Issued before its holder's access was taken away (to the second: one issued in that same second is refused too).
+    if (issuedAt < (lostAt.get(lostKey(route.envId, payload.sub, route.preview !== undefined)) ?? 0)) throw new Error("access to this environment was taken away after the token was issued");
     const upstream = new URL(payload.upstream);
     if (!["ws:", "wss:", "http:", "https:"].includes(upstream.protocol)) throw new Error(`unsupported upstream ${upstream.protocol}`);
-    return { user: payload.sub, upstream, expiresAt: (payload.exp ?? 0) * 1000 };
+    return { user: payload.sub, upstream, expiresAt: (payload.exp ?? 0) * 1000, issuedAt };
   };
 
   /**
@@ -478,6 +593,22 @@ export function createGateway(options: GatewayOptions): Gateway {
       }
     }
     throw new HangarError("unauthorized", `invalid token: ${firstError instanceof Error ? firstError.message : String(firstError)}`);
+  };
+
+  /** The broker's signed round trip: its token for this gateway, answered with the nonce keyed by this gateway's own token. */
+  const answerCheck = async (req: IncomingMessage, res: ServerResponse) => {
+    const registered = options.registered;
+    const reply = (status: number, body: unknown) => (res.writeHead(status, { "content-type": "application/json" }), res.end(JSON.stringify(body)));
+    if (!registered) return reply(404, { error: { code: "not_found", message: "this is the broker's own gateway; it is never checked" } });
+    try {
+      const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1] ?? "";
+      const { payload } = await jwtVerify(token, jwks, { issuer: options.issuer, audience: CHECK_AUDIENCE, algorithms: ["ES256"] });
+      if (payload.gw !== registered.id || typeof payload.nonce !== "string") throw new Error("the check is for another gateway");
+      reply(200, { gateway: registered.id, proof: checkProof(createHash("sha256").update(registered.token).digest("hex"), payload.nonce) });
+    } catch (error) {
+      logger.warn("Refused a check that the broker did not sign for this gateway", { error });
+      reply(401, { error: { code: "unauthorized", message: "not a check the broker signed for this gateway" } });
+    }
   };
 
   /**
@@ -560,6 +691,9 @@ export function createGateway(options: GatewayOptions): Gateway {
   };
 
   const onRequest = (req: IncomingMessage, res: ServerResponse) => {
+    // Now, while the connection is there: a response's close handler may run after Bun has let go of it.
+    directAddress(req);
+    if (req.url === CHECK_PATH && !routeOf(req, options.hostSuffix)) return answerCheck(req, res);
     if (req.url === "/healthz" && !routeOf(req, options.hostSuffix)) {
       res.writeHead(200, { "content-type": "application/json" });
       res.end('{"ok":true}');
@@ -657,13 +791,19 @@ export function createGateway(options: GatewayOptions): Gateway {
     if (!preview) req.on("data", (chunk: Buffer) => metrics.bytes.add(chunk.length, { direction: "to_environment" }));
     // A client that goes away before the answer is done takes the upstream request with it: for a preview, its
     // channel (one of the environment's few), which would otherwise stay open as long as the app keeps writing.
-    const unwatch = watchPreview(route, verified, () => (upstreamReq.destroy(), channel()?.destroy(), res.destroy()));
-    res.once("close", () => {
-      unwatch();
-      if (res.writableFinished) return;
-      upstreamReq.destroy();
-      channel()?.destroy();
-    });
+    const cutResponse = () => (upstreamReq.destroy(), channel()?.destroy(), res.destroy());
+    const unwatch = watchPreview(route, verified, cutResponse);
+    const forget = opened(route, verified, cutResponse);
+    res.once(
+      "close",
+      guarded((error) => logger.error("Ending a proxied request failed", { error }), () => {
+        unwatch();
+        forget();
+        if (res.writableFinished) return;
+        upstreamReq.destroy();
+        channel()?.destroy();
+      }),
+    );
     req.pipe(upstreamReq);
     await done;
   };
@@ -757,13 +897,16 @@ export function createGateway(options: GatewayOptions): Gateway {
       if (upstreamHead.length) socket.write(upstreamHead);
       if (head.length) upstreamSocket.write(head);
       let unwatch = () => {};
+      let forget = () => {};
       const close = () => {
         unwatch();
+        forget();
         place();
         socket.destroy();
         upstreamSocket.destroy();
       };
       unwatch = watchPreview(route, verified, close);
+      forget = opened(route, verified, close);
       tunnels.add(socket);
       metrics.websockets.add(1);
       upstreamSocket.on("error", close).on("close", close);
@@ -807,7 +950,7 @@ export function createGateway(options: GatewayOptions): Gateway {
     try {
       const response = await fetchImpl(`${brokerUrl}/v1/internal/activity`, {
         method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${options.gatewaySecret}` },
+        headers: { "content-type": "application/json", authorization: `Bearer ${options.registered?.token ?? options.gatewaySecret ?? ""}` },
         body: JSON.stringify({ envIds }),
       });
       if (!response.ok) throw new Error(`broker returned ${response.status}`);
@@ -817,10 +960,28 @@ export function createGateway(options: GatewayOptions): Gateway {
     }
   };
 
-  const server = createServer((req, res) => void onRequest(req, res));
-  server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => void onUpgrade(req, socket, head));
+  // Nothing a request does may take the process down: a failure no handler caught is logged, and the request ends.
+  const server = createServer((req, res) =>
+    void onRequest(req, res).catch((error: unknown) => {
+      logger.error("A gateway request failed", { error });
+      if (!res.headersSent) res.writeHead(502, { "content-type": "application/json" }).end('{"error":{"code":"internal","message":"the request failed","retryable":true}}');
+      else res.destroy();
+    }),
+  );
+  server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) =>
+    void Promise.resolve()
+      .then(() => onUpgrade(req, socket, head))
+      .catch((error: unknown) => {
+        logger.error("A gateway upgrade failed", { error });
+        socket.destroy();
+      }),
+  );
   const timer = setInterval(() => void flushActivity(), options.activityIntervalMs ?? 30_000);
   timer.unref();
+  const revocationTimer = setInterval(() => void checkRevocations(), revocationCheckMs);
+  revocationTimer.unref();
+  // A gateway that starts (or restarts) learns at once of the last minutes' revocations, for tokens still held.
+  void checkRevocations();
 
   return {
     server,
@@ -828,6 +989,7 @@ export function createGateway(options: GatewayOptions): Gateway {
     flushActivity,
     async close() {
       clearInterval(timer);
+      clearInterval(revocationTimer);
       await flushActivity();
       server.closeAllConnections();
       for (const socket of tunnels) socket.destroy();

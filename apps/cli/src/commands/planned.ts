@@ -1,5 +1,6 @@
 import { planned, type Command } from "../registry.ts";
 import { runCommand } from "./run.ts";
+import { shareCommands } from "./sharing.ts";
 import { shellCommand } from "./shell.ts";
 import { sshCommand } from "./ssh.ts";
 import { portCommands } from "./ports.ts";
@@ -35,9 +36,8 @@ export const plannedCommands: Command[] = [
   planned(["snapshot", "restore"], "Snapshots", "3", "named snapshots"),
   planned(["snapshot", "delete"], "Snapshots", "3", "named snapshots"),
 
-  planned(["share", "add"], "Sharing", "4", "sharing"),
-  planned(["share", "list"], "Sharing", "4", "sharing"),
-  planned(["share", "remove"], "Sharing", "4", "sharing"),
+  // Sharing (phase 4).
+  ...shareCommands,
 
   planned(["cost"], "Cost and storage", "7", "cost"),
   planned(["storage"], "Cost and storage", "6a", "storage usage"),

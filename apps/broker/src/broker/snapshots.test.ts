@@ -145,8 +145,11 @@ describe("snapshots", () => {
     t.advance(30 * DAY);
     await t.broker.reap();
     expect((await t.alice<Items<Snapshot>>("GET", `/v1/environments/${env.envId}/snapshots`)).body.items).toHaveLength(3);
-    // Deleted, they last for retention, then go.
+    // Deleted, they last as long as the owner keeps what they delete (policy.retention.deletedDays, 30 by default), then go.
     await t.alice("DELETE", `/v1/environments/${env.envId}`);
+    await t.broker.reap();
+    expect((await t.alice<Items<Snapshot>>("GET", `/v1/environments/${env.envId}/snapshots`)).body.items).toHaveLength(3);
+    t.advance(31 * DAY);
     await t.broker.reap();
     expect((await t.alice<Items<Snapshot>>("GET", `/v1/environments/${env.envId}/snapshots`)).body.items).toEqual([]);
   });
@@ -172,6 +175,33 @@ describe("snapshots", () => {
     // Without snapshots (and without forges) environments get no credential at all.
     expect(creates(off).at(-1)!.hangar).toBeUndefined();
     expect((await off.alice("POST", "/v1/environments", { template: "default", restoreFrom: "snap-x" })).status).toBe(403);
+  });
+
+  it("a token's limits reach a deleted environment's snapshots too: listed, restored from and deleted only within them", async () => {
+    const t = await setup();
+    const personal = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", name: "personal" })).body;
+    const snap = (await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=manual", Buffer.from("secret"))).json() as { id: string };
+    expect((await t.alice("DELETE", `/v1/environments/${personal.envId}`)).status).toBe(200);
+    const made = await t.alice<{ token: string }>("POST", "/v1/me/tokens", { name: "ci", scopes: ["envs:create", "envs:read", "snapshots:write"], limits: { name: "ci-*" } });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    const ci = api(t.url, made.body.token);
+
+    // Outside the token's limits, the deleted environment and its snapshots read as not there.
+    expect((await ci<Items<unknown>>("GET", "/v1/environments:resumable")).body.items).toEqual([]);
+    const restored = await ci<{ error?: { path?: string } }>("POST", "/v1/environments", { template: "default", name: "ci-1", restoreFrom: snap.id });
+    expect([restored.status, restored.body.error?.path]).toEqual([404, "restoreFrom"]);
+    expect((await ci("DELETE", `/v1/snapshots/${snap.id}`)).status).toBe(404);
+    // The user's own session still has them.
+    expect((await t.alice<Items<unknown>>("GET", "/v1/environments:resumable")).body.items).toHaveLength(1);
+    expect((await t.alice<Items<Snapshot>>("GET", `/v1/environments/${personal.envId}/snapshots`)).body.items.map((s) => s.id)).toEqual([snap.id]);
+
+    // Within them, all three work.
+    const ciEnv = (await ci<Environment>("POST", "/v1/environments", { template: "default", name: "ci-2" })).body;
+    const ciSnap = (await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=manual", Buffer.from("ci"))).json() as { id: string };
+    await t.alice("DELETE", `/v1/environments/${ciEnv.envId}`);
+    expect((await ci<Items<{ environment: Environment }>>("GET", "/v1/environments:resumable")).body.items.map((r) => r.environment.envId)).toEqual([ciEnv.envId]);
+    expect((await ci("POST", "/v1/environments", { template: "default", name: "ci-3", restoreFrom: ciSnap.id })).status).toBe(202);
+    expect((await ci("DELETE", `/v1/snapshots/${ciSnap.id}`)).status).toBe(200);
   });
 
   it("end to end with the bundle: take and upload in one environment, resume, download and apply in the next", async () => {

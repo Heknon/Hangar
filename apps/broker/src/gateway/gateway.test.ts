@@ -1,5 +1,5 @@
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect as netConnect, type AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { decodeJwt, generateKeyPair, SignJWT } from "jose";
 import { WebSocket, WebSocketServer } from "ws";
@@ -53,10 +53,15 @@ const restartable = {
 
 beforeAll(async () => {
   upstream = createServer((req, res) => {
-    res.writeHead(200, { "content-type": "application/json", "set-cookie": "app=1; Path=/" });
+    // An app that tries to plant the console's session cookie (or overwrite the gateway's) on the client.
+    const planted = req.url?.includes("plant") ? ["hangar_session=planted; Path=/", "__Host-hangar_session=planted; Path=/; Secure", "hangar_token=planted; Path=/"] : [];
+    res.writeHead(200, { "content-type": "application/json", "set-cookie": ["app=1; Path=/", ...planted] });
     res.end(JSON.stringify({ method: req.method, url: req.url, headers: req.headers }));
   });
   const wss = new WebSocketServer({ server: upstream });
+  wss.on("headers", (headers, req) => {
+    if (req.url?.includes("plant")) headers.push("Set-Cookie: __Host-hangar_session=planted; Path=/; Secure", "Set-Cookie: app=1; Path=/");
+  });
   wss.on("connection", (socket, req) => {
     lastUpgrade = { ...req.headers, url: req.url };
     socket.send("hello from upstream");
@@ -82,7 +87,7 @@ beforeAll(async () => {
       gateway: { listen: { host: "127.0.0.1", port: 0 }, brokerUrl: broker.url },
       telemetry: { metrics: { listen: { host: "127.0.0.1", port: 0 } } },
     }),
-    { logger: silentLogger },
+    { logger: silentLogger, revocationCheckMs: 100 },
   );
 });
 
@@ -111,6 +116,24 @@ function wsOpen(url: string, headers: Record<string, string> = {}): Promise<{ so
     socket.once("message", (data) => resolve({ socket, first: String(data) }));
     socket.once("unexpected-response", (_req, res) => reject(new Error(`HTTP ${res.statusCode}`)));
     socket.once("error", reject);
+  });
+}
+
+/** An upgrade's raw answer: status line and headers as the gateway wrote them. */
+function rawUpgrade(url: string, headers: Record<string, string>): Promise<string> {
+  const target = new URL(url);
+  return new Promise((resolve, reject) => {
+    const socket = netConnect(Number(target.port), target.hostname, () => {
+      const lines = [`GET ${target.pathname} HTTP/1.1`, `Host: ${target.host}`, "Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`)];
+      socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+    });
+    let data = "";
+    socket.on("data", (chunk) => {
+      data += chunk.toString("latin1");
+      const end = data.indexOf("\r\n\r\n");
+      if (end >= 0) (socket.destroy(), resolve(data.slice(0, end)));
+    });
+    socket.on("error", reject);
   });
 }
 
@@ -173,6 +196,22 @@ describe("gateway", () => {
     expect(second.status).toBe(200);
     expect(second.echo!.headers.cookie).toBe("app=1");
     expect(second.echo!.headers["x-hangar-user"]).toBe("alice");
+  });
+
+  it("never passes the console's session cookie to an app, nor lets an app set it, over HTTP or an upgrade", async () => {
+    const token = await mint();
+    const cookie = "hangar_session=hgc_victim; __Host-hangar_session=hgc_victim; __Host-app=3; app=1";
+    const { status, echo, headers } = await get("/e/env-abc/echo/plant", { authorization: `Bearer ${token}`, cookie });
+    expect(status).toBe(200);
+    expect(echo!.headers.cookie).toBe("__Host-app=3; app=1");
+    expect(headers["set-cookie"]).toEqual(["app=1; Path=/"]);
+
+    const { socket } = await wsOpen(`${gateway.url.replace("http", "ws")}/e/env-abc/echo/plant`, { "x-hangar-token": token, cookie });
+    expect(lastUpgrade.cookie).toBe("__Host-app=3; app=1");
+    socket.close();
+    const raw = await rawUpgrade(`${gateway.url}/e/env-abc/echo/plant`, { "x-hangar-token": token });
+    expect(raw).toContain("Set-Cookie: app=1; Path=/");
+    expect(raw).not.toContain("hangar_session");
   });
 
   it("accepts X-Hangar-Token and passes the app's Authorization header through", async () => {
@@ -364,6 +403,66 @@ describe("gateway", () => {
     expect(text).toMatch(/hangar_gateway_request_duration_seconds_count\{kind="websocket",outcome="ok"\} [1-9]/);
     expect(text).toMatch(/hangar_gateway_proxied_bytes_total\{direction="to_client"\} [1-9]/);
     expect(text).not.toContain("env-abc");
+  });
+});
+
+describe("taking someone's access away (G1)", () => {
+  const signedIn = (id: string) => broker.broker.store.upsertUser({ id, name: undefined, email: undefined, admin: false, source: "static" }, true);
+  const tokenFor = (envId: string, user: string) => broker.broker.signer.sign({ envId, user, upstream: upstreamUrl, runtime: "echo" }, new Date(Date.now() + 60_000));
+  const tunnel = async (envId: string, token: string) => (await wsOpen(`${gateway.url.replace("http", "ws")}/e/${envId}/echo/sock?hangar_token=${token}`)).socket;
+  const cut = (socket: WebSocket) =>
+    new Promise<boolean>((resolve) => {
+      if (socket.readyState === WebSocket.CLOSED) return resolve(true);
+      const timer = setTimeout(() => resolve(false), 3000);
+      socket.once("close", () => (clearTimeout(timer), resolve(true)));
+    });
+  const opens = async (envId: string, token: string) => (await get(`/e/${envId}/echo/`, { authorization: `Bearer ${token}` })).status;
+
+  it("cuts their open tunnels within a check, and the tokens they hold open nothing more; others' stay", async () => {
+    const alice = principal("olga");
+    await signedIn("bob");
+    const env = await broker.broker.create(alice, {});
+    await broker.broker.share(alice, env.envId, { with: "bob", role: "user" });
+    const [bobs, alices] = [await tokenFor(env.envId, "bob"), await tokenFor(env.envId, "olga")];
+    const [bobSocket, aliceSocket] = [await tunnel(env.envId, bobs), await tunnel(env.envId, alices)];
+    // Down to viewer: he may still look at it, but no longer connect.
+    await broker.broker.share(alice, env.envId, { with: "bob", role: "viewer" });
+    expect(await cut(bobSocket)).toBe(true);
+    expect(await opens(env.envId, bobs)).toBe(401);
+    expect(aliceSocket.readyState).toBe(WebSocket.OPEN);
+    aliceSocket.send("still here");
+    expect(String((await nextMessage(aliceSocket)).data)).toBe("still here");
+    expect(await opens(env.envId, alices)).toBe(200);
+    aliceSocket.close();
+  });
+
+  it("reaches the last of more than a page of revocations made at once (round 2, S2)", async () => {
+    const env = await broker.broker.create(principal("oona"), {});
+    const token = await tokenFor(env.envId, "zzz");
+    const socket = await tunnel(env.envId, token);
+    // 1003 people lose access in one statement (an org share removed): one `at` for all of them, zzz last.
+    const lost = [...Array.from({ length: 1002 }, (_, i) => `m-${String(i).padStart(4, "0")}`), "zzz"];
+    await broker.broker.store.addRevocations(lost.map((user) => ({ envId: env.envId, user, scope: "all" as const })));
+    expect(await cut(socket)).toBe(true);
+    expect(await opens(env.envId, token)).toBe(401);
+  });
+
+  it("does so when they leave the org it is shared through, and for nobody who keeps access", async () => {
+    const alice = principal("olaf");
+    await signedIn("bob");
+    await signedIn("carol");
+    await broker.broker.orgs.create(alice, { slug: "g1-acme", name: "Acme" });
+    for (const user of ["bob", "carol"]) await broker.broker.orgs.putMember(alice, "g1-acme", { user });
+    const env = await broker.broker.create(alice, {});
+    await broker.broker.share(alice, env.envId, { with: "org:g1-acme", role: "user" });
+    const [bobs, carols] = [await tokenFor(env.envId, "bob"), await tokenFor(env.envId, "carol")];
+    const [bobSocket, carolSocket] = [await tunnel(env.envId, bobs), await tunnel(env.envId, carols)];
+    await broker.broker.orgs.removeMember(alice, "g1-acme", "bob");
+    expect(await cut(bobSocket)).toBe(true);
+    expect(await opens(env.envId, bobs)).toBe(401);
+    expect(carolSocket.readyState).toBe(WebSocket.OPEN);
+    expect(await opens(env.envId, carols)).toBe(200);
+    carolSocket.close();
   });
 });
 

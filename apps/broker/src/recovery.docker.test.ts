@@ -19,7 +19,7 @@ let broker: RunningBroker | undefined;
 afterAll(async () => {
   await broker?.close();
   for (const id of execFileSync("docker", ["ps", "-aq", "--filter", `name=${prefix}`], { encoding: "utf8" }).split("\n").filter(Boolean)) {
-    spawnSync("docker", ["rm", "-f", id]);
+    spawnSync("docker", ["rm", "-fv", id]);
   }
   for (const v of execFileSync("docker", ["volume", "ls", "-q", "--filter", `name=${prefix}`], { encoding: "utf8" }).split("\n").filter(Boolean)) {
     spawnSync("docker", ["volume", "rm", "-f", v]);

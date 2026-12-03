@@ -190,6 +190,25 @@ describe("share links", () => {
     expect((await redeem({ envId, port: 3000, link: third })).status).toBe(401);
   });
 
+  it("made by someone who loses the role to make them stop working, and the gateways are told (round 2, N1)", async () => {
+    const envId = await create();
+    await alice()("POST", `/v1/environments/${envId}/ports`, { port: 3000, visibility: "link" });
+    await t.as(TOKENS.bob)("GET", "/v1/me");
+    expect((await alice()("POST", `/v1/environments/${envId}/shares`, { with: "bob", role: "admin" })).status).toBe(200);
+    const make = async (as: ReturnType<typeof alice>) => (await as<PreviewLink>("POST", `/v1/environments/${envId}/ports/3000/links`, { expiresIn: "2h" })).body;
+    const [bobs, alices] = [await make(t.as(TOKENS.bob)), await make(alice())];
+    const secret = (link: PreviewLink) => new URL(link.url).searchParams.get("hangar_link")!;
+    expect((await redeem({ envId, port: 3000, link: secret(bobs) })).status).toBe(200);
+    // Lowered to user, bob may no longer make links: those he made stop, the owner's do not.
+    expect((await alice()("POST", `/v1/environments/${envId}/shares`, { with: "bob", role: "user" })).status).toBe(200);
+    expect((await redeem({ envId, port: 3000, link: secret(bobs) })).status).toBe(401);
+    expect((await redeem({ envId, port: 3000, link: secret(alices) })).status).toBe(200);
+    expect((await alice()<{ items: ExposedPort[] }>("GET", `/v1/environments/${envId}/ports`)).body.items[0]!.links.map((link) => link.id)).toEqual([alices.id]);
+    // A gateway cuts what a link visitor has open, and refuses the token it was given, like anyone else's.
+    const { items } = (await t.as(GATEWAY_SECRET)<{ items: { envId: string; user: string; scope: string }[] }>("GET", "/v1/internal/revocations")).body;
+    expect(items.filter((item) => item.envId === envId).map(({ user, scope }) => ({ user, scope }))).toEqual([{ user: `link:${bobs.id}`, scope: "all" }]);
+  });
+
   it("are refused where policy turns them off, and where previews have no hostnames of their own", async () => {
     const off = await testBroker({ providers: { local: provider }, policy: Policy.parse({ ...testPolicy(), ports: { links: false } }), config: { gatewayHostSuffix: "envs.test" } });
     const offEnv = (await off.as(TOKENS.alice)<{ envId: string }>("POST", "/v1/environments", {})).body.envId;

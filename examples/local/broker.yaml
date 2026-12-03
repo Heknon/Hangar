@@ -2,7 +2,9 @@
 # Run from the repository root (paths below are relative to it). See README "Quickstart".
 instanceName: local
 publicUrl: http://127.0.0.1:8080
-gatewayUrl: ws://127.0.0.1:8081
+# The gateway on another host name than the console: cookies ignore ports, so on one host name an environment's
+# app could be sent the console's session cookie. localhost and 127.0.0.1 are both this machine, and distinct hosts.
+gatewayUrl: ws://localhost:8081
 # Route <envId>--<runtime>.localhost to environments (browsers resolve *.localhost to loopback). T3 Code needs host
 # routing: it serves from the root of its origin, so the /e/<envId>/<runtime>/ path form does not work for it.
 gatewayHostSuffix: localhost

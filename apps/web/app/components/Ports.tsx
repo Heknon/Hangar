@@ -19,8 +19,11 @@ export const openHref = (envId: string, port: number) => `/open/${encodeURICompo
 /**
  * The environment's exposed ports and their previews (next.md section 4): open one, copy its address, share it
  * for a while with a link, or stop exposing it. `active` is false while the environment cannot serve (paused).
+ * `access` is the caller's role on a shared environment: a viewer sees the ports, and opens, exposes and shares
+ * none of them (previews need the user role).
  */
-export function PortsSection({ envId, name, active }: { envId: string; name: string; active: boolean }) {
+export function PortsSection({ envId, name, active, access }: { envId: string; name: string; active: boolean; access?: "viewer" | "user" | "admin" | "owner" | undefined }) {
+  const viewer = access === "viewer";
   const ports = useResource(() => api.ports.list(envId), [envId]);
   const toast = useToast();
   const [confirm, confirmDialog] = useConfirm();
@@ -86,7 +89,8 @@ export function PortsSection({ envId, name, active }: { envId: string; name: str
         <Loading label="Loading ports" />
       ) : (
         <>
-          {!active && ports.data.length > 0 && <p className="muted small">The environment is not running: resume it to open its previews.</p>}
+          {viewer && <p className="muted small">You have viewer access: opening a preview needs the user role, which its owner can give you.</p>}
+          {!viewer && !active && ports.data.length > 0 && <p className="muted small">The environment is not running: resume it to open its previews.</p>}
           {ports.data.length === 0 ? (
             <p className="muted small">No ports exposed yet. Start a web app in the environment, then expose its port below to open it in your browser.</p>
           ) : (
@@ -99,26 +103,28 @@ export function PortsSection({ envId, name, active }: { envId: string; name: str
                       <Badge tone={port.visibility === "link" ? "warn" : "neutral"}>{port.visibility === "link" ? "shared by link" : "private"}</Badge>
                       {port.source === "forwardPorts" && <span className="muted small"> from forwardPorts</span>}
                     </span>
-                    <span className="port-actions">
-                      {active ? (
-                        <a className="btn btn-secondary btn-sm" href={openHref(envId, port.port)} target="_blank" rel="noopener noreferrer">
-                          Open <Icon name="external" size={14} />
-                        </a>
-                      ) : (
-                        <Button size="sm" disabled title="Resume the environment to open its previews">
-                          Open
-                        </Button>
-                      )}
-                      <CopyButton value={port.url} label="Copy URL" />
-                      <OverflowMenu
-                        label={`More for port ${port.port}`}
-                        actions={[
-                          { label: "Share a link…", hint: "Anyone with it can open the preview until it expires", onSelect: () => (setMade(undefined), setSharing(port.port)) },
-                          ...(port.visibility === "link" ? [{ label: "Make private", hint: "Its share links stop working", onSelect: () => void makePrivate(port) }] : []),
-                          { label: "Stop exposing", danger: true, onSelect: () => void close(port) },
-                        ]}
-                      />
-                    </span>
+                    {!viewer && (
+                      <span className="port-actions">
+                        {active ? (
+                          <a className="btn btn-secondary btn-sm" href={openHref(envId, port.port)} target="_blank" rel="noopener noreferrer">
+                            Open <Icon name="external" size={14} />
+                          </a>
+                        ) : (
+                          <Button size="sm" disabled title="Resume the environment to open its previews">
+                            Open
+                          </Button>
+                        )}
+                        <CopyButton value={port.url} label="Copy URL" />
+                        <OverflowMenu
+                          label={`More for port ${port.port}`}
+                          actions={[
+                            { label: "Share a link…", hint: "Anyone with it can open the preview until it expires", onSelect: () => (setMade(undefined), setSharing(port.port)) },
+                            ...(port.visibility === "link" ? [{ label: "Make private", hint: "Its share links stop working", onSelect: () => void makePrivate(port) }] : []),
+                            { label: "Stop exposing", danger: true, onSelect: () => void close(port) },
+                          ]}
+                        />
+                      </span>
+                    )}
                   </div>
                   {port.links.length > 0 && <LinkLine port={port} />}
                   {sharing === port.port && (
@@ -134,33 +140,35 @@ export function PortsSection({ envId, name, active }: { envId: string; name: str
               ))}
             </ul>
           )}
-          <form className="port-add" onSubmit={expose} noValidate>
-            <label className="field-label" htmlFor={`expose-${envId}`}>
-              Expose a port
-            </label>
-            <div className="port-add-row">
-              <TextInput
-                id={`expose-${envId}`}
-                inputMode="numeric"
-                placeholder="3000"
-                value={adding}
-                onChange={(event) => (setAdding(event.target.value), setAddError(undefined))}
-                invalid={!!addError}
-                aria-describedby={`expose-${envId}-hint`}
-                className="port-input"
-              />
-              <Button type="submit" busy={busy === "add"} disabled={!adding.trim()}>
-                Expose
-              </Button>
-            </div>
-            <p className={addError ? "field-error" : "field-hint"} id={`expose-${envId}-hint`} role={addError ? "alert" : undefined}>
-              {addError ?? (
-                <>
-                  Only people who may connect to {name} can open it. The app must listen on 127.0.0.1 or 0.0.0.0. From a terminal: <code>hangar port forward {name} &lt;port&gt;</code>.
-                </>
-              )}
-            </p>
-          </form>
+          {!viewer && (
+            <form className="port-add" onSubmit={expose} noValidate>
+              <label className="field-label" htmlFor={`expose-${envId}`}>
+                Expose a port
+              </label>
+              <div className="port-add-row">
+                <TextInput
+                  id={`expose-${envId}`}
+                  inputMode="numeric"
+                  placeholder="3000"
+                  value={adding}
+                  onChange={(event) => (setAdding(event.target.value), setAddError(undefined))}
+                  invalid={!!addError}
+                  aria-describedby={`expose-${envId}-hint`}
+                  className="port-input"
+                />
+                <Button type="submit" busy={busy === "add"} disabled={!adding.trim()}>
+                  Expose
+                </Button>
+              </div>
+              <p className={addError ? "field-error" : "field-hint"} id={`expose-${envId}-hint`} role={addError ? "alert" : undefined}>
+                {addError ?? (
+                  <>
+                    Only people who may connect to {name} can open it. The app must listen on 127.0.0.1 or 0.0.0.0. From a terminal: <code>hangar port forward {name} &lt;port&gt;</code>.
+                  </>
+                )}
+              </p>
+            </form>
+          )}
         </>
       )}
       {confirmDialog}

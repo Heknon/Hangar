@@ -13,7 +13,14 @@ const STATE_TTL_MS = 10 * 60_000;
 export const REFRESH_AHEAD_MS = 10 * 60_000;
 const LEASE_MS = 60_000;
 const FORGE_TIMEOUT_MS = 15_000;
-export const OAUTH_COOKIE = "hangar_oauth";
+/**
+ * The forge connection's flow cookie: `__Host-` on https (Path=/, Secure, no Domain), so no sibling host (a preview's
+ * page, through document.cookie) can set one this browser sends here; on plain http, by path only.
+ */
+export const OAUTH_COOKIES = ["__Host-hangar_oauth", "hangar_oauth"] as const;
+export const oauthCookieName = (publicUrl: string) => (publicUrl.startsWith("https:") ? OAUTH_COOKIES[0] : OAUTH_COOKIES[1]);
+/** Where a forge sends the browser back to. */
+export const OAUTH_CALLBACK_PATH = "/v1/oauth/callback";
 
 export interface Forge {
   host: string;
@@ -99,7 +106,7 @@ export class Forges {
   }
 
   get callbackUrl(): string {
-    return `${this.#config.publicUrl.replace(/\/$/, "")}/v1/oauth/callback`;
+    return `${this.#config.publicUrl.replace(/\/$/, "")}${OAUTH_CALLBACK_PATH}`;
   }
 
   #iso(offsetMs = 0): string {
@@ -166,8 +173,11 @@ export class Forges {
   }
 
   /** Finishes an OAuth flow and returns where to send the browser: the console's account page with the outcome. */
-  async callback(query: URLSearchParams, browserNonce: string | undefined): Promise<string> {
+  async callback(query: URLSearchParams, browserNonces: readonly string[]): Promise<string> {
     const back = (params: Record<string, string>) => `${this.#config.publicUrl.replace(/\/$/, "")}/account?${new URLSearchParams(params)}`;
+    // Two flow cookies: one was set by someone else, and which is this browser's own cannot be told. Refused before
+    // the state is looked at, so the flow it names stays for the browser that holds it.
+    if (browserNonces.length > 1) return back({ error: "This browser sent more than one connection cookie, so which is its own cannot be told. Connect again from your account page." });
     const state = query.get("state") ?? "";
     const pending = state ? await this.#store.takeOAuthState(sha256Hex(state)) : undefined;
     if (!pending || Date.parse(pending.expiresAt) <= this.#now()) {
@@ -176,6 +186,7 @@ export class Forges {
     const { owner, host } = pending;
     try {
       return await this.#audited(owner, `forges.connect:${host}`, async () => {
+        const browserNonce = browserNonces[0];
         if (!browserNonce || sha256Hex(browserNonce) !== pending.browserHash) {
           throw new HangarError("forbidden", "Finish connecting in the same browser you started from.");
         }

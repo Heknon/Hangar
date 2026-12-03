@@ -25,6 +25,11 @@ if (!dockerOk) console.warn("ldap.test.ts: Docker is unavailable, skipping the O
 let url = "";
 
 async function seed(): Promise<void> {
+  // The image first runs a temporary server for its setup, then restarts: a connection to the first one is
+  // closed under the seed when the machine is busy. Wait for the server it keeps.
+  for (let i = 0; i < 120 && !/\*\* Starting slapd \*\*/.test(`${docker("logs", NAME).stdout}${docker("logs", NAME).stderr}`); i++) {
+    await new Promise((r) => setTimeout(r, 500));
+  }
   let lastError: unknown;
   for (let i = 0; i < 60; i++) {
     const probe = new Client({ url });
@@ -81,7 +86,7 @@ const env = { TEST_LDAP_BIND_PASSWORD: "adminpass" };
 
 describe.skipIf(!dockerOk)("LDAP against a real OpenLDAP server", () => {
   beforeAll(async () => {
-    docker("rm", "-f", NAME);
+    docker("rm", "-fv", NAME);
     const run = docker(
       "run", "-d", "--name", NAME, "-p", "127.0.0.1::1389",
       "-e", `LDAP_ROOT=${BASE}`, "-e", "LDAP_ADMIN_USERNAME=admin", "-e", "LDAP_ADMIN_PASSWORD=adminpass",
@@ -94,7 +99,7 @@ describe.skipIf(!dockerOk)("LDAP against a real OpenLDAP server", () => {
   }, 120_000);
 
   afterAll(() => {
-    docker("rm", "-f", NAME);
+    docker("rm", "-fv", NAME);
   });
 
   for (const mode of ["memberOf", "group search"] as const) {
@@ -107,8 +112,13 @@ describe.skipIf(!dockerOk)("LDAP against a real OpenLDAP server", () => {
         ["nobody", "x"],
         ["eve", "eve-pw"], // right password, not in requiredGroup
         ["dup", "dup-pw"], // two entries match
+        // Filter injection (RFC 4515 escaping): wildcards, closing the filter early, an escape written out.
         ["*", "alice-pw"],
         ["alice)(uid=*", "alice-pw"],
+        ["alic*", "alice-pw"],
+        ["*)(uid=*))(|(uid=*", "alice-pw"],
+        ["al\\2aice", "alice-pw"],
+        ["alice\u0000", "alice-pw"],
       ] as const) {
         await expect(backend.verify(username, password), `${username}`).rejects.toMatchObject({ code: "unauthorized", message: INVALID_LOGIN });
       }
@@ -120,10 +130,10 @@ describe.skipIf(!dockerOk)("LDAP against a real OpenLDAP server", () => {
     await expect(ldapBackend(ldapConfig({ url: "ldap://127.0.0.1:1" }), env).verify("alice", "alice-pw")).rejects.toMatchObject({ code: "backend_unavailable" });
   });
 
-  it("signs in through the broker with auth.ldap alongside static tokens", async () => {
+  it("signs in through the broker with an LDAP provider alongside static tokens", async () => {
     process.env.TEST_LDAP_BIND_PASSWORD = "adminpass";
-    const ldap = { url, bindDN: `cn=admin,${BASE}`, bindPasswordEnv: "TEST_LDAP_BIND_PASSWORD", userSearchBase: `ou=people,${BASE}`, adminGroup: `cn=hangar-admins,ou=groups,${BASE}` };
-    const t = await testBroker({ config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, ldap } }, env: process.env });
+    const ldap = { kind: "ldap", id: "corp", url, bindDN: `cn=admin,${BASE}`, bindPasswordEnv: "TEST_LDAP_BIND_PASSWORD", userSearchBase: `ou=people,${BASE}`, adminGroup: `cn=hangar-admins,ou=groups,${BASE}` };
+    const t = await testBroker({ config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [ldap] } }, env: process.env });
     try {
       const login = await t.as(undefined)<LoginResponse>("POST", "/v1/auth/login", { username: "alice", password: "alice-pw" });
       expect(login.status).toBe(200);
@@ -131,6 +141,8 @@ describe.skipIf(!dockerOk)("LDAP against a real OpenLDAP server", () => {
       expect((await t.as(login.body.token)("GET", "/v1/environments")).status).toBe(200);
       expect((await t.as(TOKENS.root)("GET", "/v1/me")).status).toBe(200);
       expect((await t.as(undefined)("POST", "/v1/auth/login", { username: "alice", password: "nope" })).status).toBe(401);
+      // The directory's alice is the identity (corp, alice): her next sign-in is the same user.
+      expect((await t.broker.store.db.query("select provider_id, subject, user_id from identities")).rows).toEqual([{ provider_id: "corp", subject: "alice", user_id: "alice" }]);
     } finally {
       await t.close();
     }

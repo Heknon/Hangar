@@ -140,7 +140,7 @@ export function redactForTelemetry(text: string, limit: number): string {
 
 // ---- Telemetry keys: one deployment key for pseudonyms; a random key per UTC day for addresses ----
 
-export { setTelemetryKey, telemetryKeyConfigured } from "./key.ts";
+export { setTelemetryKey, telemetryKey, telemetryKeyConfigured } from "./key.ts";
 
 /** The telemetry key a deployment gets from its encryption key when `telemetry.hashKey` is unset. */
 export function deriveTelemetryKey(encryptionKey: Buffer): Buffer {
@@ -278,14 +278,14 @@ type Rule = "id" | "ids" | "pseudonym" | "hash" | "ip" | "label" | "labels" | "r
  */
 export const TELEMETRY_FIELDS: Readonly<Record<string, Rule>> = {
   // Opaque ids.
-  request_id: "id", env_id: "id", zone_id: "id", trace_id: "id", span_id: "id", zone_ids: "ids", snapshot_ids: "ids",
+  request_id: "id", env_id: "id", zone_id: "id", gateway_id: "id", trace_id: "id", span_id: "id", zone_ids: "ids", snapshot_ids: "ids",
   // Pseudonyms and hashed addresses.
   user_id: "pseudonym", org_id: "pseudonym", client_ip: "ip",
   // Values from a user's spec or request, as a keyed hash: equal values correlate, nothing can be read back.
   image_hash: "hash",
   // Bounded labels: a word of code-chosen text, no spaces, or `other`.
   provider: "label", route: "route", method: "method", status_class: "label", code: "label", error_code: "label", reason: "label",
-  step: "label", state: "label", verb: "label", kind: "label", outcome: "label", action: "label", result: "label", signal: "label",
+  step: "label", job: "label", state: "label", verb: "label", kind: "label", outcome: "label", action: "label", result: "label", signal: "label",
   runtime: "label", decision: "label", check: "label", transport: "label", source: "label", runtimes: "labels", hosts: "labels", failed_checks: "labels",
   // Quantities.
   status: "number", duration_ms: "number", count: "number", bytes: "number", size: "number", timeout_ms: "number", attempt: "number", port: "number",

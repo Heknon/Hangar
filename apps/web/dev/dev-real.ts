@@ -99,7 +99,7 @@ const envBroker = process.env.HANGAR_DEV_DOCKER ? `http://172.17.0.1:${port}` : 
 // The runtimes, with their sizes, of the bundle built here (bun packages/bundle/src/build.ts), when there is one.
 const bundleManifest = new URL("../../../packages/bundle/dist/manifest.json", import.meta.url).pathname;
 // Previews on hostnames of their own (gatewayHostSuffix), so share links can be made.
-const config = testConfig(tempDir(), { ...(existsSync(bundleManifest) ? { bundleManifest } : {}), gatewayHostSuffix: "preview.hangar.test", listen: { host: process.env.HANGAR_DEV_DOCKER ? "0.0.0.0" : "127.0.0.1", port }, publicUrl: `http://127.0.0.1:${port}`, environmentBrokerUrl: envBroker, providers: Object.fromEntries(Object.keys(providers).map((name) => [name, { cli: ["unused"] }])) });
+const config = testConfig(tempDir(), { ...(existsSync(bundleManifest) ? { bundleManifest } : {}), gatewayHostSuffix: "preview.hangar.test", listen: { host: process.env.HANGAR_DEV_DOCKER ? "0.0.0.0" : "127.0.0.1", port }, publicUrl: `http://127.0.0.1:${port}`, corsOrigins: ["*", `http://127.0.0.1:${process.env.PORT ?? 5173}`], environmentBrokerUrl: envBroker, providers: Object.fromEntries(Object.keys(providers).map((name) => [name, { cli: ["unused"] }])) });
 const passwordBackend = {
   async verify(username: string, password: string) {
     if (password !== "hangar" || !["alice", "bob", "root"].includes(username)) throw Object.assign(new Error("invalid username or password"), { code: "unauthorized" });
@@ -109,7 +109,7 @@ const passwordBackend = {
 // The clock is the real one, except while the seed below backdates its snapshots.
 let pinned: number | undefined;
 // The reaper runs as it does in production, every 15 s: idle pauses, archive steps, expired zones.
-const reaperConfig = { ...config, reaper: { ...config.reaper, intervalSeconds: 15 } };
+const reaperConfig = { ...config, background: { ...config.background, reapSeconds: 15 } };
 const broker = await startBroker(reaperConfig, { db: testDb(), providers, policy, templates, passwordBackend: passwordBackend as never, eventPollMs: 500, now: () => pinned ?? Date.now() });
 uploadPauseSnapshot = (token) => broker.broker.snapshots.upload(`Bearer ${token}`, "pause", Buffer.from("a memory environment's disk"));
 console.log(`real broker on http://127.0.0.1:${port} (alice, bob or root; password hangar)`);

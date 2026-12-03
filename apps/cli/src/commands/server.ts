@@ -84,8 +84,9 @@ async function serverStart(argv: string[], ctx: Ctx): Promise<number> {
   const localOnly = (["port", "data", "bundle"] as const).find((flag) => values[flag] !== undefined);
   if (localOnly) throw new UsageError(`--${localOnly} goes with --local`, serverStartUsage);
   if (!values.config) throw new UsageError("missing --config <broker.yaml> (or --local, to run Hangar on this machine)", serverStartUsage);
-  const { defaultUiDir, loadBrokerConfig, startBroker, startGateway } = await import("@hangar/broker");
+  const { defaultUiDir, guardProcess, loadBrokerConfig, startBroker, startGateway } = await import("@hangar/broker");
   const { createLogger, initTracing } = await import("@hangar/telemetry");
+  guardProcess(createLogger({ service: "hangar-broker" }));
   const loaded = loadBrokerConfig(resolve(ctx.cwd, values.config));
   // The compiled binary carries the console: written out under dataDir, unless broker.yaml names one.
   const ui = loaded.ui.dir ?? defaultUiDir() ?? (await embeddedConsoleDir(loaded.dataDir));
@@ -280,13 +281,18 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
     const user = localOwner(ctx.env);
     const bridge = dockerBridge();
     const publicUrl = `http://127.0.0.1:${port}`;
-    const { BrokerConfig, adaptPglite, defaultUiDir, startBroker, startGateway } = await import("@hangar/broker");
+    const { BrokerConfig, adaptPglite, defaultUiDir, guardProcess, startBroker, startGateway } = await import("@hangar/broker");
+    const { createLogger, initTracing } = await import("@hangar/telemetry");
+    guardProcess(createLogger({ service: "hangar-broker" }));
     const { openLocalDb } = await import("./local-db.ts");
     const uiDir = defaultUiDir() ?? (await embeddedConsoleDir(dataDir));
     const config = BrokerConfig.parse({
       instanceName: "Hangar on this machine",
       publicUrl,
       gatewayUrl: `ws://127.0.0.1:${port + 1}`,
+      // One host name for both: nobody signs in to this console (its static token is the CLI's), so no session
+      // cookie exists for an environment's app to be sent.
+      allowSharedHost: true,
       listen: { host: "127.0.0.1", port },
       // Environments reach the broker on Docker's bridge, for their forge tokens.
       ...(bridge ? { alsoListen: [{ host: bridge }], environmentBrokerUrl: `http://${bridge}:${port}` } : {}),
@@ -304,7 +310,6 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
       gateway: { listen: { host: "127.0.0.1", port: port + 1 } },
       ...(uiDir ? { ui: { dir: uiDir } } : {}),
     });
-    const { createLogger, initTracing } = await import("@hangar/telemetry");
     const tracing = await initTracing({ service: "hangar-broker" });
     running.push({ close: () => tracing.shutdown() });
     const db = adaptPglite(await openLocalDb(join(dataDir, "postgres")));
@@ -348,20 +353,38 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
 }
 
 const gatewayStartUsage = `usage: hangar gateway start --config <gateway.yaml>
+       hangar gateway start --broker <url> [--listen <host:port>]
 
 Run a gateway on its own: it checks the broker's tokens and carries traffic
-to environments. The file needs publicUrl, gatewaySecret and a gateway
-section; a broker.yaml works too.
+to environments. With --config it is the operator's: the file needs
+publicUrl, gatewaySecret and a gateway section; a broker.yaml works too.
+With --broker it is one you registered (the console's Gateways page): its
+token is read from HANGAR_GATEWAY_TOKEN, and it serves only the
+environments of the providers you attach it to.
+
+Options:
+  --listen <host:port>   where a registered one listens (default 0.0.0.0:8081)
 `;
 
 async function gatewayStart(argv: string[], ctx: Ctx): Promise<number> {
-  const { values, positionals: rest } = parse(argv, { config: { type: "string" } }, gatewayStartUsage);
+  const { values, positionals: rest } = parse(argv, { config: { type: "string" }, broker: { type: "string" }, listen: { type: "string" } }, gatewayStartUsage);
   positionals(rest, [], gatewayStartUsage);
-  if (!values.config) throw new UsageError("missing --config <gateway.yaml>", gatewayStartUsage);
-  const { loadGatewayConfig, startGateway } = await import("@hangar/broker");
+  if (!values.config === !values.broker) throw new UsageError("give either --config <gateway.yaml> or --broker <url>", gatewayStartUsage);
+  const { guardProcess, loadGatewayConfig, startGateway, startRegisteredGateway } = await import("@hangar/broker");
   const { createLogger, initTracing } = await import("@hangar/telemetry");
+  guardProcess(createLogger({ service: "hangar-gateway" }));
+  let listenAt = { host: "0.0.0.0", port: 8081 };
+  if (values.listen !== undefined) {
+    const match = /^(.*):(\d+)$/.exec(values.listen);
+    if (!match || Number(match[2]) > 65535) throw new UsageError(`--listen wants host:port, not ${values.listen}`, gatewayStartUsage);
+    listenAt = { host: match[1]!.replace(/^\[|\]$/g, "") || "0.0.0.0", port: Number(match[2]) };
+  }
+  const token = ctx.env.HANGAR_GATEWAY_TOKEN;
+  if (values.broker && !token) throw new UsageError("set HANGAR_GATEWAY_TOKEN to the token shown when the gateway was registered", gatewayStartUsage);
   const tracing = await initTracing({ service: "hangar-gateway" });
-  const gateway = await startGateway(loadGatewayConfig(resolve(ctx.cwd, values.config)));
+  const gateway = values.broker
+    ? await startRegisteredGateway({ brokerUrl: values.broker, token: token!, listen: listenAt })
+    : await startGateway(loadGatewayConfig(resolve(ctx.cwd, values.config!)));
   createLogger({ service: "hangar-gateway" }).info("Listening", { url: gateway.url });
   return untilSignal([gateway], () => tracing.shutdown());
 }

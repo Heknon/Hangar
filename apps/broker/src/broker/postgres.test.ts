@@ -4,8 +4,9 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { Environment } from "@hangar/protocol";
 import { inProcessClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
+import { startFakeIdp } from "../fake-idp.ts";
 import { startBroker } from "../server.ts";
-import { api, startPostgresContainer, tempDir, testConfig, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+import { api, removeContainers, startPostgresContainer, tempDir, testConfig, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 import { postgresDb } from "./db.ts";
 import { brokerMetrics } from "./metrics.ts";
 import { MIGRATIONS } from "./migrations.ts";
@@ -25,7 +26,17 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
   }, 120_000);
 
   afterAll(() => {
-    docker("rm", "-f", NAME);
+    removeContainers(NAME);
+  });
+
+  it("removes a test container with its anonymous volumes, so test runs fill no disk", () => {
+    // The Postgres image declares a volume: a container made from it has one, even before it starts.
+    const name = `${NAME}-volume`;
+    expect(docker("create", "--name", name, "mirror.gcr.io/library/postgres:16").status).toBe(0);
+    const volumes = docker("inspect", "-f", "{{range .Mounts}}{{.Name}} {{end}}", name).stdout.trim().split(" ").filter(Boolean);
+    expect(volumes).toHaveLength(1);
+    removeContainers(name);
+    expect(docker("volume", "inspect", volumes[0]!).status).not.toBe(0);
   });
 
   it("migrates once from concurrent replicas, refuses a wrong key, and runs the broker", async () => {
@@ -60,6 +71,32 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
       await two.close();
     }
   });
+
+  it("never makes two identities signing in at once with the same preferred id one user", async () => {
+    const idp = await startFakeIdp({ clientId: "c", clientSecret: "s", cliClientId: "hangar-cli", person: { sub: "x" } });
+    // A database of its own, so the broker starts from nothing.
+    const admin = postgresDb(url, { max: 1 });
+    await admin.query("create database identity_race");
+    await admin.close();
+    const db = postgresDb(url.replace(/\/hangar$/, "/identity_race"), { max: 10 });
+    const broker = await startBroker(testConfig(tempDir(), { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "oidc", id: "idp", label: "IdP", issuer: idp.issuer, clientId: "c", clientSecret: "s", cliClientId: "hangar-cli" }] } }), {
+      db,
+      providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
+      policy: testPolicy(),
+      templates: testTemplates(),
+      reaper: false,
+    });
+    try {
+      for (let i = 0; i < 20; i++) {
+        const tokens = await Promise.all(["a", "b", "c"].map((who) => idp.idToken({ sub: `${who}-${i}`, preferred_username: `zed${i}` })));
+        const ids = await Promise.all(tokens.map(async (token) => (await api(broker.url, token)<{ id: string }>("GET", "/v1/me")).body.id));
+        expect(new Set(ids).size, `round ${i}: ${JSON.stringify(ids)}`).toBe(3);
+      }
+    } finally {
+      await broker.close();
+      await idp.close();
+    }
+  }, 120_000);
 
   it("holds at most two probe backends, each for at most the statement timeout, while a table is locked", async () => {
     const db = postgresDb(url);
@@ -123,4 +160,68 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
       await Promise.all([db.close(), locker.close()]);
     }
   }, 30_000);
+
+  it("pages revocations without losing one that commits after a later id, from two brokers inserting at once (round 3, S2c)", async () => {
+    const admin = postgresDb(url, { max: 1 });
+    await admin.query("create database revocation_paging");
+    await admin.close();
+    const box = secretBox(randomBytes(32));
+    const dbUrl = url.replace(/\/hangar$/, "/revocation_paging");
+    const a = await Store.open(postgresDb(dbUrl, { max: 2 }), box);
+    const b = await Store.open(postgresDb(dbUrl, { max: 2 }), box);
+    const reader = await Store.open(postgresDb(dbUrl, { max: 2 }), box);
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    try {
+      // A gateway's reading, as gateway.ts does it: page after page while full.
+      let cursor = (await reader.revocationsAfter(undefined, undefined, 1000)).cursor;
+      const seen = new Set<string>();
+      const read = async () => {
+        for (let pages = 0; pages < 1000; pages++) {
+          const page = await reader.revocationsAfter(cursor, undefined, 1000);
+          for (const item of page.items) seen.add(`${item.envId} ${item.user}`);
+          const moved = page.cursor !== cursor;
+          cursor = page.cursor;
+          if (page.items.length < 1000 || !moved) break;
+        }
+      };
+
+      // Broker A's insert has its id and has not committed; broker B's, made after it, would commit first.
+      let commit: () => void = () => {};
+      const inFlight = a.db.transaction(async (tx) => {
+        await tx.query("insert into revocations (env_id, user_id, scope) values ('env-a', 'early', 'all')");
+        await new Promise<void>((resolve) => (commit = resolve));
+      });
+      await sleep(200);
+      const later = b.addRevocations([{ envId: "env-b", user: "late", scope: "all" }]);
+      await sleep(300);
+      await read();
+      commit();
+      await inFlight;
+      await later;
+      await read();
+      expect([...seen].sort()).toEqual(["env-a early", "env-b late"]);
+
+      // Both through addRevocations: a big one (an org share removed) and a small one meanwhile, read all along.
+      for (let round = 0; round < 3; round++) {
+        seen.clear();
+        let polling = true;
+        const poller = (async () => {
+          while (polling) {
+            await read();
+            await sleep(5);
+          }
+        })();
+        const big = a.addRevocations(Array.from({ length: 30_000 }, (_, i) => ({ envId: `env-big-${round}`, user: `u-${i}`, scope: "all" as const })));
+        await sleep(20 + round * 30);
+        await b.addRevocations([{ envId: `env-small-${round}`, user: "bob", scope: "all" }]);
+        await big;
+        polling = false;
+        await poller;
+        await read();
+        expect(seen.size).toBe(30_001);
+      }
+    } finally {
+      await Promise.all([a.close(), b.close(), reader.close()]);
+    }
+  }, 60_000);
 });

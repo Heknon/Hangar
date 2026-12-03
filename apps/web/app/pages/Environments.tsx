@@ -37,6 +37,7 @@ import { HealthBadges, lifecycleDeadlines, RecoveryBanner, Why } from "../compon
 import { NewEnvironmentDialog } from "./NewEnvironment.tsx";
 import { ZonesSection } from "../components/Zones.tsx";
 import { SnapshotsSection } from "../components/Snapshots.tsx";
+import { SharingSection } from "../components/Sharing.tsx";
 import { PortsSection } from "../components/Ports.tsx";
 import { billingText, needsConfirm, PauseButton, PauseConfirmBody, pauseMenuActions, resumeText, survivesText } from "../components/Pause.tsx";
 import { capitalize, stateWords } from "../lib/pauseWords.ts";
@@ -823,7 +824,8 @@ function EnvironmentDrawer({
             const ceiling = (env.spec?.customizations as { hangar?: { zones?: ZoneCeiling } } | undefined)?.hangar?.zones;
             return <ZonesSection envId={env.envId} ceiling={ceiling} envActive={env.state !== "paused" && env.state !== "pausing"} refresh={env.state} />;
           })()}
-          <PortsSection envId={env.envId} name={env.name} active={env.state === "ready"} />
+          <PortsSection envId={env.envId} name={env.name} active={env.state === "ready"} access={env.access} />
+          <SharingSection env={env} />
           <SnapshotsSection envId={env.envId} refresh={`${env.state}|${env.pause?.since ?? ""}`} />
           <section>
             <h3 className="section-title">Resolved spec</h3>
@@ -889,7 +891,7 @@ export function EnvTitle({ env, onRenamed }: { env: Environment; onRenamed: () =
     return (
       <span className="drawer-title">
         <span className="drawer-title-name">{env.name}</span>
-        {env.owner === me && (
+        {(env.access ? env.access === "owner" || env.access === "admin" : env.owner === me) && (
           <Button ref={renameButton} size="sm" variant="ghost" onClick={() => (setDraft(env.name), setServerError(undefined), setEditing(true))}>
             Rename
           </Button>

@@ -95,6 +95,23 @@ describe("redactSecrets", () => {
     await withContext({}, async () => expect(redactSecrets(secret)).toBe(secret));
   });
 
+  it("takes a call's secret of any size, matching a huge one in parts (round 3, D1)", async () => {
+    // A 16 MiB value (a sign-in's password, before the schema refuses it) made a matcher too large to compile.
+    const huge = Array.from({ length: 16 * 1024 * 1024 / 16 }, (_, i) => i.toString(16).padStart(16, "q")).join("");
+    await withContext({}, async () => {
+      addSecrets([huge]);
+      const out = redactSecrets(`saw ${huge.slice(100, 3100)}`);
+      expect(out).not.toContain(huge.slice(1000, 1100));
+      expect(out).toContain("[redacted]");
+    });
+    // An ordinary one is matched whole, as before.
+    const key = "k".repeat(3000);
+    await withContext({}, async () => {
+      addSecrets([key]);
+      expect(redactSecrets(`saw ${key}`)).toBe("saw [redacted]");
+    });
+  });
+
   it("stays fast on adversarial input: telemetry text is cut first, other text is linear", () => {
     const inputs = ["a".repeat(100_000), `${"a".repeat(50_000)}@`, `${"a.".repeat(50_000)}`, `${"x".repeat(50_000)}:${"a/".repeat(25_000)}`, "-----BEGIN PRIVATE KEY-----".repeat(5000), "password=".repeat(10_000), "1.".repeat(50_000), ":".repeat(100_000), "user ".repeat(20_000), "Mozilla/5 (".repeat(10_000), "Key (".repeat(20_000), "cn=a\\,".repeat(15_000)];
     for (const input of inputs) {

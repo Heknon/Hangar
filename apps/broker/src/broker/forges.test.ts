@@ -127,11 +127,14 @@ async function setup(options: { policy?: Policy } = {}) {
   const bob = t.as(TOKENS.bob);
   const start = async (token: string, host: string) => {
     const response = await fetch(`${t.url}/v1/forges/${host}/oauth:start`, { method: "POST", headers: { authorization: `Bearer ${token}` } });
-    const cookie = /hangar_oauth=([^;]+)/.exec(response.headers.get("set-cookie") ?? "")?.[1];
-    return { status: response.status, body: (await response.json()) as { authorizeUrl: string }, cookie };
+    const setCookie = response.headers.get("set-cookie") ?? "";
+    const cookie = /^__Host-hangar_oauth=([^;]+)/.exec(setCookie)?.[1];
+    return { status: response.status, body: (await response.json()) as { authorizeUrl: string }, cookie, setCookie };
   };
-  const callback = async (query: Record<string, string>, cookie: string | undefined) => {
-    const response = await fetch(`${t.url}/v1/oauth/callback?${new URLSearchParams(query)}`, { redirect: "manual", headers: cookie ? { cookie: `other=1; hangar_oauth=${cookie}` } : {} });
+  /** `cookie`: this browser's flow cookie; `raw`, a Cookie header as sent instead. */
+  const callback = async (query: Record<string, string>, cookie: string | undefined, raw?: string) => {
+    const header = raw ?? (cookie ? `other=1; __Host-hangar_oauth=${cookie}` : undefined);
+    const response = await fetch(`${t.url}/v1/oauth/callback?${new URLSearchParams(query)}`, { redirect: "manual", headers: header ? { cookie: header } : {} });
     return { status: response.status, location: new URL(response.headers.get("location") ?? "") };
   };
   const connect = async (token: string, host: string, user: string) => {
@@ -206,6 +209,26 @@ describe("forge accounts", () => {
 
     expect((await t.forges())[0]).toMatchObject({ connected: false });
     expect((await t.alice("POST", "/v1/forges/nope.test/oauth:start")).status).toBe(404);
+  });
+
+  it("keeps its flow cookie __Host-, so a sibling host cannot plant one, and takes no flow from two (round 3, F1)", async () => {
+    const t = await setup();
+    const error = (r: { location: URL }) => r.location.searchParams.get("error") ?? "";
+    const started = await t.start(TOKENS.bob, "github.test");
+    expect(started.setCookie).toBe(`__Host-hangar_oauth=${started.cookie}; Path=/; Max-Age=600; HttpOnly; SameSite=Lax; Secure`);
+    // Bob's flow, approved by the victim at the forge, with bob's nonce tossed into the victim's browser by a preview
+    // page (document.cookie, Domain= the parent): it can be no __Host- cookie, so it is not this browser's flow.
+    const tossed = await t.callback(t.github.approve(started.body.authorizeUrl, "victim-gh"), undefined, `hangar_oauth=${started.cookie}`);
+    expect(error(tossed)).toMatch(/same browser/);
+    expect((await t.forges(t.bob)).find((f) => f.host === "github.test")).toMatchObject({ connected: false });
+    // Two flow cookies: neither is taken.
+    const again = await t.start(TOKENS.bob, "github.test");
+    const approved = t.github.approve(again.body.authorizeUrl, "bob-gh");
+    const twice = await t.callback(approved, undefined, `__Host-hangar_oauth=${again.cookie}; __Host-hangar_oauth=${started.cookie}`);
+    expect([twice.status, error(twice)]).toEqual([302, "This browser sent more than one connection cookie, so which is its own cannot be told. Connect again from your account page."]);
+    expect((await t.forges(t.bob)).find((f) => f.host === "github.test")).toMatchObject({ connected: false });
+    // Refused before its state is used: the flow still finishes in the browser that holds only its own cookie.
+    expect((await t.callback(approved, again.cookie)).location.searchParams.get("connected")).toBe("1");
   });
 
   it("refreshes tokens near expiry, records failures, and shows the account disconnected once the token expires", async () => {

@@ -77,7 +77,7 @@ beforeAll(async () => {
 }, 900_000);
 
 afterAll(() => {
-  if (dockerOk) for (const id of docker("ps", "-aq", "--filter", `name=${prefix}`).split("\n").filter(Boolean)) spawnSync("docker", ["rm", "-f", id]);
+  if (dockerOk) for (const id of docker("ps", "-aq", "--filter", `name=${prefix}`).split("\n").filter(Boolean)) spawnSync("docker", ["rm", "-fv", id]);
   if (dockerOk) for (const id of docker("volume", "ls", "-q", "--filter", `name=${prefix}`).split("\n").filter(Boolean)) spawnSync("docker", ["volume", "rm", "-f", id]);
   rmSync(dir, { recursive: true, force: true });
 });

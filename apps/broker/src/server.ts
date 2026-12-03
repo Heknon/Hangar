@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { isIP, type AddressInfo } from "node:net";
 import type { BrokerConfig, GatewayFileConfig } from "./config.ts";
 import { createBroker, metricsToken, type Broker, type BrokerOptions } from "./broker/broker.ts";
 import { createBrokerServer, listen } from "./broker/http.ts";
@@ -42,7 +42,7 @@ async function startMetricsListener(metrics: Metrics, listenAt: { host: string; 
 
 export interface StartBrokerOptions extends Omit<BrokerOptions, "config"> {
   eventPollMs?: number;
-  /** Disable the reaper and recovery timers (tests call `broker.reap()` and `broker.recover()` directly). */
+  /** Disable the background timers (tests call `broker.reap()` and `broker.recover()`, or tick, directly). */
   reaper?: boolean;
 }
 
@@ -51,10 +51,81 @@ const urlOf = (server: Server, host: string) => {
   return `http://${host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host}:${port}`;
 };
 
+/** The host name publicUrl and gatewayUrl share, if they do: cookies are per host name, whatever the port. */
+export function sharedCookieHost(publicUrl: string, gatewayUrl: string | undefined): string | undefined {
+  if (!gatewayUrl) return undefined;
+  try {
+    const host = new URL(publicUrl).hostname.toLowerCase();
+    return new URL(gatewayUrl).hostname.toLowerCase() === host ? host : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * On a plain-http publicUrl, the domain that the console's host and the preview hosts (`<...>.<gatewayHostSuffix>`)
+ * share, if any: a preview's page may set a cookie for it (Domain=, through document.cookie) that the console then
+ * receives. On https the console's cookies are `__Host-`, which no other host can set. Without a public suffix list,
+ * a shared domain is one of at least two labels, or the console's host itself (`localhost` under `localhost`).
+ */
+export function sharedCookieParent(publicUrl: string, hostSuffix: string | undefined): string | undefined {
+  if (!hostSuffix) return undefined;
+  // Both as a browser has them: punycode and lowercase (URL's hostname), without the trailing dot of a full name.
+  const hostname = (name: string) => new URL(`http://${name}`).hostname.replace(/\.+$/, "");
+  let host: string;
+  let suffix: string;
+  try {
+    const url = new URL(publicUrl);
+    if (url.protocol !== "http:") return undefined;
+    host = hostname(url.host);
+    suffix = hostname(hostSuffix.replace(/^\.+/, ""));
+  } catch {
+    return undefined;
+  }
+  if (isIP(host.replace(/^\[|\]$/g, ""))) return undefined;
+  const ours = host.split(".").reverse();
+  const theirs = suffix.split(".").reverse();
+  let common = 0;
+  while (common < ours.length && common < theirs.length && ours[common] === theirs[common]) common++;
+  if (!common || (common < 2 && common < ours.length)) return undefined;
+  return ours.slice(0, common).reverse().join(".");
+}
+
+let processGuarded = false;
+
+/**
+ * The server process's last resort: an exception nothing caught, or a rejection nothing handled, is logged and the
+ * process keeps serving everyone else, instead of exiting on one request's failure. Each request's own handling
+ * catches its failures first (process.test.ts checks none gets here); this is for the one that slips through.
+ * `hangar server start` and `hangar gateway start` install it once, for the process; a library leaves it alone.
+ */
+export function guardProcess(logger: Logger): void {
+  if (processGuarded) return;
+  processGuarded = true;
+  process.on("uncaughtException", (error) => logger.error("Uncaught exception; the server keeps serving", { error }));
+  process.on("unhandledRejection", (error) => logger.error("Uncaught rejection; the server keeps serving", { error }));
+}
+
 export async function startBroker(config: BrokerConfig, options: StartBrokerOptions = {}): Promise<RunningBroker> {
   const { eventPollMs, reaper, ...brokerOptions } = options;
   const logger = brokerOptions.logger ?? createLogger({ service: "hangar-broker" });
+  // Cookies ignore ports: an environment's app at the gateway would be sent the console's session cookie, and could
+  // act as whoever opened it. A refusal, not a warning, which is easy to miss in a log.
+  const shared = sharedCookieHost(config.publicUrl, config.gatewayUrl);
+  if (shared && !config.allowSharedHost) {
+    throw new Error(
+      `the gateway (gatewayUrl) and the console (publicUrl) share the host name ${shared}, and cookies ignore ports: an environment's app could be sent the console's session cookie. Give the gateway its own host name, as examples/local does with localhost against 127.0.0.1, or set allowSharedHost: true if nobody signs in to the console`,
+    );
+  }
+  const parent = sharedCookieParent(config.publicUrl, config.gatewayHostSuffix);
+  if (parent && !config.allowSharedHost) {
+    throw new Error(
+      `on plain http, the preview hosts (gatewayHostSuffix ${config.gatewayHostSuffix}) and the console (publicUrl) are both under ${parent}: an environment's page could set a cookie for ${parent} that the console takes as its own. Serve the console over https (its cookies are then __Host-, which no other host can set), give the previews a domain of their own, or set allowSharedHost: true if nobody signs in to the console`,
+    );
+  }
   const broker = await createBroker({ ...brokerOptions, logger, config });
+  if (parent) logger.warn("On plain http, the preview hosts share a parent domain with the console, allowed by allowSharedHost: an environment's page could set cookies the console takes as its own", { host: parent });
+  if (shared) logger.warn("The gateway shares a host name with the console (publicUrl), allowed by allowSharedHost: an environment's app could be sent the console's session cookie", { host: shared });
   const uiDir = config.ui.dir ?? defaultUiDir();
   const httpOptions = { eventPollMs, ui: uiDir ? staticHandler(uiDir) : undefined };
   const server = createBrokerServer(broker, httpOptions);
@@ -65,10 +136,10 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
     throw error;
   }
   const extra: Server[] = [];
-  const timers: NodeJS.Timeout[] = [];
   let metricsServer: Server | undefined;
+  let stopTimers = () => {};
   const close = async () => {
-    for (const timer of timers) clearInterval(timer);
+    stopTimers();
     for (const each of [server, ...extra, ...(metricsServer ? [metricsServer] : [])]) {
       if (!each.listening) continue;
       each.closeAllConnections();
@@ -92,12 +163,8 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
     await close().catch(() => undefined);
     throw error;
   }
-  if (reaper !== false) {
-    timers.push(setInterval(() => void broker.reap().catch(() => undefined), config.reaper.intervalSeconds * 1000));
-    timers.push(setInterval(() => void broker.recover().catch(() => undefined), config.reaper.recoverIntervalSeconds * 1000));
-    timers.push(setInterval(() => void broker.forges.refreshDue().catch(() => undefined), config.reaper.forgeRefreshIntervalSeconds * 1000));
-    for (const timer of timers) timer.unref();
-  }
+  // In external mode nothing runs until a scheduler calls POST /internal/tick/<job>.
+  stopTimers = reaper !== false && config.background.mode === "in-process" ? broker.jobs.startTimers() : () => {};
   return {
     broker,
     server,
@@ -114,14 +181,58 @@ export interface RunningGateway {
   close(): Promise<void>;
 }
 
-export async function startGateway(config: GatewayFileConfig, overrides: { fetch?: typeof fetch; logger?: Logger; linkCheckMs?: number; previewTunnelMaxMs?: number; upgradeTimeoutMs?: number; linkChannels?: number } = {}): Promise<RunningGateway> {
+/**
+ * A gateway someone runs for their own providers (`hangar gateway start --broker <url>`), registered with
+ * POST /v1/gateways: it learns its id and the broker's issuer with its token, accepts only tokens minted
+ * for it, and reports activity with the token. It never has the deployment's telemetry key: its pseudonyms
+ * are its own.
+ */
+export async function startRegisteredGateway(options: { brokerUrl: string; token: string; listen: { host: string; port: number }; hostSuffix?: string; fetch?: typeof fetch; logger?: Logger }): Promise<RunningGateway> {
+  const logger = options.logger ?? createLogger({ service: "hangar-gateway" });
+  registerSecret(options.token);
+  const brokerUrl = options.brokerUrl.replace(/\/$/, "");
+  const response = await (options.fetch ?? fetch)(`${brokerUrl}/v1/gateway/self`, { headers: { authorization: `Bearer ${options.token}` }, signal: AbortSignal.timeout(10_000) });
+  if (response.status === 401) throw new Error(`${brokerUrl} does not know this gateway token; register the gateway (the console's Gateways page, or POST /v1/gateways) and use the token it shows`);
+  if (!response.ok) throw new Error(`${brokerUrl} answered ${response.status} when asked who this gateway is`);
+  const self = (await response.json()) as { id: string; issuer: string; hostSuffix?: string };
+  const gateway = createGateway({
+    brokerUrl,
+    issuer: self.issuer,
+    registered: { id: self.id, token: options.token },
+    hostSuffix: options.hostSuffix ?? self.hostSuffix,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+    logger,
+  });
+  try {
+    await listen(gateway.server, options.listen.port, options.listen.host);
+  } catch (error) {
+    await gateway.close().catch(() => undefined);
+    throw error;
+  }
+  logger.info("Registered gateway listening; check it from the broker before connect uses it", { gateway_id: self.id });
+  return { gateway, url: urlOf(gateway.server, options.listen.host), close: () => gateway.close() };
+}
+
+export async function startGateway(config: GatewayFileConfig, overrides: { fetch?: typeof fetch; logger?: Logger; linkCheckMs?: number; previewTunnelMaxMs?: number; upgradeTimeoutMs?: number; linkChannels?: number; revocationCheckMs?: number } = {}): Promise<RunningGateway> {
   const section = config.gateway;
   const logger = overrides.logger ?? createLogger({ service: "hangar-gateway" });
-  // A gateway in the broker's process uses the broker's key. A gateway of its own needs telemetry.hashKey for
-  // its pseudonyms to match the broker's; without one it uses a key of its own and says so.
-  if (config.telemetry.hashKey && !telemetryKeyConfigured()) setTelemetryKey(config.telemetry.hashKey);
-  else if (!telemetryKeyConfigured()) logger.warn("telemetry.hashKey is not set, so the gateway's user pseudonyms do not match the broker's; set the broker's hashKey here too");
+  // A gateway in the broker's process uses the broker's key. A gateway of its own uses telemetry.hashKey when set,
+  // else asks the broker for the deployment's key with the gateway secret, so its pseudonyms match the broker's;
+  // if the broker cannot be asked it uses a key of its own and says so.
   registerSecret(config.gatewaySecret);
+  if (config.telemetry.hashKey && !telemetryKeyConfigured()) setTelemetryKey(config.telemetry.hashKey);
+  else if (!telemetryKeyConfigured()) {
+    const brokerUrl = (section.brokerUrl ?? config.publicUrl).replace(/\/$/, "");
+    try {
+      const response = await (overrides.fetch ?? fetch)(`${brokerUrl}/v1/internal/telemetry-key`, { headers: { authorization: `Bearer ${config.gatewaySecret}` }, signal: AbortSignal.timeout(10_000) });
+      if (!response.ok) throw new Error(`the broker answered ${response.status}`);
+      const key = Buffer.from(((await response.json()) as { key: string }).key, "base64url");
+      registerSecret(key.toString("base64url"));
+      setTelemetryKey(key);
+    } catch (error) {
+      logger.warn("The gateway could not get the deployment's telemetry key from the broker, so its user pseudonyms do not match the broker's; set telemetry.hashKey here, or check brokerUrl and gatewaySecret", { error });
+    }
+  }
   const token = metricsToken(config.telemetry.metrics.tokenEnv, process.env);
   registerSecret(token);
   const gateway = createGateway({

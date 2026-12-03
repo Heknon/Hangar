@@ -31,8 +31,11 @@ export function leaseLost(envId: string): HangarError {
   return new HangarError("conflict", `the change to environment ${envId} lost its lease to another one; try again`, { retryable: true });
 }
 
-/** Stop here if the current work has lost its lease (before a provider call). */
-export function assertLeaseHeld(): void {
-  const lease = storage.getStore();
+/**
+ * Stop here if the current work has lost its lease on `envId` (before a provider call for that environment).
+ * A call for another environment, or for none (capabilities, a list), is not this lease's to stop.
+ */
+export function assertLeaseHeld(envId: string | undefined): void {
+  const lease = envId === undefined ? undefined : heldLease(envId);
   if (lease?.lost) throw leaseLost(lease.envId);
 }

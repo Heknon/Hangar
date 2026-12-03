@@ -86,7 +86,7 @@ describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", 
   }, 30 * 60_000);
 
   afterAll(() => {
-    for (const name of containers) spawnSync("docker", ["rm", "-f", name], { stdio: "ignore" });
+    for (const name of containers) spawnSync("docker", ["rm", "-fv", name], { stdio: "ignore" });
     for (const name of volumes) spawnSync("docker", ["volume", "rm", "-f", name], { stdio: "ignore" });
     if (dir) rmSync(dir, { recursive: true, force: true });
   });

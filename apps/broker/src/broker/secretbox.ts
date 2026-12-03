@@ -1,16 +1,20 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface SecretBox {
   encrypt(value: string): string;
   decrypt(value: string): string;
+  /** HMAC-SHA256 (base64url) with a key derived from this one: CSRF tokens every replica computes alike. */
+  mac(value: string): string;
 }
 
 /** AES-256-GCM; the stored form is base64(iv ‖ tag ‖ ciphertext). */
 export function secretBox(key: Buffer): SecretBox {
   if (key.length !== 32) throw new Error("the encryption key must be 32 bytes (base64-encoded)");
+  const macKey = createHash("sha256").update("hangar mac\0").update(key).digest();
   return {
+    mac: (value) => createHmac("sha256", macKey).update(value).digest("base64url"),
     encrypt(value) {
       const iv = randomBytes(12);
       const cipher = createCipheriv("aes-256-gcm", key, iv);
