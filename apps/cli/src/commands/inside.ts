@@ -203,7 +203,8 @@ write /etc/hosts (a restricted platform), resolve names from here.
     "a workload identity token for this environment",
     `Print a workload identity token for this environment: an OIDC token from
 Hangar's issuer that a cloud trusts to assume a role, with no stored keys.
-Its subject is env:<owner>/<name>/<envId>, the same on any provider.
+Its subject is env:<owner>/<envId>, the same on any provider and after a
+rename; its env_name claim is the environment's name now.
 
   --audience <aud>   the audience the cloud expects (sts.amazonaws.com, a GCP
                      workload identity provider, api://AzureADTokenExchange);

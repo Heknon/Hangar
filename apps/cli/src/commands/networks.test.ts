@@ -127,7 +127,7 @@ describe("inside an environment", () => {
   it("identity token prints the kept token, or one for another audience from the broker", async () => {
     mkdirSync(dir, { recursive: true });
     const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
-    const jwt = (exp: number) => `${b64({ alg: "RS256" })}.${b64({ sub: "env:alice/db/env-x", aud: "hangar", exp: Math.floor(exp / 1000) })}.sig`;
+    const jwt = (exp: number) => `${b64({ alg: "RS256" })}.${b64({ sub: "env:alice/env-x", aud: "hangar", exp: Math.floor(exp / 1000) })}.sig`;
     const fresh = jwt(Date.now() + 10 * 60_000);
     writeFileSync(join(dir, "token"), `${fresh}\n`);
     expect(await cli(["identity", "token"], inside())).toMatchObject({ code: 0, out: `${fresh}\n` });
@@ -142,7 +142,7 @@ describe("inside an environment", () => {
     writeFileSync(join(dir, "access.json"), JSON.stringify({ url: t.url, token: credentials.db }));
     // With one, the expired kept token gives way to a fresh one from the broker.
     const renewed = (await cli(["identity", "token"], inside())).out.trim();
-    expect(JSON.parse(Buffer.from(renewed.split(".")[1]!, "base64url").toString())).toMatchObject({ aud: "hangar", sub: `env:alice/db/${env.envId}` });
+    expect(JSON.parse(Buffer.from(renewed.split(".")[1]!, "base64url").toString())).toMatchObject({ aud: "hangar", sub: `env:alice/${env.envId}` });
     expect(JSON.parse(Buffer.from(renewed.split(".")[1]!, "base64url").toString()).exp * 1000).toBeGreaterThan(Date.now());
     const minted = await cli(["identity", "token", "--audience", "sts.amazonaws.com", "--json"], inside());
     expect(minted.code).toBe(0);
@@ -150,6 +150,6 @@ describe("inside an environment", () => {
     expect(audience).toBe("sts.amazonaws.com");
     expect(Date.parse(expiresAt)).toBeGreaterThan(Date.now());
     const claims = JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()) as Record<string, unknown>;
-    expect(claims).toMatchObject({ aud: "sts.amazonaws.com", sub: `env:alice/db/${env.envId}`, env_id: env.envId, owner: "alice" });
+    expect(claims).toMatchObject({ aud: "sts.amazonaws.com", sub: `env:alice/${env.envId}`, env_id: env.envId, env_name: "db", owner: "alice" });
   });
 });

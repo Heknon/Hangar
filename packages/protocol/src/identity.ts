@@ -32,9 +32,11 @@ export type IdentityTokenResponse = z.infer<typeof IdentityTokenResponse>;
  * written for an environment keeps working when it moves to another provider.
  */
 export const IdentityClaims = z.object({
-  /** `env:<owner>/<name>`: what trust policies match. */
+  /** `env:<owner>/<envId>`: what trust policies match. */
   sub: z.string(),
   env_id: z.string(),
+  /** Its name now, which a rename changes: for reading, not for a trust policy to match. */
+  env_name: z.string().optional(),
   owner: z.string(),
   /** The org's slug, when an org owns it. */
   org: z.string().optional(),
@@ -45,11 +47,12 @@ export const IdentityClaims = z.object({
 export type IdentityClaims = z.infer<typeof IdentityClaims>;
 
 /**
- * `env:<owner>/<name>/<envId>`: the envId survives a move (so a trust policy keeps working) and is never reused, so a
- * new environment given a deleted one's name is not the same subject. A trust policy names one environment with
- * the whole subject, or an owner's with `env:<owner>/*` (StringLike); the name alone is never enough.
+ * `env:<owner>/<envId>`: the envId survives a move and a rename (so a trust policy keeps working) and is never
+ * reused, so a new environment given a deleted one's name is not the same subject. The name is its own claim,
+ * `env_name`, since a rename changes it. A trust policy names one environment with the whole subject, or an owner's
+ * with `env:<owner>/*` (StringLike); a name is never enough.
  */
-export const identitySubject = (owner: string, name: string, envId: string) => `env:${owner}/${name}/${envId}`;
+export const identitySubject = (owner: string, envId: string) => `env:${owner}/${envId}`;
 
 /** GET /.well-known/openid-configuration */
 export const OpenIdConfiguration = z.object({

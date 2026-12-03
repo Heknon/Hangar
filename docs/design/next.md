@@ -1174,7 +1174,7 @@ provider can call any cloud without a stored key.
   not the gateway's). The control runtime keeps a fresh token at `$HANGAR_HOME/identity/token`
   (15 minutes, refreshed at 10), and `hangar identity token --audience <aud>` prints one for any
   audience.
-- Claims: `sub` = `env:<owner>/<name>/<envId>` (the envId moves with the environment and is never reused, so a new environment with a deleted one's name is another subject), plus `env_id`, `owner`, `org`, `template` and `networks`.
+- Claims: `sub` = `env:<owner>/<envId>` (the envId moves with the environment, stays through a rename and is never reused, so a new environment with a deleted one's name is another subject), plus `env_id`, `env_name` (its name now), `owner`, `org`, `template` and `networks`.
   There is no provider claim, so a trust policy written for an environment keeps working when the
   environment moves.
 - It works with AWS `AssumeRoleWithWebIdentity`, GCP Workload Identity Federation, Azure federated
@@ -1337,8 +1337,9 @@ Found in review, not blocking, each owned by the phase named:
   - The identity token file is `/run/hangar/identity/token` (`HANGAR_IDENTITY_TOKEN_FILE`), not
     `$HANGAR_HOME/identity/token` (`$HANGAR_HOME` is the read-only bundle), and is for the audience `hangar`,
     refreshed when 5 minutes of it remain; other audiences come from the broker each time.
-  - The identity subject carries the envId (`env:<owner>/<name>/<envId>`), so a name reused after a delete does not
-    inherit a trust policy written for the old environment.
+  - The identity subject is the owner and the envId (`env:<owner>/<envId>`), not the name, so a name reused after a
+    delete does not inherit a trust policy written for the old environment, and a rename keeps it; the name is the
+    `env_name` claim.
   - `HANGAR_PEERS` is always set (the file is always written), whether or not `/etc/hosts` is too.
   - A move to another region of the same provider is refused with a pointer at `hangar fork --region`: one
     provider cannot hold one envId twice while the target starts.

@@ -1045,11 +1045,12 @@ members relay.
 The broker is an OIDC issuer (`identity.ts`): `/.well-known/openid-configuration` and
 `/.well-known/identity-jwks.json` with its own RS256 key (not the gateway's), at `identityIssuer` (default
 `publicUrl`). `POST /v1/environment/identity-token` `{audience}` gives an environment a 15-minute token: `sub`
-`env:<owner>/<name>/<envId>`, `env_id`, `owner`, `org`, `template`, `networks`, and no provider claim, so a trust
-policy keeps working after a move (the envId moves with it). The envId is never reused, so a new environment given a
-deleted one's name is another subject. A trust policy names one environment by its whole `sub`
-(`StringEquals`), or all of an owner's with `StringLike` `env:<owner>/*` (or `env:<owner>/<name>/*` for whichever
-environment has that name, which a recreated one would match). The control runtime keeps one for the audience
+`env:<owner>/<envId>`, `env_id`, `env_name` (its name now), `owner`, `org`, `template`, `networks`, and no provider
+claim, so a trust policy keeps working after a move and after a rename (the envId stays through both; the name is
+only in `env_name`, which a rename changes). The envId is never reused, so a new environment given a deleted one's
+name is another subject. A trust policy names one environment by its whole `sub` (`StringEquals`, e.g.
+`"<issuer host>:sub": "env:alice/env-3f9a2c"`), or all of an owner's with `StringLike` `env:<owner>/*`; a name is
+never part of what it matches. The control runtime keeps one for the audience
 `hangar` at `HANGAR_IDENTITY_TOKEN_FILE` (`/run/hangar/identity/token`), refreshed when 5 minutes of it remain;
 `hangar identity token` prints it while it has a minute left, else asks the broker, and `--audience
 sts.amazonaws.com` asks the broker for another audience. `policy.identity.enabled` turns it off. `apps/broker/src/fake-aws-sts.ts` is AWS

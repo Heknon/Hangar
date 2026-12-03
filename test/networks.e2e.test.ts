@@ -276,9 +276,9 @@ describe.skipIf(!dockerOk)("environment networks on docker", () => {
     const kept = (await sh.web("/opt/hangar/bin/hangar identity token")).out.trim();
     // (Kept since boot, before web joined app: its `networks` catch up at the next refresh, within 5 minutes.)
     const claims = (jwt: string) => JSON.parse(Buffer.from(jwt.split(".")[1]!, "base64url").toString()) as Record<string, unknown>;
-    expect(claims(kept)).toMatchObject({ aud: "hangar", sub: `env:alice/web/${web.envId}`, env_id: web.envId, owner: "alice" });
+    expect(claims(kept)).toMatchObject({ aud: "hangar", sub: `env:alice/${web.envId}`, env_id: web.envId, env_name: "web", owner: "alice" });
     const token = (await sh.web("/opt/hangar/bin/hangar identity token --audience sts.amazonaws.com")).out.trim();
-    expect(claims(token)).toMatchObject({ aud: "sts.amazonaws.com", sub: `env:alice/web/${web.envId}`, networks: ["app"] });
+    expect(claims(token)).toMatchObject({ aud: "sts.amazonaws.com", sub: `env:alice/${web.envId}`, networks: ["app"] });
     expect(claims(token)).not.toHaveProperty("provider");
     const issuer = "hangar.test";
     const sts = await startFakeSts({
@@ -294,7 +294,7 @@ describe.skipIf(!dockerOk)("environment networks on docker", () => {
                 Effect: "Allow",
                 Principal: { Federated: `arn:aws:iam::123456789012:oidc-provider/${issuer}` },
                 Action: "sts:AssumeRoleWithWebIdentity",
-                Condition: { StringEquals: { [`${issuer}:aud`]: "sts.amazonaws.com", [`${issuer}:sub`]: `env:alice/web/${web.envId}` } },
+                Condition: { StringEquals: { [`${issuer}:aud`]: "sts.amazonaws.com", [`${issuer}:sub`]: `env:alice/${web.envId}` } },
               },
             ],
           },
@@ -306,7 +306,7 @@ describe.skipIf(!dockerOk)("environment networks on docker", () => {
       const answer = await fetch(sts.url, { method: "POST", body });
       const xml = await answer.text();
       expect(answer.status, xml).toBe(200);
-      expect(xml).toContain(`<SubjectFromWebIdentityToken>env:alice/web/${web.envId}</SubjectFromWebIdentityToken>`);
+      expect(xml).toContain(`<SubjectFromWebIdentityToken>env:alice/${web.envId}</SubjectFromWebIdentityToken>`);
       expect(xml).toContain("arn:aws:sts::123456789012:assumed-role/deploy/web");
       // Another environment's token is refused by the same role.
       const other = (await sh.api("/opt/hangar/bin/hangar identity token --audience sts.amazonaws.com")).out.trim();

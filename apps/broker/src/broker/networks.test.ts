@@ -324,7 +324,7 @@ describe("workload identity", () => {
     const jwks = createLocalJWKSet(await fetch(`${t.url}/.well-known/identity-jwks.json`).then((r) => r.json() as Promise<{ keys: [] }>));
     const { payload, protectedHeader } = await jwtVerify(answer.body.token, jwks, { issuer: "https://hangar.test", audience: "sts.amazonaws.com", currentDate: new Date(clock) });
     expect(protectedHeader.alg).toBe("RS256");
-    expect(payload).toMatchObject({ sub: `env:alice/ident/${envId}`, env_id: envId, owner: "alice", networks: ["idn"], aud: "sts.amazonaws.com" });
+    expect(payload).toMatchObject({ sub: `env:alice/${envId}`, env_id: envId, env_name: "ident", owner: "alice", networks: ["idn"], aud: "sts.amazonaws.com" });
     expect(payload.exp! - payload.iat!).toBe(IDENTITY_TOKEN_TTL_SECONDS);
     expect(JSON.stringify(payload)).not.toContain('"a"');
     expect(answer.body.expiresAt).toBe(new Date((payload.exp as number) * 1000).toISOString());
@@ -342,7 +342,7 @@ describe("workload identity", () => {
     expect((await alice()("DELETE", `/v1/environments/${first.envId}`)).status).toBe(200);
     const second = await create("a", "prod", TOKENS.bob, { org: "idorg" });
     const after = decodeJwt((await env(second.credential)<IdentityTokenResponse>("POST", "/v1/environment/identity-token", { audience: "sts.amazonaws.com" })).body.token);
-    expect([before.sub, after.sub]).toEqual([`env:org:idorg/prod/${first.envId}`, `env:org:idorg/prod/${second.envId}`]);
+    expect([before.sub, after.sub]).toEqual([`env:org:idorg/${first.envId}`, `env:org:idorg/${second.envId}`]);
   });
 
   it("is accepted by AWS STS's AssumeRoleWithWebIdentity (the fake), which checks what AWS checks", async () => {
@@ -353,7 +353,7 @@ describe("workload identity", () => {
     const ok = await assume({});
     expect(ok.status).toBe(200);
     expect(ok.text).toContain("<Arn>arn:aws:sts::123456789012:assumed-role/deploy/ci</Arn>");
-    expect(ok.text).toContain(`<SubjectFromWebIdentityToken>env:alice/deployer/${deployer}</SubjectFromWebIdentityToken>`);
+    expect(ok.text).toContain(`<SubjectFromWebIdentityToken>env:alice/${deployer}</SubjectFromWebIdentityToken>`);
     expect(ok.text).toMatch(/<AccessKeyId>ASIA[0-9A-F]{16}<\/AccessKeyId>/);
     // Wrong audience; someone else's environment (the trust policy's sub condition); a forged signature; expired.
     const hangarAud = (await env(credential)<IdentityTokenResponse>("POST", "/v1/environment/identity-token", {})).body.token;
@@ -363,7 +363,7 @@ describe("workload identity", () => {
     const denied = await assume({ WebIdentityToken: bobToken });
     expect([denied.status, denied.text]).toEqual([403, expect.stringContaining("<Code>AccessDenied</Code>")]);
     const [h, p, s] = token.split(".");
-    const forged = `${h}.${Buffer.from(JSON.stringify({ ...decodeJwt(token), sub: "env:alice/other" })).toString("base64url")}.${s}`;
+    const forged = `${h}.${Buffer.from(JSON.stringify({ ...decodeJwt(token), sub: "env:alice/env-other" })).toString("base64url")}.${s}`;
     expect((await assume({ WebIdentityToken: forged })).text).toContain("could not be validated");
     expect(p).toBeTruthy();
     clock += (IDENTITY_TOKEN_TTL_SECONDS + 1) * 1000;
@@ -373,6 +373,32 @@ describe("workload identity", () => {
       clock -= (IDENTITY_TOKEN_TTL_SECONDS + 1) * 1000;
     }
     expect(sts.calls.map((call) => call.result)).toEqual(["ok", "InvalidIdentityToken", "AccessDenied", "InvalidIdentityToken", "ExpiredTokenException"]);
+  });
+
+  it("keeps its subject across a rename, so a trust policy on the whole sub still matches; the name is env_name (review round 2)", async () => {
+    const { envId, credential } = await create("a", "renamer");
+    const mint = async () => (await env(credential)<IdentityTokenResponse>("POST", "/v1/environment/identity-token", { audience: "sts.amazonaws.com" })).body.token;
+    const before = await mint();
+    const host = t.broker.identity.issuer.replace(/^https?:\/\//, "");
+    // A role that trusts this one environment only: StringEquals on its whole sub.
+    const exact = await startFakeSts({
+      allowHttp: true,
+      now: () => clock,
+      providers: [{ url: host, clientIds: ["sts.amazonaws.com"] }],
+      fetch: (input) => fetch(String(input).replace(t.broker.identity.issuer, t.url)),
+      roles: [{ arn: "arn:aws:iam::123456789012:role/one", trust: { Statement: [{ Effect: "Allow", Principal: { Federated: `arn:aws:iam::123456789012:oidc-provider/${host}` }, Action: "sts:AssumeRoleWithWebIdentity", Condition: { StringEquals: { [`${host}:aud`]: "sts.amazonaws.com", [`${host}:sub`]: decodeJwt(before).sub! } } }] } }],
+    });
+    const assume = async (token: string) => (await fetch(exact.url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ Action: "AssumeRoleWithWebIdentity", Version: "2011-06-15", RoleArn: "arn:aws:iam::123456789012:role/one", RoleSessionName: "ci", WebIdentityToken: token }) })).status;
+    try {
+      expect(await assume(before)).toBe(200);
+      expect((await alice()("PATCH", `/v1/environments/${envId}`, { name: "renamed" })).status).toBe(200);
+      const after = await mint();
+      expect([decodeJwt(before).sub, decodeJwt(after).sub]).toEqual([`env:alice/${envId}`, `env:alice/${envId}`]);
+      expect([decodeJwt(before).env_name, decodeJwt(after).env_name]).toEqual(["renamer", "renamed"]);
+      expect(await assume(after)).toBe(200);
+    } finally {
+      await exact.close();
+    }
   });
 
   it("rotates its key: the new one is published before it signs, and the old one verifies until it is dropped", async () => {

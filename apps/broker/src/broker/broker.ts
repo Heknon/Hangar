@@ -2147,8 +2147,9 @@ export class Broker {
 
   /**
    * POST /v1/environment/identity-token: a token for the environment, for `audience`, from the broker's OIDC
-   * issuer. Its subject is `env:<owner>/<name>/<envId>`, which names no provider (trust policies survive a move)
-   * and is never another environment's (a new one given a deleted one's name differs in its envId).
+   * issuer. Its subject is `env:<owner>/<envId>`, which names no provider and no name (trust policies survive a
+   * move and a rename) and is never another environment's (a new one given a deleted one's name differs in its
+   * envId). Its name is the `env_name` claim.
    */
   async environmentIdentityToken(authorization: string | undefined, body: unknown): Promise<IdentityTokenResponse> {
     const row = await this.#environmentRow(authorization);
@@ -2157,7 +2158,7 @@ export class Broker {
     const slug = orgSlugOf(row.owner);
     const networks = (await this.networks.of(row.envId)).map((n) => n.name);
     const answer = await this.identity.mint(
-      { sub: identitySubject(row.owner, row.name, row.envId), env_id: row.envId, owner: row.owner, ...(slug ? { org: slug } : {}), ...(row.template ? { template: row.template } : {}), networks },
+      { sub: identitySubject(row.owner, row.envId), env_id: row.envId, env_name: row.name, owner: row.owner, ...(slug ? { org: slug } : {}), ...(row.template ? { template: row.template } : {}), networks },
       audience,
     );
     addSecrets([answer.token]);
