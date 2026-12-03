@@ -135,7 +135,7 @@ class Billing implements BillingService {
     const earliest = firstSeen + config.billing.noticeDays * DAY;
     const configured = config.billing.requireSubscriptionFrom ? Date.parse(config.billing.requireSubscriptionFrom) : earliest;
     this.#requiredFrom = new Date(Math.max(earliest, configured));
-    if (configured < earliest) this.#o.logger.warn("billing.requireSubscriptionFrom is sooner than the owners' notice allows, so Team needs a subscription only from the end of the notice", { required_from: this.#requiredFrom.toISOString() });
+    if (configured < earliest) this.#o.logger.warn("billing.requireSubscriptionFrom is sooner than the owners' notice allows, so Team needs a subscription only from the end of the notice", { setting: "billing.requireSubscriptionFrom" });
   }
 
   get #payments(): Payments {
@@ -284,7 +284,7 @@ class Billing implements BillingService {
       return { duplicate: false, applied: applied.result };
     });
     this.#cache.clear();
-    this.#o.logger.info("Payment webhook received", { provider: this.payments, event_type: event.type, result: outcome.applied });
+    this.#o.logger.info("Payment webhook received", { provider: this.payments, kind: event.type, result: outcome.applied });
     return { ok: true, ...(outcome.duplicate ? { duplicate: true } : {}) };
   }
 
