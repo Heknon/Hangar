@@ -45,6 +45,8 @@ export interface ZonesOptions {
   zoneProviders?: Record<string, ProviderClient>;
   /** Whether an environment counts as in use: zones follow it. */
   envActive: (env: EnvRow) => boolean;
+  /** Throws `plan_required` unless the owner's plan has zones (cloud mode); absent, everyone may. */
+  entitled?: (owner: string, createdBy: string | undefined) => Promise<void>;
   /** A request that needed approval was decided (approved, denied) or expired, this long after it was made. */
   onDecided?: (seconds: number, decision: "approved" | "denied" | "expired") => void;
   audit: (actor: string, action: string, envId: string, result: string) => void;
@@ -304,6 +306,7 @@ export class Zones {
 
   /** An agent asks for a zone: granted at once within policy's limits, sent to an approver beyond them, or refused. */
   async request(env: EnvRow, body: unknown): Promise<Zone> {
+    await this.#o.entitled?.(env.owner, env.createdBy);
     const parsed = ZoneRequest.safeParse(body);
     if (!parsed.success) {
       const issue = parsed.error.issues[0]!;
@@ -503,6 +506,8 @@ export class Zones {
       throw new HangarError("not_found", `zone request ${requestId} not found`);
     }
     const note = typeof (body as { note?: unknown })?.note === "string" ? (body as { note: string }).note.slice(0, 500) : undefined;
+    // A pending request whose owner's Team has lapsed since is not approved: it can only be denied.
+    if (approve) await this.#o.entitled?.(request.owner, undefined);
     if (!(await this.#o.store.decideZoneRequest(requestId, approve ? "approved" : "denied", user.id, note, this.#iso))) {
       throw new HangarError("conflict", `zone request ${requestId} was already decided`);
     }

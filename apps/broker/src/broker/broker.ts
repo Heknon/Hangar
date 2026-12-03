@@ -124,6 +124,7 @@ import { freeName } from "./names.ts";
 import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
 import { Jobs } from "./jobs.ts";
+import { allowAll, requireFeature, type BillingService, type Entitlements, type Subject } from "./entitlements.ts";
 
 /** What a light fork brings over, and what it does not: said with every light fork. */
 const LIGHT_FORK_NOTE = "A light fork has the repository's files, uncommitted work included, and the paths the runtimes and agents keep; anything else on the disk (build output, installed packages) is rebuilt by the template's commands.";
@@ -226,6 +227,8 @@ export interface BrokerOptions {
   logger?: Logger;
   /** Overrides broker.yaml's `snapshots.store` (tests). */
   snapshotStore?: SnapshotStore;
+  /** Replaces the configured payment provider in cloud mode (tests): a `PaymentProvider` from ../billing/provider.ts. */
+  paymentProvider?: unknown;
 }
 
 function snapshotStoreFor(config: BrokerConfig, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch | undefined): SnapshotStore {
@@ -276,6 +279,22 @@ export async function createBroker(options: BrokerOptions): Promise<Broker> {
     const store = await Store.open(tracedDb(db), box);
     const broker = new Broker({ ...options, telemetryKey }, store, await loadSigner(store, config.publicUrl));
     await broker.accounts.init();
+    // Billing exists only in cloud mode (billing.md): a self-hosted broker never evaluates the module.
+    if (config.mode === "cloud") {
+      const { loadBilling } = await import("../billing/index.ts");
+      broker.attachBilling(
+        await loadBilling({
+          config,
+          db: store.db,
+          requireOrgRole: (user, slug, role) => broker.orgs.require(user, slug, role),
+          audited: broker.audited,
+          logger: broker.logger,
+          env,
+          now: options.now ?? Date.now,
+          ...(options.paymentProvider ? { provider: options.paymentProvider as never } : {}),
+        }),
+      );
+    }
     return broker;
   } catch (error) {
     await db.close().catch(() => undefined);
@@ -304,6 +323,8 @@ function registerConfiguredSecrets(config: BrokerConfig, env: NodeJS.ProcessEnv)
   registerSecret(fromEnv(config.telemetry.metrics.tokenEnv));
   registerSecret(fromEnv(config.background.cronSecretEnv));
   for (const sink of config.audit.sinks) if (sink.kind === "http") registerSecret(fromEnv(sink.tokenEnv));
+  const payments = config.billing.payments;
+  if (payments.provider === "paddle") for (const name of [payments.paddle.apiKeyEnv, payments.paddle.webhookSecretEnv]) registerSecret(fromEnv(name));
   if (config.database.url && URL.canParse(config.database.url)) registerSecret(decodeURIComponent(new URL(config.database.url).password) || undefined);
 }
 
@@ -415,6 +436,10 @@ export class Broker {
   readonly orgs: Orgs;
   readonly retention: Retention;
   readonly gateways: Gateways;
+  /** Plans and payments: cloud mode only (attachBilling); a self-hosted broker never loads them. */
+  billing: BillingService | undefined;
+  /** Every gated action asks this: `allowAll` unless cloud mode bound plan-based entitlements. */
+  entitlements: Entitlements = allowAll;
   /** The deployment's telemetry key, for GET /v1/internal/telemetry-key (the operator's standalone gateways). */
   readonly telemetryKey: Buffer | undefined;
   /** The last /readyz answer and when it was asked for: one check run serves every caller for READINESS_CACHE_MS. */
@@ -469,7 +494,16 @@ export class Broker {
     });
     this.templates = new Templates({ store, shared: options.templates ?? loadTemplates(config.templates), audited: this.#audited, defaultTemplate: config.defaultTemplate });
     this.images = new Images({ store, shared: config.images, audited: this.#audited });
-    this.orgs = new Orgs({ store, audited: this.#audited, onLeave: (slug, member) => this.#offboard(slug, member), onJoin: (slug, member) => this.#onboard(slug, member), onChange: (slug, users) => this.#orgChanging(slug, users), reserved: (id) => this.accounts.reserved(id) });
+    this.orgs = new Orgs({
+      store,
+      audited: this.#audited,
+      // Members are seats: in cloud mode the org's subscription follows them (billing.md).
+      onLeave: async (slug, member) => (await this.#offboard(slug, member), await this.billing?.seatsChanged(slug)),
+      onJoin: async (slug, member) => (await this.#onboard(slug, member), await this.billing?.seatsChanged(slug)),
+      onChange: (slug, users) => this.#orgChanging(slug, users),
+      beforeDelete: async (slug) => this.billing?.beforeOrgDelete(slug),
+      reserved: (id) => this.accounts.reserved(id),
+    });
     this.telemetryKey = options.telemetryKey;
     this.gateways = new Gateways({ store, audited: this.#audited, orgs: this.orgs, signer, publicUrl: config.publicUrl, now: this.#now, logger: this.logger, allowPrivate: config.gateways.allowPrivate });
     this.retention = new Retention({ store, policy: () => this.policy, audited: this.#audited, now: this.#now, deletedDaysDefault: config.retention?.deletedDays });
@@ -502,6 +536,8 @@ export class Broker {
       zoneProviders: { ...this.providers.shared, ...(options.zoneProviders ?? providerClients(config.zoneProviders)) },
       // Zones follow their environment: in use while it is meant to run (a crash being recovered included).
       envActive: (env) => env.desiredState === "running",
+      // Zones are a Team feature in cloud mode: checked when one is requested and when one is approved.
+      entitled: (owner, createdBy) => requireFeature(this.entitlements, Broker.subjectOf(owner, createdBy), "zones"),
       onDecided: (seconds, decision) => this.metrics.approvalWait.record(seconds, { decision }),
       audit: (actor, action, envId, result) => this.#audit({ ts: new Date(this.#now()).toISOString(), user: actor, action, envId, specHash: null, result }),
       logger: this.logger,
@@ -692,7 +728,29 @@ export class Broker {
       apiBase: `${this.config.publicUrl.replace(/\/$/, "")}/v1`,
       auth: oidc ? { kind: "oidc", issuer: oidc.issuer, clientId: oidc.clientId, password } : { kind: "token", password },
       mode: this.config.mode,
+      ...(this.billing ? { billing: { payments: this.billing.payments } } : {}),
     };
+  }
+
+  /** The audit wrapper, for modules that live outside the broker (billing). */
+  get audited(): Audited {
+    return this.#audited;
+  }
+
+  /** Cloud mode: binds plan-based entitlements and, with a payment provider, the `billing-sync` job. */
+  attachBilling(billing: BillingService): void {
+    this.billing = billing;
+    this.entitlements = billing.entitlements;
+    if (billing.sync) {
+      const sync = billing.sync;
+      this.jobs.register({ name: "billing-sync", everyMs: sync.everyMs, run: (batch, cursor) => sync.run(batch, cursor) });
+    }
+  }
+
+  /** Whose plan covers what `owner` (a user id, or `org:<slug>`) does. */
+  static subjectOf(owner: string, userId: string = owner): Subject {
+    const slug = orgSlugOf(owner);
+    return slug ? { userId, org: slug } : { userId: owner };
   }
 
   async hello(user: Principal, body: unknown): Promise<HelloResponse> {
@@ -2149,6 +2207,7 @@ export class Broker {
       if (role !== "owner" && request.role === "admin") throw new HangarError("forbidden", `as an admin of ${ref} you can share it up to user; its owner can make someone an admin`, { path: "role" });
       const target = await this.#shareTarget(request.with, row, { sharer: user });
       if (target.kind === "user" && target.subject === row.owner) throw new HangarError("invalid_spec", `${request.with} owns ${ref}`, { path: "with" });
+      await this.#shareEntitled(user, row, target);
       // Sharing an org's environment with that org is how its plain members get a role in it: only its maker and
       // the org's owners and admins have one otherwise.
       if (role !== "owner") {
@@ -2181,6 +2240,26 @@ export class Broker {
       await this.#revokeLost([row.envId], await this.#people(target));
       return { items: (await this.store.listShares(row.envId)).map(shareView), notes: [] };
     });
+  }
+
+  /**
+   * Cloud mode: a share goes through an org (the environment's, or one its owner and the person share), and one of
+   * those orgs must have Team (`shared_envs`). Self-hosted: `allowAll`, nothing to look up.
+   */
+  async #shareEntitled(user: Principal, row: EnvRow, target: { kind: "user" | "org"; subject: string }): Promise<void> {
+    if (this.entitlements === allowAll) return;
+    const through = await this.#shareOrgs(row, target);
+    for (const org of through) if ((await this.entitlements.check({ userId: user.id, org }, "shared_envs")).allowed) return;
+    await requireFeature(this.entitlements, { userId: user.id, org: through[0] }, "shared_envs");
+  }
+
+  /** The orgs a share of `row` with `target` goes through. */
+  async #shareOrgs(row: EnvRow, target: { kind: "user" | "org"; subject: string }): Promise<string[]> {
+    const slug = orgSlugOf(row.owner);
+    if (slug) return [slug];
+    if (target.kind === "org") return [target.subject];
+    const theirs = await this.orgs.memberships(target.subject);
+    return [...(await this.orgs.memberships(row.owner)).keys()].filter((each) => theirs.has(each)).sort();
   }
 
   /** Who a share is with: the user, or the org's members. */
@@ -3333,7 +3412,12 @@ export class Broker {
     // outlives an org membership in the table; it gives nothing once they are not).
     let ownerOrgs: Set<string> | undefined;
     if (this.policy.sharing.sameOrg || this.config.mode === "cloud") ownerOrgs = slug ? new Set([slug]) : orgs.size ? new Set((await this.orgs.memberships(row.owner)).keys()) : new Set();
-    const shareOrgs = [...orgs.keys()].filter((each) => !ownerOrgs || ownerOrgs.has(each));
+    let shareOrgs = [...orgs.keys()].filter((each) => !ownerOrgs || ownerOrgs.has(each));
+    // Cloud mode, once an org's Team has lapsed or ended: what it shared is reachable by its owners only (billing.md).
+    if (this.entitlements !== allowAll && shareOrgs.length) {
+      const allowed = await Promise.all(shareOrgs.map(async (org) => (await this.entitlements.check({ userId: user.id, org }, "shared_envs")).allowed));
+      shareOrgs = shareOrgs.filter((_, i) => allowed[i]);
+    }
     const viaOrgs = shareOrgs.length ? ((await this.store.shareRoles([row.envId], "", shareOrgs)).get(row.envId) ?? []) : [];
     let direct = (await this.store.shareRoles([row.envId], user.id)).get(row.envId) ?? [];
     if (direct.length && ownerOrgs && !shareOrgs.length) direct = [];

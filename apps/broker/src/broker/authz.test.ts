@@ -202,9 +202,10 @@ const ROUTES: Row[] = [
  * Every other route: who may call it. `public`: anyone (a sign-in flow, discovery, health); `signed-in`: anyone
  * signed in, each route then deciding by what it touches (orgs, gateways, tokens: the tests below and its own);
  * `gateway`: the deployment's gateway secret or a registered gateway's token; `cron`: the scheduler's secret;
- * `environment`: an environment's own credential.
+ * `environment`: an environment's own credential; `payment-provider`: no credential but the payment provider's
+ * signature on the body (cloud mode with payments on; billing.test.ts has its cells).
  */
-type Who = "public" | "signed-in" | "gateway" | "cron" | "environment";
+type Who = "public" | "signed-in" | "gateway" | "cron" | "environment" | "payment-provider";
 const ELSEWHERE: Record<string, Who> = {
   "GET /.well-known/hangar": "public",
   "GET /.well-known/jwks.json": "public",
@@ -271,6 +272,13 @@ const ELSEWHERE: Record<string, Who> = {
   "PUT /v1/orgs/{id}/retention": "signed-in",
   "POST /v1/orgs/{id}/members": "signed-in",
   "DELETE /v1/orgs/{id}/members/{id}": "signed-in",
+  // Cloud mode only (not found here): the org's owners and admins, cells in billing.test.ts.
+  "GET /v1/orgs/{id}/billing": "signed-in",
+  "POST /v1/orgs/{id}/billing:checkout": "signed-in",
+  "POST /v1/orgs/{id}/billing:portal": "signed-in",
+  "GET /v1/orgs/{id}/billing/invoices": "signed-in",
+  "GET /v1/orgs/{id}/billing/invoices/{id}": "signed-in",
+  "POST /v1/billing/paddle": "payment-provider",
   "GET /v1/forges": "signed-in",
   "POST /v1/forges/{id}/oauth:start": "signed-in",
   "PUT /v1/forges/{id}/token": "signed-in",
@@ -456,6 +464,8 @@ describe("the authorization matrix", () => {
       else if (who === "signed-in") expect([nobody.status, nobody.body.error?.code], route).toEqual([401, "unauthorized"]);
       // A user's own token is not what these take; the scheduler's tick is not there at all without its secret.
       else if (who === "cron") expect([401, 404], route).toContain(asAlice.status);
+      // Self-hosted: no payment provider, so no webhook route; a user's token is no signature either way.
+      else if (who === "payment-provider") for (const response of [nobody, asAlice]) expect([response.status, response.body.error?.code], route).toEqual([404, "not_found"]);
       else for (const response of [nobody, asAlice]) expect([response.status, response.body.error?.code], `${route} (${who})`).toEqual([401, "unauthorized"]);
     }
   }, 30_000);
