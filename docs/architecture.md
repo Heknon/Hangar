@@ -766,7 +766,8 @@ only). Deleting an environment deletes its named snapshots unless `?keepSnapshot
 automatic ones stay for resume either way. Kept named snapshots stay until their owner deletes them (by id,
 `DELETE /v1/snapshots/{id}`, or `hangar snapshot delete <env> <name>`), still counting toward the quota:
 retention never takes them, nor the deleted environment's row they belong to. They are listed under the
-deleted environment's id, under its name while no live environment has that name, and in
+deleted environment's id, under its name while no live environment has that name (those of every deleted
+environment of that name, each with its envId), and in
 `GET /v1/environments:resumable`. There is no account deletion yet; when there is, it deletes these too. Names are personal data, like environment names: the broker
 registers them (and the `snapshot` field of restore and fork) before anything can log them.
 

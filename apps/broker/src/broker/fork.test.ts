@@ -369,6 +369,17 @@ describe("named snapshots", () => {
     expect((await t.alice<Items<Snapshot>>("GET", `/v1/environments/${env.envId}/snapshots`)).body.items.map((s) => s.name)).toEqual(["keep-me"]);
     expect((await t.alice("DELETE", `/v1/snapshots/${kept.id}`)).status).toBeLessThan(300);
     expect(await t.broker.store.namedSnapshotUsage("alice")).toEqual({ count: 0, bytes: 0 });
+
+    // Two deleted environments of one name, each with a kept snapshot: by name, both are listed, each with its envId.
+    const first = await t.create("twice");
+    await t.alice("POST", "/v1/environments/twice/snapshots", { name: "first" });
+    expect((await t.alice("DELETE", "/v1/environments/twice?keepSnapshots=1")).status).toBe(200);
+    t.advance(60_000);
+    const second = await t.create("twice");
+    await t.alice("POST", "/v1/environments/twice/snapshots", { name: "second" });
+    expect((await t.alice("DELETE", "/v1/environments/twice?keepSnapshots=1")).status).toBe(200);
+    const both = (await t.alice<Items<Snapshot>>("GET", "/v1/environments/twice/snapshots")).body.items.filter((s) => s.name);
+    expect(both.map((s) => [s.name, s.envId])).toEqual([["second", second.envId], ["first", first.envId]]);
   });
 
   it("in another kind of store than the broker now uses are refused by that store's name, never deleted or pruned", async () => {

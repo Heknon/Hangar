@@ -1703,11 +1703,14 @@ export class Broker {
 
   /**
    * GET /v1/environments/{id}/snapshots: newest first. Deleted environments too, by id, or by name while no live
-   * one has it (its kept named snapshots, and what resume would restore).
+   * one has it (its kept named snapshots, and what resume would restore): by name, those of every deleted
+   * environment of that name, each with its envId, so none is hidden behind the newest.
    */
   async listSnapshots(user: Principal, envId: string) {
     const row = await this.#access(user, envId, { includeDeleted: true, resume: true });
-    return (await this.snapshots.list(row.envId)).map(snapshotView);
+    if (row.state !== "deleted" || envId === row.envId) return (await this.snapshots.list(row.envId)).map(snapshotView);
+    const all = (await Promise.all((await this.store.deletedEnvsByName(row.owner, row.name)).map((env) => this.snapshots.list(env.envId)))).flat();
+    return all.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).map(snapshotView);
   }
 
   async deleteSnapshot(user: Principal, id: string): Promise<void> {
