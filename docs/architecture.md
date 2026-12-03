@@ -277,7 +277,9 @@ broker's JWKS (`/.well-known/jwks.json`) and proxies HTTP and WebSocket traffic 
 passes through unchanged. This is the form harnesses should use: T3 Code's client, for one, always
 connects to `/ws` at the origin's root, so it cannot live under a path prefix. Without a host suffix,
 URLs are `https://<gateway>/e/<envId>/<runtime>/` and the prefix is stripped. envIds never contain
-`--`, so the host split is unambiguous.
+`--`, so the host split is unambiguous. With a suffix, the path form stays for programs only: it takes a token
+in `Authorization` or `X-Hangar-Token`, never the query or a cookie, so no browser opens a page there (see
+"Cookies across origins"); the broker hands out host URLs, and dials the path form itself (`gatewayInternalUrl`).
 
 **Tokens.** The gateway accepts `Authorization: Bearer`, `X-Hangar-Token`, `?hangar_token=` (then sets
 an HttpOnly cookie and strips the parameter) and that cookie, and uses the first one that verifies.
@@ -307,8 +309,11 @@ the port). A response without the header came from the app: the gateway strips o
 a page on another origin makes it send (a form post, a fetch with credentials, a WebSocket, which CORS never
 covers). A request that only the cookie lets in is refused (403) when its `Origin` is another host's and it
 changes something: any method but GET, HEAD and OPTIONS, and every upgrade. The `Origin` is compared with the
-`Host` the browser sent (which a page cannot choose) and the gateway's configured public host (`gatewayUrl`, for
-a proxy in front that rewrites `Host`), never with a client's `X-Forwarded-Host`. Previews of one environment may
+`Host` the browser sent (which a page cannot choose), never with a client's `X-Forwarded-Host`. Without a host
+suffix, where every route is at a path of the gateway's origin, the configured public host (`gatewayUrl`, for a
+proxy in front that rewrites `Host`) counts too. With one it never does: the public host is the same site as
+every runtime's hostname, and were any page served there (any environment's runtime, opened with its owner's
+token), it could change every route with a visitor's cookie; so none is (see "Routing"). Previews of one environment may
 call each other (`<envId>--p3000` and `<envId>--p8080`). A token sent in a header or the query is the page's
 own to use and is never checked this way. The gateway answers CORS preflights itself, with credentials only for
 a request this check could let through with the cookie (a read from anywhere, a change from the route's own

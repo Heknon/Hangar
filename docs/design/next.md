@@ -261,7 +261,8 @@ for open WebSockets and streams too (rechecked on the same clock), and every pre
 share links' visitors share one pool of 16 channels per environment; policy is `ports.links` and
 `ports.linkMaxTtl` (24h); `forwardPorts` is met by the broker on every provider (create, recreate, resume of a
 deleted environment) and no longer reaches providers, and an entry it cannot preview is refused at create; the
-gateway's cross-origin check never trusts a client's `X-Forwarded-Host`. The operator's `gatewayHostSuffix` must
+gateway's cross-origin check never trusts a client's `X-Forwarded-Host`, nor with a suffix the gateway's public
+host, where a browser then opens no runtime at all (the path form takes header tokens only, for programs). The operator's `gatewayHostSuffix` must
 be a domain of its own, ideally on the Public Suffix List, since previews' pages can set cookies for all of it.
 
 ## 5. Pause and resume

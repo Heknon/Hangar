@@ -1,6 +1,7 @@
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type Server } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
-import { mkdtempSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -34,6 +35,8 @@ let closedPort = 0;
 let lastHeaders: IncomingHttpHeaders = {};
 let lastUpgrade: IncomingHttpHeaders = {};
 let clock = Date.now();
+/** Where an environment's `echo` runtime is served, when a test gives it a page of its own. */
+const echoUrls = new Map<string, string>();
 const memory = memoryProvider({ readyAfterMs: 0 });
 
 const provider = {
@@ -52,9 +55,32 @@ const provider = {
       });
       controls.set(request.envId, control);
     }
-    return { endpoints: [...endpoints.filter((e) => e.runtime !== "control"), { runtime: "control", kind: "ws" as const, url: `http://127.0.0.1:${control.port}` }] };
+    const echo = echoUrls.get(request.envId);
+    const others = endpoints.filter((e) => e.runtime !== "control").map((e) => (e.runtime === "echo" && echo ? { ...e, url: echo } : e));
+    return { endpoints: [...others, { runtime: "control", kind: "ws" as const, url: `http://127.0.0.1:${control.port}` }] };
   },
 };
+
+/**
+ * Chromium through playwright, when this machine has them (from the workspace, or a global install); the browser
+ * tests skip without.
+ */
+type BrowserPage = { goto(url: string): Promise<{ status(): number } | null>; evaluate(script: string): Promise<unknown> };
+type Chromium = { launch(options: { args: string[] }): Promise<{ newPage(): Promise<BrowserPage>; close(): Promise<void> }>; executablePath(): string };
+async function findChromium(): Promise<Chromium | undefined> {
+  const globalRoot = spawnSync("npm", ["root", "-g"], { encoding: "utf8" }).stdout?.trim();
+  for (const spec of ["playwright", ...(globalRoot ? [join(globalRoot, "playwright", "index.mjs")] : [])]) {
+    try {
+      const chromium = ((await import(spec)) as { chromium?: Chromium }).chromium;
+      if (chromium && existsSync(chromium.executablePath())) return chromium;
+    } catch {
+      // not here; try the next
+    }
+  }
+  return undefined;
+}
+const chromium = await findChromium();
+if (!chromium) console.warn("preview.test: no playwright Chromium here; the browser tests are skipped");
 
 const freePort = () =>
   new Promise<number>((resolve) => {
@@ -133,11 +159,11 @@ async function previewToken(envId: string, port: number, as = alice()): Promise<
 }
 
 /** A request to the gateway for a preview URL's host, as a browser at that address would send it. */
-function at(url: string, options: { method?: string; headers?: Record<string, string>; body?: string | Buffer } = {}) {
+function at(url: string, options: { method?: string; headers?: Record<string, string>; body?: string | Buffer; port?: number } = {}) {
   const parsed = new URL(url);
   return new Promise<{ status: number; headers: IncomingHttpHeaders; body: Buffer; text: string }>((resolve, reject) => {
     const req = httpRequest(
-      { host: "127.0.0.1", port: gatewayPort, path: `${parsed.pathname}${parsed.search}`, method: options.method ?? "GET", headers: { host: parsed.host, ...options.headers } },
+      { host: "127.0.0.1", port: options.port ?? gatewayPort, path: `${parsed.pathname}${parsed.search}`, method: options.method ?? "GET", headers: { host: parsed.host, ...options.headers } },
       (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -240,9 +266,9 @@ describe("private previews", () => {
     // With host routing, a preview at a path would share the gateway's origin with every other route there.
     const refused = await fetch(`http://127.0.0.1:${gatewayPort}/e/${envId}/p${appPort}/sub/page?hangar_token=${token}`);
     expect(refused.status).toBe(404);
-    // Other runtimes keep their path form.
+    // Other runtimes keep their path form, for a program with the token in a header.
     const control = ((await alice()<ConnectResponse>("POST", `/v1/environments/${envId}:connect`, { runtime: "control" })).body.endpoints[0] as { token: string }).token;
-    expect((await fetch(`http://127.0.0.1:${gatewayPort}/e/${envId}/control/?hangar_token=${control}`)).status).not.toBe(404);
+    expect((await fetch(`http://127.0.0.1:${gatewayPort}/e/${envId}/control/`, { headers: { "x-hangar-token": control } })).status).not.toBe(404);
   });
 
   it("refuses without a token, with another runtime's or port's token, or another environment's, and sends a browser to the console", async () => {
@@ -386,6 +412,165 @@ describe("what a preview's app may not do", () => {
     // A read may carry the cookie from anywhere (the check lets it through), so its preflight allows credentials.
     expect((await preflight(attacker, "GET")).headers["access-control-allow-credentials"]).toBe("true");
   });
+});
+
+/**
+ * A gateway as deployed with host routing: a public address (gatewayUrl) and runtimes' hostnames under one site,
+ * so a browser counts every page on either as same-site and sends its SameSite=Lax cookies along.
+ */
+const PUBLIC_SUFFIX = "envs.example.test";
+async function publicGateway() {
+  const port = await freePort();
+  const publicHost = `gw.example.test:${port}`;
+  const gw = await startGateway(
+    GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewayUrl: `http://${publicHost}`, gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url, hostSuffix: PUBLIC_SUFFIX } }),
+    { logger: silentLogger, linkCheckMs: 0 },
+  );
+  return { port, publicHost, close: () => gw.close(), host: (envId: string, runtime: string) => `${envId}--${runtime}.${PUBLIC_SUFFIX}:${port}` };
+}
+
+async function runtimeToken(envId: string, runtime: string): Promise<string> {
+  const { status, body } = await alice()<ConnectResponse>("POST", `/v1/environments/${envId}:connect`, { runtime });
+  if (status !== 200) throw new Error(`connect ${status}: ${JSON.stringify(body)}`);
+  return (body.endpoints.find((e) => e.runtime === runtime) as { token: string }).token;
+}
+
+describe("the gateway's public host", () => {
+  it("serves nothing a browser can open at a path when runtimes have hostnames of their own, and is no origin of theirs", async () => {
+    const gw = await publicGateway();
+    try {
+      const envId = await environment();
+      echoUrls.set(envId, `http://127.0.0.1:${appPort}`);
+      const echo = await runtimeToken(envId, "echo");
+      const page = `http://${gw.publicHost}/e/${envId}/echo/page`;
+      // A browser's ways in, the query and the cookie, open nothing there: the page would be on the public host,
+      // which every runtime's and preview's hostname counts as its own site.
+      const byQuery = await at(`${page}?hangar_token=${echo}`, { port: gw.port });
+      expect(byQuery.status).toBe(401);
+      expect(cookieOf(byQuery.headers, "hangar_token")).toBeUndefined();
+      expect((await at(page, { port: gw.port, headers: { cookie: `hangar_token=${echo}` } })).status).toBe(401);
+      // A program's, a token in a header (the broker's own :run among them), still goes through.
+      expect((await at(page, { port: gw.port, headers: { "x-hangar-token": echo } })).text).toBe("app at /page");
+      expect((await at(page, { port: gw.port, headers: { authorization: `Bearer ${echo}` } })).text).toBe("app at /page");
+      // In a browser the runtime opens at its own hostname.
+      expect((await at(`http://${gw.host(envId, "echo")}/page?hangar_token=${echo}`, { port: gw.port })).text).toBe("app at /page");
+
+      // And a page on the public host is no site of a preview's: its change with the visitor's cookie is refused,
+      // its preflight gets no credentials.
+      const victim = await environment();
+      await expose(victim, appPort);
+      const victimToken = await previewToken(victim, appPort);
+      const victimUrl = `http://${gw.host(victim, `p${appPort}`)}/echo`;
+      const origin = `http://${gw.publicHost}`;
+      expect((await at(victimUrl, { port: gw.port, method: "POST", headers: { cookie: `hangar_token=${victimToken}`, origin }, body: "csrf" })).status).toBe(403);
+      const preflight = await at(victimUrl, { port: gw.port, method: "OPTIONS", headers: { origin, "access-control-request-method": "POST" } });
+      expect(preflight.headers["access-control-allow-credentials"]).toBeUndefined();
+    } finally {
+      await gw.close();
+    }
+  });
+});
+
+/**
+ * The attacks on a visitor's cookie, run in Chromium: a page on a same-site origin the attacker controls makes the
+ * victim's browser send a change to the victim's preview. The victim's app must never get it.
+ */
+describe.skipIf(!chromium)("in a browser", () => {
+  /** What the browser app was sent, by the preview host the gateway says it came in at. */
+  const reached: { host: string; method: string; user: unknown; body: string }[] = [];
+  let browserApp: Server;
+  let browserAppPort = 0;
+  beforeAll(async () => {
+    browserApp = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://app");
+      if (url.pathname === "/page") {
+        // A page whose script is in its query: `window.result` is what it ends with.
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end(`<!doctype html><script>window.result = (async () => { ${Buffer.from(url.searchParams.get("run") ?? "", "base64url").toString()} })().catch((e) => "rejected: " + e.message);</script>`);
+        return;
+      }
+      let body = "";
+      req.on("data", (chunk: Buffer) => (body += chunk));
+      req.on("end", () => {
+        reached.push({ host: String(req.headers["x-forwarded-host"]), method: req.method ?? "", user: req.headers["x-hangar-user"], body });
+        res.end("done");
+      });
+    });
+    await new Promise<void>((resolve) => browserApp.listen(0, "127.0.0.1", resolve));
+    browserAppPort = (browserApp.address() as AddressInfo).port;
+  });
+  afterAll(() => void browserApp.close());
+
+  const pageRunning = (script: string) => `/page?run=${Buffer.from(script).toString("base64url")}`;
+
+  it("keeps a page on the gateway's public host, any environment's runtime opened with the attacker's own token, from changing a visitor's preview", async () => {
+    const gw = await publicGateway();
+    const browser = await chromium!.launch({ args: ["--host-resolver-rules=MAP *.example.test 127.0.0.1"] });
+    try {
+      const victim = await environment();
+      await expose(victim, browserAppPort);
+      const victimHost = gw.host(victim, `p${browserAppPort}`);
+      const target = `http://${victimHost}/api/delete-everything`;
+      const attacker = await environment();
+      echoUrls.set(attacker, `http://127.0.0.1:${browserAppPort}`);
+      const attackerToken = await runtimeToken(attacker, "echo");
+      const page = await browser.newPage();
+      // The victim opens her preview: its cookie is now in her browser, and her own page may change things.
+      const own = `return fetch(${JSON.stringify(target)}, { method: "POST", credentials: "include", body: "own" }).then((r) => r.status);`;
+      expect((await page.goto(`http://${victimHost}${pageRunning(own)}&hangar_token=${await previewToken(victim, browserAppPort)}`))?.status()).toBe(200);
+      expect(await page.evaluate("window.result")).toBe(200);
+      expect(reached.filter((r) => r.host === victimHost && r.method === "POST")).toEqual([{ host: victimHost, method: "POST", user: "alice", body: "own" }]);
+      reached.length = 0;
+      // The lure: the attacker's runtime, at a path of the public host, opened with the attacker's own token.
+      const lure = `return fetch(${JSON.stringify(target)}, { method: "POST", credentials: "include", body: "csrf" }).then(() => "sent");`;
+      const lured = await page.goto(`http://${gw.publicHost}/e/${attacker}/echo${pageRunning(lure)}&hangar_token=${attackerToken}`);
+      expect(lured?.status()).toBe(401);
+      await Bun.sleep(300);
+      expect(reached).toEqual([]);
+      // Were it served, its POST would come from the public host: refused as well.
+      const fromPublic = await at(target, { port: gw.port, method: "POST", headers: { cookie: `hangar_token=${await previewToken(victim, browserAppPort)}`, origin: `http://${gw.publicHost}` }, body: "csrf" });
+      expect(fromPublic.status).toBe(403);
+      expect(reached).toEqual([]);
+    } finally {
+      await browser.close();
+      await gw.close();
+    }
+  }, 60_000);
+
+  it("keeps another environment's preview page from changing a visitor's preview, with an X-Forwarded-Host of its own or without", async () => {
+    const gw = await publicGateway();
+    const browser = await chromium!.launch({ args: ["--host-resolver-rules=MAP *.example.test 127.0.0.1"] });
+    try {
+      const victim = await environment();
+      const attacker = await environment();
+      await expose(victim, browserAppPort);
+      await expose(attacker, browserAppPort);
+      const victimHost = gw.host(victim, `p${browserAppPort}`);
+      const target = JSON.stringify(`http://${victimHost}/api/delete-everything`);
+      // The attacker names its own page's host as the one the request came in at, so that the origin would match.
+      const attackerHost = gw.host(attacker, `p${browserAppPort}`);
+      const page = await browser.newPage();
+      expect((await page.goto(`http://${victimHost}/?hangar_token=${await previewToken(victim, browserAppPort)}`))?.status()).toBe(200);
+      reached.length = 0;
+      const attack = `
+        const read = await fetch(${target}, { credentials: "include" }).then(() => "read", (e) => "read rejected: " + e.message);
+        const simple = await fetch(${target}, { method: "POST", credentials: "include", body: "simple" }).then((r) => r.status, () => "rejected");
+        const forwarded = await fetch(${target}, { method: "POST", credentials: "include", headers: { "x-forwarded-host": ${JSON.stringify(attackerHost)} }, body: "forwarded" }).then((r) => r.status, () => "rejected");
+        return [read, simple, forwarded];`;
+      const attackerPage = `http://${attackerHost}${pageRunning(attack)}&hangar_token=${await previewToken(attacker, browserAppPort)}`;
+      expect((await page.goto(attackerPage))?.status()).toBe(200);
+      const [, simple, forwarded] = (await page.evaluate("window.result")) as unknown[];
+      // Sent with her cookie, refused by the gateway (whose answer says so to any origin); the other never leaves the browser, its preflight allowing no credentials.
+      expect(simple).toBe(403);
+      expect(forwarded).toBe("rejected");
+      // The browser did send the victim's cookie along (a read gets through as her), so the refusals are the gateway's.
+      const atVictim = reached.filter((r) => r.host === victimHost);
+      expect(atVictim).toEqual([{ host: victimHost, method: "GET", user: "alice", body: "" }]);
+    } finally {
+      await browser.close();
+      await gw.close();
+    }
+  }, 60_000);
 });
 
 describe("share links", () => {

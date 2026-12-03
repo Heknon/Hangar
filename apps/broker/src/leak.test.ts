@@ -526,15 +526,25 @@ beforeAll(async () => {
   await previews(controlEnv);
 
   const jwt = await broker.broker.signer.sign({ envId: "env-leak", user: username, upstream: "ws://127.0.0.1:9/", runtime: "echo" }, new Date(Date.now() + 60_000));
-  for (const [name, path] of [
-    ["gateway-query-token", `/e/env-leak/echo/${homePath}?hangar_token=${jwt}`],
-    ["gateway-bad-token", `/e/env-leak/echo/?hangar_token=${LEAK_SECRETS.googleOauth}`],
+  // A browser's query token opens a runtime at its own hostname; at a path (the last) only a header's does.
+  const echoHost = `env-leak--echo.${PREVIEW_SUFFIX}:${gatewayPort}`;
+  for (const [name, path, host] of [
+    ["gateway-query-token", `/${homePath}?hangar_token=${jwt}`, echoHost],
+    ["gateway-bad-token", `/?hangar_token=${LEAK_SECRETS.googleOauth}`, echoHost],
+    ["gateway-path-query-token", `/e/env-leak/echo/${homePath}?hangar_token=${jwt}`, `127.0.0.1:${gatewayPort}`],
   ] as const) {
-    const response = await fetch(`${gatewayUrl}${path}`, { headers: { "user-agent": userAgent, "x-forwarded-for": ipv4 } });
-    responses[name] = `${response.status} ${await response.text()}`;
+    responses[name] = await new Promise<string>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port: gatewayPort, path, headers: { host, "user-agent": userAgent, "x-forwarded-for": ipv4 } }, (res) => {
+        let text = "";
+        res.on("data", (chunk) => (text += chunk));
+        res.on("end", () => resolve(`${res.statusCode} ${text}`));
+      });
+      req.on("error", reject);
+      req.end();
+    });
   }
   await new Promise<void>((resolve) => {
-    const socket = new WebSocket(`${gatewayUrl.replace("http", "ws")}/e/env-leak/echo/?hangar_token=${jwt}`, { headers: { "x-forwarded-for": ipv6 } });
+    const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/?hangar_token=${jwt}`, { headers: { host: echoHost, "x-forwarded-for": ipv6 } });
     socket.on("error", () => resolve());
     socket.on("unexpected-response", () => resolve());
     socket.on("open", () => (socket.close(), resolve()));
@@ -725,6 +735,8 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["create-from-repo"]).toMatch(/^503/);
     expect(responses["template-by-name"]).toMatch(/^404/);
     expect(responses["gateway-bad-token"]).toMatch(/^401/);
+    expect(responses["gateway-query-token"]).toMatch(/^502/);
+    expect(responses["gateway-path-query-token"]).toMatch(/^401.*a browser opens it at env-leak--echo/);
     expect(brokerLogger.text()).toContain("Recovery skipped an environment");
     expect(readFileSync(providerLog, "utf8")).toContain("Status failed");
     expect(gatewayLines.join("\n")).toContain("Gateway rejected a token");

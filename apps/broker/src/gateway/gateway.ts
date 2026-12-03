@@ -61,6 +61,13 @@ interface Route {
   preview?: number | undefined;
   /** At `<envId>--<runtime>.<hostSuffix>`, an origin of its own; otherwise at a path of the gateway's origin. */
   hostRouted: boolean;
+  /**
+   * Whether a browser may open it, with a token in the query or a cookie. Not at a path of the gateway's origin
+   * when runtimes have hostnames of their own: that origin is the public host, the same site as every runtime's
+   * hostname, and a page there (any environment's, opened with its owner's token) could change any of them with
+   * the visitor's cookie. A program sends its token in a header and is served there all the same.
+   */
+  browser: boolean;
 }
 
 type TokenSource = "authorization" | "header" | "query" | "cookie" | "link-query" | "link-cookie";
@@ -91,7 +98,7 @@ function routeOf(req: IncomingMessage, hostSuffix: string | undefined): Route | 
     const label = host.slice(0, -(hostSuffix.length + 1));
     const parts = label.split("--");
     if (!label.includes(".") && parts.length === 2 && ENV_ID.test(parts[0]!) && parts[1]) {
-      return { envId: parts[0]!, runtime: parts[1], rest: url, cookiePath: "/", preview: previewPort(parts[1]), hostRouted: true };
+      return { envId: parts[0]!, runtime: parts[1], rest: url, cookiePath: "/", preview: previewPort(parts[1]), hostRouted: true, browser: true };
     }
     return undefined;
   }
@@ -99,7 +106,8 @@ function routeOf(req: IncomingMessage, hostSuffix: string | undefined): Route | 
   if (!match || !ENV_ID.test(match[1]!)) return undefined;
   // With host routing, a preview is served at its own hostname only, never on the gateway's shared origin.
   if (hostSuffix && previewPort(match[2]!) !== undefined) return undefined;
-  return { envId: match[1]!, runtime: match[2]!, rest: `${match[3] ?? "/"}${match[4] ?? ""}`, cookiePath: `/e/${match[1]}/${match[2]}/`, preview: previewPort(match[2]!), hostRouted: false };
+  const preview = previewPort(match[2]!);
+  return { envId: match[1]!, runtime: match[2]!, rest: `${match[3] ?? "/"}${match[4] ?? ""}`, cookiePath: `/e/${match[1]}/${match[2]}/`, preview, hostRouted: false, browser: !hostSuffix };
 }
 
 /**
@@ -136,8 +144,7 @@ function findTokens(req: IncomingMessage, route: Route): { candidates: { token: 
   const found: [string | undefined, TokenSource][] = [
     [/^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1], "authorization"],
     [typeof header === "string" ? header : undefined, "header"],
-    [query ?? undefined, "query"],
-    ...readCookies(req.headers.cookie, TOKEN_COOKIE).map((token): [string, TokenSource] => [token, "cookie"]),
+    ...(route.browser ? [[query ?? undefined, "query"] as [string | undefined, TokenSource], ...readCookies(req.headers.cookie, TOKEN_COOKIE).map((token): [string, TokenSource] => [token, "cookie"])] : []),
     ...(links
       ? [[link ?? undefined, "link-query"] as [string | undefined, TokenSource], ...readCookies(req.headers.cookie, LINK_COOKIE).map((secret): [string, TokenSource] => [secret, "link-cookie"])]
       : []),
@@ -423,7 +430,10 @@ export function createGateway(options: GatewayOptions): Gateway {
    */
   const verify = async (req: IncomingMessage, route: Route): Promise<Verified> => {
     const { candidates, rest } = findTokens(req, route);
-    if (!candidates.length) throw new HangarError("unauthorized", "missing token");
+    if (!candidates.length) {
+      if (!route.browser) throw new HangarError("unauthorized", `missing token: at a path of this gateway a runtime takes a token in a header only; a browser opens it at ${route.envId}--${route.runtime}.${options.hostSuffix}`);
+      throw new HangarError("unauthorized", "missing token");
+    }
     let firstError: unknown;
     for (const candidate of candidates) {
       try {
@@ -457,12 +467,14 @@ export function createGateway(options: GatewayOptions): Gateway {
 
   /**
    * Whether a page at `from` (an Origin's host) may use this request's cookie for a change: the host the browser
-   * sent the request to (which a page cannot choose), the gateway's configured public host, or another preview
-   * of the same environment. Never the client's X-Forwarded-Host.
+   * sent the request to (which a page cannot choose), another preview of the same environment, or, when every
+   * route is at a path of the gateway's origin (no hostSuffix), its configured public host (a proxy in front may
+   * send another Host). With hostnames of their own, the public host is never a runtime's origin: a page there
+   * could be anyone's. Never the client's X-Forwarded-Host.
    */
   const sameSite = (req: IncomingMessage, from: string): boolean => {
     const to = hostOf(req.headers.host);
-    if (from === to || (publicHost && from === publicHost)) return true;
+    if (from === to || (publicHost && !options.hostSuffix && from === publicHost)) return true;
     const fromEnv = previewOf(from);
     return !!fromEnv && fromEnv === previewOf(to);
   };
