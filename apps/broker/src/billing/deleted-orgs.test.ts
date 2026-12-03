@@ -56,16 +56,16 @@ describe("deleting an org while its checkout is being paid (round 3, item 1)", (
     const t = await setup();
     await acme(t);
     const url = (await t.carol<BillingRedirect>("POST", "/v1/orgs/acme/billing:checkout", { interval: "month" })).body.url;
-    // Paid, and its webhook applied, while the delete is closing the checkouts: hold Paddle's answer to the delete's read.
-    let release!: () => void;
-    t.fake.holds.push({ match: /^GET \/transactions\//, until: new Promise<void>((resolve) => (release = resolve)) });
+    // The delete has read acme's subscription (none) and waits for the checkout lock another broker holds; meanwhile
+    // the checkout is paid and its webhook binds it, closing the checkout. Then the lock is let go.
+    const id = (await t.query("select id from orgs where slug = 'acme'"))[0]!.id as string;
+    await t.query("insert into billing_checkout_locks (org_id, at) values ($1, $2)", [id, new Date(t.now()).toISOString()]);
     const deleting = t.carol<{ error?: { code: string; message: string } }>("DELETE", "/v1/orgs/acme");
-    while (!t.fake.requests.some((r) => r.method === "GET" && r.path.startsWith("/transactions/"))) await new Promise((resolve) => setTimeout(resolve, 10));
-    // The checkout row is closed by the webhook (as if read just before it), then Paddle answers the delete.
-    t.fake.holds.length = 0;
+    await new Promise((resolve) => setTimeout(resolve, 300));
     await t.fake.completeCheckout(url);
     await t.fake.settled();
-    release();
+    expect((await t.query("select count(*)::int as n from billing_checkouts where closed_at is null"))[0]!.n).toBe(0);
+    await t.query("delete from billing_checkout_locks");
     const refused = await deleting;
     expect([refused.status, refused.body.error?.code]).toEqual([409, "conflict"]);
     expect(refused.body.error?.message).toStartWith("acme's checkout has just been paid");
