@@ -13,3 +13,5 @@ export * from "./control.ts";
 export * from "./fork.ts";
 export * from "./access.ts";
 export * from "./ports.ts";
+export * from "./provider-kinds.ts";
+export * from "./storage.ts";
