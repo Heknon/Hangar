@@ -1319,7 +1319,10 @@ Found in review, not blocking, each owned by the phase named:
 - From phase 8 (billing.md "As built"), not built: owner emails about the notice and failed payments
   (no mailer), `usage_events` and the proxy quota, upgrade prompts at the point of use in the console,
   and the Stripe adapter. Webhooks, cost dashboards, budgets, SSO, audit export and the storage quota
-  call `entitlements.check` and `limit` when their phases build them.
+  call `entitlements.check` and `limit` when their phases build them. `billing_conflicts` has no
+  operator page or alert yet (a warning by kind only). When an org loses Team, tunnels its owners and
+  admins already hold to others' environments run until their tokens expire (15 minutes); new ones
+  are refused.
 
 ## Open questions
 

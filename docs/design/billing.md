@@ -188,8 +188,11 @@ Common to every provider:
 - After grace, or on cancellation at the period end, team features go **read-only**:
   - shared environments stay reachable by their owners only;
   - pending zone requests are rejected, and no new zones can be requested;
-  - live zones run until their existing lifetime ends;
-  - webhooks pause, and are not deleted;
+  - live zones run until their existing lifetime ends: they can shrink, not grow or be extended;
+  - an org's owners and admins can see, pause and delete the environments other members made, but
+    not use them (connect, shells, run, ports and previews, snapshots, fork): only their maker can;
+  - webhook endpoints beyond Personal's quota (2) pause, and are not deleted; Personal has webhooks
+    too, so the first two keep delivering;
   - SSO keeps working for sign-in, because locking people out of their own data is never the
     penalty.
 - Paying again restores everything. Nothing is deleted for 90 days after cancellation, and owners can
@@ -238,8 +241,9 @@ billing:
       prices: { month: pri_..., year: pri_... }
       apiKeyEnv: PADDLE_API_KEY             # the key and the webhook secret come from the environment
       webhookSecretEnv: PADDLE_WEBHOOK_SECRET
-      toleranceSeconds: 30      # how old a webhook's signed timestamp may be
-  requireSubscriptionFrom: 2027-03-01   # optional; never earlier than noticeDays after payments were first seen
+      toleranceSeconds: 5       # how old a webhook's signed timestamp may be (Paddle's SDK default)
+      clientToken: test_...     # Paddle.js's client-side token, for the payment link page
+  requireSubscriptionFrom: 2027-03-01   # optional; never earlier than the notice, or a day already announced
   noticeDays: 30
   graceDays: 7
   plans: { team: { monthly: "5.00", yearlyPerMonth: "4.00", hostedStorageGbPerSeat: 25 }, personal: { hostedStorageGb: 1, webhookEndpoints: 2 } }
@@ -266,16 +270,30 @@ Decisions:
   | `grace` | a payment failed, within `graceDays` | on |
   | `lapsed` | grace over | read-only |
   | `canceled` | the subscription ended | read-only |
+  | `paused` | paused at Paddle | read-only, until it resumes |
   | `none` | never subscribed | off |
   | `enterprise` | listed in `enterpriseOrgs` | on, no quotas |
 
-  `requiredFrom = max(requireSubscriptionFrom, first day this deployment saw payments on + noticeDays)`.
-  The first-seen day is stored (`billing_switches`), so a restart or a config edit cannot shorten
-  the notice.
+  Lapsed, canceled, paused and never-subscribed orgs are on Personal (its quotas), and the console
+  says so. While a failed payment is unpaid, the view also carries `paymentFailed`: during the notice
+  Team stays on (status `notice`), and the page says the payment failed, with Manage billing.
+- **The notice, and exactly what protects it:**
+  `requiredFrom = max(first-seen + noticeDays, latest day announced, requireSubscriptionFrom)`.
+  - *First-seen* is the day this deployment started with payments on, stored in `billing_switches`.
+    A restart does not move it. Starting with payments off records `off_at`; the next start with
+    payments on sets first-seen to that day, so switching payments off and on again gives every
+    owner `noticeDays` again.
+  - *The latest day announced* is every `requiredFrom` the broker has computed (and so could have
+    shown), stored as `announced_required_from`. It only moves later: a config edit that sets
+    `requireSubscriptionFrom` or `noticeDays` lower cannot bring the day earlier, and the broker logs
+    a warning that the setting is sooner than the day already announced.
+  - `requireSubscriptionFrom` can only push the day later.
+  - Not protected: an operator editing `billing_switches` by hand.
 - **Denials** are `plan_required`, HTTP 402, not retryable, with a message that names the org and
   who can subscribe, and a link to the org's billing page.
 - **Gated in phase 8:** sharing through an org (`shared_envs`: a lapsed org's shares reach their
-  owners only) and zone requests and approvals. The other features in the table are gated by the
+  owners only, and its owners' and admins' org role keeps only see, pause and delete on environments
+  others made), zone requests and approvals, and growing or extending a live zone. The other features in the table are gated by the
   phases that build them, through the same `entitlements.check`.
 - **Routes:** `GET /v1/orgs/{id}/billing`, `POST …/billing:checkout`, `POST …/billing:portal`,
   `GET …/billing/invoices` and `GET …/billing/invoices/{id}` (a PDF link), for the org's owners and
@@ -283,9 +301,37 @@ Decisions:
   is unauthenticated but for the `Paddle-Signature` HMAC, compared in constant time, with the signed
   timestamp within `toleranceSeconds`.
 - **Webhooks** are recorded in `billing_webhook_events` by event id and applied in the same
-  transaction, so a replay answers `{ ok: true, duplicate: true }`. Events older than the
-  subscription's last applied `occurred_at` change nothing.
-- **Org deletion** is refused while a subscription is live; the owner cancels it first.
+  transaction, under the subscription row's lock, so a replay answers `{ ok: true, duplicate: true }`
+  and concurrent events apply one by one. Events older than the subscription's last applied
+  `occurred_at` change nothing; an event without `updated_at` is taken as of its `occurred_at`. The
+  first failed payment sets grace; later failures never move it. A payment for a subscription not
+  recorded yet is kept pending, and the `billing-sync` reconcile applies it once it is.
+- **Which org a subscription is for.** Custom data is the buyer's to set (Paddle.js takes it with
+  the public client-side token), so it never decides. A checkout records its transaction in
+  `billing_checkouts`; a subscription is bound to an org only through one of those: the
+  `transaction_id` of `subscription.created`, or, for other events and the reconcile, the
+  subscription's transactions at Paddle. Then:
+  - a recorded binding (by subscription id) always wins;
+  - a live subscription is never replaced by another; a second one is not recorded;
+  - an org has one open checkout at a time: a second request for the same period gets the same
+    link, and one for the other period cancels the open transaction at Paddle first;
+  - an unknown status keeps the recorded one.
+
+  Each case that does not fit (no Hangar checkout, custom data naming another org, a second
+  subscription, an org deleted since, an unknown status) is kept once in `billing_conflicts` for an
+  operator (`select * from billing_conflicts`), logged as a warning with its kind only, and the
+  webhook is answered 200 so Paddle does not retry it.
+- **Org deletion** is refused while a subscription is live; the owner cancels it first. An open
+  checkout is canceled at Paddle as the org is deleted (refused if it was paid meanwhile), and a
+  subscription that still arrives for a deleted org is a conflict and is canceled at Paddle at once.
+- **Turning payments on** (Paddle): create the two prices and the notification destination
+  (`/v1/billing/paddle`, its secret in `PADDLE_WEBHOOK_SECRET`) and an API key (`PADDLE_API_KEY`);
+  create a client-side token for `clientToken`; set Checkout settings' default payment link to this
+  Hangar's `https://<host>/v1/billing/paddle/pay`, and add the host to Paddle's approved domains
+  (Paddle reviews it for live accounts; sandbox approves it at once). That page loads Paddle.js
+  from `cdn.paddle.com` and opens the `_ptxn` transaction a checkout made, under its own content
+  security policy; the console's stays as strict as it is. It is not found without Paddle, so never
+  in self-hosted mode.
 - **Paddle HTTP** goes through the broker's SSRF guard (`checkedRequest`). Paddle ids, names,
   emails, addresses and amounts never reach logs, traces or metrics; the leak test covers every
   billing path.
@@ -299,5 +345,4 @@ API's 402 message carries the link), and the Stripe adapter.
 
 ## Open questions
 
-- During the notice period a failed payment shows as `notice`, not `grace`, because Team stays on
-  either way; the billing page could say so.
+- Conflicts are in a table only: an operator page, or an alert on the warning, would surface them.
