@@ -89,7 +89,7 @@ export async function testCluster(kube: KubeClient, namespace: string, now: () =
         const optional = access.need !== "required";
         const without = access.need === "required" ? "" : ` (${WITHOUT[access.need]})`;
         return denied.length
-          ? { name, ok: false, message: `missing ${denied.join(", ")} on ${access.name}${where}${without}`, ...(optional ? { warning: true } : {}) }
+          ? { name, ok: false, message: `missing ${access.verbs.filter((v) => denied.includes(v)).join(", ")} on ${access.name}${where}${without}`, ...(optional ? { warning: true } : {}) }
           : { name, ok: true, message: `can ${verbs.join(", ")} ${access.name}${where}` };
       } catch (error) {
         return { name, ok: false, message: message(error) };
