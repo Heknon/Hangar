@@ -564,9 +564,18 @@ export class Accounts {
       if (this.#staticUsers.has(request.user) || (await this.#store.orgBySlug(request.user))) throw new HangarError("conflict", `${request.user} is taken; choose another id`, { path: "user" });
       const token = newSecret("hgi_");
       const expiresAt = this.#iso(request.expiresInHours * 3_600_000);
-      const reset = !!(await this.#store.getUser(request.user));
+      // An existing account's invite is a reset: always for a local one; for one that signs in elsewhere only when the
+      // admin says so, since whoever signs in there keeps the account too.
+      const existing = await this.#store.getUser(request.user);
+      if (!existing && request.reset) throw new HangarError("not_found", `there is no account ${request.user} to reset; leave out reset to invite someone new`, { path: "reset" });
+      const elsewhere = existing ? (await this.#store.identityProvidersOf(request.user)).filter((id) => id !== provider.id) : [];
+      if (elsewhere.length && !request.reset) {
+        const labels = [...new Set(elsewhere.map((id) => this.#providers.find((p) => p.id === id)?.label ?? id))].join(" and ");
+        throw new HangarError("conflict", `${request.user} is an existing account that signs in with ${labels}: an invite for it resets its password, and whoever signs in there keeps the account; send reset: true if that is meant, or invite another id`, { path: "reset" });
+      }
+      const reset = !!existing;
       await this.#store.insertInvite(sha256Hex(token), { userId: request.user, name: request.name, email: request.email, admin: request.admin, createdBy: user.id, expiresAt, keepTokens: request.keepTokens, reset });
-      return { user: request.user, url: `${this.#config.publicUrl.replace(/\/$/, "")}/invite#${token}`, expiresAt };
+      return { user: request.user, url: `${this.#config.publicUrl.replace(/\/$/, "")}/invite#${token}`, expiresAt, reset };
     });
   }
 

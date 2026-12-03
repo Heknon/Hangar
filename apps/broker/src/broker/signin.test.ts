@@ -249,10 +249,32 @@ describe("identities", () => {
     expect([refused.status, refused.body.error?.code]).toEqual([409, "conflict"]);
     expect(refused.body.error?.message).toContain("grace");
     expect(await t.broker.store.passwordHash("grace")).toBeUndefined();
-    // An admin's invite for that account as it is now is a reset of it, by their choice: that is accepted.
-    const reset = (await root<Invite>("POST", "/v1/auth/invites", { user: "grace" })).body;
+    // An admin's invite for that account as it is now is a reset of it, by their stated choice: that is accepted.
+    const reset = (await root<Invite>("POST", "/v1/auth/invites", { user: "grace", reset: true })).body;
+    expect(reset.reset).toBe(true);
     expect((await accept(reset)).status).toBe(200);
     expect(await t.broker.store.passwordHash("grace")).toBeDefined();
+  });
+
+  it("makes an invite for an account that signs in elsewhere only as a reset the admin asks for (round 3, R6b)", async () => {
+    const t = await setup({ password: true, person: { sub: "mallory-sub", preferred_username: "dave" } });
+    const root = t.as(TOKENS.root);
+    // Mallory signs in first, through the IdP, and is given the id dave; the admin then invites the real Dave.
+    expect(((await (await withCookie(t, (await browserSignIn(t)).session!.value)("GET", "/v1/me")).json()) as Me).id).toBe("dave");
+    const refused = await root<{ error?: { code: string; message: string; path?: string } }>("POST", "/v1/auth/invites", { user: "dave" });
+    expect([refused.status, refused.body.error?.code, refused.body.error?.path]).toEqual([409, "conflict", "reset"]);
+    expect(refused.body.error?.message).toBe("dave is an existing account that signs in with Example IdP: an invite for it resets its password, and whoever signs in there keeps the account; send reset: true if that is meant, or invite another id");
+    expect((await t.broker.store.db.query("select count(*)::int as n from invites")).rows).toEqual([{ n: 0 }]);
+    // Asked for, it is a reset, and says so.
+    const reset = await root<Invite>("POST", "/v1/auth/invites", { user: "dave", reset: true });
+    expect([reset.status, reset.body.reset]).toEqual([201, true]);
+    // A new account's invite says it is none; a local account's is a reset without asking; nobody's cannot be one.
+    expect((await root<Invite>("POST", "/v1/auth/invites", { user: "erin" })).body.reset).toBe(false);
+    const erin = (await root<Invite>("POST", "/v1/auth/invites", { user: "erin" })).body;
+    expect((await t.as(undefined)("POST", "/v1/auth/invites:accept", { token: new URL(erin.url).hash.slice(1), password: "correct horse battery" })).status).toBe(200);
+    expect((await root<Invite>("POST", "/v1/auth/invites", { user: "erin" })).body.reset).toBe(true);
+    const nobody = await root<{ error?: { code: string; path?: string } }>("POST", "/v1/auth/invites", { user: "zed", reset: true });
+    expect([nobody.status, nobody.body.error?.code, nobody.body.error?.path]).toEqual([404, "not_found", "reset"]);
   });
 
   it("links a first sign-in to the user with the same verified email when the provider allows it", async () => {

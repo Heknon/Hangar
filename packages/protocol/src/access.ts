@@ -51,9 +51,16 @@ export const CreateInviteRequest = z.object({
   expiresInHours: z.number().int().min(1).max(24 * 14).default(72),
   /** For an existing account (a password reset): keep its API tokens. By default a reset revokes them. */
   keepTokens: z.boolean().default(false),
+  /**
+   * Reset an existing account that signs in elsewhere (an identity provider, the directory): its password is set by
+   * whoever accepts, and whoever signs in there keeps the account too. Needed for such an account; a local one's
+   * invite is always a reset.
+   */
+  reset: z.boolean().default(false),
 });
 export type CreateInviteRequest = z.input<typeof CreateInviteRequest>;
-export const Invite = z.object({ user: z.string(), url: z.string(), expiresAt: z.string() });
+/** `reset`: the invite sets a new password for an existing account rather than making one. */
+export const Invite = z.object({ user: z.string(), url: z.string(), expiresAt: z.string(), reset: z.boolean() });
 export type Invite = z.infer<typeof Invite>;
 
 /** POST /v1/auth/invites:accept: the invite's token and the password to set. Signs in, as POST /v1/auth/session. */

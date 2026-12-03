@@ -1,5 +1,5 @@
 import { useId, useMemo, useState, type FormEvent } from "react";
-import type { ApiToken, RetentionView, TokenScope } from "@hangar/protocol";
+import type { ApiToken, Invite, RetentionView, TokenScope } from "@hangar/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";
@@ -417,13 +417,12 @@ function Invites() {
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError>();
-  const [link, setLink] = useState<{ user: string; url: string; expiresAt: string }>();
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
+  const [link, setLink] = useState<Invite>();
+  const create = async (reset: boolean) => {
     setBusy(true);
     setError(undefined);
     try {
-      setLink(await api.invite({ user: user.trim(), ...(name.trim() ? { name: name.trim() } : {}), ...(email.trim() ? { email: email.trim() } : {}) }));
+      setLink(await api.invite({ user: user.trim(), ...(name.trim() ? { name: name.trim() } : {}), ...(email.trim() ? { email: email.trim() } : {}), ...(reset ? { reset } : {}) }));
       setUser("");
       setName("");
       setEmail("");
@@ -432,6 +431,10 @@ function Invites() {
     } finally {
       setBusy(false);
     }
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void create(false);
   };
   return (
     <section className="settings-section stack-sm" aria-labelledby="invites-title">
@@ -456,19 +459,38 @@ function Invites() {
           </Field>
         </div>
         {error && !error.path && <p className="field-error">{error.message}</p>}
+        {error?.path === "reset" && <InviteResetChoice message={error.message} busy={busy} onReset={() => void create(true)} />}
         <div>
           <Button type="submit" busy={busy} disabled={!user.trim()}>
             Create invite link
           </Button>
         </div>
       </form>
-      {link && (
-        <Callout tone="ok" title={`Invite for ${link.user}`}>
-          <SecretValue value={link.url} label="Invite link" />
-          <p className="small">Works once, until {absoluteTime(link.expiresAt)}.</p>
-        </Callout>
-      )}
+      {link && <InviteLink link={link} />}
     </section>
+  );
+}
+
+/** An invite for an account that signs in elsewhere: why it was refused, and the reset the admin may ask for instead. */
+export function InviteResetChoice({ message, busy, onReset }: { message: string; busy?: boolean; onReset: () => void }) {
+  return (
+    <Callout tone="warn" title="That account already exists">
+      <p className="small">{message}</p>
+      <Button variant="secondary" busy={busy} onClick={onReset}>
+        Create a password reset link instead
+      </Button>
+    </Callout>
+  );
+}
+
+/** A new invite link: for a new account, or a reset of an existing one's password. */
+export function InviteLink({ link }: { link: Invite }) {
+  return (
+    <Callout tone="ok" title={link.reset ? `Password reset for ${link.user}` : `Invite for ${link.user}`}>
+      <SecretValue value={link.url} label={link.reset ? "Reset link" : "Invite link"} />
+      {link.reset && <p className="small">This resets the password of the existing account {link.user}: whoever opens it sets a new one and signs in as {link.user}.</p>}
+      <p className="small">Works once, until {absoluteTime(link.expiresAt)}.</p>
+    </Callout>
   );
 }
 

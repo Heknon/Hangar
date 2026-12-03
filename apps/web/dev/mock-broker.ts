@@ -781,12 +781,15 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   }
   if (method === "POST" && path === "/v1/auth/invites") {
     if (!u.admin) return fail("forbidden", "only admins invite people");
-    const input = (await body(req)) as { user?: string; name?: string; email?: string };
+    const input = (await body(req)) as { user?: string; name?: string; email?: string; reset?: boolean };
     if (!input.user || !/^[a-z0-9][a-z0-9._-]{0,62}$/.test(input.user)) return fail("invalid_spec", "user: lowercase letters, digits, dots, dashes and underscores", "user");
+    // An existing account's invite resets its password (the real broker asks for reset: true when it signs in elsewhere).
+    const reset = input.user in USERS;
+    if (!reset && input.reset) return fail("not_found", `there is no account ${input.user} to reset; leave out reset to invite someone new`, "reset");
     const token = `hgi_${randomBytes(18).toString("base64url")}`;
     invites.set(token, input.user);
     USERS[input.user] ??= { password: "", name: input.name ?? input.user, email: input.email ?? "", admin: false };
-    return send(res, 201, { user: input.user, url: `${req.headers.origin ?? "http://127.0.0.1:5173"}/invite#${token}`, expiresAt: new Date(Date.now() + 72 * 3600e3).toISOString() });
+    return send(res, 201, { user: input.user, url: `${req.headers.origin ?? "http://127.0.0.1:5173"}/invite#${token}`, expiresAt: new Date(Date.now() + 72 * 3600e3).toISOString(), reset });
   }
   if (method === "PUT" && path === "/v1/me/password") {
     const { current, password } = (await body(req)) as { current?: string; password?: string };
