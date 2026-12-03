@@ -16,6 +16,7 @@ import { dockerProvider } from "../../../providers/docker/src/index.ts";
 import { startBroker } from "../../broker/src/server.ts";
 import { tempDir, testConfig, testDb, testPolicy } from "../../broker/src/testkit.ts";
 import { silentLogger } from "../../../packages/telemetry/src/index.ts";
+import { linkIdentities } from "./link-identities.ts";
 
 const port = Number(process.env.BROKER_PORT ?? 8788);
 const tokens = new Map<string, string>();
@@ -199,7 +200,8 @@ await b.saveSnapshot(alice, perf.envId, { name: "before-cache", kind: "disk" });
 await b.create(alice, { requestId: "seed-small", name: "payments-spike", template: "default", provider: "eu-small", runtimes: ["t3-server"] } as never);
 
 // Signing in with a password is the same user the seed made (not a new alice-2): the directory's identity is linked.
-for (const user of ["alice", "bob", "root"]) await b.store.insertIdentity("ldap", user, user).catch(() => undefined);
+// It stops here, with the reason, if one cannot be linked.
+await linkIdentities(b.store, "ldap", ["alice", "bob", "root"].map((id) => ({ id, name: id[0]!.toUpperCase() + id.slice(1), email: `${id}@example.test`, admin: id === "root" })));
 
 // Cost: the ledger as if these had run since early in the month (each a few days apart), and a budget of
 // alice's past its 80% threshold, so Costs and the banner on Environments have something to show.
