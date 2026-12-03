@@ -234,7 +234,10 @@ export class Webhooks {
     this.#limitAsked(row);
     const now = new Date(this.#o.now()).toISOString();
     if (!(await this.#o.store.redeliver(row.id, deliveryId, now))) {
-      throw new HangarError("conflict", `delivery ${deliveryId} was delivered already; send a test with POST /v1/webhooks/${id}:test`, { retryable: false });
+      if ((await this.#o.store.getDelivery(row.id, deliveryId))?.state === "delivered") {
+        throw new HangarError("conflict", `delivery ${deliveryId} was delivered already; send a test with POST /v1/webhooks/${id}:test`, { retryable: false });
+      }
+      throw new HangarError("conflict", `delivery ${deliveryId} is being sent now; see how it went with GET /v1/webhooks/${id}/deliveries/${deliveryId}, or try again in a few seconds`, { retryable: true });
     }
     const [taken] = await this.#o.store.takeDueDeliveries(now, 1, this.#holdMs, { id: deliveryId });
     if (taken) await this.#attempt(taken, true);
@@ -293,12 +296,17 @@ export class Webhooks {
   async deliverDue(batch: number): Promise<Record<string, number>> {
     const counts: Record<string, number> = { delivered: 0, retrying: 0, failed: 0, paused: 0 };
     const mine = new Set<Promise<void>>();
+    // Webhooks found paused when their delivery was to be sent: it was let go of, and this pass does not take it again.
+    const paused = new Set<string>();
     let taken = 0;
     for (;;) {
-      const rows = taken < batch ? await this.#take(batch - taken) : [];
+      const rows = taken < batch ? await this.#take(batch - taken, paused) : [];
       for (const row of rows) {
         const sent: Promise<void> = this.#attempt(row)
-          .then((result) => void counts[result]!++)
+          .then((result) => {
+            counts[result]!++;
+            if (result === "paused") paused.add(row.webhookId);
+          })
           .catch((error: unknown) => this.#o.logger.warn("A webhook delivery could not be recorded; it is tried again after its hold", { error }))
           .finally(() => {
             this.#sending.delete(row.webhookId);
@@ -317,11 +325,11 @@ export class Webhooks {
   }
 
   /** Due deliveries to send now, as many as there is room for (at most `limit`), marked as being sent. */
-  #take(limit: number): Promise<WebhookDeliveryRow[]> {
+  #take(limit: number, skip: ReadonlySet<string> = new Set()): Promise<WebhookDeliveryRow[]> {
     const taking = this.#taking.then(async () => {
       const room = Math.min(limit, this.#o.concurrency - this.#sending.size);
       if (room <= 0) return [];
-      const rows = await this.#o.store.takeDueDeliveries(new Date(this.#o.now()).toISOString(), room, this.#holdMs, { except: [...this.#sending] });
+      const rows = await this.#o.store.takeDueDeliveries(new Date(this.#o.now()).toISOString(), room, this.#holdMs, { except: [...this.#sending, ...skip] });
       for (const row of rows) this.#sending.add(row.webhookId);
       return rows;
     });
@@ -346,6 +354,8 @@ export class Webhooks {
   async #attempt(row: WebhookDeliveryRow, asked = false): Promise<"delivered" | "retrying" | "failed" | "paused"> {
     const hook = await this.#o.store.getWebhook(row.webhookId);
     const secrets = hook && (await this.#o.store.webhookSecrets(hook.id, new Date(this.#o.now()).toISOString()));
+    // Not sent: let go of it, so it waits like any other (a paused webhook's are not taken) rather than for its hold.
+    if (!hook || !secrets || (!hook.enabled && !asked)) await this.#o.store.releaseDelivery(row.id);
     if (!hook || !secrets) return "failed";
     if (!hook.enabled && !asked) return "paused";
     addSecrets(secrets);
@@ -481,7 +491,17 @@ const duplicateUrl = (error: unknown) => (error as { code?: string } | undefined
 function personal(url: string): string[] {
   try {
     const parsed = new URL(url);
-    return [url, parsed.host, parsed.hostname, parsed.pathname.length > 1 ? parsed.pathname : "", parsed.search.slice(1), ...parsed.pathname.split("/").filter((part) => part.length >= 3)].filter(Boolean);
+    // The query's values too, as written and decoded (?team=acme names a team), each long enough to find.
+    const values = parsed.search.slice(1).split("&").map((pair) => pair.slice(pair.indexOf("=") + 1));
+    return [
+      url,
+      parsed.host,
+      parsed.hostname,
+      parsed.pathname.length > 1 ? parsed.pathname : "",
+      parsed.search.slice(1),
+      ...parsed.pathname.split("/").filter((part) => part.length >= 3),
+      ...[...values, ...parsed.searchParams.values()].filter((value) => value.length >= 3),
+    ].filter(Boolean);
   } catch {
     return [url];
   }

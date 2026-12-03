@@ -1042,7 +1042,11 @@ export class Store {
     return (await this.db.query("select * from webhooks where owner = $1 and enabled and events ? $2", [owner, type])).rows.map(webhookFrom);
   }
 
-  /** Changes webhook `id`. A new URL is checked by `guard.check` (given its owner's webhooks) under the owner's lock, as a create is. */
+  /**
+   * Changes webhook `id`. A new URL is checked by `guard.check` (given its owner's webhooks) under the owner's lock, as a create is.
+   * Enabling or pausing it forgets why Hangar paused it, except that pausing one paused for its maker (they left, or are no
+   * longer an admin) keeps that reason, so only its maker may enable it again.
+   */
   async updateWebhook(id: string, change: Partial<Pick<WebhookRow, "url" | "events" | "description" | "enabled">>, guard?: { owner: string; check: (theirs: WebhookRow[]) => void }): Promise<WebhookRow | undefined> {
     if (guard) {
       return this.#withinWebhooksOf(guard.owner, async (tx, theirs) => {
@@ -1057,7 +1061,8 @@ export class Store {
     const { rows } = await db.query<Record<string, unknown>>(
       `update webhooks set url = coalesce($2, url), events = coalesce($3::jsonb, events), description = case when $4::boolean then $5 else description end,
          enabled = coalesce($6, enabled),
-         paused_reason = case when $6::boolean is null then paused_reason end, paused_at = case when $6::boolean is null then paused_at end,
+         paused_reason = case when $6::boolean is null or (not $6::boolean and paused_reason in ('maker_left', 'maker_not_admin')) then paused_reason end,
+         paused_at = case when $6::boolean is null or (not $6::boolean and paused_reason in ('maker_left', 'maker_not_admin')) then paused_at end,
          failed_in_a_row = case when $6::boolean is null then failed_in_a_row else 0 end
        where id = $1 returning *`,
       [id, change.url ?? null, change.events ? jsonb(change.events) : null, "description" in change, change.description ?? null, change.enabled ?? null],
@@ -1173,10 +1178,21 @@ export class Store {
     );
   }
 
-  /** Asks for a delivery to be tried again now: a failed one starts over, a pending one goes first. */
+  /**
+   * Asks for a delivery to be tried again now: a failed one starts over, a pending one goes first. Not one being
+   * sent (held by a pass, on any broker): whether it was asked.
+   */
   async redeliver(webhookId: string, id: string, now: string): Promise<boolean> {
-    const { rows } = await this.db.query("update webhook_deliveries set state = 'pending', attempts = 0, next_at = $3, held_until = null where webhook_id = $1 and id = $2 and state <> 'delivered' returning id", [webhookId, id, now]);
+    const { rows } = await this.db.query(
+      "update webhook_deliveries set state = 'pending', attempts = 0, next_at = $3, held_until = null where webhook_id = $1 and id = $2 and state <> 'delivered' and (held_until is null or held_until <= $3::timestamptz) returning id",
+      [webhookId, id, now],
+    );
     return rows.length > 0;
+  }
+
+  /** Lets go of delivery `id`, taken but not sent, so the next pass can take it. */
+  async releaseDelivery(id: string): Promise<void> {
+    await this.db.query("update webhook_deliveries set held_until = null where id = $1", [id]);
   }
 
   /** Forgets finished deliveries older than `before`. */

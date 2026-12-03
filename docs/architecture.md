@@ -1582,7 +1582,8 @@ does, so creates racing on any number of brokers never pass the cap. URLs are co
 are spelled (host case, default port, `.` segments, an empty `?`, repeated slashes in the path); a
 different query is a different URL. Deliveries someone asks for, tests and redeliveries together, are
 limited to `webhooks.testsPerMinute` (6) per owner, counted in each broker process (with several brokers, a
-caller can get that many from each). A test delivery is not redelivered: a new test is sent instead.
+caller can get that many from each). A test delivery is not redelivered: a new test is sent instead. A
+delivery being sent (held by a pass on any broker) is not redelivered either: that is a retryable 409.
 
 Rotating a secret keeps the old one signing beside the new one for `webhooks.rotationOverlapHours` (24):
 the header then has two `v1=`, new first, and a receiver accepts a match with either, so it can switch
@@ -1595,7 +1596,7 @@ an admin (its URL is theirs), and when `webhooks.disableAfterFailedEvents` (3) e
 every attempt. A delivered event starts that count over, and enabling it again clears the pause and the
 count. A paused webhook gets no deliveries, retries included, until it is enabled again. The maker's
 reasons win: a webhook already paused (by someone, or for failing) when its maker leaves gets the maker's
-reason, and stays paused. Only its maker, an admin again, can enable it; another admin who wants the org's
+reason, and stays paused; pausing it again keeps that reason. Only its maker, an admin again, can enable it; another admin who wants the org's
 events sent there deletes it and makes a webhook for that URL themselves, so the URL is an admin's.
 
 Events are written where the change is recorded: `Broker.#event` for environments (ready, resumed,

@@ -412,3 +412,75 @@ describe("webhook deliveries, review round 2", () => {
     }
   });
 });
+
+describe("webhook deliveries, review round 3", () => {
+  it("keep the maker's reason when an admin pauses a maker-paused webhook, so pausing then enabling is refused too (round 3, 1)", async () => {
+    const bob = () => broker.as(TOKENS.bob);
+    expect((await alice()("POST", "/v1/orgs", { slug: "r3org", name: "R3" })).status).toBe(201);
+    expect((await alice()("POST", "/v1/orgs/r3org/members", { user: "bob", role: "admin" })).status).toBeLessThan(300);
+    const left = (await bob()<WebhookCreated>("POST", "/v1/webhooks", { url: "http://127.0.0.1:9/r3?left", events: ["env.ready"], org: "r3org" })).body;
+    const demoted = (await bob()<WebhookCreated>("POST", "/v1/webhooks", { url: "http://127.0.0.1:9/r3?demoted", events: ["env.ready"], org: "r3org" })).body;
+    expect((await alice()("POST", "/v1/orgs/r3org/members", { user: "bob", role: "member" })).status).toBeLessThan(300);
+    expect((await alice()<Webhook>("GET", `/v1/webhooks/${demoted.id}`)).body.paused?.reason).toBe("maker_not_admin");
+    for (const hook of [left, demoted]) {
+      const paused = await alice()<Webhook>("PATCH", `/v1/webhooks/${hook.id}`, { enabled: false });
+      expect([paused.status, paused.body.enabled, paused.body.paused?.reason]).toEqual([200, false, "maker_not_admin"]);
+      const enable = await alice()<{ error: { code: string; retryable: boolean } }>("PATCH", `/v1/webhooks/${hook.id}`, { enabled: true });
+      expect([enable.status, enable.body.error.code, enable.body.error.retryable]).toEqual([409, "conflict", false]);
+    }
+    expect((await alice()("DELETE", "/v1/orgs/r3org/members/bob")).status).toBe(200);
+    const paused = await alice()<Webhook>("PATCH", `/v1/webhooks/${left.id}`, { enabled: false });
+    expect([paused.status, paused.body.paused?.reason]).toEqual([200, "maker_left"]);
+    expect((await alice()("PATCH", `/v1/webhooks/${left.id}`, { enabled: true })).status).toBe(409);
+    expect((await alice()<Webhook>("GET", `/v1/webhooks/${left.id}`)).body).toMatchObject({ enabled: false, paused: { reason: "maker_left" } });
+    // Its maker, an admin again, may still enable it.
+    expect((await alice()("POST", "/v1/orgs/r3org/members", { user: "bob", role: "admin" })).status).toBeLessThan(300);
+    const back = await bob()<Webhook>("PATCH", `/v1/webhooks/${left.id}`, { enabled: true });
+    expect([back.status, back.body.enabled]).toEqual([200, true]);
+    expect(back.body).not.toHaveProperty("paused");
+  });
+
+  it("refuse to redeliver a delivery another broker is sending, saying to try again (round 3, 2)", async () => {
+    const slow = await slowReceiver(800);
+    try {
+      const hook = (await alice()<WebhookCreated>("POST", "/v1/webhooks", { url: `${slow.url}?r3-busy`, events: ["env.ready"] })).body;
+      const store = broker.broker.store;
+      await store.insertDeliveries([{ id: "whd-r3-busy", webhookId: hook.id, eventId: "evt-r3-busy", type: "env.ready", payload: "{}" }], now());
+      const other = new Webhooks({ store, audited: (async (_user: string, _action: string, run: () => unknown) => run()) as never, orgs: broker.broker.orgs, now: Date.now, logger: silentLogger, allowPrivate: ["127.0.0.1/32"], timeoutMs: TIMEOUT_MS });
+      const pass = other.deliverDue(10);
+      for (let n = 0; n < 50 && !slow.got.length; n++) await sleep(20);
+      const busy = await alice()<{ error: { code: string; message: string; retryable: boolean } }>("POST", `/v1/webhooks/${hook.id}/deliveries/whd-r3-busy:redeliver`);
+      expect([busy.status, busy.body.error.code, busy.body.error.retryable]).toEqual([409, "conflict", true]);
+      expect(busy.body.error.message).toContain("being sent now");
+      await pass;
+      expect(slow.got).toEqual(["whd-r3-busy"]);
+      expect(slow.most()).toBe(1);
+      expect((await store.getDelivery(hook.id, "whd-r3-busy"))?.state).toBe("delivered");
+      await alice()("DELETE", `/v1/webhooks/${hook.id}`);
+    } finally {
+      await slow.close();
+    }
+  });
+
+  it("let go of a delivery taken for a webhook paused before it was sent, so it goes once enabled (round 3, 3)", async () => {
+    const ok = await receiver((_req, res) => res.writeHead(204).end());
+    try {
+      const hook = (await alice()<WebhookCreated>("POST", "/v1/webhooks", { url: `${ok.url}?r3-paused`, events: ["env.ready"] })).body;
+      const store = broker.broker.store;
+      await store.insertDeliveries([{ id: "whd-r3-paused", webhookId: hook.id, eventId: "evt-r3-paused", type: "env.ready", payload: "{}" }], now());
+      // A store that reads the webhook as paused, as if it was paused between the take and the attempt.
+      const pausedView = new Proxy(store, {
+        get: (target, key) => (key === "getWebhook" ? async (id: string) => ({ ...(await target.getWebhook(id))!, enabled: false }) : typeof Reflect.get(target, key) === "function" ? Reflect.get(target, key).bind(target) : Reflect.get(target, key)),
+      });
+      const other = new Webhooks({ store: pausedView, audited: (async (_user: string, _action: string, run: () => unknown) => run()) as never, orgs: broker.broker.orgs, now: Date.now, logger: silentLogger, allowPrivate: ["127.0.0.1/32"], timeoutMs: TIMEOUT_MS });
+      expect(await other.deliverDue(10)).toMatchObject({ paused: 1 });
+      const held = (await store.db.query<{ held: boolean }>("select held_until is not null as held from webhook_deliveries where id = 'whd-r3-paused'")).rows[0]!.held;
+      expect(held).toBe(false);
+      await broker.broker.webhooks.deliverDue(10);
+      expect(ok.got).toEqual(["whd-r3-paused"]);
+      await alice()("DELETE", `/v1/webhooks/${hook.id}`);
+    } finally {
+      await ok.close();
+    }
+  });
+});
