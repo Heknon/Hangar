@@ -1203,6 +1203,10 @@ Found in review, not blocking, each owned by the phase named:
   the provider test, that minute is part of Test connection.
 - Phase 3, at its merge: the broker's `probe_results` and the named-snapshot columns are migration 18 on
   this branch; migrations are numbered by position, so it is renumbered to follow 2e's and 4's when merged.
+- Phase 3, for account deletion (section 17, not built): named snapshots kept with `--keep-snapshots` stay
+  until their owner deletes them and count toward the quota meanwhile; deleting an account must delete them
+  (archives and provider disk snapshots) with the deleted environments' rows they keep. A list of a user's
+  kept snapshots across environments (beyond `environments:resumable`) would help a quota-full user.
 
 - Phase 2d: the sshd runtime needs root, so a restricted environment has no sshd for `hangar ssh`
   (phase 2b tests it against an sshd the user starts); sshd also refuses an assigned uid without a

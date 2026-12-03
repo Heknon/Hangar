@@ -1690,9 +1690,12 @@ export class Broker {
     return row;
   }
 
-  /** GET /v1/environments/{id}/snapshots: newest first. Deleted environments too: that is what resume is for. */
+  /**
+   * GET /v1/environments/{id}/snapshots: newest first. Deleted environments too, by id, or by name while no live
+   * one has it (its kept named snapshots, and what resume would restore).
+   */
   async listSnapshots(user: Principal, envId: string) {
-    const row = await this.#access(user, envId, { includeDeleted: true });
+    const row = await this.#access(user, envId, { includeDeleted: true, resume: true });
     return (await this.snapshots.list(row.envId)).map(snapshotView);
   }
 

@@ -747,7 +747,11 @@ rules and are unique per environment. Named snapshots are never pruned, are not 
 count against `policy.snapshots.named` (`max`, default 20 per user, checked before one is taken, and `maxBytes`,
 default 5 GB, for the archives in the broker's store: disk snapshots are the provider's and count toward `max`
 only). Deleting an environment deletes its named snapshots unless `?keepSnapshots=1` (`hangar delete --keep-snapshots`);
-automatic ones stay for resume either way. Names are personal data, like environment names: the broker
+automatic ones stay for resume either way. Kept named snapshots stay until their owner deletes them (by id,
+`DELETE /v1/snapshots/{id}`, or `hangar snapshot delete <env> <name>`), still counting toward the quota:
+retention never takes them, nor the deleted environment's row they belong to. They are listed under the
+deleted environment's id, under its name while no live environment has that name, and in
+`GET /v1/environments:resumable`. There is no account deletion yet; when there is, it deletes these too. Names are personal data, like environment names: the broker
 registers them (and the `snapshot` field of restore and fork) before anything can log them.
 
 **Restore.** `POST /v1/environments/{id}:restore` `{snapshot}` (a name or an id). A light restore deletes the

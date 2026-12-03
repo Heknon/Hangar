@@ -291,6 +291,25 @@ describe("named snapshots", () => {
     expect(await t.restoreFor(resumed.body.envId)).toBe(`archive of ${two.envId} #1`);
   });
 
+  it("kept ones are found by the deleted environment's name, until the name is used again, and deleted by id", async () => {
+    const t = await setup();
+    const env = await t.create("app");
+    const kept = (await t.alice<Snapshot>("POST", "/v1/environments/app/snapshots", { name: "keep-me" })).body;
+    expect((await t.alice("DELETE", "/v1/environments/app?keepSnapshots=1")).status).toBe(200);
+    const byName = await t.alice<Items<Snapshot>>("GET", "/v1/environments/app/snapshots");
+    expect([byName.status, byName.body.items?.map((s) => s.name)]).toEqual([200, ["keep-me"]]);
+    // Kept until deleted: retention never takes a named one, nor the deleted environment's row it belongs to.
+    t.advance(400 * DAY);
+    await t.broker.reap();
+    expect((await t.alice<Items<Snapshot>>("GET", "/v1/environments/app/snapshots")).body.items.map((s) => s.name)).toEqual(["keep-me"]);
+    // A new environment by that name is what the name means now; the kept one is still listed by id and with resume.
+    await t.create("app");
+    expect((await t.alice<Items<Snapshot>>("GET", "/v1/environments/app/snapshots")).body.items).toEqual([]);
+    expect((await t.alice<Items<Snapshot>>("GET", `/v1/environments/${env.envId}/snapshots`)).body.items.map((s) => s.name)).toEqual(["keep-me"]);
+    expect((await t.alice("DELETE", `/v1/snapshots/${kept.id}`)).status).toBeLessThan(300);
+    expect(await t.broker.store.namedSnapshotUsage("alice")).toEqual({ count: 0, bytes: 0 });
+  });
+
   it("disk ones are the provider's: taken, restored, forked from and deleted through it", async () => {
     const t = await setup({ disk: { methods: ["volume-snapshot"], snapshots: true } });
     const env = await t.create("app");
