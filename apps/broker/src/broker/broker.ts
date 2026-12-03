@@ -1016,10 +1016,20 @@ export class Broker {
       cursor: query.cursor,
     });
     // Where shares stay within orgs, one with a person who has since left every org they shared with the owner
-    // gives nothing (#roleFor): such rows are left out here as they are refused there.
+    // gives nothing (#roleFor): such rows are left out here as they are refused there, and the role shown is that one.
+    const counted = new Map<string, AccessRole>();
     const rows =
       this.policy.sharing.sameOrg || this.config.mode === "cloud"
-        ? (await Promise.all(listed.map(async (row) => ((query.all && user.admin) || row.owner === user.id || (await this.#roleFor(user, row)) ? row : undefined)))).filter((row): row is EnvRow => !!row)
+        ? (
+            await Promise.all(
+              listed.map(async (row) => {
+                if ((query.all && user.admin) || row.owner === user.id) return row;
+                const role = await this.#roleFor(user, row);
+                if (role) counted.set(row.envId, role);
+                return role ? row : undefined;
+              }),
+            )
+          ).filter((row): row is EnvRow => !!row)
         : listed;
     const zones = query.deleted ? undefined : await this.zones.summary();
     const items = query.deleted
@@ -1033,7 +1043,7 @@ export class Broker {
       const slug = orgSlugOf(row.owner);
       const inOrg = slug ? orgs.get(slug) : undefined;
       if (user.admin || row.owner === user.id || (inOrg && (inOrg !== "member" || row.createdBy === user.id))) return "owner";
-      return highest(shared.get(env.envId) ?? []) ?? "viewer";
+      return counted.get(env.envId) ?? highest(shared.get(env.envId) ?? []) ?? "viewer";
     };
     // A viewer sees the spec's names, not its values (viewer-spec.ts).
     return { items: items.map((env) => ({ ...forRole(env, access(env)), access: access(env) })), ...(nextCursor ? { nextCursor } : {}) };
@@ -2105,9 +2115,13 @@ export class Broker {
     // Where shares stay within orgs, an owner who leaves one voids what they shared with its members: those people
     // lose access to the owner's environments, not the owner.
     const sharedByThem = await this.store.usersSharedWithEnvsOf(users);
+    // And what they shared with the org itself: its members lose it once its owner is not one of them.
+    const sharedWithOrg = await this.store.envsSharedWithOrgBy(slug, users);
+    const members = sharedWithOrg.length ? await this.#people({ kind: "org", subject: slug }) : [];
     return async () => {
       await this.#revokeLost(envIds, users);
       for (const [envId, people] of sharedByThem) await this.#revokeLost([envId], people);
+      if (sharedWithOrg.length) await this.#revokeLost(sharedWithOrg, members);
     };
   }
 
@@ -2733,14 +2747,15 @@ export class Broker {
     const inOrg = slug ? orgs.get(slug) : undefined;
     if (inOrg && (inOrg !== "member" || row.createdBy === user.id)) return "owner";
     if (row.state === "deleted") return undefined;
-    const viaOrgs = (await this.store.shareRoles([row.envId], "", [...orgs.keys()])).get(row.envId) ?? [];
+    // Where shares stay within orgs, a share counts only while the owner is in the org it goes through: one with an
+    // org while the owner is its member, one with a person while they and the owner are in one together (a share
+    // outlives an org membership in the table; it gives nothing once they are not).
+    let ownerOrgs: Set<string> | undefined;
+    if (this.policy.sharing.sameOrg || this.config.mode === "cloud") ownerOrgs = slug ? new Set([slug]) : orgs.size ? new Set((await this.orgs.memberships(row.owner)).keys()) : new Set();
+    const shareOrgs = [...orgs.keys()].filter((each) => !ownerOrgs || ownerOrgs.has(each));
+    const viaOrgs = shareOrgs.length ? ((await this.store.shareRoles([row.envId], "", shareOrgs)).get(row.envId) ?? []) : [];
     let direct = (await this.store.shareRoles([row.envId], user.id)).get(row.envId) ?? [];
-    // Where shares stay within orgs, a share with a person counts only while they and the owner are in one together
-    // (a share outlives an org membership in the table; it gives nothing once they are not).
-    if (direct.length && (this.policy.sharing.sameOrg || this.config.mode === "cloud")) {
-      const together = slug ? orgs.has(slug) : [...(await this.orgs.memberships(row.owner)).keys()].some((each) => orgs.has(each));
-      if (!together) direct = [];
-    }
+    if (direct.length && ownerOrgs && !shareOrgs.length) direct = [];
     return highest([...viaOrgs, ...direct]);
   }
 

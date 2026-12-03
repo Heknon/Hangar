@@ -65,6 +65,41 @@ describe("revocations for the gateways (G1)", () => {
     const { items } = (await api(t.url, GATEWAY_SECRET)<{ items: { envId: string; user: string; scope: string }[] }>("GET", "/v1/internal/revocations")).body;
     expect(items.filter((item) => item.envId === app.envId).map(({ user, scope }) => ({ user, scope }))).toEqual([{ user: "bob", scope: "all" }]);
   });
+  it("cut an org's members from what an owner shared with the org once the owner leaves it (round 3, T6)", async () => {
+    for (const sameOrg of [true, false]) {
+      const t = await setup({ sharing: { enabled: true, maxRole: "admin", sameOrg } });
+      expect((await t.carol("POST", "/v1/orgs", { slug: "beta", name: "Beta" })).status).toBe(201);
+      for (const user of ["alice", "bob"]) expect((await t.carol("POST", "/v1/orgs/beta/members", { user })).status).toBe(200);
+      const app = await t.create("app");
+      expect((await t.alice("POST", env(app.envId, "/shares"), { with: "org:beta", role: "user" })).status).toBe(200);
+      expect((await t.bob("POST", env(app.envId, ":connect"), { runtime: "control" })).status).toBe(200);
+      expect((await t.carol("DELETE", "/v1/orgs/beta/members/alice")).status).toBe(200);
+      const { items } = (await api(t.url, GATEWAY_SECRET)<{ items: { envId: string; user: string; scope: string }[] }>("GET", "/v1/internal/revocations")).body;
+      const cut = items.filter((item) => item.envId === app.envId).map(({ user, scope }) => ({ user, scope }));
+      if (sameOrg) {
+        // The share stays in the table but counts only while alice is in beta: bob and carol lose it, and are cut.
+        expect((await t.bob("GET", env(app.envId))).status).toBe(404);
+        expect((await t.bob("POST", env(app.envId, ":connect"), { runtime: "control" })).status).toBe(404);
+        expect((await t.bob<{ items: Environment[] }>("GET", "/v1/environments")).body.items).toEqual([]);
+        expect(cut.sort((a, b) => a.user.localeCompare(b.user))).toEqual([{ user: "bob", scope: "all" }, { user: "carol", scope: "all" }]);
+        // Back in beta, it counts again.
+        expect((await t.carol("POST", "/v1/orgs/beta/members", { user: "alice" })).status).toBe(200);
+        expect((await t.bob<Environment>("GET", env(app.envId))).body.access).toBe("user");
+        // With an org alice stays in as well, only that one's share counts, in the list too.
+        expect((await t.carol("POST", "/v1/orgs", { slug: "acme", name: "Acme" })).status).toBe(201);
+        for (const user of ["alice", "bob"]) expect((await t.carol("POST", "/v1/orgs/acme/members", { user })).status).toBe(200);
+        expect((await t.alice("POST", env(app.envId, "/shares"), { with: "org:acme", role: "viewer" })).status).toBe(200);
+        expect((await t.carol("DELETE", "/v1/orgs/beta/members/alice")).status).toBe(200);
+        expect((await t.bob<Environment>("GET", env(app.envId))).body.access).toBe("viewer");
+        expect((await t.bob<{ items: Environment[] }>("GET", "/v1/environments")).body.items.map((each) => each.access)).toEqual(["viewer"]);
+        expect((await t.bob("POST", env(app.envId, ":connect"), { runtime: "control" })).status).toBe(403);
+      } else {
+        // Where shares may cross orgs, a share with an org stands whoever its owner is in.
+        expect((await t.bob<Environment>("GET", env(app.envId))).body.access).toBe("user");
+        expect(cut).toEqual([]);
+      }
+    }
+  });
 });
 
 describe("sharing with roles", () => {

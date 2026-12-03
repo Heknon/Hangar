@@ -1055,7 +1055,8 @@ so an environment's existence does not leak). The response's `notes` say what th
 that `user` and `admin` run commands as the environment's Linux user; clients show them as they come.
 Owners share at any role policy allows; admins re-share up to `user`; anyone may remove their own share.
 `policy.sharing` can forbid sharing, cap the role or keep it within orgs (`sameOrg`, always on in cloud
-mode). `GET /v1/environments?scope=own|shared|any` lists one's own, those shared with one, or both, each
+mode: a share counts only while the owner is in the org it goes through, a share with an org while the owner
+is its member, one with a person while the two are in an org together). `GET /v1/environments?scope=own|shared|any` lists one's own, those shared with one, or both, each
 with the caller's `access`. A share is not a way to leave out the control runtime: a viewer is (next.md
 section 17). A viewer runs nothing in the environment, so its views (get, list, the event streams) show the
 spec's names without values that may be secrets (`viewer-spec.ts`): env maps (containerEnv, remoteEnv,
@@ -1069,8 +1070,9 @@ made it) see it, and resume or recreate it, as its owner's again.
 is used, so neither may outlive the access that let it in. When a share is removed or lowered to `viewer`,
 or someone leaves an org, changes role in it, or the org is deleted, the broker works out who can no longer
 connect to which environment (their role is computed again, so anyone who keeps access through another
-share or role is left alone; when an owner leaves an org, the people their environments are shared with are
-checked too, since under `sameOrg` those shares stop counting) and records it (`revocations`, migration 32: `all`, since
+share or role is left alone; when an owner leaves an org, the people their environments are shared with, and
+the org's members where an environment of theirs is shared with the org, are checked too, since under
+`sameOrg` those shares stop counting) and records it (`revocations`, migration 32: `all`, since
 no role that cannot connect may open previews; `connect`, for someone who could still open them, is kept in the
 protocol and the gateways honour it). Every gateway asks `GET /v1/internal/revocations?after=<cursor>` every 10 s, in pages of 1000 by the
 revocation's id (which only grows; many made at once share a time; brokers insert them one at a time, under a

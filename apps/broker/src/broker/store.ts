@@ -965,6 +965,16 @@ export class Store {
     return shared;
   }
 
+  /** The live environments `owners` own that are shared with org `slug`. */
+  async envsSharedWithOrgBy(slug: string, owners: readonly string[]): Promise<string[]> {
+    const { rows } = await this.db.query(
+      `select s.env_id from shares s join environments e on e.env_id = s.env_id
+        where s.kind = 'org' and s.subject = $1 and e.owner = any($2::text[]) and e.state <> 'deleted' order by s.env_id`,
+      [slug, [...owners]],
+    );
+    return rows.map((r) => String(r.env_id));
+  }
+
   /** `owner/name` of the user providers attached to gateway `id`. */
   async providersOnGateway(id: string): Promise<string[]> {
     return (await this.db.query("select owner, name from providers where settings->>'gateway' = $1 order by owner, name", [id])).rows.map((r) => `${String(r.owner)}/${String(r.name)}`);
