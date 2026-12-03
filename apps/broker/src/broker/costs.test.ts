@@ -1062,4 +1062,21 @@ describe("follow-up 2", () => {
     expect(report.otherCurrencies!.map((other) => other.currency)).toEqual(["USD"]);
     expect(report.otherCurrencies![0]!.accrued).toBeCloseTo(24 * RUNNING, 2);
   });
+
+  it("tells a budget left in an old currency that this month's old spend needs the cap dropped too (nit N-a)", async () => {
+    const t = await setup();
+    const env = await t.create("alice");
+    await t.age(env.envId, 2);
+    await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1_000_000, hardCap: true });
+    Object.assign(t.broker.broker, { policy: EURO_POLICY() });
+    expect(await reprice(t)).toMatchObject({ ran: true });
+    const refused = await t.as("alice")("POST", "/v1/environments", { template: "default", name: "more" });
+    expect(refused.status).toBe(429);
+    expect(refused.body.error!.message).toBe(
+      "your monthly budget is in USD, but policy prices in EUR now, and this month's spend in its scope includes USD, which a budget in EUR cannot count: drop the hard cap (hangar budget set user <amount> --no-hard-cap), or wait for next month and set it again",
+    );
+    // Doing what it says.
+    await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1_000_000, hardCap: false });
+    expect((await t.as("alice")("POST", "/v1/environments", { template: "default", name: "more" })).status).toBe(202);
+  });
 });

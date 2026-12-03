@@ -664,6 +664,8 @@ export class Costs {
       const status = await this.#status(budgetFrom(row));
       const stale = !status.capped && status.currency !== currency;
       const foreign = status.capped || stale ? undefined : await this.#foreignCurrency(status);
+      // Left in an old currency with this month's spend in it: set again, it could not count that spend either.
+      const old = stale ? await this.#foreignCurrency({ ...status, currency }) : undefined;
       if (!status.capped && !stale && !foreign) continue;
       const own = status.kind === "user" && status.subject === user.id;
       const which = status.kind === "user" ? (own ? "your" : `${status.subject}'s`) : status.kind === "org" ? `org ${status.subject}'s` : `template ${status.subject}'s`;
@@ -680,12 +682,18 @@ export class Costs {
               : own
                 ? `you can ${act} (${command}) signed in, or with a token without limits${after ? `; or ${after}` : ""}`
                 : `${status.subject} can ${act} (or an operator admin)${after ? `, or ${after}` : ""}`;
-        if (stale) throw new HangarError("quota_exceeded", `${which} monthly budget is in another currency than policy's: ${who("set it again", "hangar budget set user <amount>")}`);
-        if (foreign) {
+        if (stale && !old) throw new HangarError("quota_exceeded", `${which} monthly budget is in another currency than policy's: ${who("set it again", "hangar budget set user <amount>")}`);
+        if (foreign || old) {
           throw new HangarError("quota_exceeded", `${which} monthly budget cannot be checked this month (part of its spend is in another currency): ${who("drop its hard cap", "hangar budget set user <amount> --no-hard-cap", "wait for next month")}`);
         }
         const next = status.kind === "org" ? "pause environments to stop spending" : own ? "pause environments and wait for next month" : "";
         throw new HangarError("quota_exceeded", `${which} monthly budget is used up: ${who("raise it", "hangar budget set user <amount>", status.kind === "template" ? "" : next)}`);
+      }
+      if (stale && old) {
+        throw new HangarError(
+          "quota_exceeded",
+          `${which} monthly budget is in ${status.currency}, but policy prices in ${currency} now, and this month's spend in its scope includes ${old}, which a budget in ${currency} cannot count: drop the hard cap (hangar budget set ${scopeArg} <amount> --no-hard-cap), or wait for next month and set it again`,
+        );
       }
       if (stale) {
         throw new HangarError("quota_exceeded", `${which} monthly budget is in ${status.currency}, but policy prices in ${currency} now: set it again to move it to ${currency} (hangar budget set ${scopeArg} <amount>)`);
