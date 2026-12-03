@@ -81,8 +81,8 @@ describe("Noise KK", () => {
     a = new PeerStream(read.transport, { data: () => {}, end: () => {}, reset: () => {} });
     b = new PeerStream(answer.transport, { data: (bytes) => got.push(bytes.toString()), end: () => got.push("<end>"), reset: () => {} });
     const first: Uint8Array[] = [];
-    a.attach({ send: (frame) => (first.push(frame), up ? b.receive(frame) : lost.push(frame)) }, 0);
-    b.attach({ send: (frame) => void a.receive(frame) }, 0);
+    a.attach({ send: (frame) => (first.push(frame), up ? b.receive(frame) : lost.push(frame)) });
+    b.attach({ send: (frame) => void a.receive(frame) });
     a.write(Buffer.from("one"));
     up = false;
     a.write(Buffer.from("two"));
@@ -91,7 +91,7 @@ describe("Noise KK", () => {
     // A new socket: b says what it has; a sends the rest again; the frames sent into the lost socket arriving late change nothing.
     a.detach();
     up = true;
-    a.attach({ send: (frame) => void b.receive(frame) }, b.received);
+    a.attach({ send: (frame) => void b.receive(frame) });
     for (const frame of lost) expect(b.receive(frame)).toBe(true);
     a.end();
     expect(got).toEqual(["one", "two", "three", "<end>"]);

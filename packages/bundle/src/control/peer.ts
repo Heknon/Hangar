@@ -1,3 +1,4 @@
+import type { Socket } from "node:net";
 import { PEER_FRAME } from "@hangar/protocol";
 import { NOISE_MAX_MESSAGE, type KeyPair, type Transport } from "./noise.ts";
 
@@ -8,6 +9,10 @@ export interface PeerDirectory {
   keyOf(envId: string): Promise<Uint8Array | undefined>;
   /** Whether `envId` is a peer that may reach `port` here (the port is published to a network both are in). */
   allows(envId: string, port: number): Promise<boolean>;
+  /** The same, from what is known now (no asking): channels already open are cut when it turns false. */
+  permits?(envId: string, port: number): boolean;
+  /** Called after each change of the network as the broker tells it. */
+  onChange?(listener: () => void): void;
 }
 
 /** Bound into every peer handshake: the protocol and the session, so a handshake cannot be moved to another. */
@@ -24,6 +29,10 @@ export type PeerAnswer = { ok: true } | { error: string };
  * gateway restart, Vercel's function limit), both sides reattach a new one and send again what was not
  * acknowledged, so the application's TCP connection at either end never notices. Each frame's sequence number is
  * its AEAD nonce, so a frame sent again is the same ciphertext, and one replayed or reordered by the path fails.
+ * Acknowledgements are sealed too (their own nonces, from ACK_NONCE_BASE up), so nothing on the path can make a
+ * side drop frames the other never had: the path can stall or cut a stream, never read, change or lose its data.
+ * A resume's count is only a hint and drops nothing; after a reattach every unacknowledged frame is sent again and
+ * the sealed acknowledgement that follows trims the rest.
  */
 
 /** Plaintext record kinds inside a `data` frame. */
@@ -33,9 +42,15 @@ export const PEER_CHUNK = 32 * 1024;
 /** Unacknowledged bytes past which the local socket is paused, and below which it resumes. */
 const HIGH_WATER = 4 << 20;
 const LOW_WATER = 1 << 20;
+/** Acknowledgements' nonces: far above any data frame's sequence number, so the two never meet. */
+const ACK_NONCE_BASE = 1n << 62n;
+const ACK_AD = Buffer.from("hangar peer ack");
 /** Acknowledge after this many frames, or this long, whichever first. */
 const ACK_EVERY = 16;
 const ACK_DELAY_MS = 100;
+/** Bytes the local socket may hold unread before acknowledgements stop, and past which the connection is reset. */
+export const PEER_HOLD_BYTES = 1 << 20;
+export const PEER_MAX_BUFFERED = 16 << 20;
 
 /** What the stream sends its frames through: the current socket, while there is one. */
 export interface PeerLink {
@@ -70,14 +85,15 @@ export function resumeFrame(received: number): Buffer {
   return u64(PEER_FRAME.resume, received);
 }
 /** A frame's kind and payload, or undefined for one too short or of no known kind. */
-export function parseFrame(frame: Uint8Array): { kind: "hello"; message: Uint8Array } | { kind: "data"; seq: bigint; ciphertext: Uint8Array } | { kind: "ack" | "resume"; count: number } | undefined {
+export function parseFrame(frame: Uint8Array): { kind: "hello"; message: Uint8Array } | { kind: "data" | "ack"; seq: bigint; ciphertext: Uint8Array } | { kind: "resume"; count: number } | undefined {
   if (!frame.length) return undefined;
   const bytes = Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength);
   if (bytes[0] === PEER_FRAME.hello) return { kind: "hello", message: bytes.subarray(1) };
   if (bytes.length < 9) return undefined;
   const value = bytes.readBigUInt64BE(1);
   if (bytes[0] === PEER_FRAME.data) return { kind: "data", seq: value, ciphertext: bytes.subarray(9) };
-  if (bytes[0] === PEER_FRAME.ack) return { kind: "ack", count: Number(value) };
+  // A sealed acknowledgement: its own counter (the nonce is ACK_NONCE_BASE plus it), then the count, encrypted.
+  if (bytes[0] === PEER_FRAME.ack) return { kind: "ack", seq: value, ciphertext: bytes.subarray(9) };
   if (bytes[0] === PEER_FRAME.resume) return { kind: "resume", count: Number(value) };
   return undefined;
 }
@@ -94,6 +110,10 @@ export class PeerStream {
   #received = 0;
   #ackedUpTo = 0;
   #ackTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Acknowledgements sent: each one's nonce is ACK_NONCE_BASE plus this, never used twice. */
+  #acksSent = 0n;
+  /** While the local socket has not taken what arrived: acknowledge nothing, so the sender stops at its window. */
+  #held = false;
   #paused = false;
   #endSent = false;
   #endReceived = false;
@@ -113,14 +133,17 @@ export class PeerStream {
   get unackedBytes(): number {
     return this.#unackedBytes;
   }
+  get held(): boolean {
+    return this.#held;
+  }
 
   /**
-   * Carry on over `link`: the other side has received `peerReceived` frames, so what it has is dropped and the
-   * rest sent again, in order.
+   * Carry on over `link`: everything not acknowledged is sent again, in order (the other side drops what it has).
+   * What the other side says it received on the way in (a resume's count) is not trusted to drop anything: only
+   * its sealed acknowledgement does.
    */
-  attach(link: PeerLink, peerReceived: number): void {
+  attach(link: PeerLink): void {
     this.#link = link;
-    this.#acknowledge(peerReceived);
     for (const { frame } of this.#unacked) link.send(frame);
     // What the other side may be waiting on an acknowledgement for.
     this.#sendAck();
@@ -149,12 +172,32 @@ export class PeerStream {
     this.#record(RECORD.reset, Buffer.from(reason.slice(0, 200)));
   }
 
+  /**
+   * Hold acknowledgements while the local socket has more than it should buffered (true), and send what is owed
+   * once it drains (false): the sender's window then pauses its side, so neither runtime buffers without bound.
+   */
+  hold(held: boolean): void {
+    if (this.#held === held) return;
+    this.#held = held;
+    if (!held && this.#received > this.#ackedUpTo) this.#sendAck();
+  }
+
   /** A frame from the other side (data or ack); false when it cannot be part of this stream (forged, out of order). */
   receive(frame: Uint8Array): boolean {
     const parsed = parseFrame(frame);
     if (!parsed) return false;
     if (parsed.kind === "ack") {
-      this.#acknowledge(parsed.count);
+      let count: bigint;
+      try {
+        const plain = this.#transport.receive.decrypt(ACK_NONCE_BASE + parsed.seq, ACK_AD, parsed.ciphertext);
+        if (plain.length !== 8) return false;
+        count = plain.readBigUInt64BE(0);
+      } catch {
+        return false;
+      }
+      // More than was ever sent cannot be true, sealed or not.
+      if (count > BigInt(this.#nextSeq)) return false;
+      this.#acknowledge(Number(count));
       this.#maybeFinished();
       return true;
     }
@@ -216,6 +259,7 @@ export class PeerStream {
   }
 
   #scheduleAck() {
+    if (this.#held) return;
     if (this.#received - this.#ackedUpTo >= ACK_EVERY) return this.#sendAck();
     this.#ackTimer ??= setTimeout(() => this.#sendAck(), ACK_DELAY_MS);
   }
@@ -223,9 +267,12 @@ export class PeerStream {
   #sendAck() {
     clearTimeout(this.#ackTimer);
     this.#ackTimer = undefined;
-    if (!this.#link) return;
+    if (!this.#link || this.#held) return;
     this.#ackedUpTo = this.#received;
-    this.#link.send(u64(PEER_FRAME.ack, this.#received));
+    const n = this.#acksSent++;
+    const count = Buffer.alloc(8);
+    count.writeBigUInt64BE(BigInt(this.#received));
+    this.#link.send(u64(PEER_FRAME.ack, n, this.#transport.send.encrypt(ACK_NONCE_BASE + n, ACK_AD, count)));
   }
 
   #maybeFinished() {
@@ -235,4 +282,20 @@ export class PeerStream {
     this.#sendAck();
     this.#events.finished?.();
   }
+}
+
+/**
+ * Hands what the other side sent to the local socket. While the socket holds more than PEER_HOLD_BYTES unread, the
+ * stream acknowledges nothing, so the sender's window fills and it stops reading its own side; it acknowledges
+ * again on drain. Both runtimes do this, so an application that does not read never makes either buffer without
+ * bound. False when the socket holds more than PEER_MAX_BUFFERED anyway (the caller resets the connection).
+ */
+export function deliver(stream: PeerStream, socket: Socket, bytes: Uint8Array): boolean {
+  socket.write(bytes);
+  if (socket.writableLength > PEER_MAX_BUFFERED) return false;
+  if (socket.writableLength > PEER_HOLD_BYTES && !stream.held) {
+    stream.hold(true);
+    socket.once("drain", () => stream.hold(false));
+  }
+  return true;
 }

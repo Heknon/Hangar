@@ -77,6 +77,9 @@ interface Side {
 let echo: NetServer;
 let echoPort = 0;
 let closedPort = 0;
+/** A published port that writes as fast as it may (1 MiB chunks), counting what it pushed. */
+let firePort = 0;
+let fireBytes = 0;
 let relayPort = 0;
 let gateway: ReturnType<typeof relay>;
 let broker: ReturnType<typeof Bun.serve>;
@@ -90,7 +93,7 @@ const members = [A, B];
 async function networkFor(envId: string): Promise<EnvironmentNetwork> {
   const peers: EnvironmentPeer[] = [];
   let index = 0;
-  for (const other of members) {
+  for (const other of members.includes(envId) ? members : []) {
     if (other === envId) continue;
     const controlUrl = `ws://127.0.0.1:${sides.get(other)?.control.port ?? 1}`;
     const token = await sign(other, `env:${envId}`);
@@ -172,13 +175,25 @@ beforeAll(async () => {
   key = pair.privateKey;
   jwk = { ...(await exportJWK(pair.publicKey)), kid: "k1", alg: "ES256" };
   echo = createServer((socket) => socket.pipe(socket));
+  const fire = createServer((socket) => {
+    socket.on("error", () => {});
+    const chunk = Buffer.alloc(1 << 20, 120);
+    const pump = () => {
+      while (!socket.destroyed && socket.write(chunk)) fireBytes += chunk.length;
+      if (!socket.destroyed) fireBytes += chunk.length;
+    };
+    socket.on("drain", pump);
+    pump();
+  });
+  await new Promise<void>((resolve) => fire.listen(0, "127.0.0.1", resolve));
+  firePort = (fire.address() as { port: number }).port;
   await new Promise<void>((resolve) => echo.listen(0, "127.0.0.1", resolve));
   echoPort = (echo.address() as { port: number }).port;
   const spare = createServer();
   await new Promise<void>((resolve) => spare.listen(0, "127.0.0.1", resolve));
   closedPort = (spare.address() as { port: number }).port;
   await new Promise<void>((resolve) => spare.close(() => resolve()));
-  published = { [B]: [echoPort, closedPort] };
+  published = { [B]: [echoPort, closedPort, firePort] };
   broker = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -318,5 +333,136 @@ describe("environment networks between two control runtimes", () => {
     const twice = withPeerBlock(`${once}10.0.0.1 other\n`, hostsLines([{ ...peers[0]!, address: "127.77.0.2" }]));
     expect(twice).toBe("127.0.0.1 localhost\n10.0.0.1 other\n# hangar network peers: begin (written by Hangar's control runtime)\n127.77.0.2\tb.n.hangar\n# hangar network peers: end\n");
     expect(withPeerBlock(twice, [])).toBe("127.0.0.1 localhost\n10.0.0.1 other\n");
+  });
+});
+
+/** Review round 1 (rv-w6-4b-sec T1-T3, T5): removal cuts, backpressure, and what the path cannot forge. */
+describe("what a peer channel holds to", () => {
+  it("cuts an open direct connection when its environment is taken out of the network (T1)", async () => {
+    direct = true;
+    gateway.server.stop(true);
+    await sides.get(A)!.agent.refresh();
+    const peer = sides.get(A)!.agent.peers()[0]!;
+    const socket = await dial(peer.address, echoPort);
+    expect(await roundTrip(socket, "before-removal")).toContain("before-removal");
+    expect(sides.get(A)!.agent.paths()[B]).toBe("direct");
+    const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    // A is taken out: each side learns it at its next refresh, and what is open between them ends.
+    members.splice(0, 1);
+    try {
+      for (const each of sides.values()) await each.agent.refresh();
+      await Promise.race([closed, Bun.sleep(5000).then(() => Promise.reject(new Error("the connection outlived the removal")))]);
+      expect(await dial(peer.address, echoPort).then(() => "connected", () => "refused")).toBe("refused");
+    } finally {
+      members.unshift(A);
+      gateway = relay(relayPort, (envId) => `ws://127.0.0.1:${sides.get(envId)!.control.port}`);
+      for (const each of sides.values()) await each.agent.refresh();
+    }
+  }, 30_000);
+
+  it("refuses to resume a channel for an environment taken out while its socket was down (T5)", async () => {
+    const { openControl } = await import("@hangar/core");
+    const { Initiator, keysFromPrivate } = await import("./noise.ts");
+    const { helloFrame, peerPrologue, parseFrame, PeerStream } = await import("./peer.ts");
+    await until("peers again", () => sides.get(B)!.agent.peers().length === 1);
+    const aKeys = keysFromPrivate(readFileSync(join(dir, A, "network", "key")));
+    const session = "s".repeat(24);
+    const token = await sign(B, `env:${A}`);
+    const initiator = new Initiator({ s: aKeys, rs: Buffer.from(keysSeen.get(B)!, "base64url"), prologue: peerPrologue(session) });
+    let stream: InstanceType<typeof PeerStream> | undefined;
+    const got: string[] = [];
+    let conn = openControl({
+      url: `ws://127.0.0.1:${sides.get(B)!.control.port}`,
+      headers: { "x-hangar-assertion": token },
+      open: { type: "peer", session },
+      handlers: {
+        opened: () => conn.write(helloFrame(initiator.write(Buffer.from(JSON.stringify({ port: echoPort }))))),
+        stdout: (payload) => {
+          const parsed = parseFrame(payload);
+          if (parsed?.kind === "hello") {
+            stream = new PeerStream(initiator.read(parsed.message).transport, { data: (b) => got.push(b.toString()), end: () => {}, reset: () => {} });
+            stream.attach({ send: (f) => conn.write(f) });
+          } else stream?.receive(payload);
+        },
+        error: () => {},
+      },
+    });
+    await until("the handshake", () => !!stream, 5000);
+    stream!.write(Buffer.from("one"));
+    await until("the echo of one", () => got.join("").includes("one"), 5000);
+    conn.close();
+    await conn.closed;
+    stream!.detach();
+    members.splice(0, 1);
+    try {
+      await sides.get(B)!.agent.refresh();
+      expect(sides.get(B)!.agent.peers()).toEqual([]);
+      // The same, still valid token: the resume is refused, and nothing more reaches the port.
+      let error = "";
+      conn = openControl({
+        url: `ws://127.0.0.1:${sides.get(B)!.control.port}`,
+        headers: { "x-hangar-assertion": token },
+        open: { type: "peer", session, received: stream!.received },
+        handlers: { stdout: (payload) => void stream!.receive(payload), error: (e) => (error = e.message) },
+      });
+      await conn.closed;
+      expect(error).toMatch(/no longer reach this port|gone/);
+      stream!.write(Buffer.from("two-after-removal"));
+      await Bun.sleep(300);
+      expect(got.join("")).not.toContain("two-after-removal");
+    } finally {
+      members.unshift(A);
+      for (const each of sides.values()) await each.agent.refresh();
+    }
+  }, 30_000);
+
+  it("keeps memory bounded when the local application does not read (T2)", async () => {
+    await until("the peer known again", () => sides.get(A)!.agent.peers()[0]?.ports.includes(firePort) ?? false);
+    const peer = sides.get(A)!.agent.peers()[0]!;
+    const socket = await dial(peer.address, firePort);
+    socket.pause();
+    const start = fireBytes;
+    await Bun.sleep(1500);
+    const early = fireBytes - start;
+    await Bun.sleep(2500);
+    const late = fireBytes - start;
+    socket.destroy();
+    // Without backpressure the port pushed gigabytes into the dialing runtime here; with it, the sender's window,
+    // the held acknowledgements and the sockets' own buffers, a few tens of MiB, and nothing more once full.
+    expect(late).toBeLessThan(64 << 20);
+    expect(late - early).toBeLessThan(8 << 20);
+  }, 30_000);
+
+  it("drops nothing for an acknowledgement the path made up (T3)", async () => {
+    const { generateKeys, Initiator, Responder } = await import("./noise.ts");
+    const { PeerStream } = await import("./peer.ts");
+    const { PEER_FRAME } = await import("@hangar/protocol");
+    const ki = generateKeys();
+    const kr = generateKeys();
+    const i = new Initiator({ s: ki, rs: kr.publicKey, prologue: Buffer.from("p") });
+    const r = new Responder({ s: kr, rs: ki.publicKey, prologue: Buffer.from("p") });
+    r.read(i.write(Buffer.from("{}")));
+    const { message, transport: rt } = r.write(Buffer.from("{}"));
+    const { transport: it2 } = i.read(message);
+    const got: string[] = [];
+    const sender = new PeerStream(rt, { data: () => {}, end: () => {}, reset: () => {} });
+    const receiver = new PeerStream(it2, { data: (b) => got.push(b.toString()), end: () => {}, reset: () => {} });
+    sender.write(Buffer.from("record-0"));
+    sender.write(Buffer.from("record-1"));
+    const unacked = sender.unackedBytes;
+    // The old, plaintext form, and a sealed-looking one with junk: neither verifies, and nothing is dropped.
+    const forged = Buffer.alloc(9 + 24);
+    forged[0] = PEER_FRAME.ack;
+    forged.writeBigUInt64BE(1000n, 1);
+    expect(sender.receive(forged.subarray(0, 9))).toBe(false);
+    expect(sender.receive(forged)).toBe(false);
+    expect(sender.unackedBytes).toBe(unacked);
+    // A resume's count is a hint: attaching sends everything again, and the receiver has it all, in order.
+    sender.attach({ send: (frame) => void receiver.receive(frame) });
+    sender.write(Buffer.from("record-2"));
+    expect(got).toEqual(["record-0", "record-1", "record-2"]);
+    // The receiver's real, sealed acknowledgement does drop them.
+    receiver.attach({ send: (frame) => void sender.receive(frame) });
+    expect(sender.unackedBytes).toBe(0);
   });
 });

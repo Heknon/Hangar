@@ -14,7 +14,7 @@ import {
 } from "@hangar/protocol";
 import { openControl, type ControlConnection } from "@hangar/core";
 import { exportPrivate, generateKeys, Initiator, keysFromPrivate, type KeyPair } from "./noise.ts";
-import { parseFrame, peerPrologue, PeerStream, helloFrame, type PeerAnswer, type PeerDirectory } from "./peer.ts";
+import { deliver, parseFrame, peerPrologue, PeerStream, helloFrame, type PeerAnswer, type PeerDirectory } from "./peer.ts";
 
 /**
  * The control runtime's side of environment networks (next.md section 19): it registers its Noise key with the
@@ -97,6 +97,7 @@ export function startNetworkAgent(options: NetworkAgentOptions) {
   const listeners = new Map<string, Server>();
   const paths = new Map<string, PathSeen>();
   const outbound = new Set<Outbound>();
+  const changeListeners: (() => void)[] = [];
   const names: PeerNames = canWrite(options.systemHosts) ? "hosts" : "file";
 
   const call = async (method: string, path: string, body?: unknown): Promise<unknown> => {
@@ -125,6 +126,8 @@ export function startNetworkAgent(options: NetworkAgentOptions) {
       if (!peerOf(envId) || !state?.published.includes(port)) await refresh().catch(() => undefined);
       return !!peerOf(envId) && !!state?.published.includes(port);
     },
+    permits: (envId, port) => !!peerOf(envId) && !!state?.published.includes(port),
+    onChange: (listener) => void changeListeners.push(listener),
   };
 
   const writeHosts = (peers: EnvironmentPeer[]) => {
@@ -168,6 +171,12 @@ export function startNetworkAgent(options: NetworkAgentOptions) {
       listeners.set(key, server);
     }
     writeHosts(next.peers);
+    // A peer taken out of the network, or a port it no longer publishes: connections already open to it are cut,
+    // direct ones included (the gateway cuts relayed ones too), and the answering side does the same.
+    for (const each of [...outbound]) {
+      if (!next.peers.some((peer) => peer.envId === each.envId && peer.ports.includes(each.port))) each.stop();
+    }
+    for (const listener of changeListeners) listener();
   };
 
   const refresh = async () => {
@@ -322,7 +331,9 @@ export function startNetworkAgent(options: NetworkAgentOptions) {
     established(conn: ControlConnection, transport: ConstructorParameters<typeof PeerStream>[0]) {
       this.conn = conn;
       this.stream = new PeerStream(transport, {
-        data: (bytes) => void this.socket.write(bytes),
+        data: (bytes) => {
+          if (!deliver(this.stream!, this.socket, bytes)) this.stream?.reset("the application does not read what is sent"), this.stop();
+        },
         end: () => void this.socket.end(),
         reset: () => this.stop(),
         pressure: (paused) => (paused ? this.socket.pause() : this.socket.resume()),
@@ -331,7 +342,7 @@ export function startNetworkAgent(options: NetworkAgentOptions) {
           setTimeout(() => this.stop(), 500).unref?.();
         },
       });
-      this.stream.attach({ send: (frame) => conn.write(frame) }, 0);
+      this.stream.attach({ send: (frame) => conn.write(frame) });
       this.watch(conn);
       this.socket.resume();
     }
@@ -339,7 +350,7 @@ export function startNetworkAgent(options: NetworkAgentOptions) {
     frame(payload: Uint8Array) {
       if (!this.stream) return;
       const parsed = parseFrame(payload);
-      if (parsed?.kind === "resume" && this.conn) return this.stream.attach({ send: (frame) => this.conn!.write(frame) }, parsed.count);
+      if (parsed?.kind === "resume" && this.conn) return this.stream.attach({ send: (frame) => this.conn!.write(frame) });
       if (!this.stream.receive(payload)) this.conn?.close();
     }
 

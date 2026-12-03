@@ -101,7 +101,7 @@ export type ControlSnapshot = z.infer<typeof ControlSnapshot>;
 export const ControlPeer = z.object({
   type: z.literal("peer"),
   session: z.string().regex(/^[A-Za-z0-9_-]{22,64}$/),
-  /** Resuming: how many stream frames this side has received, so the other sends what followed. */
+  /** Resuming: how many stream frames this side has received. A hint only: it is not authenticated, so the other side sends again everything not acknowledged in a sealed `ack`. */
   received: z.number().int().min(0).optional(),
 });
 export type ControlPeer = z.infer<typeof ControlPeer>;
@@ -115,8 +115,9 @@ export const peerSubject = (envId: string) => `env:${envId}`;
  * What a peer channel's binary frames hold (on `stdin` to the runtime, `stdout` back): one byte of kind, then
  * its payload. `hello` frames carry the Noise handshake (the dialing side's first, holding the port it wants,
  * then the answer); `data` frames a big-endian uint64 sequence number and the AEAD ciphertext, whose nonce is that
- * number; `ack` a big-endian uint64 count received, so the sender can drop what it buffered; `resume` (from the
- * runtime, first on a resumed channel) a uint64 count it received.
+ * number; `ack` a big-endian uint64 counter and then, sealed with the stream's key (nonce 2^62 plus that counter),
+ * the uint64 count received, so the sender can drop what it buffered and nothing on the path can forge one;
+ * `resume` (from the runtime, first on a resumed channel) a uint64 count it received, a hint that drops nothing.
  */
 export const PEER_FRAME = { hello: 1, data: 2, ack: 3, resume: 4 } as const;
 

@@ -26,7 +26,7 @@ import {
 import { CONTROL_CLOSE, decodeFrame, decodeResize, encodeFrame } from "@hangar/core";
 import { requestSnapshot } from "../snapshot-requests.ts";
 import { Responder } from "./noise.ts";
-import { helloFrame, parseFrame, peerPrologue, PeerStream, resumeFrame, type PeerAnswer, type PeerDirectory } from "./peer.ts";
+import { deliver, helloFrame, parseFrame, peerPrologue, PeerStream, resumeFrame, type PeerAnswer, type PeerDirectory } from "./peer.ts";
 import { Ring } from "./ring.ts";
 
 /**
@@ -649,6 +649,15 @@ export function startControl(options: ControlOptions) {
 
   // ---- peer: another environment of a network, end to end encrypted, resumable across sockets ----
   const peerSessions = new Map<string, PeerSession>();
+  // Taken out of the network, or the port unpublished: what is open from that environment to it is cut at once.
+  options.peers?.onChange?.(() => {
+    for (const session of [...peerSessions.values()]) {
+      if (session.port === undefined || !options.peers!.permits || options.peers!.permits(session.envId, session.port)) continue;
+      session.stream?.reset("this environment may no longer be reached from there");
+      if (session.attached) session.end(session.attached);
+      else session.stop();
+    }
+  });
 
   class PeerSession implements Session {
     readonly kind = "peer";
@@ -664,6 +673,8 @@ export function startControl(options: ControlOptions) {
     pressured = false;
     lastBytes = Date.now();
     ended = false;
+    /** The published port it reaches, once the handshake said it. */
+    port: number | undefined;
 
     constructor(owner: string, id: string) {
       this.owner = owner;
@@ -703,6 +714,7 @@ export function startControl(options: ControlOptions) {
       }
       const socket: Socket = connect({ host: "127.0.0.1", port });
       this.socket = socket;
+      this.port = port;
       socket.pause();
       socket.on("connect", () => {
         if (this.attached !== ws) return void socket.destroy();
@@ -710,8 +722,7 @@ export function startControl(options: ControlOptions) {
         this.stream = new PeerStream(transport, {
           data: (bytes) => {
             this.lastBytes = lastBytes = Date.now();
-            socket.write(bytes);
-            if (socket.writableLength > limits.stdinBufferBytes) this.stream?.reset(`port ${port} does not read what is sent`), socket.destroy();
+            if (!deliver(this.stream!, socket, bytes)) this.stream?.reset(`port ${port} does not read what is sent`), socket.destroy();
           },
           end: () => socket.end(),
           reset: () => socket.destroy(),
@@ -723,7 +734,7 @@ export function startControl(options: ControlOptions) {
           finished: () => this.finish(),
         });
         clearTimeout(this.expiry);
-        this.stream.attach(this.link(ws), 0);
+        this.stream.attach(this.link(ws));
         socket.resume();
       });
       socket.on("data", (chunk: Buffer) => {
@@ -757,8 +768,16 @@ export function startControl(options: ControlOptions) {
       if (!this.stream.receive(payload)) ws.close(CONTROL_CLOSE.refused, "a peer frame failed to verify");
     }
 
-    /** A reattach: the stream continues on `ws` from what the other side has. */
-    resume(ws: Ws, received: number) {
+    /**
+     * A reattach: the stream continues on `ws`, if the other environment may still reach the port (it was not taken
+     * out of the network, nor the port unpublished, while the socket was down).
+     */
+    async resume(ws: Ws) {
+      if (this.port === undefined || !(await options.peers!.allows(this.envId, this.port))) {
+        refuse(ws, "forbidden", "that environment may no longer reach this port: it left the network, or the port is no longer published", CONTROL_CLOSE.refused);
+        return this.stop();
+      }
+      if (ws.readyState !== 1) return;
       const previous = this.attached;
       if (previous && previous !== ws) {
         previous.data.session = undefined;
@@ -768,7 +787,7 @@ export function startControl(options: ControlOptions) {
       this.attached = ws;
       message(ws, { type: "opened", session: this.id, reattachSeconds: Math.round(limits.peerReattachMs / 1000) });
       ws.send(encodeFrame("stdout", resumeFrame(this.stream!.received)));
-      this.stream!.attach(this.link(ws), received);
+      this.stream!.attach(this.link(ws));
     }
 
     drain(ws: Ws) {
@@ -827,7 +846,7 @@ export function startControl(options: ControlOptions) {
     if (open.received !== undefined) {
       // Someone else's session id is no session at all.
       if (!existing?.stream || existing.owner !== ws.data.caller.sub) return void refuse(ws, "not_found", "that peer connection is gone (it ended, or nobody reattached in time)");
-      existing.resume(ws, open.received);
+      void existing.resume(ws).catch(() => existing.stop());
       return existing;
     }
     if (existing) return void refuse(ws, "conflict", "a peer connection with that id is open already", CONTROL_CLOSE.refused);
