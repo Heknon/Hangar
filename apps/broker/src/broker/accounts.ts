@@ -258,6 +258,10 @@ export class Accounts {
 
   /** Makes the static tokens' users, so their ids are taken before anyone signs in. */
   async init(): Promise<void> {
+    // One namespace: `acme/app` must mean one thing, so a static user cannot be an org that already has the name.
+    for (const id of this.#staticUsers.keys()) {
+      if (await this.#store.orgBySlug(id)) throw new Error(`auth.tokens gives user id ${id}, which is an org's slug: give that token another user`);
+    }
     for (const [id, user] of this.#staticUsers) await this.#store.ensureUser({ id, name: user.name, email: undefined, admin: user.admin, source: "static" });
   }
 

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { HangarError, Policy, type Environment, type Me, type Org, type ShareList } from "@hangar/protocol";
 import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
+import { silentLogger } from "@hangar/telemetry";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { api, readAudit, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 
@@ -37,6 +38,21 @@ async function acme(t: Awaited<ReturnType<typeof setup>>) {
 const env = (ref: string, suffix = "") => `/v1/environments/${encodeURIComponent(ref)}${suffix}`;
 
 describe("orgs", () => {
+  it("keep their slug: a static token whose user is one stops the broker from starting, naming it (round 2, N3)", async () => {
+    const t = await setup();
+    await acme(t);
+    const config = testConfig(t.dataDir, { auth: { tokens: { [TOKENS.alice]: { user: "alice" }, [CAROL]: { user: "acme" } } } });
+    // The same database, which the broker that does not start must leave open for the one that did.
+    const db = new Proxy(t.broker.store.db, { get: (target, key) => (key === "close" ? async () => undefined : Reflect.get(target, key)) });
+    const started = startBroker(config, { db, logger: silentLogger, providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, policy: testPolicy(), templates: testTemplates(), reaper: false });
+    const outcome = await started.then(
+      (broker) => (running.push(broker), "started"),
+      (error: Error) => error.message,
+    );
+    expect(outcome).toContain("acme");
+    expect(outcome).toContain("auth.tokens");
+  });
+
   it("are made by anyone, joined by people who signed in, and run by their owners and admins", async () => {
     const t = await setup();
     // A slug is never a user id: `alice/app` must mean one thing.

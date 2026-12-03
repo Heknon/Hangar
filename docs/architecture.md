@@ -1059,7 +1059,7 @@ tunnels stay, and are cut on the first check that works.
 
 **Orgs** are optional. An org has a slug (from the same namespace as user ids, so `slug/name` addresses
 are unambiguous: an org cannot take a user's id, and a new identity, an invite or an LDAP user never gets an
-org's slug; `slug/name` resolves to the org's environment first) and members with `owner`, `admin` or `member`. Environments made with `org` set are owned
+org's slug, and the broker refuses to start while a static token's user is one, naming it; `slug/name` resolves to the org's environment first) and members with `owner`, `admin` or `member`. Environments made with `org` set are owned
 by `org:<slug>`; the org's owners and admins have the owner role on all of them, and so does the member
 who made one while they are a member; other members have only what is shared with the org. Nobody outside an org learns anything about it. When a member leaves or is removed,
 what they made in the org is paused at once (a pause that fails is retried by the job a minute later, then
