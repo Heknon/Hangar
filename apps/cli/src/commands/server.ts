@@ -407,9 +407,10 @@ Run one of Hangar's providers on its own: as a CLI provider, one verb per
 call with the request on stdin, or with --serve as an HTTP provider. In
 broker.yaml, a provider's cli is this command, so it needs no install.
 
-Kinds: ${KINDS.join(", ")} (memory is for tests). Each takes
-its own options; see docs/architecture.md. A third-party provider is any
-program that speaks the provider protocol.
+Kinds: ${KINDS.join(", ")} (memory is for
+tests). Each takes its own options; see docs/architecture.md and
+docs/aws.md. A third-party provider is any program that speaks the
+provider protocol.
 `;
 
 async function providerServe(argv: string[], ctx: Ctx): Promise<number> {

@@ -39,8 +39,8 @@ describe("hangar provider add", () => {
     const none = await cli(["provider", "add"], as(TOKENS.alice));
     expect(none.code).toBe(2);
     expect(none.err).toMatch(/^KIND\s+WHAT\n(.*\n)*sandbox\s+Sandbox\n/);
-    expect(none.err).toContain("error usage: name a kind: kubernetes, openshift, sandbox");
-    expect((await cli(["provider", "add", "nomad"], as(TOKENS.alice))).err).toContain("this instance has no provider kind nomad; it offers kubernetes, openshift, sandbox");
+    expect(none.err).toContain("error usage: name a kind: kubernetes, openshift, aws, sandbox");
+    expect((await cli(["provider", "add", "nomad"], as(TOKENS.alice))).err).toContain("this instance has no provider kind nomad; it offers kubernetes, openshift, aws, sandbox");
 
     // Everything about the kind comes from the broker: its fields, its setup filled with the values given, its permissions.
     const setup = await cli(["provider", "add", "sandbox", "--setup", "--set", "region=lab-2"], as(TOKENS.alice));

@@ -446,7 +446,7 @@ export const CLOUDFORMATION_PATH = "deploy/cloudformation/hangar-aws/template.js
 /**
  * A CloudFormation Quick-Create link: the console opens the stack with the role's trust filled in. CloudFormation
  * reads `templateUrl` itself and takes only an S3 URL there (an assumption from its docs): the operator publishes
- * the generated template to a bucket and sets it as the broker's `HANGAR_AWS_TEMPLATE_URL`.
+ * the generated template to a bucket and sets it as broker.yaml's `userProviders.aws.templateUrl`.
  */
 export function quickCreateLink(options: { region: string; templateUrl: string; externalId: string; trustedPrincipalArn?: string; stackName?: string }): string {
   const params = new URLSearchParams({ templateURL: options.templateUrl, stackName: options.stackName ?? "hangar", param_ExternalId: options.externalId, ...(options.trustedPrincipalArn ? { param_TrustedPrincipalArn: options.trustedPrincipalArn } : {}) });
