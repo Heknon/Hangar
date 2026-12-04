@@ -11,7 +11,8 @@ import { DEMO_IDS, normalize, readDemo, recordDemo } from "./demo.ts";
 import { DOCS_DIR } from "./docs.ts";
 import { CUTS, HEADLINE, KEEP, SUBHEAD, transcript } from "./landing.ts";
 import { NAV } from "./nav.ts";
-import { INSTALL_COMMAND } from "./site-config.ts";
+import { rewriteHref } from "./markdown.ts";
+import { INSTALL_COMMAND, REPO_URL } from "./site-config.ts";
 
 /**
  * The site and the docs (next.md section 15): what they say cannot drift from the code, they link only to what
@@ -184,6 +185,32 @@ describe("the built site", () => {
       }
     }
     expect(broken).toEqual([]);
+  });
+
+  it("links to the repository only for files it has", () => {
+    const prefix = new RegExp(`^${REPO_URL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/(?:blob|tree)/master/([^#?]+)`);
+    const missing: string[] = [];
+    let checked = 0;
+    for (const file of htmlFiles()) {
+      for (const href of parse(readFileSync(join(out, file), "utf8")).links) {
+        const path = prefix.exec(href)?.[1];
+        if (!path) continue;
+        checked++;
+        if (!existsSync(join(ROOT, decodeURIComponent(path)))) missing.push(`${file}: ${href}`);
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+    expect(missing).toEqual([]);
+  });
+
+  it("refuses a relative link to a file the repository does not have, rather than send it to GitHub", () => {
+    const pages = new Set(["index.md", "providers/aws.md"]);
+    expect(() => rewriteHref("providers/azure.md", "index.md", pages)).toThrow("docs/index.md links to docs/providers/azure.md, which is not in the repository");
+    expect(() => rewriteHref("../../elsewhere.md", "index.md", pages)).toThrow("outside the repository");
+    expect(rewriteHref("providers/aws.md#keys", "index.md", pages)).toBe("/docs/providers/aws#keys");
+    // Not published, but in the repository: its page on GitHub, a directory as a tree.
+    expect(rewriteHref("design/next.md", "index.md", pages)).toBe(`${REPO_URL}/blob/master/docs/design/next.md`);
+    expect(rewriteHref("../examples/", "index.md", pages)).toBe(`${REPO_URL}/tree/master/examples`);
   });
 
   it("loads nothing from another origin", () => {

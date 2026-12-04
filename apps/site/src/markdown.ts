@@ -1,10 +1,19 @@
+import { existsSync, statSync } from "node:fs";
 import { dirname, join, normalize } from "node:path/posix";
 import { escape } from "./html.ts";
 import { highlight } from "./highlight.ts";
 import { REPO_URL as SITE_REPO_URL } from "./site-config.ts";
 
-/** Where the repository's files are read on the web, for links from a docs page to source outside docs/. */
-export const REPO_URL = `${SITE_REPO_URL}/blob/master`;
+/** The checkout the docs are built from: a link to a file of the repository must name one that is in it. */
+export const REPO_ROOT = join(import.meta.dirname.replaceAll("\\", "/"), "..", "..", "..");
+
+/** A file or directory of the repository on the web (`blob` for a file, `tree` for a directory); throws when it is not in the checkout. */
+export function repoUrl(path: string, from: string): string {
+  if (path.startsWith("../") || path === "..") throw new Error(`docs/${from} links to ${path}, outside the repository`);
+  const local = join(REPO_ROOT, path);
+  if (!existsSync(local)) throw new Error(`docs/${from} links to ${path}, which is not in the repository`);
+  return `${SITE_REPO_URL}/${statSync(local).isDirectory() ? "tree" : "blob"}/master/${path.replace(/\/$/, "")}`;
+}
 
 export interface TocEntry {
   level: 2 | 3;
@@ -45,16 +54,16 @@ export function textOf(markup: string): string {
 /**
  * Where a link in docs/<source> goes on the site: another page (`aws.md#keys` → `/docs/providers/aws#keys`), a
  * file outside docs/ (to the repository on the web), or anywhere else unchanged. `pages` is the set of sources
- * the site publishes; a `.md` link to one it does not (docs/design) goes to the repository too.
+ * the site publishes; a `.md` link to one it does not (docs/design) goes to the repository too. A relative link
+ * to a file that is not in the repository throws, so the build fails rather than publish a broken link.
  */
 export function rewriteHref(href: string, source: string, pages: ReadonlySet<string>): string {
   if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("#") || href.startsWith("/")) return href;
   const [path = "", hash] = href.split("#", 2);
   const target = normalize(join(dirname(source), path));
   const anchor = hash ? `#${hash}` : "";
-  if (target.startsWith("../")) return `${REPO_URL}/${target.slice(3)}${anchor}`;
   if (pages.has(target)) return `${docsUrl(target)}${anchor}`;
-  return `${REPO_URL}/docs/${target}${anchor}`;
+  return `${repoUrl(target.startsWith("../") ? target.slice(3) : `docs/${target}`, source)}${anchor}`;
 }
 
 /** GitHub's alert blockquotes (`> [!NOTE]`), as callouts. */
