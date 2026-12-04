@@ -1,10 +1,10 @@
-import { createHash, createHmac } from "node:crypto";
 import { accessSync, constants, createReadStream, fstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { HangarError } from "@hangar/protocol";
 import { OutboundRefused } from "./outbound.ts";
+import { type AwsCredentials, awsEncode as encode, sha256Hex, signRequest } from "@hangar/aws";
 
 /** An archive as it is read: `size` when the store knows it up front. */
 export interface ArchiveStream {
@@ -82,56 +82,9 @@ export function filesystemStore(dir: string): SnapshotStore {
 
 // ---- S3 (AWS Signature Version 4), for AWS and S3-compatible stores such as MinIO or Ceph RGW ----
 
-export interface S3Credentials {
-  accessKeyId: string;
-  secretAccessKey: string;
-  sessionToken?: string | undefined;
-}
-
-const sha256Hex = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
-const hmac = (key: string | Buffer, data: string) => createHmac("sha256", key).update(data).digest();
-/** RFC 3986 encoding, as SigV4 wants it: everything but unreserved characters. */
-const encode = (value: string) => encodeURIComponent(value).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-
-export interface SignInput {
-  method: string;
-  url: URL;
-  headers: Record<string, string>;
-  payloadHash: string;
-  region: string;
-  credentials: S3Credentials;
-  now: Date;
-  service?: string;
-}
-
-/** The headers to send: the input's, plus host, x-amz-date, x-amz-content-sha256 and authorization. */
-export function signRequest(input: SignInput): Record<string, string> {
-  const amzDate = input.now.toISOString().replace(/[:-]|\.\d{3}/g, "");
-  const date = amzDate.slice(0, 8);
-  const headers: Record<string, string> = {
-    ...Object.fromEntries(Object.entries(input.headers).map(([k, v]) => [k.toLowerCase(), v.trim()])),
-    host: input.url.host,
-    "x-amz-date": amzDate,
-    "x-amz-content-sha256": input.payloadHash,
-    ...(input.credentials.sessionToken ? { "x-amz-security-token": input.credentials.sessionToken } : {}),
-  };
-  const names = Object.keys(headers).sort();
-  const canonicalHeaders = names.map((name) => `${name}:${headers[name]!.replace(/\s+/g, " ")}\n`).join("");
-  const signedHeaders = names.join(";");
-  const path = input.url.pathname.split("/").map((segment) => encode(decodeURIComponent(segment))).join("/") || "/";
-  const query = [...input.url.searchParams]
-    .map(([k, v]) => [encode(k), encode(v)] as const)
-    .sort(([a, x], [b, y]) => (a === b ? x.localeCompare(y) : a.localeCompare(b)))
-    .map(([k, v]) => `${k}=${v}`)
-    .join("&");
-  const canonical = [input.method, path, query, canonicalHeaders, signedHeaders, input.payloadHash].join("\n");
-  const service = input.service ?? "s3";
-  const scope = `${date}/${input.region}/${service}/aws4_request`;
-  const toSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256Hex(canonical)].join("\n");
-  const key = hmac(hmac(hmac(hmac(`AWS4${input.credentials.secretAccessKey}`, date), input.region), service), "aws4_request");
-  const signature = createHmac("sha256", key).update(toSign).digest("hex");
-  return { ...headers, authorization: `AWS4-HMAC-SHA256 Credential=${input.credentials.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}` };
-}
+/** The credentials an S3 store signs with (the shared AWS signer's, packages/aws). */
+export type S3Credentials = AwsCredentials;
+export { signRequest };
 
 export interface S3StoreOptions {
   /** e.g. https://s3.eu-west-1.amazonaws.com or https://minio.internal:9000 */

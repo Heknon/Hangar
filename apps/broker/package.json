@@ -7,6 +7,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@hangar/aws": "workspace:*",
     "@hangar/core": "workspace:*",
     "@hangar/pricing": "workspace:*",
     "@hangar/protocol": "workspace:*",
