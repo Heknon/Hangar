@@ -63,4 +63,31 @@ describe("client", () => {
     expect(client.endpoint("ec2").host).toBe(`127.0.0.1:${(server.address() as AddressInfo).port}`);
     server.close();
   });
+
+  it("sends a `once` call once: no retry on throttling, a 5xx or a lost connection", async () => {
+    const seen: string[] = [];
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c: Buffer) => (body += c));
+      req.on("end", () => {
+        seen.push(String(req.headers["x-amz-target"] ?? new URLSearchParams(body).get("Action")));
+        if (req.headers["x-amz-target"]) return res.writeHead(500).end(JSON.stringify({ __type: "InternalServerError" }));
+        res.writeHead(400).end(`<Response><Errors><Error><Code>RequestLimitExceeded</Code></Error></Errors></Response>`);
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const client = awsClient({ region: "eu-central-1", credentials: () => EXAMPLE, endpoints: { ec2: base, ssm: base }, backoffMs: [1, 1], sleep: async () => undefined });
+    await expect(client.query("ec2", "CreateSnapshot", {}, { once: true })).rejects.toMatchObject({ code: "RequestLimitExceeded" });
+    await expect(client.json("ssm", "SendCommand", {}, { once: true })).rejects.toMatchObject({ code: "InternalServerError" });
+    expect(seen).toEqual(["CreateSnapshot", "AmazonSSM.SendCommand"]);
+    // Without `once`, the same calls are retried.
+    await client.query("ec2", "DescribeRegions").catch(() => undefined);
+    expect(seen.filter((s) => s === "DescribeRegions")).toHaveLength(3);
+    server.close();
+    let tries = 0;
+    const lost = awsClient({ region: "eu-central-1", credentials: () => EXAMPLE, transport: async () => (tries++, Promise.reject(new Error("reset"))), backoffMs: [1, 1], sleep: async () => undefined });
+    await expect(lost.json("ssm", "SendCommand", {}, { once: true })).rejects.toMatchObject({ code: "NetworkError" });
+    expect(tries).toBe(1);
+  });
 });

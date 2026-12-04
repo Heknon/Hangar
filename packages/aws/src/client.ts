@@ -103,9 +103,13 @@ export interface AwsClient {
    * A query-protocol action (EC2, STS, IAM): the parsed XML answer. `unsigned`: sent without SigV4, for the one
    * action that takes none (STS AssumeRoleWithWebIdentity, whose token is the proof).
    */
-  query(service: string, action: string, params?: Record<string, string | number | boolean | undefined>, options?: { unsigned?: boolean }): Promise<XmlNode>;
-  /** A JSON-protocol action (SSM, Pricing, Service Quotas, Cost Explorer). */
-  json<T = Record<string, unknown>>(service: string, action: string, payload?: unknown): Promise<T>;
+  query(service: string, action: string, params?: Record<string, string | number | boolean | undefined>, options?: { unsigned?: boolean; once?: boolean }): Promise<XmlNode>;
+  /**
+   * A JSON-protocol action (SSM, Pricing, Service Quotas, Cost Explorer). `once` (here and on `query`): sent once,
+   * never retried, for an action that is not idempotent and carries no token (SSM SendCommand, EC2 CreateSnapshot):
+   * a lost answer is the caller's to look into, not to repeat.
+   */
+  json<T = Record<string, unknown>>(service: string, action: string, payload?: unknown, options?: { once?: boolean }): Promise<T>;
   /** A REST call (S3): status and body; 4xx and 5xx other than the ones `accept` lists become AwsError. */
   rest(service: string, request: { method: string; path: string; query?: Record<string, string>; headers?: Record<string, string>; body?: string | Buffer; host?: string; accept?: number[] }): Promise<{ status: number; body: string; headers: Record<string, string> }>;
 }
@@ -124,14 +128,15 @@ export function awsClient(options: AwsClientOptions): AwsClient {
     return new URL(`https://${service}.${options.region}.amazonaws.com/`);
   };
 
-  const send = async (service: string, url: URL, method: string, headers: Record<string, string>, body: string | Buffer | undefined, unsigned = false) => {
+  const send = async (service: string, url: URL, method: string, headers: Record<string, string>, body: string | Buffer | undefined, unsigned = false, once = false) => {
+    const tries = once ? 0 : backoff.length;
     for (let attempt = 0; ; attempt++) {
       const signed = unsigned ? { ...headers, host: url.host } : signRequest({ method, url, headers, payloadHash: sha256Hex(body ?? ""), region: signingRegion(service), credentials: await options.credentials(), now: new Date(now()), service });
       let answer: { status: number; body: string; headers?: Record<string, string> };
       try {
         answer = await transport(url, { method, headers: signed, ...(body !== undefined ? { body } : {}), timeoutMs: options.timeoutMs ?? 30_000 });
       } catch (error) {
-        if (attempt < backoff.length) {
+        if (attempt < tries) {
           await sleep(backoff[attempt]!);
           continue;
         }
@@ -140,7 +145,7 @@ export function awsClient(options: AwsClientOptions): AwsClient {
       }
       if (answer.status < 400) return { status: answer.status, body: answer.body, headers: answer.headers ?? {} };
       const error = errorOf(service, answer.status, answer.body);
-      if (error.retryable && attempt < backoff.length) {
+      if (error.retryable && attempt < tries) {
         await sleep(backoff[attempt]!);
         continue;
       }
@@ -155,14 +160,14 @@ export function awsClient(options: AwsClientOptions): AwsClient {
       const form = new URLSearchParams({ Action: action, Version: QUERY_VERSIONS[service] ?? "" });
       for (const [key, value] of Object.entries(params)) if (value !== undefined) form.set(key, String(value));
       const body = [...form].map(([k, v]) => `${awsEncode(k)}=${awsEncode(v)}`).join("&");
-      const answer = await send(service, endpoint(service), "POST", { "content-type": "application/x-www-form-urlencoded; charset=utf-8" }, body, queryOptions.unsigned);
+      const answer = await send(service, endpoint(service), "POST", { "content-type": "application/x-www-form-urlencoded; charset=utf-8" }, body, queryOptions.unsigned, queryOptions.once);
       if (answer instanceof AwsError) throw answer;
       return parseXml(answer.body);
     },
-    async json<T>(service: string, action: string, payload: unknown = {}) {
+    async json<T>(service: string, action: string, payload: unknown = {}, jsonOptions: { once?: boolean } = {}) {
       const target = JSON_TARGETS[service];
       if (!target) throw new Error(`no JSON target for ${service}`);
-      const answer = await send(service, endpoint(service), "POST", { "content-type": `application/x-amz-json-${target.version}`, "x-amz-target": `${target.prefix}.${action}` }, JSON.stringify(payload));
+      const answer = await send(service, endpoint(service), "POST", { "content-type": `application/x-amz-json-${target.version}`, "x-amz-target": `${target.prefix}.${action}` }, JSON.stringify(payload), false, jsonOptions.once);
       if (answer instanceof AwsError) throw answer;
       return (answer.body ? JSON.parse(answer.body) : {}) as T;
     },
