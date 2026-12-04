@@ -459,6 +459,51 @@ describe("hetzner provider's rate limit, network and prices", () => {
     expect(natLeft()).toEqual([]);
   }, 120_000);
 
+  it("a reaper elsewhere that read the NAT server as idle and deletes it under a create leaves the create a working NAT server", async () => {
+    const extra = { address: "ipv6" as const, natIdleMs: 0, namePrefix: `hznat${prefixes++}` };
+    const p = providerFor(fake, { ...extra, stateDir: join(fake.root, `${extra.namePrefix}-p`) });
+    const client = inProcessClient(p);
+    const first = await client.call("create", createRequest());
+    await wait(client, first.envId, "ready");
+    await client.call("delete", { envId: first.envId });
+    const natOf = () => [...fake.servers.values()].find((s) => s.server.name === `${extra.namePrefix}-nat` && s.server.status !== "deleting");
+    // The reaper marks it idle (no environment in the Network).
+    for (let i = 0; i < 50 && !natOf()?.server.labels[LABEL.idle]; i++) {
+      await p.reap().catch(() => 0);
+      await Bun.sleep(100);
+    }
+    expect(natOf()?.server.labels[LABEL.idle]).toBeDefined();
+    // Process R (the reaper): its DELETE of the NAT server is held until process C's create is past its first NAT check.
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let natDeleteSeen = false;
+    const natId = natOf()!.server.id;
+    const holding: Transport = async (url, init) => {
+      if (init.method === "DELETE" && url.pathname.endsWith(`/servers/${natId}`)) {
+        natDeleteSeen = true;
+        await held;
+      }
+      return fetchTransport(url, init);
+    };
+    const r = providerFor(fake, { ...extra, stateDir: join(fake.root, `${extra.namePrefix}-r`) }, { transport: holding });
+    const c = providerFor(fake, { ...extra, stateDir: join(fake.root, `${extra.namePrefix}-c`) });
+    const reaping = r.reap();
+    for (let i = 0; i < 200 && !natDeleteSeen; i++) await Bun.sleep(20);
+    expect(natDeleteSeen).toBe(true);
+    const second = await inProcessClient(c).call("create", createRequest());
+    for (let i = 0; i < 500 && !serversOf(fake, second.envId).length; i++) await Bun.sleep(20);
+    release();
+    await reaping;
+    await wait(inProcessClient(c), second.envId, "ready");
+    // The old NAT server went; the create made a new one and routes through it.
+    const nat = natOf();
+    expect(nat?.server.id).not.toBe(natId);
+    const network = [...fake.networks.values()].find((nw) => nw.name === `${extra.namePrefix}-net`)!;
+    expect(network.routes).toEqual([{ destination: "0.0.0.0/0", gateway: nat!.server.private_net[0]!.ip }]);
+    await inProcessClient(c).call("delete", { envId: second.envId });
+    expect(await leftovers(fake, c)).toEqual(clean);
+  }, 120_000);
+
   it("estimates billed by the hour up to the monthly cap, with park and power off priced; probes what each location can make", async () => {
     const client = inProcessClient(providerFor(fake));
     const { spec: sized } = resolveSpec({ defaults: { image: "alpine:3.20", hostRequirements: { cpus: 2, memory: "4gb" }, customizations: { hangar: { region: "eu-fi" } } } as never });

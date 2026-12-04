@@ -560,10 +560,36 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
    * The NAT server (address modes ipv6 and private): IPv4 egress for every environment of the Network, made with
    * the first environment and reaped once none has needed it for natIdleMs. The Network routes 0.0.0.0/0 to it.
    */
+  const natName = `${prefix}-nat`;
+  const NAT_GONE = "the NAT server went away";
+  /**
+   * Makes or claims the NAT server and routes the Network through it, then confirms both still hold: a reaper pass
+   * in another process may have read the NAT as idle just before this claimed it (by clearing its idle label), and
+   * delete it after. When it went, this makes a new one (a few tries).
+   */
   const ensureNat = async (cancelled?: () => boolean): Promise<void> => {
+    for (let tries = 0; ; tries++) {
+      try {
+        const ip = await natOnce(cancelled);
+        const [nat, network] = await Promise.all([api.serverByName(natName), api.networkByName(`${prefix}-net`)]);
+        const routed = network?.routes.some((r) => r.destination === "0.0.0.0/0" && r.gateway === ip);
+        if (nat && nat.status !== "deleting" && !nat.labels[LABEL.idle] && routed) return;
+      } catch (error) {
+        if (!(error instanceof HangarError && error.message === NAT_GONE)) throw error;
+      }
+      if (tries >= 3) throw fault("backend_unavailable", "the NAT server kept going away while this environment needed it", { retryable: true });
+      logger.info("The NAT server went away as it was claimed; making it again");
+    }
+  };
+  const natOnce = async (cancelled?: () => boolean): Promise<string> => {
     const network = await ensureNetwork();
-    const natName = `${prefix}-nat`;
     let nat = await api.serverByName(natName);
+    if (nat?.status === "deleting") {
+      // A reaper's delete in flight: wait for the name to be free, then make a new one.
+      const goingId = nat.id;
+      await until("the old NAT server going", async () => ((await api.server(goingId)) ? undefined : true), 10 * 60_000, cancelled);
+      nat = undefined;
+    }
     if (nat?.labels[LABEL.idle]) {
       const { [LABEL.idle]: _idle, ...labels } = nat.labels;
       await api.labelServer(nat.id, labels);
@@ -614,13 +640,18 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
     const natId = nat.id;
     const ip = await until(
       "the NAT server joining the Network",
-      async () => (await api.server(natId))?.private_net.find((n) => n.network === network.id)?.ip,
+      async () => {
+        const current = await api.server(natId);
+        if (!current || current.status === "deleting") throw new HangarError("backend_unavailable", NAT_GONE, { retryable: true });
+        return current.private_net.find((n) => n.network === network.id)?.ip;
+      },
       config.bootTimeoutMs,
       cancelled,
     );
     const route = network.routes.find((r) => r.destination === "0.0.0.0/0");
     if (route && route.gateway !== ip) await api.deleteRoute(network.id, route).then((a) => waitAction(a.id));
     if (!route || route.gateway !== ip) await api.addRoute(network.id, { destination: "0.0.0.0/0", gateway: ip }).then((a) => waitAction(a.id));
+    return ip;
   };
 
   /** Makes the environment's server on its Volume, in the Volume's location. */
@@ -823,6 +854,8 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
     }
     await save(meta);
     const running = await waitRunning(server.id, cancelled);
+    // Once more now the server is up: a reaper elsewhere may have taken the NAT server as this claimed it.
+    if (config.address !== "ipv4") await ensureNat(cancelled);
     const root = await ready(meta, running, phase, cancelled);
     phase("container");
     await writeEnvFile(meta, running, { envId: meta.envId, owner: meta.owner, requestId: meta.requestId, spec: request.spec, specHash: meta.specHash, labels: meta.labels, runtimes: meta.runtimes, context: request.context });
@@ -864,6 +897,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
     const server = await launch(meta, entry);
     await save(meta);
     const running = await waitRunning(server.id, cancelled);
+    if (config.address !== "ipv4") await ensureNat(cancelled);
     const root = await ready(meta, running, phase, cancelled);
     phase("container");
     const file = await readEnvFile(meta, running);
@@ -1006,16 +1040,29 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
         await api.labelServer(nat.id, labels);
       } else if (!needed && !nat.labels[LABEL.idle]) {
         await api.labelServer(nat.id, { ...nat.labels, [LABEL.idle]: String(Math.floor(now() / 1000)) });
-      } else if (!needed && Number.isFinite(since) && now() - since * 1000 >= config.natIdleMs) {
+      } else if (!needed && Number.isFinite(since) && now() - since * 1000 >= config.natIdleMs && (await natStillIdle(nat))) {
+        const ip = nat.private_net[0]?.ip;
         await api.deleteServer(nat.id);
+        // Only the route through this NAT server: one a create made meanwhile for a new one stays.
         const network = await api.networkByName(`${prefix}-net`);
-        const route = network?.routes.find((r) => r.destination === "0.0.0.0/0");
+        const route = network?.routes.find((r) => r.destination === "0.0.0.0/0" && r.gateway === ip);
         if (network && route) await api.deleteRoute(network.id, route).catch(() => undefined);
         removed++;
       }
     }
     dropCaches();
     return removed;
+  };
+  /**
+   * Read again right before the NAT server is deleted, since the pass's lists are seconds old: still idle since the
+   * same time (a create anywhere claims it by clearing the label), no environment server, and no work in flight.
+   * A create that claims it after this read confirms the NAT once its server runs, and makes a new one if needed.
+   */
+  const natStillIdle = async (seen: HcloudServer): Promise<boolean> => {
+    const [nat, servers, defs] = await Promise.all([api.server(seen.id), api.servers(ours), api.sshKeys({ ...ours, [LABEL.role]: "definition" })]);
+    if (!nat || nat.status === "deleting" || nat.labels[LABEL.idle] !== seen.labels[LABEL.idle]) return false;
+    if (servers.some((s) => s.labels[LABEL.role] === "env")) return false;
+    return !defs.map(toDef).some((d) => d && !d.dead && (pending.has(d.meta.envId) || busyRecent(d.meta)));
   };
   const reapSoon = () => void reap().catch((error: unknown) => logger.warn("The reaper pass failed; the next one retries", { error: HangarError.wrap(error).message }));
 
