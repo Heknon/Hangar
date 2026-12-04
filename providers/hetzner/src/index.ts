@@ -394,7 +394,8 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
         background: false,
         stopTimeoutSec: 20,
       },
-      { runner: ssh.runner(target(meta, server)), name, logger },
+      // The server is in the person's project, so what it prints is not relayed (as AWS's instance's is not).
+      { runner: ssh.runner(target(meta, server)), name, logger, quietOutput: true },
     );
   const containerSpec = (spec: Spec): Spec => {
     const hangar = spec.customizations?.hangar as Record<string, unknown> | undefined;
@@ -626,7 +627,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
   };
   const launchError = (error: unknown): unknown => {
     if (isHcloudError(error, "resource_limit_exceeded")) return new HangarError("quota_exceeded", "Hetzner refused the server: the project's limits are reached (resource_limit_exceeded); ask Hetzner to raise them");
-    if (isHcloudError(error, ...NO_CAPACITY)) return fault("insufficient_resources", `Hetzner has no capacity for this server type in the location now (${error.code})`, { retryable: true });
+    if (isHcloudError(error, ...NO_CAPACITY)) return fault("insufficient_resources", `Hetzner has no capacity for this server type in the location now (${error.hcloud})`, { retryable: true });
     return error;
   };
   const waitRunning = (serverId: number, cancelled?: () => boolean) =>
@@ -1209,7 +1210,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
 
     probe: async ({ scope }) => {
       const results: ProbeResult["results"] = {};
-      const said = (error: unknown) => (isHcloudError(error) ? `Hetzner answered ${error.code}` : "Hetzner could not be reached");
+      const said = (error: unknown) => (isHcloudError(error) ? `Hetzner answered ${error.hcloud}` : "Hetzner could not be reached");
       const asked = scope.location ? [scope.location] : locations;
       try {
         const spec = { hostRequirements: { cpus: 2, memory: "4gb" } } as Spec;

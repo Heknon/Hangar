@@ -80,6 +80,12 @@ const line = authorized.find((l) => l.split(/\s+/).includes(clientBlob!));
 if (!line) fail("Permission denied (publickey).");
 const forced = /(?:^|,)command="([^"]+)"/.exec(line!.split(/\s+/)[0]!)?.[1];
 
+// A server whose engine refuses everything, saying what the test asked (the leak test's echo of a secret).
+if (remote.startsWith("hangar-docker ") && existsSync(join(root!, "refuses"))) {
+  process.stderr.write(`${readFileSync(join(root!, "refuses"), "utf8")}\n`);
+  process.exit(1);
+}
+
 const env = { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, HANGAR_STATE: join(dir, "state"), HANGAR_FAKE_VOLUMES: join(root!, "volumes"), SSH_ORIGINAL_COMMAND: remote };
 const child = forced ? spawn(forced, [], { env, stdio: ["pipe", "inherit", "inherit"], cwd: dir }) : spawn("sh", ["-c", remote], { env, stdio: ["pipe", "inherit", "inherit"], cwd: dir });
 process.stdin.pipe(child.stdin!);

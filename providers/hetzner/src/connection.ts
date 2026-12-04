@@ -24,7 +24,7 @@ export interface HetznerConnectionOptions {
   sleep?: (ms: number) => Promise<void>;
 }
 
-const said = (error: unknown) => (isHcloudError(error) ? `Hetzner answered ${error.code}` : "Hetzner could not be reached");
+const said = (error: unknown) => (isHcloudError(error) ? `Hetzner answered ${error.hcloud}` : "Hetzner could not be reached");
 
 /**
  * The connection test (next.md section 9, "Hetzner"): the token reads, the token writes (it makes and deletes a

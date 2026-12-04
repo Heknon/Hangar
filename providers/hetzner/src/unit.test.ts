@@ -10,9 +10,22 @@ import { configFromArgs, main } from "./main.ts";
 import { sheetFrom } from "./pricing.ts";
 import { HELPERS_MARK, natUserData, userData } from "./scripts.ts";
 import { sshFailure, sshRunners } from "./ssh-runner.ts";
-import type { HcloudPricing, HcloudServerType } from "./api.ts";
+import { HcloudError, isHcloudError, type HcloudPricing, type HcloudServerType } from "./api.ts";
 
 const KEY = "unit-key-0123456789abcdef";
+
+describe("hetzner errors", () => {
+  it("say what kind of failure it was from Hetzner's code alone", () => {
+    expect(new HcloudError("resource_limit_exceeded", 403)).toMatchObject({ code: "quota_exceeded", retryable: false, hcloud: "resource_limit_exceeded" });
+    expect(new HcloudError("unauthorized", 401)).toMatchObject({ code: "backend_unavailable", retryable: false, message: expect.stringContaining("refused the provider's API key") });
+    expect(new HcloudError("token_readonly", 403)).toMatchObject({ code: "backend_unavailable", retryable: false, message: expect.stringContaining("read-only") });
+    expect(new HcloudError("locked", 423)).toMatchObject({ code: "backend_unavailable", retryable: true, message: "Hetzner answered locked (HTTP 423)" });
+    expect(new HcloudError("invalid_input", 400)).toMatchObject({ retryable: false });
+    expect(new HcloudError("unknown", 502)).toMatchObject({ retryable: true });
+    expect(isHcloudError(new HcloudError("locked", 423), "locked", "conflict")).toBe(true);
+    expect(isHcloudError(new Error("locked"), "locked")).toBe(false);
+  });
+});
 
 describe("hetzner keys and labels", () => {
   it("derives each request's SSH key the same way in every process, in OpenSSH's formats", () => {

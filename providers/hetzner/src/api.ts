@@ -115,19 +115,37 @@ export interface HcloudPricing {
   server_types: { id: number; name: string; prices: { location: string; price_hourly: { net: string }; price_monthly: { net: string } }[] }[];
 }
 
-/** An error Hetzner answered: its code and HTTP status. Its message is Hetzner's and is never relayed. */
-export class HcloudError extends Error {
-  readonly code: string;
+const TOKEN_REFUSED = new Set(["unauthorized", "forbidden", "token_readonly"]);
+const TRANSIENT = new Set(["conflict", "locked", "rate_limit_exceeded", "timeout", "server_error", "service_error", "maintenance", "unavailable"]);
+
+/**
+ * An error Hetzner answered: its code (`hcloud`) and HTTP status. Hetzner's own message is never kept, so this
+ * error's message, which reaches status, answers and logs wherever it travels, is built from the code alone. As a
+ * HangarError it says what kind of failure it is: the project's limits, the token refused, or Hetzner unavailable.
+ */
+export class HcloudError extends HangarError {
+  readonly hcloud: string;
   readonly status: number;
   constructor(code: string, status: number) {
-    super(`Hetzner answered ${code} (HTTP ${status})`);
+    const refused = TOKEN_REFUSED.has(code);
+    super(
+      code === "resource_limit_exceeded" ? "quota_exceeded" : "backend_unavailable",
+      // Error answers are scrubbed of words like "token", so the message says "API key" (Hetzner's own name for it is
+      // API token) and the refusal's kind in words of its own.
+      code === "unauthorized"
+        ? "Hetzner refused the provider's API key (it is wrong, revoked or expired): make a new one in the project's Security page and update the provider"
+        : refused
+          ? "Hetzner refused a change: the provider's API key is read-only; make a Read & Write one in the project's Security page and update the provider"
+          : `Hetzner answered ${code} (HTTP ${status})`,
+      { retryable: !refused && (status >= 500 || TRANSIENT.has(code)) },
+    );
     this.name = "HcloudError";
-    this.code = code;
+    this.hcloud = code;
     this.status = status;
   }
 }
 
-export const isHcloudError = (error: unknown, ...codes: string[]): error is HcloudError => error instanceof HcloudError && (codes.length === 0 || codes.includes(error.code));
+export const isHcloudError = (error: unknown, ...codes: string[]): error is HcloudError => error instanceof HcloudError && (codes.length === 0 || codes.includes(error.hcloud));
 
 export interface HcloudClientOptions {
   token: string;

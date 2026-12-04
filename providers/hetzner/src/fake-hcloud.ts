@@ -63,6 +63,10 @@ export interface FakeHcloud {
   readOnly: boolean;
   /** Set: the next server's host key is not the one its proof is for (a man in the middle). */
   swapHostKey: boolean;
+  /** Set: Hetzner's error messages repeat this (what the provider must never relay). */
+  errorEcho?: string | undefined;
+  /** Set: every hangar-docker command on a server fails, printing this (the leak test's echo of a secret). */
+  refuse(text: string | undefined): void;
   /** Where the fake docker keeps a server's inputs (tests read the secrets there). */
   inputsOf(serverId: number): string[];
   close(): Promise<void>;
@@ -501,7 +505,7 @@ export async function startFakeHcloud(options: FakeHcloudOptions = {}): Promise<
     const text = Buffer.concat(chunks).toString("utf8");
     const url = new URL(req.url!, `http://${req.headers.host}`);
     calls.push(`${req.method} ${url.pathname.replace(/^\/v1/, "")}`);
-    if (req.headers.authorization !== `Bearer ${token}`) return { status: 401, body: JSON.stringify({ error: { code: "unauthorized", message: "unable to authenticate" } }) };
+    if (req.headers.authorization !== `Bearer ${token}`) return { status: 401, body: JSON.stringify({ error: { code: "unauthorized", message: `unable to authenticate${fake.errorEcho ? ` ${fake.errorEcho}` : ""}` } }) };
     if (fake.throttle > 0) {
       fake.throttle--;
       return { status: 429, body: JSON.stringify({ error: { code: "rate_limit_exceeded", message: "limit of 3600 requests per hour reached" } }) };
@@ -513,7 +517,7 @@ export async function startFakeHcloud(options: FakeHcloudOptions = {}): Promise<
       const fault = error instanceof Fault ? error : new Fault("server_error", 500);
       if (!(error instanceof Fault)) console.error(error);
       // Hetzner's message, which the provider must never relay: a marker the leak test looks for.
-      return { status: fault.status, body: JSON.stringify({ error: { code: fault.code, message: `fake hetzner says: ${fault.code} for ${url.pathname}`, details: {} } }) };
+      return { status: fault.status, body: JSON.stringify({ error: { code: fault.code, message: `fake hetzner says: ${fault.code} for ${url.pathname}${fake.errorEcho ? ` ${fake.errorEcho}` : ""}`, details: {} } }) };
     }
   };
 
@@ -552,6 +556,10 @@ export async function startFakeHcloud(options: FakeHcloudOptions = {}): Promise<
     remaining: 3600,
     readOnly: false,
     swapHostKey: false,
+    refuse(text) {
+      if (text === undefined) rmSync(join(root, "refuses"), { force: true });
+      else writeFileSync(join(root, "refuses"), text);
+    },
     inputsOf(serverId) {
       const dir = join(root, "servers", String(serverId), "state", "inputs");
       if (!existsSync(dir)) return [];
