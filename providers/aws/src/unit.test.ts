@@ -14,6 +14,7 @@ import { awsLivePricing, onDemandPrice } from "./pricing.ts";
 import { helpersScript, userData } from "./scripts.ts";
 import { openAnswer, sealAnswer, sealRequest } from "./seal.ts";
 import { startFakeAws, type FakeAws } from "./fake-aws.ts";
+import { helperWord } from "./ssm-runner.ts";
 
 describe("the sealed SSM channel", () => {
   let dir: string;
@@ -69,6 +70,11 @@ describe("the sealed SSM channel", () => {
   it("the node side opens what the instance side seals", () => {
     const reply = Buffer.alloc(32, 7);
     expect(openAnswer(reply, sealAnswer(reply, { code: 3, stdout: "out", stderr: "err" }))).toEqual({ code: 3, stdout: "out", stderr: "err" });
+  });
+
+  it("relays only the helper's one-word refusals, never other text the instance writes", () => {
+    expect(["usage", "refused", "ValueError"].map(helperWord)).toEqual(["usage", "refused", "ValueError"]);
+    expect(helperWord("cannot run for someone@example.org with a-secret")).toBe("unreadable");
   });
 });
 
@@ -237,6 +243,6 @@ describe("hangar provider serve aws", () => {
     expect(config).toMatchObject({ region: "eu-west-1", roleArn: "arn:aws:iam::1:role/hangar", subnetIds: ["subnet-a", "subnet-b"], bundleImage: "ghcr.io/x/bundle:1", instanceProfile: "hangar-instance" });
     expect(positionals).toEqual(["status"]);
     expect(serve).toEqual({ port: 9000, host: "127.0.0.1", token: "t" });
-    await expect(main(["--region", "eu-west-1", "--bundle-image", "b", "capabilities"], {})).rejects.toThrow("set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY");
+    await expect(main(["--region", "eu-west-1", "--bundle-image", "b", "capabilities"], { env: {} })).rejects.toThrow("set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY");
   });
 });

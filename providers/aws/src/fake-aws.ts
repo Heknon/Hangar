@@ -81,6 +81,7 @@ export interface FakeAws {
   region: string;
   credentials: { accessKeyId: string; secretAccessKey: string };
   roleArn: string;
+  /** Settable: a broker test sets the one the broker minted for its user. */
   externalId: string;
   root: string;
   instances: Map<string, FakeInstance>;
@@ -96,6 +97,8 @@ export interface FakeAws {
   denied: Set<string>;
   /** Off: spot launches fail with InsufficientInstanceCapacity. */
   spotCapacity: boolean;
+  /** Set: the instance's helper refuses every sealed command, answering this text (the leak test's echo of a secret). */
+  instanceRefuses?: string;
   /** Reclaim a spot instance, as AWS does with two minutes' notice (here, at once). */
   interrupt(instanceId: string): void;
   /** Where the fake docker keeps an instance's inputs.json (tests read the secrets there). */
@@ -402,7 +405,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
   const sts = (action: string, p: URLSearchParams, by: string): string => {
     if (action === "AssumeRole") {
       if (by !== credentials.accessKeyId) throw new AwsFault("AccessDenied", 403);
-      if (p.get("RoleArn") !== roleArn || p.get("ExternalId") !== externalId) throw new AwsFault("AccessDenied", 403);
+      if (p.get("RoleArn") !== roleArn || p.get("ExternalId") !== fake.externalId) throw new AwsFault("AccessDenied", 403);
       const key = `ASIAFAKE${randomBytes(6).toString("hex").toUpperCase()}`;
       const secret = randomBytes(20).toString("hex");
       secrets.set(key, secret);
@@ -426,6 +429,10 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
     const invocation: Invocation = { status: "InProgress", stdout: "", stderr: "" };
     invocations.set(`${commandId} ${instance.instanceId}`, invocation);
     commands.push(line);
+    if (fake.instanceRefuses !== undefined && line.startsWith("hangar-ssm-exec ") && !line.includes("--pubkey")) {
+      Object.assign(invocation, { status: "Failed", stdout: `HANGAR1 ERR ${fake.instanceRefuses}\n` });
+      return commandId;
+    }
     const child = spawn("sh", ["-c", line], {
       cwd: instance.dir,
       env: { ...process.env, PATH: `${join(instance.dir, "bin")}:${process.env.PATH}`, HANGAR_STATE: join(instance.dir, "state"), HANGAR_FAKE_VOLUMES: join(root, "volumes") },

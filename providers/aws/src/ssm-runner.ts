@@ -8,6 +8,9 @@ import { COMMAND_CHUNK } from "./scripts.ts";
 /** Statuses after which a command's invocation changes no more. */
 const DONE = new Set(["Success", "Failed", "Cancelled", "TimedOut", "Undeliverable", "Terminated", "DeliveryTimedOut", "ExecutionTimedOut"]);
 
+/** hangar-ssm-exec's refusal, if it is the one word it writes; otherwise "unreadable". */
+export const helperWord = (text: string): string => (/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(text) ? text : "unreadable");
+
 export interface SsmRunnerOptions {
   api: AwsApi;
   instanceId: string;
@@ -40,7 +43,9 @@ export function ssmRunner(options: SsmRunnerOptions): Runner & { publicKey(): Pr
       if (result && DONE.has(result.status)) {
         const out = result.stdout.split("\n").find((l) => l.startsWith("HANGAR1 "));
         if (!out) throw new HangarError("backend_unavailable", `a command on the instance ended ${result.status} without an answer`, { retryable: true });
-        if (out.startsWith("HANGAR1 ERR ")) throw new HangarError("backend_unavailable", `the instance refused a command (${out.slice(12).trim()})`, { retryable: false });
+        // The helper answers one word (usage, refused, an exception's class): anything else is not relayed, since the
+        // instance is not trusted with what reaches the broker's status and logs.
+        if (out.startsWith("HANGAR1 ERR ")) throw new HangarError("backend_unavailable", `the instance refused a command (${helperWord(out.slice(12).trim())})`, { retryable: false });
         return out;
       }
       if (Date.now() > deadline) throw new HangarError("backend_unavailable", "a command on the instance did not finish in time", { retryable: true });

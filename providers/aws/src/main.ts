@@ -61,7 +61,8 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
 }
 
 /** `hangar provider serve aws [options] <verb>`: one verb over the CLI transport, or `--serve <port>` for HTTP. */
-export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<void> {
+export async function main(argv: string[], options: { self?: string[]; env?: NodeJS.ProcessEnv } = {}): Promise<void> {
+  const env = options.env ?? process.env;
   const { config, positionals, serve } = configFromArgs(argv, env);
   const accessKeyId = env.AWS_ACCESS_KEY_ID;
   const secretAccessKey = env.AWS_SECRET_ACCESS_KEY;
