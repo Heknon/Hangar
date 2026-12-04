@@ -19,8 +19,11 @@ There are two ways in:
 ### 1. The role
 
 When you add a provider, the broker gives you an External ID of your own. The form and the setup steps show
-it. It is an HMAC of a broker key and your user id, so it is the same every time you look, it differs from
-everyone else's, and nobody chooses it. A provider whose External ID is not its owner's is refused. The role
+it. It is an HMAC of your user id under a broker key kept for this alone (`provider_kinds_key`, made once,
+encrypted in the broker's database and read by every replica), so it is the same every time you look, on
+every replica and across restarts, it differs from everyone else's, and nobody chooses it. Rotating the
+broker's other secrets does not change it; losing the database does, and then each role's trust must be
+updated with the new value. A provider whose External ID is not its owner's is refused. The role
 is bound to it in one of two ways, depending on how the broker signs in (next section):
 
 - **Keyless (recommended).** The role trusts the broker's workload identity issuer as an IAM OIDC provider and
@@ -234,6 +237,23 @@ actions AWS has no resource-level permissions for. Each one is listed with its r
   a failed or interrupted delete leaves behind is found by a reaper pass. The pass lists the provider's
   resources by `hangar-managed` and `hangar-provider` and removes those whose environment no longer exists.
   Each provider has its own prefix, so two providers in one account never reap each other's resources.
+- **A delete is final.** A delete first writes a tombstone, `/hangar/<prefix>/deleted/<envId>/<hash>`, then
+  marks the definition deleted. Every write of a create, resume, pause or restore re-reads the definition
+  and the tombstone, writes, and reads the tombstone again; when a delete landed in between, it writes the
+  definition back as deleted and stops, terminating the instances and deleting the volumes it made. This
+  holds across processes (a delete from another broker replica or CLI call). The reaper treats a
+  tombstoned definition as deleted and drops tombstones after six hours.
+- **Long work in another process.** A definition carries a heartbeat while a verb is working (`busy`: the
+  verb and its phase, renewed every minute). Status in another process reads it as provisioning or pausing
+  rather than interrupted, the reaper leaves that environment's volumes alone, and pause, resume and
+  restore refuse while it is fresh (three minutes). A fork's EBS snapshot is taken inside the create, so
+  create answers at once.
+- **Retries.** Every ClientToken is a SHA-256 of the envId, the request id and the action, so a retried
+  request is idempotent and a new create of a deleted envId never gets the old volume back. SendCommand
+  and CreateSnapshot are sent once: a command is not run twice, and a snapshot is tagged with its request
+  so a later try finds it and the reaper removes duplicates (keeping the oldest). With no capacity in a
+  zone, a create tries the next zone; a create that fails terminates its instance and deletes the volume
+  it made.
 - **Live pricing.**
   - On-demand EC2 and gp3 prices come from the Price List API (GetProducts, at us-east-1, then ap-south-1).
   - Spot prices come from DescribeSpotPriceHistory.
@@ -260,6 +280,16 @@ Each flag has a `HANGAR_AWS_*` variable as well: `HANGAR_AWS_REGION`, `HANGAR_AW
 `HANGAR_AWS_ADDRESS`, `HANGAR_AWS_IMAGE_ID`, `HANGAR_AWS_NAME_PREFIX`, `HANGAR_AWS_BUNDLE_IMAGE`,
 `HANGAR_AWS_DISK_GB` and `HANGAR_AWS_TAG_KEY`.
 
+`HANGAR_AWS_TAG_KEY` is required (16 characters or more): it keys the HMAC in the `hangar-owner` and
+`hangar-template` tags, and without it they would be an unkeyed hash anyone could match to a user id. Keep
+it stable; a new key changes the tags of environments made after it. The name prefix defaults to one
+derived from the region, the role and the External ID, so two providers in one account never share it.
+
+Over the CLI transport, create, resume, pause and delete run in a detached worker (the same command with
+`HANGAR_AWS_WORKER=1`): the command relays the worker's first answer and exits, and the worker finishes the
+work, so the client's ten-minute limit never kills a verb half way. The workers log to
+`hangar-provider-aws.log` in the system temp directory.
+
 The base credentials come only from the standard `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
 `AWS_SESSION_TOKEN` variables, never from a flag, since a flag shows in `ps`. `--serve <port>` serves the
 provider over HTTP instead.
@@ -275,10 +305,15 @@ provider over HTTP instead.
 - `aws.test.ts` runs on the fake:
   - provider-kit conformance;
   - the cross-provider part paired with memory;
-  - spot interruption, the fallback to on demand, forks, hibernation and the reaper.
+  - spot interruption, the fallback to on demand, forks, hibernation and the reaper;
+  - "a delete is final": a delete during a create, from another process, and during a pause; a re-create of
+    a deleted envId; a restore with a reaper pass in the middle; a fork's snapshot inside the tracked
+    create; the missing tag key; capacity in another zone; tombstone expiry and duplicate snapshots.
 
   With Docker, it also runs conformance and the environment contract from inside real containers, and the
   cross-provider part paired with the docker provider. Those tests skip when no Docker daemon answers.
+- `instance.test.ts` runs the instance's user data in a real Ubuntu 24.04 container and checks that the
+  `hangar` user and its rootless Podman containers cannot reach the metadata service (with Docker only).
 - `apps/broker/src/broker/aws-kind.test.ts` runs the kind through the broker's API, keyless included (with the
   issuer's key in a fake KMS); `identity-kms.test.ts` checks the KMS signer.
 - `real-aws.e2e.test.ts` runs against a real account. It is opt-in and never part of `bun run check`. It
