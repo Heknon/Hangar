@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { fetchTransport, type Transport } from "@hangar/aws";
+import { awsClient, fetchTransport, type Transport } from "@hangar/aws";
+import { checkBucket, createBucket } from "./bucket.ts";
 import { bundledSheet } from "@hangar/pricing";
 import { configFromArgs, main } from "./main.ts";
 import { allActions, AWS_PERMISSIONS, MANAGED_TAG, rolePolicy, UNSCOPED_NOTE } from "./permissions.ts";
@@ -153,6 +154,33 @@ describe("live pricing on the fake Price List API", () => {
   it("reads the on-demand price of a Price List product", () => {
     expect(onDemandPrice({ terms: { OnDemand: { a: { priceDimensions: { b: { pricePerUnit: { USD: "0.0416000000" } } } } } } })).toBe(0.0416);
     expect(onDemandPrice({ terms: { OnDemand: { a: { priceDimensions: { b: { pricePerUnit: { USD: "0.0000000000" } } } } } } })).toBeUndefined();
+  });
+});
+
+describe("the snapshot bucket", () => {
+  let fake: FakeAws;
+  beforeAll(async () => {
+    fake = await startFakeAws({ region: "eu-central-1" });
+  });
+  afterAll(async () => fake.close());
+  const options = (bucket: string) => ({ client: awsClient({ region: fake.region, credentials: () => fake.credentials, endpoints: fake.endpoints }), region: fake.region, bucket, pathStyle: true });
+
+  it("makes one with public access blocked, encryption, a TLS-only policy and a rule that never expires a current object", async () => {
+    expect(await createBucket(options("hangar-snaps"))).toEqual({ ok: true });
+    const made = fake.buckets.get("hangar-snaps")!;
+    expect(made.config.publicAccessBlock).toContain("<RestrictPublicBuckets>true</RestrictPublicBuckets>");
+    expect(made.config.encryption).toContain("<SSEAlgorithm>AES256</SSEAlgorithm>");
+    expect(JSON.parse(made.config.policy!)).toMatchObject({ Statement: [{ Effect: "Deny", Condition: { Bool: { "aws:SecureTransport": "false" } } }] });
+    expect(made.config.lifecycle).not.toContain("<Expiration>");
+    // The check's test object is gone.
+    expect(made.objects.size).toBe(0);
+    // Made again (a second provider on the same bucket): configured the same, no error.
+    expect(await createBucket(options("hangar-snaps"))).toEqual({ ok: true });
+  });
+
+  it("checks an existing one by writing, reading and deleting, and says which step failed", async () => {
+    expect(await checkBucket(options("hangar-snaps"))).toEqual({ ok: true });
+    expect(await checkBucket(options("not-there"))).toEqual({ ok: false, step: "write", reason: "S3 answered NoSuchBucket" });
   });
 });
 

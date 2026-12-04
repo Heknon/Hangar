@@ -1,0 +1,972 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Hangar on AWS: the role Hangar assumes, the instance profile, and optionally the snapshot bucket and a network. Generated from providers/aws/src/permissions.ts by `bun run generate`. Do not edit: change the permission list instead.",
+  "Metadata": {
+    "Note": "Describe, Pricing and Cost Explorer actions cannot be scoped by tag: the role can read every EC2 resource's description and every price in the account. Everything it changes is limited to resources tagged hangar-managed=true."
+  },
+  "Parameters": {
+    "TrustedPrincipalArn": {
+      "Type": "String",
+      "Description": "The IAM user or role whose keys the Hangar broker holds: the only principal that may assume the role."
+    },
+    "ExternalId": {
+      "Type": "String",
+      "MinLength": 16,
+      "Description": "The ExternalId Hangar showed when you added the provider."
+    },
+    "RoleName": {
+      "Type": "String",
+      "Default": "hangar",
+      "AllowedPattern": "hangar[A-Za-z0-9+=,.@_-]*",
+      "Description": "The role Hangar assumes (must start with hangar)."
+    },
+    "InstanceProfileName": {
+      "Type": "String",
+      "Default": "hangar-instance",
+      "AllowedPattern": "hangar-instance[A-Za-z0-9+=,.@_-]*",
+      "Description": "The instances' role and profile (must start with hangar-instance)."
+    },
+    "SnapshotBucket": {
+      "Type": "String",
+      "Default": "",
+      "Description": "A bucket for snapshots: empty for none."
+    },
+    "CreateBucket": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "true",
+        "false"
+      ],
+      "Description": "Make SnapshotBucket here (public access blocked, encrypted, TLS only)."
+    },
+    "CreateNetwork": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "true",
+        "false"
+      ],
+      "Description": "Make a VPC, public subnets in Zones and a security group."
+    },
+    "Zones": {
+      "Type": "CommaDelimitedList",
+      "Default": "",
+      "Description": "With CreateNetwork: up to three availability zones."
+    },
+    "BrokerCidr": {
+      "Type": "String",
+      "Default": "0.0.0.0/32",
+      "Description": "With CreateNetwork: where the broker dials from (ports 32768-60999)."
+    }
+  },
+  "Conditions": {
+    "HasBucket": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "SnapshotBucket"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "MakeBucket": {
+      "Fn::And": [
+        {
+          "Condition": "HasBucket"
+        },
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "CreateBucket"
+            },
+            "true"
+          ]
+        }
+      ]
+    },
+    "MakeNetwork": {
+      "Fn::Equals": [
+        {
+          "Ref": "CreateNetwork"
+        },
+        "true"
+      ]
+    },
+    "MakeSubnet0": {
+      "Fn::And": [
+        {
+          "Condition": "MakeNetwork"
+        },
+        {
+          "Fn::Not": [
+            {
+              "Fn::Equals": [
+                {
+                  "Fn::Select": [
+                    0,
+                    {
+                      "Fn::Split": [
+                        ",",
+                        {
+                          "Fn::Join": [
+                            ",",
+                            [
+                              {
+                                "Fn::Join": [
+                                  ",",
+                                  {
+                                    "Ref": "Zones"
+                                  }
+                                ]
+                              },
+                              ",,"
+                            ]
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                ""
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "MakeSubnet1": {
+      "Fn::And": [
+        {
+          "Condition": "MakeNetwork"
+        },
+        {
+          "Fn::Not": [
+            {
+              "Fn::Equals": [
+                {
+                  "Fn::Select": [
+                    1,
+                    {
+                      "Fn::Split": [
+                        ",",
+                        {
+                          "Fn::Join": [
+                            ",",
+                            [
+                              {
+                                "Fn::Join": [
+                                  ",",
+                                  {
+                                    "Ref": "Zones"
+                                  }
+                                ]
+                              },
+                              ",,"
+                            ]
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                ""
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "MakeSubnet2": {
+      "Fn::And": [
+        {
+          "Condition": "MakeNetwork"
+        },
+        {
+          "Fn::Not": [
+            {
+              "Fn::Equals": [
+                {
+                  "Fn::Select": [
+                    2,
+                    {
+                      "Fn::Split": [
+                        ",",
+                        {
+                          "Fn::Join": [
+                            ",",
+                            [
+                              {
+                                "Fn::Join": [
+                                  ",",
+                                  {
+                                    "Ref": "Zones"
+                                  }
+                                ]
+                              },
+                              ",,"
+                            ]
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                ""
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "Resources": {
+    "HangarRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": {
+          "Ref": "RoleName"
+        },
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Ref": "TrustedPrincipalArn"
+                }
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "sts:ExternalId": {
+                    "Ref": "ExternalId"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "hangar",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "CreateTagged",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:CreateSnapshot",
+                    "ec2:CreateVolume",
+                    "ec2:RunInstances"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:volume/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:network-interface/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:*::snapshot/*"
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:RequestTag/hangar-managed": "true"
+                    }
+                  }
+                },
+                {
+                  "Sid": "ActOnTagged",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:AttachVolume",
+                    "ec2:CreateSnapshot",
+                    "ec2:CreateVolume",
+                    "ec2:DeleteSnapshot",
+                    "ec2:DeleteVolume",
+                    "ec2:DetachVolume",
+                    "ec2:RunInstances",
+                    "ec2:StartInstances",
+                    "ec2:StopInstances",
+                    "ec2:TerminateInstances"
+                  ],
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:ResourceTag/hangar-managed": "true"
+                    }
+                  }
+                },
+                {
+                  "Sid": "LaunchFrom",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:RunInstances"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:*::image/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:subnet/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:security-group/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:key-pair/*"
+                    }
+                  ]
+                },
+                {
+                  "Sid": "TagOnCreate",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:CreateTags"
+                  ],
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "ec2:CreateAction": [
+                        "RunInstances",
+                        "CreateVolume",
+                        "CreateSnapshot"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "Sid": "Describe",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:DescribeInstances",
+                    "ec2:DescribeVolumes",
+                    "ec2:DescribeSnapshots",
+                    "ec2:DescribeSubnets",
+                    "ec2:DescribeAvailabilityZones",
+                    "ec2:DescribeInstanceTypes",
+                    "ec2:DescribeInstanceTypeOfferings"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "CommandsOnTagged",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ssm:SendCommand"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "ssm:resourceTag/hangar-managed": "true"
+                    }
+                  }
+                },
+                {
+                  "Sid": "CommandDocument",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ssm:SendCommand"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ssm:*::document/AWS-RunShellScript"
+                  }
+                },
+                {
+                  "Sid": "CommandResults",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ssm:GetCommandInvocation",
+                    "ssm:DescribeInstanceInformation"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "Definitions",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ssm:PutParameter",
+                    "ssm:GetParameter",
+                    "ssm:GetParametersByPath",
+                    "ssm:DeleteParameter"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ssm:*:${AWS::AccountId}:parameter/hangar/*"
+                  }
+                },
+                {
+                  "Sid": "UbuntuAmi",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ssm:GetParameter"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ssm:*::parameter/aws/service/canonical/*"
+                  }
+                },
+                {
+                  "Sid": "PassInstanceRole",
+                  "Effect": "Allow",
+                  "Action": [
+                    "iam:PassRole"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/hangar-instance*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "iam:PassedToService": "ec2.amazonaws.com"
+                    }
+                  }
+                },
+                {
+                  "Sid": "Reads",
+                  "Effect": "Allow",
+                  "Action": [
+                    "pricing:GetProducts",
+                    "ec2:DescribeSpotPriceHistory",
+                    "servicequotas:GetServiceQuota",
+                    "ce:GetCostAndUsage"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "SimulateSelf",
+                  "Effect": "Allow",
+                  "Action": [
+                    "iam:SimulatePrincipalPolicy"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/hangar*"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "hangar-managed",
+            "Value": "true"
+          }
+        ]
+      }
+    },
+    "SnapshotBucketAccess": {
+      "Type": "AWS::IAM::RolePolicy",
+      "Condition": "HasBucket",
+      "Properties": {
+        "RoleName": {
+          "Ref": "HangarRole"
+        },
+        "PolicyName": "hangar-snapshot-bucket",
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "SnapshotObjects",
+              "Effect": "Allow",
+              "Action": [
+                "s3:PutObject",
+                "s3:GetObject",
+                "s3:DeleteObject"
+              ],
+              "Resource": {
+                "Fn::Sub": "arn:${AWS::Partition}:s3:::${SnapshotBucket}/*"
+              }
+            },
+            {
+              "Sid": "SnapshotBucket",
+              "Effect": "Allow",
+              "Action": [
+                "s3:ListBucket",
+                "s3:CreateBucket",
+                "s3:PutBucketPublicAccessBlock",
+                "s3:PutEncryptionConfiguration",
+                "s3:PutBucketPolicy",
+                "s3:PutLifecycleConfiguration"
+              ],
+              "Resource": {
+                "Fn::Sub": "arn:${AWS::Partition}:s3:::${SnapshotBucket}"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "InstanceRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": {
+          "Ref": "InstanceProfileName"
+        },
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ec2.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "hangar-managed",
+            "Value": "true"
+          }
+        ]
+      }
+    },
+    "InstanceProfile": {
+      "Type": "AWS::IAM::InstanceProfile",
+      "Properties": {
+        "InstanceProfileName": {
+          "Ref": "InstanceProfileName"
+        },
+        "Roles": [
+          {
+            "Ref": "InstanceRole"
+          }
+        ]
+      }
+    },
+    "Snapshots": {
+      "Type": "AWS::S3::Bucket",
+      "Condition": "MakeBucket",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BucketName": {
+          "Ref": "SnapshotBucket"
+        },
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "IgnorePublicAcls": true,
+          "BlockPublicPolicy": true,
+          "RestrictPublicBuckets": true
+        },
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              },
+              "BucketKeyEnabled": true
+            }
+          ]
+        },
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Id": "hangar-cleanup",
+              "Status": "Enabled",
+              "AbortIncompleteMultipartUpload": {
+                "DaysAfterInitiation": 1
+              },
+              "NoncurrentVersionExpiration": {
+                "NoncurrentDays": 7
+              }
+            }
+          ]
+        },
+        "Tags": [
+          {
+            "Key": "hangar-managed",
+            "Value": "true"
+          }
+        ]
+      }
+    },
+    "SnapshotsPolicy": {
+      "Type": "AWS::S3::BucketPolicy",
+      "Condition": "MakeBucket",
+      "Properties": {
+        "Bucket": {
+          "Ref": "Snapshots"
+        },
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "TlsOnly",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:*",
+              "Resource": [
+                {
+                  "Fn::Sub": "arn:${AWS::Partition}:s3:::${Snapshots}"
+                },
+                {
+                  "Fn::Sub": "arn:${AWS::Partition}:s3:::${Snapshots}/*"
+                }
+              ],
+              "Condition": {
+                "Bool": {
+                  "aws:SecureTransport": "false"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "Vpc": {
+      "Type": "AWS::EC2::VPC",
+      "Condition": "MakeNetwork",
+      "Properties": {
+        "CidrBlock": "10.42.0.0/16",
+        "EnableDnsHostnames": true,
+        "EnableDnsSupport": true,
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "hangar"
+          },
+          {
+            "Key": "hangar-managed",
+            "Value": "true"
+          }
+        ]
+      }
+    },
+    "Gateway": {
+      "Type": "AWS::EC2::InternetGateway",
+      "Condition": "MakeNetwork",
+      "Properties": {
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "hangar"
+          },
+          {
+            "Key": "hangar-managed",
+            "Value": "true"
+          }
+        ]
+      }
+    },
+    "GatewayAttachment": {
+      "Type": "AWS::EC2::VPCGatewayAttachment",
+      "Condition": "MakeNetwork",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "InternetGatewayId": {
+          "Ref": "Gateway"
+        }
+      }
+    },
+    "Routes": {
+      "Type": "AWS::EC2::RouteTable",
+      "Condition": "MakeNetwork",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "hangar"
+          },
+          {
+            "Key": "hangar-managed",
+            "Value": "true"
+          }
+        ]
+      }
+    },
+    "DefaultRoute": {
+      "Type": "AWS::EC2::Route",
+      "Condition": "MakeNetwork",
+      "DependsOn": "GatewayAttachment",
+      "Properties": {
+        "RouteTableId": {
+          "Ref": "Routes"
+        },
+        "DestinationCidrBlock": "0.0.0.0/0",
+        "GatewayId": {
+          "Ref": "Gateway"
+        }
+      }
+    },
+    "Subnet0": {
+      "Type": "AWS::EC2::Subnet",
+      "Condition": "MakeSubnet0",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "AvailabilityZone": {
+          "Fn::Select": [
+            0,
+            {
+              "Ref": "Zones"
+            }
+          ]
+        },
+        "CidrBlock": {
+          "Fn::Select": [
+            0,
+            {
+              "Fn::Cidr": [
+                "10.42.0.0/16",
+                3,
+                12
+              ]
+            }
+          ]
+        },
+        "MapPublicIpOnLaunch": true,
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "hangar"
+          },
+          {
+            "Key": "hangar-managed",
+            "Value": "true"
+          }
+        ]
+      }
+    },
+    "Subnet0Routes": {
+      "Type": "AWS::EC2::SubnetRouteTableAssociation",
+      "Condition": "MakeSubnet0",
+      "Properties": {
+        "SubnetId": {
+          "Ref": "Subnet0"
+        },
+        "RouteTableId": {
+          "Ref": "Routes"
+        }
+      }
+    },
+    "Subnet1": {
+      "Type": "AWS::EC2::Subnet",
+      "Condition": "MakeSubnet1",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "AvailabilityZone": {
+          "Fn::Select": [
+            1,
+            {
+              "Ref": "Zones"
+            }
+          ]
+        },
+        "CidrBlock": {
+          "Fn::Select": [
+            1,
+            {
+              "Fn::Cidr": [
+                "10.42.0.0/16",
+                3,
+                12
+              ]
+            }
+          ]
+        },
+        "MapPublicIpOnLaunch": true,
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "hangar"
+          },
+          {
+            "Key": "hangar-managed",
+            "Value": "true"
+          }
+        ]
+      }
+    },
+    "Subnet1Routes": {
+      "Type": "AWS::EC2::SubnetRouteTableAssociation",
+      "Condition": "MakeSubnet1",
+      "Properties": {
+        "SubnetId": {
+          "Ref": "Subnet1"
+        },
+        "RouteTableId": {
+          "Ref": "Routes"
+        }
+      }
+    },
+    "Subnet2": {
+      "Type": "AWS::EC2::Subnet",
+      "Condition": "MakeSubnet2",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "AvailabilityZone": {
+          "Fn::Select": [
+            2,
+            {
+              "Ref": "Zones"
+            }
+          ]
+        },
+        "CidrBlock": {
+          "Fn::Select": [
+            2,
+            {
+              "Fn::Cidr": [
+                "10.42.0.0/16",
+                3,
+                12
+              ]
+            }
+          ]
+        },
+        "MapPublicIpOnLaunch": true,
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "hangar"
+          },
+          {
+            "Key": "hangar-managed",
+            "Value": "true"
+          }
+        ]
+      }
+    },
+    "Subnet2Routes": {
+      "Type": "AWS::EC2::SubnetRouteTableAssociation",
+      "Condition": "MakeSubnet2",
+      "Properties": {
+        "SubnetId": {
+          "Ref": "Subnet2"
+        },
+        "RouteTableId": {
+          "Ref": "Routes"
+        }
+      }
+    },
+    "SecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Condition": "MakeNetwork",
+      "Properties": {
+        "GroupDescription": "Hangar environments: the broker dials their published ports",
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 32768,
+            "ToPort": 60999,
+            "CidrIp": {
+              "Ref": "BrokerCidr"
+            },
+            "Description": "published runtime ports, from the broker"
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "hangar"
+          },
+          {
+            "Key": "hangar-managed",
+            "Value": "true"
+          }
+        ]
+      }
+    },
+    "SecurityGroupSelf": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Condition": "MakeNetwork",
+      "Properties": {
+        "GroupId": {
+          "Ref": "SecurityGroup"
+        },
+        "IpProtocol": "-1",
+        "SourceSecurityGroupId": {
+          "Ref": "SecurityGroup"
+        },
+        "Description": "environments on the same network dial each other"
+      }
+    }
+  },
+  "Outputs": {
+    "RoleArn": {
+      "Description": "The role Hangar assumes (roleArn).",
+      "Value": {
+        "Fn::GetAtt": [
+          "HangarRole",
+          "Arn"
+        ]
+      }
+    },
+    "ExternalId": {
+      "Description": "The ExternalId the role requires (externalId).",
+      "Value": {
+        "Ref": "ExternalId"
+      }
+    },
+    "InstanceProfile": {
+      "Description": "The instance profile (instanceProfile).",
+      "Value": {
+        "Ref": "InstanceProfile"
+      }
+    },
+    "SnapshotBucket": {
+      "Description": "The snapshot bucket (snapshotBucket), or empty.",
+      "Value": {
+        "Ref": "SnapshotBucket"
+      }
+    },
+    "Subnet0": {
+      "Condition": "MakeSubnet0",
+      "Description": "A subnet (subnetIds).",
+      "Value": {
+        "Ref": "Subnet0"
+      }
+    },
+    "Subnet1": {
+      "Condition": "MakeSubnet1",
+      "Description": "A subnet (subnetIds).",
+      "Value": {
+        "Ref": "Subnet1"
+      }
+    },
+    "Subnet2": {
+      "Condition": "MakeSubnet2",
+      "Description": "A subnet (subnetIds).",
+      "Value": {
+        "Ref": "Subnet2"
+      }
+    },
+    "SecurityGroup": {
+      "Condition": "MakeNetwork",
+      "Description": "The security group (securityGroupIds).",
+      "Value": {
+        "Ref": "SecurityGroup"
+      }
+    }
+  }
+}

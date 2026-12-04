@@ -1,0 +1,100 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { describe, expect, it } from "bun:test";
+import { allActions } from "./permissions.ts";
+import { CLOUDFORMATION_PATH, cloudFormationTemplate, quickCreateLink, setupFiles, staleSetupFiles } from "./setup.ts";
+
+/**
+ * Neither `terraform validate` nor cfn-lint is available offline here, so this checks the templates' structure
+ * itself: every reference resolves, braces balance, and both grant exactly the listed actions.
+ */
+const copyOf = (edit?: (path: string, text: string) => string) => {
+  const copy = mkdtempSync(join(tmpdir(), "hangar-aws-setup-"));
+  for (const [name, text] of Object.entries(setupFiles())) {
+    mkdirSync(dirname(join(copy, name)), { recursive: true });
+    writeFileSync(join(copy, name), edit ? edit(name, text) : text);
+  }
+  return copy;
+};
+
+describe("AWS setup artifacts (deploy/terraform/hangar-aws and the CloudFormation template)", () => {
+  it("are what the permission list generates: run `bun run generate` after changing it", () => {
+    expect(staleSetupFiles(), "stale or missing generated files; run `bun run generate`").toEqual([]);
+  });
+
+  it("find a hand edit and a hand-added file", () => {
+    const main = "deploy/terraform/hangar-aws/main.tf";
+    const edited = copyOf((path, text) => (path === main ? text.replace('"ec2:TerminateInstances"', '"ec2:TerminateInstances",\n          "iam:CreateUser"') : text));
+    expect(staleSetupFiles(edited)).toEqual([main]);
+    const added = copyOf();
+    writeFileSync(join(added, "deploy/cloudformation/hangar-aws/admin.json"), "{}");
+    expect(staleSetupFiles(added)).toEqual(["deploy/cloudformation/hangar-aws/admin.json"]);
+  });
+
+  it("the module and the template each grant every listed action, and nothing else", () => {
+    const files = setupFiles();
+    const granted = (text: string) => new Set([...text.matchAll(/"((?:ec2|ssm|iam|sts|s3|pricing|servicequotas|ce):[A-Za-z0-9]+)"(?!\s*[:=])/g)].map((m) => m[1]!));
+    const listed = new Set(allActions());
+    const module = granted(files["deploy/terraform/hangar-aws/main.tf"]!);
+    const template = granted(files[CLOUDFORMATION_PATH]!);
+    // The trust policy's sts:AssumeRole and the instance role's are the setup's own, not the role's grants.
+    for (const set of [module, template]) set.delete("sts:AssumeRole");
+    expect([...module].filter((a) => !listed.has(a))).toEqual([]);
+    expect([...listed].filter((a) => !module.has(a))).toEqual([]);
+    expect([...template].filter((a) => !listed.has(a))).toEqual([]);
+    expect([...listed].filter((a) => !template.has(a))).toEqual([]);
+  });
+
+  it("the CloudFormation template's references all resolve", () => {
+    const template = cloudFormationTemplate() as { Parameters: Record<string, unknown>; Conditions: Record<string, unknown>; Resources: Record<string, { Type: string; Condition?: string; DependsOn?: string }>; Outputs: Record<string, { Condition?: string }> };
+    const names = new Set([...Object.keys(template.Parameters), ...Object.keys(template.Resources), "AWS::Partition", "AWS::AccountId", "AWS::Region", "AWS::StackName"]);
+    const problems: string[] = [];
+    const walk = (value: unknown, where: string) => {
+      if (Array.isArray(value)) return value.forEach((v, i) => walk(v, `${where}[${i}]`));
+      if (!value || typeof value !== "object") return;
+      for (const [key, inner] of Object.entries(value)) {
+        if (key === "Ref" && !names.has(inner as string)) problems.push(`${where}: Ref ${String(inner)}`);
+        if (key === "Fn::GetAtt" && !(String((inner as string[])[0]) in template.Resources)) problems.push(`${where}: GetAtt ${String(inner)}`);
+        if (key === "Condition" && typeof inner === "string" && !(inner in template.Conditions)) problems.push(`${where}: Condition ${inner}`);
+        if (key === "Fn::Sub") for (const [, name] of (inner as string).matchAll(/\$\{([^}!]+)\}/g)) if (!names.has(name!)) problems.push(`${where}: Sub \${${name}}`);
+        walk(inner, `${where}.${key}`);
+      }
+    };
+    walk(template, "template");
+    expect(problems).toEqual([]);
+    for (const [name, resource] of Object.entries(template.Resources)) {
+      expect(resource.Type, name).toMatch(/^AWS::(IAM|S3|EC2)::[A-Za-z]+$/);
+      if (resource.Condition) expect(template.Conditions, name).toHaveProperty(resource.Condition);
+      if (resource.DependsOn) expect(template.Resources, name).toHaveProperty(resource.DependsOn);
+    }
+    // A Ref to a resource that may not exist is only in an output under the same condition.
+    for (const [name, output] of Object.entries(template.Outputs)) if (output.Condition) expect(template.Conditions, name).toHaveProperty(output.Condition);
+  });
+
+  it("the Terraform module's braces and brackets balance, and every resource it refers to is declared", () => {
+    for (const [path, text] of Object.entries(setupFiles())) {
+      if (!path.endsWith(".tf")) continue;
+      const stripped = text.replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/#.*$/gm, "");
+      expect([...stripped.matchAll(/\{/g)].length, path).toBe([...stripped.matchAll(/\}/g)].length);
+      expect([...stripped.matchAll(/\[/g)].length, path).toBe([...stripped.matchAll(/\]/g)].length);
+    }
+    const all = Object.entries(setupFiles())
+      .filter(([p]) => p.endsWith(".tf"))
+      .map(([, t]) => t)
+      .join("\n");
+    const declared = new Set([...all.matchAll(/^(?:resource|data) "([a-z0-9_]+)" "([a-z0-9_]+)"/gm)].map((m) => `${m[1]}.${m[2]}`));
+    const variables = new Set([...all.matchAll(/^variable "([a-z0-9_]+)"/gm)].map((m) => m[1]!));
+    for (const [, type, name] of all.matchAll(/\b(aws_[a-z0-9_]+)\.([a-z0-9_]+)\b/g)) expect(declared.has(`${type}.${name}`), `${type}.${name}`).toBe(true);
+    for (const [, type, name] of all.matchAll(/\bdata\.([a-z0-9_]+)\.([a-z0-9_]+)\b/g)) expect(declared.has(`${type}.${name}`), `data.${type}.${name}`).toBe(true);
+    for (const [, name] of all.matchAll(/\bvar\.([a-z0-9_]+)/g)) expect(variables.has(name!), `var.${name}`).toBe(true);
+  });
+
+  it("a Quick-Create link fills in the ExternalId and the trusted principal", () => {
+    const link = new URL(quickCreateLink({ region: "eu-central-1", templateUrl: "https://bucket.s3.amazonaws.com/hangar-aws.json", externalId: "hx-0123456789abcdef", trustedPrincipalArn: "arn:aws:iam::111122223333:user/hangar-broker" }));
+    expect(link.host).toBe("eu-central-1.console.aws.amazon.com");
+    const params = new URLSearchParams(link.hash.slice(link.hash.indexOf("?") + 1));
+    expect(link.hash.startsWith("#/stacks/quickcreate?")).toBe(true);
+    expect(Object.fromEntries(params)).toEqual({ templateURL: "https://bucket.s3.amazonaws.com/hangar-aws.json", stackName: "hangar", param_ExternalId: "hx-0123456789abcdef", param_TrustedPrincipalArn: "arn:aws:iam::111122223333:user/hangar-broker" });
+  });
+});
