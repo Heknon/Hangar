@@ -9,7 +9,7 @@ import { buildSite, consoleTokens, type BuildResult } from "./build.ts";
 import { CLI_REFERENCE_PATH, cliReference } from "./cli-reference.ts";
 import { DEMO_IDS, normalize, readDemo, recordDemo } from "./demo.ts";
 import { DOCS_DIR } from "./docs.ts";
-import { CUTS, HEADLINE, KEEP, SUBHEAD, transcript } from "./landing.ts";
+import { CONSOLE_SHOTS, consoleShots, CUTS, HEADLINE, KEEP, SUBHEAD, transcript } from "./landing.ts";
 import { NAV } from "./nav.ts";
 import { rewriteHref } from "./markdown.ts";
 import { INSTALL_COMMAND, REPO_URL } from "./site-config.ts";
@@ -185,6 +185,17 @@ describe("the built site", () => {
       }
     }
     expect(broken).toEqual([]);
+  });
+
+  it("shows the committed console screenshots, and refuses to build without them", () => {
+    for (const name of CONSOLE_SHOTS) expect(statSync(join(out, "_site", name)).size).toBeGreaterThan(10_000);
+    expect(readFileSync(join(out, "site", "index.html"), "utf8")).toContain('src="/_site/console-light.png"');
+    const empty = mkdtempSync(join(tmpdir(), "hangar-no-shots-"));
+    try {
+      expect(() => consoleShots(empty)).toThrow("console-light.png and console-dark.png missing from");
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
   });
 
   it("links to the repository only for files it has", () => {

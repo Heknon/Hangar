@@ -193,9 +193,17 @@ const DEVCONTAINER = `{
   }
 }`;
 
+/** The console screenshots, committed in assets/; the build fails without them. */
+export const CONSOLE_SHOTS = ["console-light.png", "console-dark.png"];
+
+/** The screenshots' bytes by name; throws, saying how to make them, when one is missing from `dir`. */
+export function consoleShots(dir = ASSET_DIR): Record<string, Uint8Array> {
+  const missing = CONSOLE_SHOTS.filter((name) => !existsSync(join(dir, name)));
+  if (missing.length) throw new Error(`${missing.join(" and ")} missing from ${dir}: run bun apps/site/scripts/console-shot.ts (it says what it needs) and commit them`);
+  return Object.fromEntries(CONSOLE_SHOTS.map((name) => [name, readFileSync(join(dir, name))]));
+}
+
 function screenshot(): Raw {
-  const has = existsSync(join(ASSET_DIR, "console-light.png")) && existsSync(join(ASSET_DIR, "console-dark.png"));
-  if (!has) return html``;
   return problem(
     "console",
     "See every environment in one place",
@@ -233,10 +241,7 @@ export async function buildLanding(): Promise<{ html: string; files: Record<stri
   const demo = readDemo();
   const table = await priceTable();
   const files: Record<string, Uint8Array | string> = { "_site/prices.json": JSON.stringify(table) };
-  for (const name of ["console-light.png", "console-dark.png"]) {
-    const path = join(ASSET_DIR, name);
-    if (existsSync(path)) files[`_site/${name}`] = readFileSync(path);
-  }
+  for (const [name, bytes] of Object.entries(consoleShots())) files[`_site/${name}`] = bytes;
 
   const body = html`${topbar("landing")}
 <main id="main">
