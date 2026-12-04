@@ -67,8 +67,20 @@ fetch() { hangar-docker run --rm ${ALPINE} sh -c "wget -q -T 3 -O /dev/null '$1'
 echo "container v4: $(fetch http://169.254.169.254/)"
 [ -z "$V6" ] || echo "container v6: $(fetch 'http://[fd00:ec2::254]/')"
 echo "container elsewhere: $(fetch http://169.254.10.10/)"
+# The ways out a rootless container has: another user inside (a subordinate uid), the host's network, either networking.
+fetchx() { opts="$1"; shift; hangar-docker run --rm $opts ${ALPINE} sh -c "wget -q -T 3 -O /dev/null '$1' && echo reached || echo blocked" 2>&1 | tail -1; }
+echo "as user 1000: $(fetchx '--user 1000' http://169.254.169.254/)"
+echo "slirp4netns: $(fetchx '--network slirp4netns' http://169.254.169.254/)"
+echo "pasta: $(fetchx '--network pasta' http://169.254.169.254/)"
+echo "host network: $(fetchx '--network host' http://169.254.169.254/)"
+echo "host network as user 1000: $(fetchx '--network host --user 1000' http://169.254.169.254/)"
+echo "host network as user 1000, elsewhere: $(fetchx '--network host --user 1000' http://169.254.10.10/)"
+echo "subuid range: $(grep -o 'skuid { [^}]* }' /etc/hangar/imds.nft | head -1)"
 nft delete table inet hangar_imds
-echo "container v4 without the rules: $(fetch http://169.254.169.254/)"
+echo "hangar-docker without the rules: $(hangar-docker run --rm ${ALPINE} true >/dev/null 2>&1 && echo ran || echo refused)"
+podman_direct() { runuser -u hangar -- env XDG_RUNTIME_DIR=/run/user/$uid HOME=/home/hangar sh -c "cd && podman run --rm $1 ${ALPINE} wget -q -T 3 -O /dev/null http://169.254.169.254/ >/dev/null 2>&1 && echo reached || echo blocked" 2>&1 | tail -1; }
+echo "container v4 without the rules: $(podman_direct '')"
+echo "host network as user 1000 without the rules: $(podman_direct '--network host --user 1000')"
 `;
 
 describe.skipIf(!dockerOk)("the instance keeps environments off the metadata service (a real Ubuntu 24.04 container)", () => {
@@ -107,6 +119,13 @@ describe.skipIf(!dockerOk)("the instance keeps environments off the metadata ser
     expect(line("hangar elsewhere")).toBe("reached");
     expect(line("container v4")).toBe("blocked");
     expect(line("container elsewhere")).toBe("reached");
+    // A subordinate uid and the host's network do not get around it (review round 3: the subuid range).
+    for (const way of ["as user 1000", "slirp4netns", "pasta", "host network", "host network as user 1000"]) expect([way, line(way)]).toEqual([way, "blocked"]);
+    expect(line("host network as user 1000, elsewhere")).toBe("reached");
+    expect(line("subuid range")).toMatch(/^skuid \{ \d+, \d+-\d+ \}$/);
+    expect(line("host network as user 1000 without the rules")).toBe("reached");
+    // Without the table, hangar-docker runs nothing.
+    expect(line("hangar-docker without the rules")).toBe("refused");
     if (line("v6") === undefined) {
       expect(line("root v6")).toBe("reached");
       expect(line("hangar v6")).toMatch(/^blocked /);

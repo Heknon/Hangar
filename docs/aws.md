@@ -210,10 +210,14 @@ actions AWS has no resource-level permissions for. Each one is listed with its r
 - **The instance role stays out of reach.** The environment runs as the user `hangar` in rootless Podman, whose
   networking (pasta or slirp4netns) makes the container's connections as that user's sockets on the host, so
   the metadata service's hop limit of 1 does not stop them. User data loads an nftables table (`hangar_imds`,
-  from a systemd unit at every boot) that rejects that user's packets to 169.254.169.254 and fd00:ec2::254. The
-  SSM agent runs as root and keeps the role. `instance.test.ts` checks this in a real Ubuntu 24.04 container:
+  from a systemd unit at every boot) that rejects that user's packets to 169.254.169.254 and fd00:ec2::254. It
+  matches hangar's uid and its whole subordinate uid range from /etc/subuid, since a container that runs as
+  another user on the host's network (`--network host --user 1000`) connects as one of those. hangar's user
+  manager requires the unit (a `user@.service` drop-in), and `hangar-docker` refuses to run anything while the
+  table is not loaded. The SSM agent runs as root and keeps the role. `instance.test.ts` checks this in a real Ubuntu 24.04 container:
   the user and a rootless container started through `hangar-docker` reach the address without the table and
-  not with it, root and other addresses still do. That container has no IPv6, so the IPv6 rule is loaded
+  not with it, root and other addresses still do. Containers on slirp4netns, pasta and the host's
+  network, as root or as another user, are blocked too. That container has no IPv6, so the IPv6 rule is loaded
   there but not exercised.
 - **Tags.** The instance, its volumes, its network interface and its snapshots are tagged when they are made:
   `hangar-managed`, `hangar-env` (the envId), `hangar-owner` (an HMAC of the owner's id, never a name or an

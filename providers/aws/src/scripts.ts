@@ -225,6 +225,8 @@ main(sys.argv[1:])
 
 /** hangar-docker: rootless Podman as the unprivileged `hangar` user, with the docker CLI's words. */
 export const DOCKER = `#!/bin/sh
+# Nothing of an environment's runs while the metadata service is open to it (hangar-imds.service).
+nft list table inet hangar_imds >/dev/null 2>&1 || { echo "hangar-docker: the metadata-service block (hangar-imds) is not loaded; refusing" >&2; exit 1; }
 uid=$(id -u hangar)
 cd /home/hangar
 exec runuser -u hangar -- env XDG_RUNTIME_DIR=/run/user/$uid HOME=/home/hangar podman "$@"
@@ -234,24 +236,30 @@ exec runuser -u hangar -- env XDG_RUNTIME_DIR=/run/user/$uid HOME=/home/hangar p
  * The instance metadata service (169.254.169.254, and fd00:ec2::254 on IPv6) hands out the instance role's
  * credentials to whoever asks from the instance. Rootless Podman's networking (pasta, or slirp4netns) makes an
  * environment's connections as host sockets of the user `hangar`, so the hop limit of 1 does not stop them: this
- * nftables table rejects that user's packets to the metadata addresses, and the SSM agent (root) keeps it.
+ * nftables table rejects that user's packets to the metadata addresses, and the SSM agent (root) keeps it. A
+ * container user other than root (`--user 1000`), on the host's network (`--network host`), makes them as one of
+ * hangar's subordinate uids (/etc/subuid), so `uids` is hangar's uid and its whole subuid range (`1001, 100000-165535`).
  */
-export function imdsRules(uid: number | string): string {
+export function imdsRules(uids: string): string {
   return [
     "table inet hangar_imds",
     "delete table inet hangar_imds",
     "table inet hangar_imds {",
     "  chain output {",
     "    type filter hook output priority 0; policy accept;",
-    `    meta skuid ${uid} ip daddr 169.254.169.254 reject`,
-    `    meta skuid ${uid} ip6 daddr fd00:ec2::254 reject`,
+    `    meta skuid { ${uids} } ip daddr 169.254.169.254 reject`,
+    `    meta skuid { ${uids} } ip6 daddr fd00:ec2::254 reject`,
     "  }",
     "}",
     "",
   ].join("\n");
 }
 
-/** Loads the rules at every boot, before the network and the user's services, and now. */
+/**
+ * Loads the rules at every boot, before the network and the user's services, and now. hangar's user manager
+ * (user@.service, which lingering starts) requires it (IMDS_REQUIRED), so it does not start without the block,
+ * and hangar-docker refuses to run while the table is missing.
+ */
 const IMDS_UNIT = `[Unit]
 Description=Hangar: environments may not reach the instance metadata service
 DefaultDependencies=no
@@ -265,6 +273,12 @@ ExecStart=/usr/sbin/nft -f /etc/hangar/imds.nft
 
 [Install]
 WantedBy=sysinit.target
+`;
+
+/** user@.service's drop-in: every user manager (hangar's runs the environments) needs the block, and starts after it. */
+const IMDS_REQUIRED = `[Unit]
+Requires=hangar-imds.service
+After=hangar-imds.service
 `;
 
 const heredoc = (path: string, body: string, mode: string) => `cat > "${path}" <<'HANGAR_EOF'\n${body}HANGAR_EOF\nchmod ${mode} "${path}"\n`;
@@ -300,9 +314,13 @@ export function userData(): string {
     "id hangar >/dev/null 2>&1 || useradd --create-home --shell /usr/sbin/nologin hangar",
     // Before anything runs as hangar: its packets to the metadata service are rejected, now and at every boot.
     "mkdir -p /etc/hangar",
-    heredoc("/etc/hangar/imds.nft.in", imdsRules("HANGAR_UID"), "0644"),
-    `sed "s/HANGAR_UID/$(id -u hangar)/" /etc/hangar/imds.nft.in > /etc/hangar/imds.nft`,
+    heredoc("/etc/hangar/imds.nft.in", imdsRules("HANGAR_UIDS"), "0644"),
+    // hangar's uid and every subordinate range of its in /etc/subuid (useradd gives it one).
+    `uids="$(id -u hangar)$(awk -F: '$1 == "hangar" { printf ", %d-%d", $2, $2 + $3 - 1 }' /etc/subuid)"`,
+    `sed "s/HANGAR_UIDS/$uids/" /etc/hangar/imds.nft.in > /etc/hangar/imds.nft`,
     heredoc("/etc/systemd/system/hangar-imds.service", IMDS_UNIT, "0644"),
+    "mkdir -p /etc/systemd/system/user@.service.d",
+    heredoc("/etc/systemd/system/user@.service.d/hangar-imds.conf", IMDS_REQUIRED, "0644"),
     "systemctl daemon-reload",
     "systemctl enable --now hangar-imds.service",
     "loginctl enable-linger hangar",
