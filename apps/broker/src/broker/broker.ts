@@ -372,8 +372,9 @@ export async function createBroker(options: BrokerOptions): Promise<Broker> {
   }
   try {
     const store = await Store.open(tracedDb(db), box);
-    // Kinds' own keys (an AWS provider's ExternalId) come from the encryption key, so every replica agrees.
-    const kindKey = createHmac("sha256", encryptionKey).update("hangar provider kinds").digest();
+    // Kinds' own keys (an AWS user's ExternalId) come from a secret of their own, kept in the database: every
+    // replica agrees, and they do not change with the encryption key.
+    const kindKey = await store.stableSecret("provider_kinds_key");
     const broker = new Broker({ ...options, telemetryKey, kindKey }, store, await loadSigner(store, config.publicUrl));
     await broker.accounts.init();
     // Billing exists only in cloud mode (billing.md): a self-hosted broker never evaluates the module.

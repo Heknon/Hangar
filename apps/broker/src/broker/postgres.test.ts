@@ -52,6 +52,12 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
     expect(raw.rows[0]!.value).not.toContain("glpat");
     const keys = await Promise.all(stores.map((s) => s.signingKey(async () => JSON.stringify({ kid: randomBytes(4).toString("hex") }))));
     expect(new Set(keys).size).toBe(1);
+    // The provider kinds' key (an AWS ExternalId's): one for every replica, random, kept encrypted.
+    const kindKeys = await Promise.all(stores.map((s) => s.stableSecret("provider_kinds_key")));
+    expect(new Set(kindKeys.map((k) => k.toString("hex"))).size).toBe(1);
+    expect(kindKeys[0]!).toHaveLength(32);
+    const stored = await replicas[0]!.query<{ value: string }>("select value from meta where key = 'provider_kinds_key'");
+    expect(stored.rows[0]!.value).not.toContain(kindKeys[0]!.toString("base64"));
     await replicas[0]!.query("delete from signing_keys");
     await Promise.all(stores.map((s) => s.close()));
     await expect(Store.open(postgresDb(url, { max: 1 }), secretBox(randomBytes(32)))).rejects.toThrow(/encryption key does not match/);
