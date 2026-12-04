@@ -3,7 +3,7 @@ import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { cli, tempDir } from "../test-helpers.ts";
-import { lockDataDir, providerEnv, selfProviders } from "./server.ts";
+import { localPolicy, lockDataDir, providerEnv, selfProviders } from "./server.ts";
 
 const fixtures = join(import.meta.dirname, "..", "fixtures");
 /** A built-in provider is this CLI itself: `hangar provider serve memory`. */
@@ -63,6 +63,14 @@ describe("hangar spec --offline", () => {
     );
     expect(await cli(["spec", "--offline", "--template-dir", "templates", "--template", "nope"], { cwd: fixtures })).toMatchObject({ code: 3, err: expect.stringMatching(/^error not_found: template nope not found/) });
     expect(await cli(["spec", "--policy", "policy.yaml"], { cwd: fixtures })).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: --policy needs --offline\nusage: hangar spec \[options\]\n/) });
+  });
+});
+
+describe("server start --local's policy", () => {
+  it("allows everything and keeps snapshots, so fork and resuming a deleted environment work", () => {
+    const policy = localPolicy();
+    expect(policy.snapshots.enabled).toBe(true);
+    expect(policy.images.allow).toEqual(["**"]);
   });
 });
 

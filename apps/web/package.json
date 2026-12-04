@@ -7,7 +7,7 @@
     "dev": "vite",
     "dev:mock": "bun dev/dev-mock.ts",
     "mock-broker": "bun dev/mock-broker.ts",
-    "build": "tsc -p tsconfig.json && vite build",
+    "build": "tsc -p tsconfig.json && vite build && bun ../site/src/build.ts --out dist",
     "typecheck": "tsc -p tsconfig.json",
     "test": "bun test --parallel",
     "dev:real": "bun dev/dev-real.ts"

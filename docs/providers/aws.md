@@ -5,7 +5,7 @@ volume of its own. The volume outlives pauses, spot interruptions and instance r
 deleted with the environment. Hangar works in the account through a role it assumes, and that role may
 only change resources tagged `hangar-managed=true`.
 
-The code is in [`providers/aws`](../providers/aws). The design is next.md section 9, "AWS (EC2 + EBS)".
+The code is in [`providers/aws`](../../providers/aws). The design is next.md section 9, "AWS (EC2 + EBS)".
 
 ## Setting it up
 
@@ -36,11 +36,11 @@ is bound to it in one of two ways, depending on how the broker signs in (next se
 
 Make the role with either generated artifact. Both come from the same permission list:
 
-- **CloudFormation**: [`deploy/cloudformation/hangar-aws/template.json`](../deploy/cloudformation/hangar-aws/template.json).
+- **CloudFormation**: [`deploy/cloudformation/hangar-aws/template.json`](../../deploy/cloudformation/hangar-aws/template.json).
   Set `OidcIssuer` for keyless, or `TrustedPrincipalArn` otherwise. When the operator publishes the template
   to S3 and sets `userProviders.aws.templateUrl`, the setup steps give a Quick-Create link with the issuer and
   your External ID already filled in.
-- **Terraform**: the module [`deploy/terraform/hangar-aws`](../deploy/terraform/hangar-aws):
+- **Terraform**: the module [`deploy/terraform/hangar-aws`](../../deploy/terraform/hangar-aws):
 
   ```hcl
   module "hangar_aws" {
@@ -84,7 +84,7 @@ The role's outputs are what the form asks for: `role_arn` and `instance_profile`
 ### 2. How the broker signs in
 
 - **Hangar's identity (keyless, recommended).** The broker asks its own workload identity issuer (the one
-  environments get tokens from, [architecture](architecture.md#workload-identity)) for a token for AWS, and
+  environments get tokens from, [architecture](../architecture.md#workload-identity)) for a token for AWS, and
   trades it for the role's credentials with AssumeRoleWithWebIdentity. Why it is the default:
   - no AWS secret exists anywhere, so there is nothing to paste, store, leak or rotate;
   - each token lasts 15 minutes and works only for your role;
@@ -116,8 +116,8 @@ days. An operator can keep the key in AWS KMS instead, so it never leaves KMS:
 # broker.yaml
 identitySigning:
   kms:
-    keyArn: arn:aws:kms:eu-central-1:111122223333:key/0f1e2d3c-...
-    # previousKeyArns: [arn:aws:kms:eu-central-1:111122223333:key/9a8b7c6d-...]   # after a rotation
+    keyArn: arn:aws:kms:eu-central-1:111122223333:key/0f1e2d3c-4b5a-6978-8091-a2b3c4d5e6f7
+    # previousKeyArns: [arn:aws:kms:eu-central-1:111122223333:key/9a8b7c6d-5e4f-3a2b-1c0d-e9f8a7b6c5d4]   # after a rotation
     # accessKeyIdEnv: HANGAR_KMS_ACCESS_KEY_ID          # the broker's credentials for KMS (defaults shown)
     # secretAccessKeyEnv: HANGAR_KMS_SECRET_ACCESS_KEY
     # sessionTokenEnv: HANGAR_KMS_SESSION_TOKEN
@@ -132,7 +132,7 @@ SHA-256 of the key ARN, so every replica publishes the same one. KMS does not ro
 broker does not either: to rotate, make a new key, point `keyArn` at it and move the old ARN to
 `previousKeyArns`. The broker then signs only with the new key and publishes both public halves, so tokens the
 old key signed keep verifying until they expire. Remove the old ARN (and schedule the key's deletion) after the
-longest token lifetime has passed; a previous key KMS no longer answers for simply drops out of the JWKS, while
+longest token lifetime has passed; a previous key KMS no longer answers for drops out of the JWKS, while
 the signing key must answer.
 
 The broker's credentials for KMS come from the three variables above when they are set. Otherwise it uses AWS's
@@ -198,7 +198,7 @@ The test runs these steps in order and stops at the first one that fails:
 
 The full list, with each grant's IAM actions and scope, is generated: [aws-permissions.md](aws-permissions.md).
 The Terraform module, the CloudFormation template and the connection test's simulation all read the same list in
-[`providers/aws/src/permissions.ts`](../providers/aws/src/permissions.ts). `bun run generate` writes them, and
+[`providers/aws/src/permissions.ts`](../../providers/aws/src/permissions.ts). `bun run generate` writes them, and
 `bun run check` fails when a generated file differs from the list (`providers/aws/src/setup.test.ts`). The
 artifacts are checked structurally there: `terraform validate` and cfn-lint were not available offline.
 

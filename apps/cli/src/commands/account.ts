@@ -244,8 +244,8 @@ Create an API token for scripts and CI. It is printed once; store it then.
                        policy allows)
   --json               print the token and its details as JSON
 
-A CI token for hangar run --temporary:
-  hangar token create ci --scope envs:create,envs:run,envs:delete --template ci
+A token for CI jobs that create, run in and delete ci-* environments:
+  hangar token create ci --scope envs:create,envs:run,envs:delete --names 'ci-*'
 `;
 
 async function tokenCreate(argv: string[], ctx: Ctx): Promise<number> {

@@ -25,6 +25,7 @@ harness ──Hangar protocol──▶ broker ──provider protocol──▶ p
 | `packages/sdk` | `@hangar/sdk`, the TypeScript SDK: generated types and operations, a hand-written layer, and webhook verification. See [The API document and the SDKs](#the-api-document-and-the-sdks). |
 | `sdks/python`, `sdks/terraform` | The Python SDK (`hangar-sdk`, standard library only) and the `hangar/hangar` Terraform provider (Go). |
 | `examples/webhooks` | Webhook receivers in TypeScript, Python and Go that check the signature, run by its test against a broker. |
+| `apps/site` | The docs (`/docs`) and cloud mode's landing page (`/`), built to static files beside the console. See [The public site and the docs](#the-public-site-and-the-docs). |
 | `apps/cli` | The one `hangar` binary: the command tree and its registry, `server start` (broker and gateway), `gateway start`, `provider serve <kind>`, `airgap`, and its builds (one executable per platform, and the slim one the bundle ships). See [The CLI](#the-cli). |
 
 Everything runs on Bun (see [Runtime](#runtime-bun)).
@@ -1139,7 +1140,7 @@ The same issuer signs the broker's own keyless sign-in to a user's AWS account (
 `KindContext.identity`): subject `provider:<ExternalId>`, audience `sts.amazonaws.com`, only `sub` among Hangar's
 claims, and never through `policy.identity` (it is the provider's credential, not an environment's). With
 broker.yaml `identitySigning.kms` the key lives in AWS KMS (`identity-kms.ts`): ES256 by KMS Sign, the JWKS from
-GetPublicKey, the `kid` the SHA-256 of the key ARN, no rotation by the broker (docs/aws.md).
+GetPublicKey, the `kid` the SHA-256 of the key ARN, no rotation by the broker (docs/providers/aws.md).
 
 ## Move and cross-provider fork
 
@@ -1602,7 +1603,7 @@ typed into a kind's form is personal, and every `auth.` value secret (`formValue
 of telemetry without code of its own. Every value given is checked against its field's type, size, pattern and
 choices, shown or not, and values for fields a condition hides are dropped before the kind sees them. An edit
 leaves out empty text and empty lists, so the stored values stay. The built-in kinds are
-`kubernetes`, `openshift`, `aws` ([aws.md](aws.md)) and `hetzner` ([hetzner.md](hetzner.md));
+`kubernetes`, `openshift`, `aws` ([aws.md](providers/aws.md)) and `hetzner` ([hetzner.md](providers/hetzner.md));
 `BrokerOptions.providerKinds` adds more.
 
 A kind's `define` is given the owner's user id, and its `viewFor(owner)` serves that user's view when it holds
@@ -1741,15 +1742,19 @@ while that process lives), and that the bundle is usable: `--bundle` (a director
 checkout's `packages/bundle/dist`, else the published image, which must be present or pullable; it prints
 which one it uses. A failure while starting closes what started and exits non-zero. The data directory is
 0700 under umask 077, and what PGlite writes is made owner-only (its file system writes 0666). The local
-instance's token and gateway secret are generated once into `local.json`; the default template is plain
-Debian with user `dev`. The CLI's instance is `local` for the default port and data directory, `local-<port>`
+instance's token and gateway secret are generated once into `local.json`; the default template is
+Debian with git, curl and ssh (`buildpack-deps:bookworm-scm`) with user `dev`, so `hangar new --repo` can
+clone. Its policy allows everything, as with no policy file, and turns snapshots on, kept in
+`<data>/snapshots`, so fork and resuming a deleted environment work. `HANGAR_DOCKER_NAME_PREFIX` replaces the
+containers' `hangar-local` prefix, for a second local server on one Docker. The CLI's instance is `local` for the default port and data directory, `local-<port>`
 otherwise, and the banner says when the current instance changed. The provider child gets an allowlist of
 the shell's environment (PATH, HOME, the Docker and OTLP variables; `inheritEnv: false` in its provider
 config), never its tokens or cloud keys. Only the `open` network profile is mapped, to Docker's bridge:
 there is no egress control, so `restricted` is refused rather than run open. Environments reach the broker
 on Docker's bridge address.
 
-**The console** is embedded in the full build: `build.ts` builds apps/web into `apps/cli/dist/.console`
+**The console** is embedded in the full build: `build.ts` builds apps/web into `apps/cli/dist/.console`,
+runs apps/site's build into the same directory (see [The public site and the docs](#the-public-site-and-the-docs)),
 and compiles a generated entry that registers each file (a Bun file import) before bin.ts runs. `server start`
 writes it out once into `<dataDir>/console-<hash>` and serves it, unless broker.yaml names `ui.dir` or a
 checkout has `apps/web/dist`. **Self as provider.** A provider whose `cli` starts with `hangar` is this same
@@ -1764,6 +1769,35 @@ environment build. It puts the image's `BUN_OPTIONS`, `BUN_BE_BUN` and `NODE_OPT
 runs (lib/hangar moved them aside). Under `sudo`, `/usr/local/sbin/hangar` (written by bootstrap when policy
 allows OS packages) runs the bundle's `hangar`; the sudoers rule allows exactly `hangar package setup
 <eco>` and `hangar package install <eco> *`, and the `apt-get` and `dnf` wrappers run `hangar package os`.
+
+## The public site and the docs
+
+`apps/site` builds static files into the console's directory (`bun apps/site/src/build.ts --out <dir>`; apps/web's
+`build` and the CLI's full build run it): `docs/**` from the Markdown pages `nav.ts` lists (docs/design is not
+published) and the API reference generated from docs/api/openapi.json, `docs/search.json` for the docs' search,
+`site/index.html` for the landing page, and the site's own stylesheet, script, fonts and price table under
+`/_site/` (not `/assets/`, which the console's build owns). Pages are HTML from template literals and Bun's
+Markdown renderer; the one script is bundled by Bun.build and adds copy buttons, search, the calculator and the
+terminal playback, and every page reads without it. Nothing is loaded from another origin, so the same build
+serves air-gapped, and no page has an inline script (the console's CSP).
+
+The broker's static handler (`static.ts`) serves `/docs/<page>` from `<page>.html` or `<page>/index.html`, and
+`docs/404.html` with 404 for any other path under `/docs`, in both modes. `/site/**` is never served directly.
+In cloud mode, `/` without a session cookie is the landing page and with one is the console (`Vary: Cookie`);
+self-hosted, `/` is always the console's sign-in. `GET /v1/exchange-rates` (public) gives the calculator the
+broker's exchange rates, so it shows every amount in US dollars as the console does. It serves only the rates
+the broker already holds (`Currencies.held`) and never fetches for the request: each broker asks its rates
+source when it starts and hourly after (`startRefresh`, with the in-process timers; in external mode signed-in
+requests that need rates refresh them), and the ECB's are fetched at most once a day whatever asks.
+
+What the pages say is read from the code, and `apps/site/src/site.test.ts` fails when it drifts:
+docs/reference/cli.md is written from the CLI's command definitions (`bun run generate`); the providers table
+from each provider's capabilities; the plans from the broker's billing defaults; every `hangar` line in the
+docs must name a command whose usage lists its options; every link and anchor must resolve; the copy is held
+to a banned-word list (`apps/site/slop-allow.txt` for the exceptions). The landing page's terminals are
+recorded from the real CLI against a broker, a gateway and two in-memory providers priced from the bundled AWS
+and Hetzner sheets that run the bundle's control server and snapshot code (`apps/site/src/demo.ts`,
+fixtures/demo.json); the test records them again and compares.
 
 ## Templates and the public catalog
 

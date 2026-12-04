@@ -5,7 +5,7 @@ Volume of its own for `$HOME` and the workspace. The Volume outlives pauses and 
 deleted with the environment. Hangar works in the project with an API token and changes only what it labelled
 `hangar-managed=true` under its own prefix.
 
-The code is in [`providers/hetzner`](../providers/hetzner). The design is next.md section 9, "Hetzner Cloud",
+The code is in [`providers/hetzner`](../../providers/hetzner). The design is next.md section 9, "Hetzner Cloud",
 and "Common shape for VM clouds". Robot (dedicated servers), Kubernetes on Hetzner and zone verbs are not part
 of it.
 

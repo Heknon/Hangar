@@ -16,6 +16,8 @@ const PUBLIC_ROUTES: ReadonlySet<string> = new Set([
   "GET /healthz",
   "GET /readyz",
   "GET /v1/openapi.json",
+  // The exchange rates in force, for the public site's cost calculator (no one is signed in there).
+  "GET /v1/exchange-rates",
   "GET /v1/auth/providers",
   "POST /v1/auth/login",
   "POST /v1/auth/session",

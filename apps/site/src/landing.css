@@ -1,0 +1,516 @@
+/* The landing page: a centered hero over its demo, a trust list, problem sections with one demo each
+   (alternating sides on wide screens), the calculator, questions and a closing band. Tokens and controls are
+   the docs' (site.css). */
+
+.landing main {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 0 24px;
+}
+
+.hero {
+  padding: 96px 0 48px;
+  text-align: center;
+}
+.eyebrow {
+  margin: 0 0 16px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.hero h1 {
+  margin: 0 auto;
+  max-width: 16ch;
+  font-size: clamp(32px, 5.4vw, 56px);
+  line-height: 1.06;
+  letter-spacing: -0.025em;
+  font-weight: 650;
+  text-wrap: balance;
+}
+.hero-sub {
+  margin: 24px auto 32px;
+  max-width: 56ch;
+  font-size: 18px;
+  line-height: 1.5;
+  color: var(--text-2);
+  text-wrap: pretty;
+}
+.hero .install-line {
+  max-width: 880px;
+  margin: 0 auto;
+  text-align: left;
+}
+
+/* The one-line install command, with its copy button beside it. */
+.install-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 4px 4px 4px 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+}
+.install-line code {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 8px 0;
+  font-size: 13px;
+  white-space: nowrap;
+  background: none;
+  border: 0;
+}
+.install-line .t-prompt {
+  color: var(--muted);
+}
+.install-line .copy {
+  position: static;
+  flex: none;
+  height: 32px;
+  opacity: 1;
+}
+.hero-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  gap: 4px 24px;
+  margin: 16px 0 0;
+  font-size: 14px;
+}
+.hero-links a {
+  font-weight: 600;
+}
+
+/* Frames: a terminal, a file or a browser window, with a title bar. Terminals are dark in both themes. */
+.frame {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--term-bg);
+  border: 1px solid var(--term-border);
+  border-radius: var(--r-lg);
+}
+.frame-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 8px 0 16px;
+  font-size: 12px;
+  color: var(--term-dim);
+  border-bottom: 1px solid var(--term-border);
+}
+.frame-title,
+.frame-url {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+}
+.frame-replay {
+  height: 24px;
+  padding: 0 8px;
+  font: inherit;
+  color: var(--term-text);
+  background: transparent;
+  border: 1px solid var(--term-border);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.frame-replay:hover {
+  border-color: var(--term-dim);
+}
+.frame-replay:focus-visible,
+.frame pre:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.frame pre {
+  margin: 0;
+  padding: 16px;
+  overflow-x: auto;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre;
+  color: var(--term-text);
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+.term pre {
+  min-height: var(--term-height, auto);
+}
+.t-line {
+  display: block;
+}
+.t-prompt {
+  color: var(--term-prompt);
+}
+.t-cmd {
+  color: #ffffff;
+  font-weight: 500;
+}
+.t-cmd:not(:first-child) {
+  margin-top: 8px;
+}
+.t-out {
+  color: var(--term-dim);
+}
+.t-cost {
+  color: var(--term-ok);
+}
+/* While a terminal plays: lines not reached yet are hidden, the line being typed has a cursor. */
+.playing .t-line.t-pending {
+  visibility: hidden;
+}
+.playing .t-typing .t-typed::after {
+  content: "";
+  display: inline-block;
+  width: 0.55em;
+  height: 1.1em;
+  margin-left: 1px;
+  vertical-align: text-bottom;
+  background: var(--term-text);
+}
+.frame + figcaption,
+.frame figcaption {
+  padding: 8px 16px;
+  font-size: 12px;
+  color: var(--term-dim);
+  border-top: 1px solid var(--term-border);
+}
+.term-hero {
+  max-width: 880px;
+  margin: 48px auto 0;
+  text-align: left;
+}
+.term-hero pre {
+  padding: 20px 24px;
+  font-size: 13px;
+}
+.browser {
+  background: var(--surface);
+  border-color: var(--border-strong);
+}
+.browser .frame-bar {
+  color: var(--muted);
+  background: var(--surface-2);
+  border-bottom-color: var(--border);
+}
+.frame-url {
+  max-width: 420px;
+  margin: 0 auto;
+  padding: 2px 12px;
+  text-align: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+}
+.browser img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* What you keep: four rows, each a term and one sentence. */
+.keep {
+  max-width: 880px;
+  margin: 48px auto 0;
+  padding: 32px 0 16px;
+  border-top: 1px solid var(--border);
+}
+.keep h2 {
+  margin: 0 0 16px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.keep dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px 48px;
+  margin: 0;
+}
+.keep dt {
+  font-weight: 650;
+}
+.keep dd {
+  margin: 4px 0 0;
+  font-size: 15px;
+  color: var(--text-2);
+}
+
+/* Problem sections: text and demo side by side, the side alternating. */
+.problems {
+  margin-top: 48px;
+}
+.problem {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 8fr);
+  gap: 48px;
+  align-items: center;
+  padding: 56px 0;
+  border-top: 1px solid var(--border);
+}
+.problem:nth-child(even) {
+  grid-template-columns: minmax(0, 8fr) minmax(0, 5fr);
+}
+.problem:nth-child(even) .problem-text {
+  order: 2;
+}
+.problem h2 {
+  margin: 0 0 12px;
+  font-size: 24px;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+.problem p {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+.problem-demo {
+  min-width: 0;
+}
+
+/* Sections: the calculator and the questions. */
+.section {
+  padding: 56px 0;
+  border-top: 1px solid var(--border);
+}
+.section h2 {
+  margin: 0 0 24px;
+  font-size: 24px;
+  letter-spacing: -0.015em;
+}
+.price-line {
+  margin: 24px 0 0;
+  max-width: 72ch;
+  font-size: 15px;
+  color: var(--text-2);
+}
+.faq details {
+  max-width: 760px;
+  border-bottom: 1px solid var(--border);
+}
+.faq summary {
+  padding: 16px 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+.faq details p {
+  margin: 0 0 16px;
+  color: var(--text-2);
+}
+
+/* The closing band, the full width of the page. */
+.cta {
+  background: var(--surface-2);
+  border-top: 1px solid var(--border);
+}
+.cta-inner {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 80px 24px;
+  text-align: center;
+}
+.cta h2 {
+  margin: 0 0 24px;
+  font-size: clamp(26px, 3.6vw, 36px);
+  letter-spacing: -0.02em;
+}
+.cta .install-line {
+  text-align: left;
+  background: var(--surface);
+}
+.cta p {
+  margin: 16px 0 0;
+  font-size: 14px;
+  color: var(--text-2);
+}
+
+/* Compact tables */
+.grid {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.grid th,
+.grid td {
+  text-align: left;
+  vertical-align: top;
+  padding: 10px 16px 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.grid thead th {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  border-bottom-color: var(--border-strong);
+}
+.grid tbody th {
+  font-weight: 600;
+}
+.grid tbody th .muted {
+  display: block;
+  font-weight: 400;
+  font-size: 13px;
+}
+
+/* Calculator */
+.calc-inputs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 16px;
+  margin-bottom: 16px;
+}
+.calc-more {
+  margin-bottom: 16px;
+  font-size: 14px;
+}
+.calc-more summary {
+  margin-bottom: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.field[hidden] {
+  display: none;
+}
+.field-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  align-self: end;
+  height: 36px;
+}
+.field select,
+.field input[type="number"] {
+  height: 36px;
+  padding: 0 10px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r);
+  font-variant-numeric: tabular-nums;
+}
+.field input[aria-invalid] {
+  border-color: var(--bad);
+  box-shadow: 0 0 0 1px var(--bad);
+}
+.field-error {
+  color: var(--bad);
+  font-size: 12px;
+}
+.field-error[hidden] {
+  display: none;
+}
+.field input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.note {
+  margin: 12px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.footer {
+  border-top: 1px solid var(--border);
+}
+.footer-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 24px;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 32px 24px;
+  font-size: 13.5px;
+}
+.footer p {
+  margin: 0;
+}
+.footer nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-left: auto;
+}
+
+@media (max-width: 880px) {
+  .problem,
+  .problem:nth-child(even) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+    padding: 40px 0;
+  }
+  .problem:nth-child(even) .problem-text {
+    order: 0;
+  }
+}
+
+@media (max-width: 720px) {
+  .landing main {
+    padding: 0 16px;
+  }
+  .hero {
+    padding: 48px 0 32px;
+  }
+  .hero-sub {
+    font-size: 16px;
+  }
+  .term-hero {
+    margin-top: 32px;
+  }
+  .frame pre,
+  .term-hero pre {
+    padding: 12px;
+    font-size: 11px;
+  }
+  .keep dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .section {
+    padding: 40px 0;
+  }
+  .section h2,
+  .problem h2 {
+    font-size: 21px;
+  }
+  .calc-inputs {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .grid th,
+  .grid td {
+    padding-right: 12px;
+  }
+  .cta-inner {
+    padding: 56px 16px;
+  }
+  .footer-inner {
+    padding: 24px 16px;
+  }
+  .footer nav {
+    margin-left: 0;
+  }
+}

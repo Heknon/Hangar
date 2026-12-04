@@ -145,6 +145,7 @@ export const ROUTE_DOCS: Record<string, RouteDoc> = {
   "GET /healthz": { operationId: "health", summary: "Whether the process is up", tag: sys, response: Ok },
   "GET /readyz": { operationId: "ready", summary: "Whether the broker can serve (503 when not)", tag: sys, response: Readiness },
   "GET /v1/openapi.json": { operationId: "openapi", summary: "This document", tag: sys, response: z.object({}).catchall(z.unknown()) },
+  "GET /v1/exchange-rates": { operationId: "exchangeRates", summary: "The exchange rates amounts are converted with, for anyone (none when no rates are at hand)", tag: cost, response: z.object({ rates: P.ExchangeRatesView.optional() }) },
   "GET /internal/tick/{id}": { operationId: "tickGet", summary: "Run one background job now (Vercel Cron calls with GET)", tag: internal, response: TickResult },
   "POST /internal/tick/{id}": { operationId: "tick", summary: "Run one background job now", tag: internal, response: TickResult },
   "POST /v1/internal/activity": { operationId: "reportActivity", summary: "A gateway reports which environments had traffic", tag: internal, body: Activity, response: Ok },

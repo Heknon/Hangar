@@ -601,7 +601,7 @@ export function quickCreateLink(options: { region: string; templateUrl: string; 
   return `https://${options.region}.console.aws.amazon.com/cloudformation/home?region=${options.region}#/stacks/quickcreate?${params.toString()}`;
 }
 
-export const PERMISSIONS_DOC_PATH = "docs/aws-permissions.md";
+export const PERMISSIONS_DOC_PATH = "docs/providers/aws-permissions.md";
 
 /** The permission list as the docs show it: what each grant is for, its IAM actions, and how it is scoped. */
 export function permissionsDoc(): string {

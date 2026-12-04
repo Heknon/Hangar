@@ -507,6 +507,10 @@ Estimate = TypedDict("Estimate", {
     "updatedAt": Required[str],
 }, total=False)
 
+ExchangeRatesResponse = TypedDict("ExchangeRatesResponse", {
+    "rates": NotRequired["ExchangeRatesView"],
+}, total=False)
+
 ExchangeRatesView = TypedDict("ExchangeRatesView", {
     "asOf": Required[str],
     "perUsd": Required[dict[str, float]],
@@ -1918,6 +1922,7 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "environmentZoneCredentials": ("GET", "/v1/environment/zones/{zone}/credentials", ("zone",), (), 200, "json", None),
     "environmentZoneKinds": ("GET", "/v1/environment/zones:kinds", (), (), 200, "json", None),
     "environmentZones": ("GET", "/v1/environment/zones", (), (), 200, "json", None),
+    "exchangeRates": ("GET", "/v1/exchange-rates", (), (), 200, "json", None),
     "exposePort": ("POST", "/v1/environments/{env}/ports", ("env",), (), 200, "json", "envs:run"),
     "extendZone": ("POST", "/v1/environments/{env}/zones/{zone}:extend", ("env", "zone"), (), 200, "json", "zones:request"),
     "forgeOAuthCallback": ("GET", "/v1/oauth/callback", (), (), 302, "redirect", None),

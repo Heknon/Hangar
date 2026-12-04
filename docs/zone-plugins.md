@@ -122,6 +122,7 @@ end. Run it in process while you write the plugin, then against the CLI build th
 Add it to `broker.yaml` as a CLI or an HTTP service:
 
 ```yaml
+# broker.yaml
 zoneProviders:
   sahara:
     cli: [node, /opt/hangar-zone-sahara/bin.js]     # its bin calls runCli(plugin) from @hangar/provider-kit

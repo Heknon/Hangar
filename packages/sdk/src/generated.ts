@@ -628,6 +628,10 @@ export type Estimate = {
   updatedAt: string;
 };
 
+export type ExchangeRatesResponse = {
+  rates?: ExchangeRatesView;
+};
+
 export type ExchangeRatesView = {
   asOf: string;
   perUsd: {
@@ -2508,6 +2512,8 @@ export const OPERATIONS = {
   environmentZoneKinds: { method: "GET", path: "/v1/environment/zones:kinds", params: [], query: [], status: 200, content: "json" },
   /** This environment's zones */
   environmentZones: { method: "GET", path: "/v1/environment/zones", params: [], query: [], status: 200, content: "json" },
+  /** The exchange rates amounts are converted with, for anyone (none when no rates are at hand) */
+  exchangeRates: { method: "GET", path: "/v1/exchange-rates", params: [], query: [], status: 200, content: "json" },
   /** Expose a port */
   exposePort: { method: "POST", path: "/v1/environments/{env}/ports", params: ["env"], query: [], status: 200, content: "json", scope: "envs:run" },
   /** Answer a zone's checkpoint */
@@ -2809,6 +2815,7 @@ export interface Operations {
   environmentZoneCredentials: { params: { zone: string }; query: {}; body: never; bodyRequired: false; response: ZoneCredentials };
   environmentZoneKinds: { params: {}; query: {}; body: never; bodyRequired: false; response: ZoneKindInfoList };
   environmentZones: { params: {}; query: {}; body: never; bodyRequired: false; response: ZoneList };
+  exchangeRates: { params: {}; query: {}; body: never; bodyRequired: false; response: ExchangeRatesResponse };
   exposePort: { params: { env: string }; query: {}; body: ExposePortRequest; bodyRequired: true; response: ExposedPort };
   extendZone: { params: { env: string; zone: string }; query: {}; body: never; bodyRequired: false; response: Zone };
   forgeOAuthCallback: { params: {}; query: {}; body: never; bodyRequired: false; response: void };

@@ -4,7 +4,8 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rm
 import { createServer as createNetServer } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { HangarError } from "@hangar/protocol";
+import { permissivePolicy } from "@hangar/core";
+import { HangarError, Policy } from "@hangar/protocol";
 import { parse, positionals } from "../args.ts";
 import { configPath, updateConfig } from "../config.ts";
 import { embeddedConsoleDir } from "../console.ts";
@@ -167,6 +168,17 @@ const PROVIDER_ENV = new Set([
 ]);
 /** The docker provider's own settings (Podman's bin, the publish host, allowed runArgs, the pull policy); never its token, nor what --local sets itself (the bundle, the name prefix, the networks). */
 const DOCKER_SETTING = /^HANGAR_DOCKER_(?!TOKEN$|BUNDLE_|NAME_PREFIX$|NETWORKS$)[A-Z_]+$/;
+/** The default template's image for --local: Debian with git, so `hangar new --repo` can clone. */
+export const LOCAL_DEFAULT_IMAGE = "mirror.gcr.io/library/buildpack-deps:bookworm-scm";
+
+/**
+ * --local's policy: everything allowed, as with no policy file, and snapshots on (kept in `<data>/snapshots`), so
+ * fork works and a deleted environment can be resumed.
+ */
+export function localPolicy(): Policy {
+  return Policy.parse({ ...permissivePolicy(), snapshots: { enabled: true } });
+}
+
 export function providerEnv(env: Record<string, string | undefined>): Record<string, string> {
   const allowed = (name: string) => PROVIDER_ENV.has(name) || PROVIDER_ENV.has(name.toUpperCase()) && /proxy$/i.test(name) || name.startsWith("OTEL_EXPORTER_OTLP_") || DOCKER_SETTING.test(name);
   return Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined && allowed(entry[0])));
@@ -276,7 +288,7 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
     const templates = join(dataDir, "templates");
     if (!existsSync(templates)) {
       mkdirSync(templates, { recursive: true });
-      writeFileSync(join(templates, "default.jsonc"), `// Plain Debian: what hangar new starts from when no template is named.\n${JSON.stringify({ image: "mirror.gcr.io/library/debian:bookworm-slim", remoteUser: "dev" }, null, 2)}\n`);
+      writeFileSync(join(templates, "default.jsonc"), `// Debian with git, curl and ssh: what hangar new starts from when no template is named.\n${JSON.stringify({ image: LOCAL_DEFAULT_IMAGE, remoteUser: "dev" }, null, 2)}\n`);
     }
     const user = localOwner(ctx.env);
     const bridge = dockerBridge();
@@ -301,7 +313,7 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
       providers: {
         docker: {
           cli: [...selfCommand(), "provider", "serve", "docker"],
-          env: { ...providerEnv(process.env), ...bundle.env, HANGAR_DOCKER_NAME_PREFIX: "hangar-local", HANGAR_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }) },
+          env: { ...providerEnv(process.env), ...bundle.env, HANGAR_DOCKER_NAME_PREFIX: ctx.env.HANGAR_DOCKER_NAME_PREFIX || "hangar-local", HANGAR_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }) },
           inheritEnv: false,
         },
       },
@@ -313,7 +325,7 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
     const tracing = await initTracing({ service: "hangar-broker" });
     running.push({ close: () => tracing.shutdown() });
     const db = adaptPglite(await openLocalDb(join(dataDir, "postgres")));
-    const broker = await startBroker(config, { db });
+    const broker = await startBroker(config, { db, policy: localPolicy() });
     running.unshift(broker);
     const gateway = await startGateway({ ...config, gateway: config.gateway! });
     running.unshift(gateway);
@@ -409,9 +421,9 @@ call with the request on stdin, or with --serve as an HTTP provider. In
 broker.yaml, a provider's cli is this command, so it needs no install.
 
 Kinds: ${KINDS.join(", ")} (memory is for
-tests). Each takes its own options; see docs/architecture.md,
-docs/aws.md and docs/hetzner.md. A third-party provider is any program
-that speaks the provider protocol.
+tests). Each takes its own options; see the provider guides at /docs on
+any broker (docs/providers in the repository). A third-party provider is
+any program that speaks the provider protocol.
 `;
 
 async function providerServe(argv: string[], ctx: Ctx): Promise<number> {

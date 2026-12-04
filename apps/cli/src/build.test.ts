@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
-import { compileCli, viteBin } from "./build.ts";
+import { compileCli, hostTarget, viteBin } from "./build.ts";
 import { tempDir } from "./test-helpers.ts";
 
 const linuxX64 = process.platform === "linux" && process.arch === "x64";
@@ -26,6 +26,15 @@ async function freePair(): Promise<number> {
     if (port < 65000 && (await new Promise<boolean>((done) => createServer().once("error", () => done(false)).listen(port + 1, "127.0.0.1", function (this: Server) { this.close(() => done(true)); })))) return port;
   }
 }
+
+describe("this machine's CLI", () => {
+  it("is copied as apps/cli/dist/hangar for the platforms Hangar builds for", () => {
+    expect(hostTarget("linux", "x64")).toBe("linux-x64");
+    expect(hostTarget("darwin", "arm64")).toBe("darwin-arm64");
+    expect(hostTarget("win32", "x64")).toBe("windows-x64");
+    expect(hostTarget("freebsd", "x64")).toBeUndefined();
+  });
+});
 
 describe("the console build", () => {
   it("runs the workspace's vite, at the version bun.lock pins", () => {
