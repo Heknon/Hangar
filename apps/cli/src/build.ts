@@ -37,6 +37,7 @@ export function compileEntry(entry: string, bunTarget: string, outfile: string):
 }
 
 const WEB = join(import.meta.dirname, "..", "..", "web");
+const SITE_BUILD = join(import.meta.dirname, "..", "..", "site", "src", "build.ts");
 
 /** The workspace's own vite, the version bun.lock pins for apps/web, never one `bun x` would fetch. */
 export function viteBin(): string {
@@ -60,6 +61,8 @@ export function consoleEntryFile(): string {
   rmSync(CONSOLE_BUILD, { recursive: true, force: true });
   mkdirSync(CONSOLE_BUILD, { recursive: true });
   execFileSync(process.execPath, [viteBin(), "build", "--outDir", web, "--emptyOutDir", "--logLevel", "error"], { cwd: WEB, stdio: ["ignore", "ignore", "inherit"] });
+  // The docs and cloud mode's landing page, beside the console (apps/site): the binary serves them offline.
+  execFileSync(process.execPath, [SITE_BUILD, "--out", web], { stdio: ["ignore", "ignore", "inherit"] });
   const files: string[] = [];
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {

@@ -6,14 +6,14 @@ import { join } from "node:path";
 /**
  * Self-hosted mode never phones home and never limits anything for billing (billing.md). Run offline in a process of
  * its own (so no other test has loaded billing), with payments configured, a broker never loads the billing module,
- * allows every feature, and makes no connection off the machine.
+ * allows every feature, serves /docs (built in the same process), and makes no connection off the machine.
  */
 
 describe("a self-hosted broker", () => {
   it("works fully offline: no billing loaded, every feature allowed, nothing leaves the machine", () => {
     const env = { ...process.env };
     delete env.HANGAR_MODE;
-    const child = spawnSync(process.execPath, [join(import.meta.dir, "offline-fixture.ts")], { encoding: "utf8", timeout: 60_000, env });
+    const child = spawnSync(process.execPath, [join(import.meta.dir, "offline-fixture.ts")], { encoding: "utf8", timeout: 90_000, env });
     expect(child.status, child.stderr).toBe(0);
     const results = JSON.parse(child.stdout.trim().split("\n").at(-1)!);
     expect(results).toEqual({
@@ -32,11 +32,13 @@ describe("a self-hosted broker", () => {
       limits: ["Infinity", "Infinity"],
       rows: 0,
       loaded: false,
+      // The docs, built and served here with no network; / stays the console (the landing page is cloud mode's).
+      docs: ["200 Hangar docs", "200 Getting started · Hangar docs", "200 API reference · Hangar docs", "200 application/json", "200 text/css; charset=utf-8", "404 No such page · Hangar docs", "200 console"],
       attempts: [],
       // fetch, DNS, a socket and TLS to Paddle, before the broker starts: the guard does refuse them.
       guard: ["refused", "refused", "refused", "refused"],
     });
-  }, 60_000);
+  }, 90_000);
 
   it("imports billing/ only by import(), from createBroker in cloud mode", () => {
     const root = import.meta.dir;

@@ -409,9 +409,9 @@ call with the request on stdin, or with --serve as an HTTP provider. In
 broker.yaml, a provider's cli is this command, so it needs no install.
 
 Kinds: ${KINDS.join(", ")} (memory is for
-tests). Each takes its own options; see docs/architecture.md,
-docs/aws.md and docs/hetzner.md. A third-party provider is any program
-that speaks the provider protocol.
+tests). Each takes its own options; see the provider guides at /docs on
+any broker (docs/providers in the repository). A third-party provider is
+any program that speaks the provider protocol.
 `;
 
 async function providerServe(argv: string[], ctx: Ctx): Promise<number> {

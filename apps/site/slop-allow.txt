@@ -1,0 +1,2 @@
+# Uses of a word on the anti-slop list that are not filler: a name, a quote or a technical term.
+# One per line, as `<file>: <word>`; the test in src/site.test.ts says which line it found.

@@ -1,0 +1,231 @@
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative, sep } from "node:path";
+import { BILLING_DEFAULTS } from "../../broker/src/config.ts";
+import { fullTree } from "../../cli/src/commands/full.ts";
+import { loadSpec, operationsByTag } from "./api.ts";
+import { buildSite, consoleTokens, type BuildResult } from "./build.ts";
+import { CLI_REFERENCE_PATH, cliReference } from "./cli-reference.ts";
+import { DEMO_IDS, readDemo, recordDemo } from "./demo.ts";
+import { DOCS_DIR } from "./docs.ts";
+import { CUTS, HEADLINE, KEEP, SUBHEAD, transcript } from "./landing.ts";
+import { NAV } from "./nav.ts";
+import { INSTALL_COMMAND } from "./site-config.ts";
+
+/**
+ * The site and the docs (next.md section 15): what they say cannot drift from the code, they link only to what
+ * exists, they load nothing from another origin, and their copy keeps to the anti-slop rules' word list.
+ */
+
+const ROOT = join(import.meta.dirname, "..", "..", "..");
+let out: string;
+let built: BuildResult;
+
+beforeAll(async () => {
+  out = mkdtempSync(join(tmpdir(), "hangar-site-"));
+  built = await buildSite(out);
+}, 60_000);
+afterAll(() => rmSync(out, { recursive: true, force: true }));
+
+const htmlFiles = () => {
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) walk(path);
+      else if (name.endsWith(".html")) files.push(relative(out, path).split(sep).join("/"));
+    }
+  };
+  walk(out);
+  return files;
+};
+const publishedSources = () => NAV.flatMap((s) => s.pages).filter((p) => p.endsWith(".md"));
+
+describe("drift", () => {
+  it("shares the console's tokens, its one accent in light and dark included", () => {
+    const tokens = consoleTokens();
+    expect(tokens).toContain("--accent: #b8400f");
+    expect(tokens).toContain("--accent: #ee7a44");
+  });
+
+  it("has the CLI reference the CLI's own definitions write (bun run generate)", () => {
+    expect(readFileSync(CLI_REFERENCE_PATH, "utf8")).toBe(cliReference());
+  });
+
+  it("documents every API operation", () => {
+    const spec = loadSpec();
+    const ids = [...operationsByTag(spec).values()].flat().map((o) => o.op.operationId);
+    const api = readdirSync(join(out, "docs", "api"))
+      .map((f) => readFileSync(join(out, "docs", "api", f), "utf8"))
+      .join("\n");
+    expect(ids.length).toBeGreaterThan(50);
+    expect(ids.filter((id) => !api.includes(`id="${id}"`) && !api.includes(`id="op-${id}"`) && !api.includes(`>${id}<`))).toEqual([]);
+  });
+
+  it("has every landing terminal line in the recording, and the recording is what the CLI prints now", async () => {
+    const demo = readDemo();
+    expect(Object.keys(demo.demos).sort()).toEqual([...DEMO_IDS].sort());
+    // Each cut names a command the recording has (transcript throws otherwise), and shows some output.
+    for (const cuts of Object.values(CUTS)) expect(transcript(demo, cuts).some((c) => c.output.length > 0)).toBe(true);
+    // Recorded again from the CLI: a change to what the CLI prints must be recorded (bun apps/site/src/demo.ts --write).
+    expect(await recordDemo()).toEqual(demo);
+  }, 180_000);
+
+  it("prices the plans in the docs as the broker's billing defaults do", () => {
+    const pricing = readFileSync(join(DOCS_DIR, "pricing.md"), "utf8");
+    const team = BILLING_DEFAULTS.plans.team;
+    expect(pricing).toContain(`$${Number(team.monthly).toFixed(0)} per seat per month, or $${Number(team.yearlyPerMonth).toFixed(0)} per seat per month billed yearly`);
+    expect(pricing).toContain(`| Hosted snapshot storage | ${BILLING_DEFAULTS.plans.personal.hostedStorageGb} GB | ${team.hostedStorageGbPerSeat} GB per seat`);
+  });
+
+  it("installs with a script the repository has", () => {
+    const scripts = (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { scripts: Record<string, string> }).scripts;
+    const script = /bun run ([\w:-]+)$/.exec(INSTALL_COMMAND)?.[1];
+    expect(script && scripts[script]).toBeTruthy();
+  });
+});
+
+describe("the docs' commands", () => {
+  const commands = fullTree.commands.filter((c) => !c.planned);
+  /** Every `hangar …` line in a shell block of a published page, with its page. */
+  const lines = () => {
+    const found: { page: string; line: string }[] = [];
+    for (const page of publishedSources()) {
+      if (page === "reference/cli.md") continue;
+      const text = readFileSync(join(DOCS_DIR, page), "utf8");
+      for (const block of text.matchAll(/^```(?:sh|bash|console)?\n([\s\S]*?)^```/gm)) {
+        const joined = block[1]!.replace(/\\\n\s*/g, " ");
+        for (const raw of joined.split("\n")) {
+          const line = raw.replace(/^\$ /, "").trim();
+          for (const part of line.split(/&&|\|/).map((p) => p.trim())) if (/^hangar\s/.test(part)) found.push({ page, line: part });
+        }
+      }
+    }
+    return found;
+  };
+
+  it("name commands the CLI has, with options their usage lists", () => {
+    const found = lines();
+    expect(found.length).toBeGreaterThan(30);
+    const problems: string[] = [];
+    for (const { page, line } of found) {
+      // What follows `--` is the command run inside, with its own options.
+      const all = line.split(/\s+/).slice(1);
+      const words = all.includes("--") ? all.slice(0, all.indexOf("--")) : all;
+      if (words[0] === "--version" || words[0] === "version") continue; // main.ts handles these before any command
+      const command = commands
+        .filter((c) => c.path.every((w, i) => words[i] === w))
+        .sort((a, b) => b.path.length - a.path.length)[0];
+      if (!command) {
+        problems.push(`${page}: ${line}: no such command`);
+        continue;
+      }
+      for (const flag of words.filter((w) => w.startsWith("--")).map((w) => w.replace(/=.*$/, ""))) {
+        if (flag === "--" || flag === "--json" || flag === "--help") continue;
+        if (!new RegExp(`${flag}(?![\\w-])`).test(command.usage)) problems.push(`${page}: ${line}: ${flag} is not an option of hangar ${command.path.join(" ")}`);
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+});
+
+describe("the built site", () => {
+  /** Ids and hrefs of a page, from its markup. */
+  const parse = (text: string) => ({
+    ids: new Set([...text.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]!)),
+    links: [...text.matchAll(/<a\s[^>]*href="([^"]+)"/g)].map((m) => m[1]!.replace(/&amp;/g, "&")),
+    resources: [...text.matchAll(/<(?:link|script|img|source)\s[^>]*(?:href|src|srcset)="([^"]+)"/g)].map((m) => m[1]!),
+  });
+  /** The file a site path is served from, as the broker resolves it (static.ts); console routes are the console's. */
+  const fileOf = (path: string): string | undefined => {
+    const clean = path.replace(/^\//, "");
+    const candidates = clean.startsWith("docs") ? [clean, `${clean}.html`, `${clean.replace(/\/$/, "")}/index.html`] : [clean];
+    return candidates.find((c) => c && existsSync(join(out, c)) && statSync(join(out, c)).isFile());
+  };
+  const CONSOLE_ROUTES = new Set(["/", "/environments", "/favicon.svg"]);
+
+  it("has the landing page and every docs page", () => {
+    expect(existsSync(join(out, "site", "index.html"))).toBe(true);
+    expect(built.pages.length).toBeGreaterThanOrEqual(publishedSources().length);
+  });
+
+  it("links only to pages and anchors that exist", () => {
+    const broken: string[] = [];
+    for (const file of htmlFiles()) {
+      const page = parse(readFileSync(join(out, file), "utf8"));
+      for (const href of page.links) {
+        if (/^(https?:|mailto:)/.test(href)) continue;
+        const [path, anchor] = href.split("#") as [string, string | undefined];
+        if (!path) {
+          if (anchor && !page.ids.has(anchor)) broken.push(`${file}: #${anchor}`);
+          continue;
+        }
+        if (CONSOLE_ROUTES.has(path)) continue;
+        const target = fileOf(path);
+        if (!target) {
+          broken.push(`${file}: ${href}`);
+          continue;
+        }
+        if (anchor && !parse(readFileSync(join(out, target), "utf8")).ids.has(anchor)) broken.push(`${file}: ${href} (no such anchor)`);
+      }
+    }
+    expect(broken).toEqual([]);
+  });
+
+  it("loads nothing from another origin", () => {
+    const external: string[] = [];
+    for (const file of htmlFiles()) for (const src of parse(readFileSync(join(out, file), "utf8")).resources) if (/^(https?:)?\/\//.test(src)) external.push(`${file}: ${src}`);
+    const css = readFileSync(join(out, "_site", "site.css"), "utf8");
+    for (const url of css.matchAll(/url\(([^)]+)\)/g)) if (/^["']?(https?:)?\/\//.test(url[1]!)) external.push(`site.css: ${url[1]}`);
+    expect(css).not.toContain("@import");
+    expect(external).toEqual([]);
+  });
+});
+
+describe("the copy", () => {
+  /** The anti-slop rules' word list (scratchpad anti-slop.md, "Writing tells to avoid"), plus em dashes. */
+  const BANNED = [
+    "supercharge", "unlock", "seamless", "revolutioni[sz]e", "next-gen", "empower", "effortless", "elevate", "streamline your workflow", "at scale", "blazing fast",
+    "game-changer", "fast-paced world", "delve", "tapestry", "landscape", "leverage", "robust", "harness", "realm", "journey", "testament", "navigate the complexities",
+    "ever-evolving", "cutting-edge", "holistic", "synergy", "pivotal", "crucial", "vibrant", "simply", "just", "easily", "it's worth noting", "in order to", "whether you're",
+    "powerful", "stands as", "serves as",
+  ];
+  const pattern = new RegExp(`\\b(${BANNED.join("|")})\\b|—`, "gi");
+  /** Uses the rules allow: `<file>: <phrase>` per line, for a word that is a name or a quote, not filler. */
+  const allowed = readFileSync(join(import.meta.dirname, "..", "slop-allow.txt"), "utf8")
+    .split("\n")
+    .filter((l) => l.trim() && !l.startsWith("#"))
+    .map((l) => l.trim());
+
+  const prose = (markdown: string) =>
+    markdown
+      .replace(/^```[\s\S]*?^```/gm, "")
+      .replace(/`[^`\n]*`/g, "")
+      .replace(/<!--[\s\S]*?-->/g, "");
+
+  it("keeps the banned words out of the docs and the landing page", () => {
+    const hits: string[] = [];
+    const check = (file: string, text: string) => {
+      for (const line of text.split("\n")) {
+        for (const m of line.matchAll(pattern)) {
+          const entry = `${file}: ${m[0].toLowerCase()}`;
+          if (!allowed.includes(entry)) hits.push(`${entry} (${line.trim().slice(0, 100)})`);
+        }
+      }
+    };
+    for (const page of publishedSources()) if (page !== "reference/cli.md") check(`docs/${page}`, prose(readFileSync(join(DOCS_DIR, page), "utf8")));
+    const landing = readFileSync(join(out, "site", "index.html"), "utf8")
+      .replace(/<pre[\s\S]*?<\/pre>/g, "")
+      .replace(/<code>[\s\S]*?<\/code>/g, "")
+      .replace(/<[^>]+>/g, " ");
+    check("landing", landing);
+    expect(hits).toEqual([]);
+  });
+
+  it("keeps the hero short: a headline of at most 8 words over a subhead of about 25", () => {
+    expect(HEADLINE.split(/\s+/).length).toBeLessThanOrEqual(8);
+    expect(SUBHEAD.split(/\s+/).length).toBeLessThanOrEqual(30);
+    expect(KEEP).toHaveLength(4);
+  });
+});

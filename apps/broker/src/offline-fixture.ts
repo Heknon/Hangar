@@ -48,9 +48,19 @@ const { TOKENS, testBroker } = await import("./testkit.ts");
 const { allowAll } = await import("./broker/entitlements.ts");
 const { inProcessClient } = await import("@hangar/provider-kit");
 const { memoryProvider } = await import("@hangar/provider-memory");
+// The console's directory, with the docs and the public site built into it as the release build does (apps/site),
+// here, offline: the build fetches nothing either.
+const { buildSite } = await import("../../site/src/build.ts");
+const { mkdtempSync, writeFileSync } = await import("node:fs");
+const { tmpdir } = await import("node:os");
+const { join } = await import("node:path");
+const uiDir = mkdtempSync(join(tmpdir(), "hangar-offline-ui-"));
+writeFileSync(join(uiDir, "index.html"), "<!doctype html><title>console</title>");
+await buildSite(uiDir);
 const running = await testBroker({
   providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
   config: {
+    ui: { dir: uiDir },
     // Self-hosted (the default), with payments configured all the same: none of it may load or call out.
     billing: { payments: { provider: "paddle", paddle: { environment: "live", prices: { month: "pri_01month", year: "pri_01year" } } }, requireSubscriptionFrom: "2020-01-01" },
   },
@@ -80,6 +90,13 @@ for (const job of broker.jobs.names) await broker.jobs.tick(job);
 const { rows } = await broker.store.db.query("select (select count(*)::int from subscriptions) + (select count(*)::int from billing_switches) as n");
 results.rows = rows[0]!.n;
 results.loaded = (globalThis as Record<symbol, unknown>)[Symbol.for("hangar.billing.loaded")] === true;
+// The docs, served by this broker with no network: pages, search index, assets, a 404, and `/` stays the console.
+const page = async (path: string) => {
+  const res = await realFetch(`${running.url}${path}`);
+  const text = await res.text();
+  return `${res.status} ${/<title>([^<]*)<\/title>/.exec(text)?.[1] ?? res.headers.get("content-type")}`;
+};
+results.docs = await Promise.all(["/docs/", "/docs/getting-started", "/docs/api/", "/docs/search.json", "/_site/site.css", "/docs/no-such-page", "/"].map(page));
 results.attempts = attempts;
 results.guard = guard;
 await running.close();
