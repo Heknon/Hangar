@@ -1129,10 +1129,17 @@ name is another subject. A trust policy names one environment by its whole `sub`
 never part of what it matches. The control runtime keeps one for the audience
 `hangar` at `HANGAR_IDENTITY_TOKEN_FILE` (`/run/hangar/identity/token`), refreshed when 5 minutes of it remain;
 `hangar identity token` prints it while it has a minute left, else asks the broker, and `--audience
-sts.amazonaws.com` asks the broker for another audience. `policy.identity.enabled` turns it off. `apps/broker/src/fake-aws-sts.ts` is AWS
-STS's `AssumeRoleWithWebIdentity`, written from its documentation (OIDC provider URL and client IDs, discovery,
-JWKS, trust conditions on `:sub` and `:aud`), which the tests use. `hangar_identity_tokens` counts issued tokens,
+sts.amazonaws.com` asks the broker for another audience. `policy.identity.enabled` turns it off. The fake STS
+(`@hangar/aws/testing`, re-exported by `apps/broker/src/fake-aws-sts.ts`) is AWS STS's
+`AssumeRoleWithWebIdentity`, written from its documentation (OIDC provider URL and client IDs, discovery, JWKS,
+trust conditions on `:sub` and `:aud`), which the tests use. `hangar_identity_tokens` counts issued tokens,
 without labels.
+
+The same issuer signs the broker's own keyless sign-in to a user's AWS account (`aws-kind.ts`, through
+`KindContext.identity`): subject `provider:<ExternalId>`, audience `sts.amazonaws.com`, only `sub` among Hangar's
+claims, and never through `policy.identity` (it is the provider's credential, not an environment's). With
+broker.yaml `identitySigning.kms` the key lives in AWS KMS (`identity-kms.ts`): ES256 by KMS Sign, the JWKS from
+GetPublicKey, the `kid` the SHA-256 of the key ARN, no rotation by the broker (docs/aws.md).
 
 ## Move and cross-provider fork
 

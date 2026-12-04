@@ -18,33 +18,48 @@ There are two ways in:
 
 ### 1. The role
 
-The role trusts one principal (the identity the broker signs in with) and requires an ExternalId. When you
-add a provider, the broker gives you an ExternalId of your own. The form and the setup steps show it. It is an
-HMAC of the broker's encryption key and your user id, so it is the same every time you look, it differs
-from everyone else's, and nobody chooses it. A provider whose ExternalId is not its owner's is refused. That
-keeps someone else's Hangar provider from using a role made for you (the confused deputy problem).
+When you add a provider, the broker gives you an External ID of your own. The form and the setup steps show
+it. It is an HMAC of a broker key and your user id, so it is the same every time you look, it differs from
+everyone else's, and nobody chooses it. A provider whose External ID is not its owner's is refused. The role
+is bound to it in one of two ways, depending on how the broker signs in (next section):
+
+- **Keyless (recommended).** The role trusts the broker's workload identity issuer as an IAM OIDC provider and
+  allows `sts:AssumeRoleWithWebIdentity` only for tokens whose `aud` is `sts.amazonaws.com` and whose `sub` is
+  `provider:<your External ID>`. Another user's provider gets tokens with their own subject, so it cannot assume
+  your role, and an environment's tokens (`env:<owner>/<id>`) never match either.
+- **With a key.** The role trusts one principal (the identity the broker signs in with) and requires your
+  External ID as the `sts:ExternalId`. That keeps someone else's Hangar provider from using a role made for you
+  (the confused deputy problem).
 
 Make the role with either generated artifact. Both come from the same permission list:
 
 - **CloudFormation**: [`deploy/cloudformation/hangar-aws/template.json`](../deploy/cloudformation/hangar-aws/template.json).
-  When the operator publishes the template to S3 and sets `userProviders.aws.templateUrl`, the setup steps
-  give a Quick-Create link with your ExternalId already filled in.
+  Set `OidcIssuer` for keyless, or `TrustedPrincipalArn` otherwise. When the operator publishes the template
+  to S3 and sets `userProviders.aws.templateUrl`, the setup steps give a Quick-Create link with the issuer and
+  your External ID already filled in.
 - **Terraform**: the module [`deploy/terraform/hangar-aws`](../deploy/terraform/hangar-aws):
 
   ```hcl
   module "hangar_aws" {
-    source                = "github.com/heknon/hangar//deploy/terraform/hangar-aws"
-    trusted_principal_arn = "arn:aws:iam::111122223333:user/hangar-broker"
-    external_id           = "hangar-..."   # the one the form shows
-    # snapshot_bucket     = "my-hangar-snapshots"
-    # create_bucket       = true
-    # create_network      = true
+    source      = "github.com/heknon/hangar//deploy/terraform/hangar-aws"
+    oidc_issuer = "https://hangar.example.com"   # keyless: the issuer the setup steps show
+    external_id = "hangar-..."                    # the one the form shows
+    # trusted_principal_arn = "arn:aws:iam::111122223333:user/hangar-broker"   # instead of oidc_issuer, with a key
+    # create_oidc_provider  = false   # the account already has an OIDC provider for this issuer
+    # snapshot_bucket       = "my-hangar-snapshots"
+    # create_bucket         = true
+    # create_network        = true
   }
   ```
+
+An account holds one IAM OIDC provider per URL. If two Hangar roles in one account trust the same broker, make
+the provider once and set `create_oidc_provider = false` (`CreateOidcProvider=false`) for the others; it must
+list the audience `sts.amazonaws.com`.
 
 Both make:
 
 - the role;
+- keyless, the IAM OIDC provider for the issuer;
 - the `hangar-instance` instance profile, whose only policy is AmazonSSMManagedInstanceCore, so an instance's
   SSM agent can register;
 - optionally, the snapshot bucket;
@@ -55,6 +70,19 @@ The role's outputs are what the form asks for: `role_arn` and `instance_profile`
 
 ### 2. How the broker signs in
 
+- **Hangar's identity (keyless, recommended).** The broker asks its own workload identity issuer (the one
+  environments get tokens from, [architecture](architecture.md#workload-identity)) for a token for AWS, and
+  trades it for the role's credentials with AssumeRoleWithWebIdentity. Why it is the default:
+  - no AWS secret exists anywhere, so there is nothing to paste, store, leak or rotate;
+  - each token lasts 15 minutes and works only for your role;
+  - revoking is deleting the role or the OIDC provider in your account, with nothing to clean up in Hangar.
+
+  It needs the issuer to be reachable from the internet over https: AWS fetches
+  `<issuer>/.well-known/openid-configuration` and the keys it names itself, and cannot reach a broker on a
+  private network or plain http. The issuer is broker.yaml's `identityIssuer`, or `publicUrl` when that is unset.
+  The setup steps and the connection test both say so when the issuer is not a public https URL. Where the
+  broker cannot be public, publish only those two documents (they are static between key rotations) at a public
+  https URL and set `identityIssuer` to it, or sign in with a key.
 - **An access key.** Make an IAM user whose only permission is `sts:AssumeRole` on the role, and paste its
   key. It is stored encrypted, like every provider credential, and is only ever used to assume the role.
 - **The broker's own AWS identity.** This is offered where the operator gave the broker one: the variables
@@ -66,26 +94,56 @@ IAM Identity Center (a device sign-in) is not offered. Its credentials last hour
 sign in again for the broker to keep working. If it is ever built, it would mean a refresh token the broker
 keeps and a console prompt when that token lapses.
 
+#### The issuer's key in KMS
+
+By default the issuer signs with RS256 keys the broker keeps (encrypted) in its database and rotates every 30
+days. An operator can keep the key in AWS KMS instead, so it never leaves KMS:
+
+```yaml
+# broker.yaml
+identitySigning:
+  kms:
+    keyArn: arn:aws:kms:eu-central-1:111122223333:key/0f1e2d3c-...
+    # accessKeyIdEnv: HANGAR_KMS_ACCESS_KEY_ID          # the broker's credentials for KMS (defaults shown)
+    # secretAccessKeyEnv: HANGAR_KMS_SECRET_ACCESS_KEY
+    # sessionTokenEnv: HANGAR_KMS_SESSION_TOKEN
+    # endpoint: https://vpce-...kms.eu-central-1.vpce.amazonaws.com   # a VPC endpoint
+    # allowPrivate: [10.0.0.0/8]                                       # its private address, for the outbound guard
+```
+
+The key must be asymmetric, `ECC_NIST_P256`, usage `SIGN_VERIFY`; the broker needs `kms:Sign` and
+`kms:GetPublicKey` on it. Tokens are then ES256, signed by KMS Sign (a message over KMS's 4096-byte limit is
+hashed first and signed as a digest). The JWKS is the key's public half from GetPublicKey, and the `kid` is the
+SHA-256 of the key ARN, so every replica publishes the same one. KMS does not rotate asymmetric keys, and the
+broker does not either: to rotate, make a new key and point `keyArn` at it. Tokens signed by the old key stop
+verifying at once, which for 15-minute tokens means signing in again. KMS calls go through the outbound guard
+like every AWS call.
+
 ### 3. The connection test
 
 The test runs these steps in order and stops at the first one that fails:
 
-1. **signs in**: STS GetCallerIdentity with the base credentials.
-2. **assumes the role**: AssumeRole with your ExternalId.
-3. **permissions**: iam:SimulatePrincipalPolicy for every action in the list, each against a resource shaped
+1. **identity issuer** (keyless): a warning when the issuer is not a public https URL, since AWS could not
+   fetch its keys.
+2. **signs in**: keyless, the issuer gives a token; with a key, STS GetCallerIdentity with the base
+   credentials.
+3. **assumes the role**: keyless, AssumeRoleWithWebIdentity with the token; with a key, AssumeRole with your
+   External ID. A refusal says what to fix: the OIDC provider and its audience, the subject the trust policy
+   must pin, the issuer AWS could not reach, or the broker's clock.
+4. **permissions**: iam:SimulatePrincipalPolicy for every action in the list, each against a resource shaped
    like the provider's (a tagged instance, the `/hangar/` parameters, the instance role). A missing required
    action fails the test. A missing optional one (disk snapshots, hibernation, spot prices, billed cost) is a
    warning, and the test says which feature goes without it.
-4. **what cannot be scoped**: a note that Describe, Pricing and Cost Explorer calls cannot be limited by tag,
+5. **what cannot be scoped**: a note that Describe, Pricing and Cost Explorer calls cannot be limited by tag,
    so the role can read every instance's and volume's description in the region.
-5. **snapshot bucket**, when the provider names one: put, get and delete a test object through the role. With
+6. **snapshot bucket**, when the provider names one: put, get and delete a test object through the role. With
    "Make the bucket" checked, the test creates the bucket first.
 
 ### The form
 
 | Field | Notes |
 | --- | --- |
-| Sign in with | An access key, or the broker's identity |
+| Sign in with | Hangar's identity (keyless, the default), an access key, or the broker's own AWS identity |
 | Role ARN | The setup's `role_arn` output |
 | External ID | Filled in. Leave it as it is |
 | Region | Where environments run. One provider is one region |
@@ -176,7 +234,9 @@ provider over HTTP instead.
 ## Tests
 
 - `providers/aws/src/fake-aws.ts` is a fake of EC2, STS, IAM's simulator, SSM, S3, Pricing and Service Quotas
-  on loopback. It checks SigV4 signatures, the ExternalId, encryption, IMDSv2 and the tag on every create. Its
+  on loopback. It checks SigV4 signatures, the ExternalId, encryption, IMDSv2 and the tag on every create, and
+  AssumeRoleWithWebIdentity as AWS does (the fake STS in `@hangar/aws/testing`: the OIDC provider, the audience,
+  the issuer's keys fetched from its discovery, expiry, and the trust policy's conditions). Its
   instances run the helpers for real, with a fake container engine or, with `docker: "real"`, this machine's
   Docker.
 - `aws.test.ts` runs on the fake:
@@ -186,7 +246,8 @@ provider over HTTP instead.
 
   With Docker, it also runs conformance and the environment contract from inside real containers, and the
   cross-provider part paired with the docker provider. Those tests skip when no Docker daemon answers.
-- `apps/broker/src/broker/aws-kind.test.ts` runs the kind through the broker's API.
+- `apps/broker/src/broker/aws-kind.test.ts` runs the kind through the broker's API, keyless included (with the
+  issuer's key in a fake KMS); `identity-kms.test.ts` checks the KMS signer.
 - `real-aws.e2e.test.ts` runs against a real account. It is opt-in and never part of `bun run check`. It
   needs `HANGAR_AWS_E2E=1` plus `HANGAR_AWS_E2E_REGION`, `HANGAR_AWS_E2E_ROLE_ARN`,
   `HANGAR_AWS_E2E_EXTERNAL_ID`, `HANGAR_AWS_E2E_BUNDLE_IMAGE` and the standard AWS credential variables.

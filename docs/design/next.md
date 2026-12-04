@@ -1363,7 +1363,10 @@ Found in review, not blocking, each owned by the phase named:
 - Phase 6b (docs/aws.md) built `aws`:
   - as a provider (providers/aws) and as a built-in kind given as data (apps/broker/src/broker/aws-kind.ts);
   - a shared @hangar/aws signer and client, used by the snapshot store, billed cost and the provider;
-  - the connection test (AssumeRole with a per-user ExternalId, then IAM's simulator for every action);
+  - keyless sign-in, the default: AssumeRoleWithWebIdentity with a token from the broker's identity issuer
+    (subject `provider:<ExternalId>`), and the issuer's key optionally in AWS KMS (broker.yaml
+    `identitySigning.kms`);
+  - the connection test (keyless, or AssumeRole with a per-user ExternalId, then IAM's simulator for every action);
   - the generated Terraform module, CloudFormation template and permissions page, with a drift check;
   - live pricing, and `hangar provider serve aws`.
 
@@ -1375,6 +1378,10 @@ Found in review, not blocking, each owned by the phase named:
     docs, and the assumptions are in code comments.
   - `terraform validate` and cfn-lint were not available offline, so the artifacts have a structural test only.
   - Signing in through IAM Identity Center is design-only.
+  - Keyless sign-in needs the issuer public over https; it was proven against the fake STS only. Whether
+    CloudFormation takes the keyless trust policy as a JSON string (an `Fn::Sub` over it, since its condition
+    keys name the issuer) is unverified. KMS signing was proven against a fake KMS only, and the broker does not
+    rotate a KMS key.
   - A spot interruption is noticed on the next status poll, not from the two-minute warning (EventBridge).
   - The Quick-Create link needs the operator to publish the template to S3 (`userProviders.aws.templateUrl`).
   - The `hangar-*` tags must be activated as cost allocation tags in Billing before Cost Explorer splits by them.
