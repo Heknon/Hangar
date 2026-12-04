@@ -313,8 +313,8 @@ export function createArgs(input: {
     ...input.bundle,
     // Components no requested runtime needs stay out of the container: an empty mount hides each.
     ...unneededComponents(spec, input.runtimes, input.bundleComponents).flatMap((name) => ["--mount", `type=tmpfs,dst=/opt/hangar/components/${name},tmpfs-size=4096`]),
-    "-v", `${workspace}:${workspaceOf(spec)}`,
-    ...(homeOf(spec) === workspaceOf(spec) ? [] : ["-v", `${home}:${homeOf(spec)}`]),
+    "-v", `${config.volumeRoot ? `${config.volumeRoot}/${envId}/workspace` : workspace}:${workspaceOf(spec)}`,
+    ...(homeOf(spec) === workspaceOf(spec) ? [] : ["-v", `${config.volumeRoot ? `${config.volumeRoot}/${envId}/home` : home}:${homeOf(spec)}`]),
     "-e", "HANGAR_HOME=/opt/hangar",
     "-e", `HANGAR_ENV_ID=${input.publicId ?? envId}`,
     ...env.flatMap(([k, v]) => ["-e", `${k}=${v}`]),
@@ -598,7 +598,8 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
   const removeAll = async (envId: string, keepDisk: boolean) => {
     const r = await run(["rm", "-f", containerName(config.namePrefix, envId)]);
     if (r.code !== 0 && !isNoSuch(r)) throw runError("docker rm", r);
-    if (keepDisk) return;
+    // A disk under volumeRoot is the caller's: it removes it (or keeps it) itself.
+    if (keepDisk || config.volumeRoot) return;
     const { workspace, home } = volumeNames(config.namePrefix, envId);
     const v = await run(["volume", "rm", "-f", workspace, home]);
     if (v.code !== 0 && !isNoSuch(v)) throw runError("docker volume rm", v);
@@ -642,7 +643,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       const r = await run(["rm", "-f", id]);
       if (r.code !== 0 && !isNoSuch(r)) throw runError("docker rm", r);
     }
-    if (keepDisk || (await find(envId))) return;
+    if (keepDisk || config.volumeRoot || (await find(envId))) return;
     const { workspace, home } = volumeNames(config.namePrefix, envId);
     const v = await run(["volume", "rm", "-f", workspace, home]);
     if (v.code !== 0 && !isNoSuch(v)) throw runError("docker volume rm", v);

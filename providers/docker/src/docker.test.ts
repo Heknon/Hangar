@@ -438,6 +438,16 @@ describe("docker provider with a fake runner", () => {
     await expect(client.call("status", { envId: "../etc" })).rejects.toMatchObject({ code: "not_found" });
   });
 
+  it("bind-mounts a disk under volumeRoot, and never removes it", async () => {
+    const { client, calls } = setup({ volumeRoot: "/var/lib/hangar/envs" });
+    const { envId } = await client.call("create", createRequest);
+    const argv = calls.find((c) => c.argv[0] === "create")!.argv;
+    expect(argv).toContain(`/var/lib/hangar/envs/${envId}/workspace:/workspaces/app`);
+    expect(argv).toContain(`/var/lib/hangar/envs/${envId}/home:/home/dev`);
+    await client.call("delete", { envId });
+    expect(calls.some((c) => c.argv[0] === "volume")).toBe(false);
+  });
+
   it.each([
     ["mounts", { mounts: [] }, "mounts"],
     ["dockerComposeFile", { dockerComposeFile: "compose.yml" }, "dockerComposeFile"],
