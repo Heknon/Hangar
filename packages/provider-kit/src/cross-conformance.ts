@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { CONTROL_RUNTIME, HangarError, type Capabilities, type ResolvedSpec, type RuntimeRequest, type WsEndpoint } from "@islet/protocol";
+import { CONTROL_RUNTIME, IsletError, type Capabilities, type ResolvedSpec, type RuntimeRequest, type WsEndpoint } from "@islet/protocol";
 import { parseSize, specHash } from "@islet/core";
 import { waitForState, type ProviderClient } from "./client.ts";
 import type { ConformanceResult } from "./conformance.ts";
@@ -169,7 +169,7 @@ export async function runCrossProviderConformance(a: ProviderClient, b: Provider
       const status = await client.call("status", { envId });
       if (status.state !== "deleted") throw new Error(`${envId} is ${status.state} after delete`);
     } catch (error) {
-      if (!(error instanceof HangarError && error.code === "not_found")) throw error;
+      if (!(error instanceof IsletError && error.code === "not_found")) throw error;
     }
   };
 

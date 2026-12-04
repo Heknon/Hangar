@@ -712,7 +712,7 @@ describe("next steps, names and suggestions", () => {
     expect((await cli(["list", "--stat", "ready"])).err).toMatch(/^error usage: unknown option --stat\. Did you mean --state\?\n/);
     expect((await cli(["new", "--template"])).err).toMatch(/^error usage: --template needs a value\n/);
     const group = await cli(["environment"]);
-    expect(group.err).toBe("usage: hangar environment <verb> [options]\n\nThe environment's own commands.\n\nHangar runs these itself: the entrypoint and a test runtime.\n");
+    expect(group.err).toBe("usage: hangar environment <verb> [options]\n\nThe environment's own commands.\n\nIslet runs these itself: the entrypoint and a test runtime.\n");
   });
 
   it("maps zone errors to the CLI's exit codes", async () => {

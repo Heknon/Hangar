@@ -620,7 +620,7 @@ GatewayViewList = TypedDict("GatewayViewList", {
     "items": Required[list["GatewayView"]],
 }, total=False)
 
-HangarCustomizations = TypedDict("HangarCustomizations", {
+IsletCustomizations = TypedDict("IsletCustomizations", {
     "agents": NotRequired[list[str]],
     "arch": NotRequired["Arch"],
     "capacity": NotRequired["Capacity"],
@@ -648,7 +648,7 @@ HangarCustomizations = TypedDict("HangarCustomizations", {
     "zones": NotRequired["ZoneCeiling"],
 }, total=False)
 
-HangarCustomizationsInput = TypedDict("HangarCustomizationsInput", {
+IsletCustomizationsInput = TypedDict("IsletCustomizationsInput", {
     "agents": NotRequired[list[str]],
     "arch": NotRequired["Arch"],
     "capacity": NotRequired["Capacity"],

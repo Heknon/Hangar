@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 
 export const DevpodConfig = z.strictObject({
   /** The devpod CLI, e.g. "devpod" or ["/usr/local/bin/devpod"]. */
@@ -32,7 +32,7 @@ export function parseConfig(value: unknown, source = "devpod provider config"): 
   const parsed = DevpodConfig.safeParse(value);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;
-    throw new HangarError("invalid_spec", `${source}: ${issue.path.join(".") || "(root)"}: ${issue.message}`);
+    throw new IsletError("invalid_spec", `${source}: ${issue.path.join(".") || "(root)"}: ${issue.message}`);
   }
   return parsed.data;
 }

@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { REPO_SPEC_PATHS } from "@islet/core";
 
 const run = promisify(execFile);
@@ -55,22 +55,22 @@ export function gitRepoReader(): RepoReader {
  * Why a clone failed, as one sentence with what to do next, by what git said: never its own output,
  * which is for git's users, not the console's. The path points the form at the field to fix.
  */
-export function cloneError(url: string, ref: string | undefined, stderr: string): HangarError {
+export function cloneError(url: string, ref: string | undefined, stderr: string): IsletError {
   // A user name or token in the URL never goes into a message.
   const what = `Hangar could not read ${withoutUserinfo(url)}`;
   if (ref && /Remote branch .* not found|couldn't find remote ref/i.test(stderr)) {
-    return new HangarError("not_found", `${what}: it has no branch or tag ${ref}. Check the ref, or leave it empty for the default branch.`, { path: "repo.ref" });
+    return new IsletError("not_found", `${what}: it has no branch or tag ${ref}. Check the ref, or leave it empty for the default branch.`, { path: "repo.ref" });
   }
   if (/could not read Username|Authentication failed|terminal prompts disabled|returned error: 40[13]|Permission denied/i.test(stderr)) {
-    return new HangarError("forbidden", `${what}: it needs a sign-in Hangar does not have for that host. Connect your account for it under Account, or check that you can open the repository.`, { path: "repo.url" });
+    return new IsletError("forbidden", `${what}: it needs a sign-in Hangar does not have for that host. Connect your account for it under Account, or check that you can open the repository.`, { path: "repo.url" });
   }
   if (/not found|does not exist|does not appear to be a git repository|returned error: 404/i.test(stderr)) {
-    return new HangarError("not_found", `${what}: there is no repository there. Check the URL, and that your account can see it.`, { path: "repo.url" });
+    return new IsletError("not_found", `${what}: there is no repository there. Check the URL, and that your account can see it.`, { path: "repo.url" });
   }
   if (/Could not resolve host|unable to access|Connection refused|timed out|Failed to connect/i.test(stderr)) {
-    return new HangarError("backend_unavailable", `${what}: its Git server did not answer. Check the URL, or try again in a moment.`, { path: "repo.url" });
+    return new IsletError("backend_unavailable", `${what}: its Git server did not answer. Check the URL, or try again in a moment.`, { path: "repo.url" });
   }
-  return new HangarError("backend_unavailable", `${what}: Git refused the clone. Check the URL and ref, or create it without the repo's own config.`, { path: "repo.url" });
+  return new IsletError("backend_unavailable", `${what}: Git refused the clone. Check the URL and ref, or create it without the repo's own config.`, { path: "repo.url" });
 }
 
 /** Query parameters forges take a token in. */
@@ -115,7 +115,7 @@ export function refuseRepoCredentials(url: string): void {
   // Any user name outside ssh (https, git+https, http) is a credential, as is any password or token parameter.
   const token = TOKEN_PARAMS.some((name) => parsed.searchParams.has(name));
   if (parsed.password || token || (parsed.username && !SSH_SCHEME.test(parsed.protocol))) {
-    throw new HangarError(
+    throw new IsletError(
       "invalid_spec",
       "The Git URL has a user name or token in it. Remove it, and save the token as a repo credential for that host under Account instead; Hangar uses it to clone.",
       { path: "repo.url" },

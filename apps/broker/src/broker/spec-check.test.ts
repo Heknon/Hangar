@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { HangarError, type Environment, type SpecCheckResponse, type VerbRequest } from "@islet/protocol";
+import { IsletError, type Environment, type SpecCheckResponse, type VerbRequest } from "@islet/protocol";
 import { inProcessClient } from "@islet/provider-kit";
 import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
@@ -73,7 +73,7 @@ describe("checking a spec against the environment contract", () => {
   it("says plainly when it cannot ask a provider, without the provider's own error", async () => {
     const t = await setup();
     t.us.call = async () => {
-      throw new HangarError("backend_unavailable", "dial tcp 10.0.0.7:443: secret-host.internal refused");
+      throw new IsletError("backend_unavailable", "dial tcp 10.0.0.7:443: secret-host.internal refused");
     };
     const { body } = await t.alice<SpecCheckResponse>("POST", "/v1/specs:check", hangar({}));
     const us = body.providers.find((p) => p.provider === "us")!;

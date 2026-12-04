@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import type { Runner } from "@islet/provider-docker";
 import type { AwsApi } from "./api.ts";
 import { openAnswer, sealRequest } from "./seal.ts";
@@ -42,13 +42,13 @@ export function ssmRunner(options: SsmRunnerOptions): Runner & { publicKey(): Pr
       const result = await api.commandResult(id, instanceId);
       if (result && DONE.has(result.status)) {
         const out = result.stdout.split("\n").find((l) => l.startsWith("ISLET1 "));
-        if (!out) throw new HangarError("backend_unavailable", `a command on the instance ended ${result.status} without an answer`, { retryable: true });
+        if (!out) throw new IsletError("backend_unavailable", `a command on the instance ended ${result.status} without an answer`, { retryable: true });
         // The helper answers one word (usage, refused, an exception's class): anything else is not relayed, since the
         // instance is not trusted with what reaches the broker's status and logs.
-        if (out.startsWith("ISLET1 ERR ")) throw new HangarError("backend_unavailable", `the instance refused a command (${helperWord(out.slice("ISLET1 ERR ".length).trim())})`, { retryable: false });
+        if (out.startsWith("ISLET1 ERR ")) throw new IsletError("backend_unavailable", `the instance refused a command (${helperWord(out.slice("ISLET1 ERR ".length).trim())})`, { retryable: false });
         return out;
       }
-      if (Date.now() > deadline) throw new HangarError("backend_unavailable", "a command on the instance did not finish in time", { retryable: true });
+      if (Date.now() > deadline) throw new IsletError("backend_unavailable", "a command on the instance did not finish in time", { retryable: true });
     }
   };
 
@@ -57,7 +57,7 @@ export function ssmRunner(options: SsmRunnerOptions): Runner & { publicKey(): Pr
     if (held) return held;
     const out = await command("islet-ssm-exec --pubkey", 60_000);
     const pem = Buffer.from(out.slice("ISLET1 KEY ".length).trim(), "base64").toString("utf8");
-    if (!pem.includes("PUBLIC KEY")) throw new HangarError("backend_unavailable", "the instance has no sealing key yet", { retryable: true });
+    if (!pem.includes("PUBLIC KEY")) throw new IsletError("backend_unavailable", "the instance has no sealing key yet", { retryable: true });
     keys.set(instanceId, pem);
     return pem;
   };
@@ -74,13 +74,13 @@ export function ssmRunner(options: SsmRunnerOptions): Runner & { publicKey(): Pr
       first = await command(`islet-ssm-exec --run ${id}`, timeoutMs);
     }
     const match = /^ISLET1 (\d+) (\S*)/.exec(first);
-    if (!match) throw new HangarError("backend_unavailable", "the instance answered in a form this provider does not read", { retryable: true });
+    if (!match) throw new IsletError("backend_unavailable", "the instance answered in a form this provider does not read", { retryable: true });
     let text = match[2]!;
     for (let part = 1; part < Number(match[1]); part++) text += (await command(`islet-ssm-exec --chunk ${id} ${part}`, 60_000)).slice("ISLET1 PART ".length).trim();
     try {
       return openAnswer(sealed.reply, Buffer.from(text, "base64"));
     } catch {
-      throw new HangarError("backend_unavailable", "the instance's answer could not be opened", { retryable: true });
+      throw new IsletError("backend_unavailable", "the instance's answer could not be opened", { retryable: true });
     }
   }) as Runner & { publicKey(): Promise<string> };
   runner.publicKey = publicKey;

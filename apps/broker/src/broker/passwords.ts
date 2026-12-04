@@ -1,4 +1,4 @@
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { INVALID_LOGIN, type PasswordBackend } from "./ldap.ts";
 import type { Store } from "./store.ts";
 
@@ -15,8 +15,8 @@ let decoy: Promise<string> | undefined;
 
 /** Passwords people choose for local accounts: long enough, and not their own username. */
 export function checkNewPassword(username: string, password: string): void {
-  if (password.length < 12) throw new HangarError("invalid_spec", "a password needs at least 12 characters", { path: "password" });
-  if (password.toLowerCase().includes(username.toLowerCase())) throw new HangarError("invalid_spec", "a password cannot contain the username", { path: "password" });
+  if (password.length < 12) throw new IsletError("invalid_spec", "a password needs at least 12 characters", { path: "password" });
+  if (password.toLowerCase().includes(username.toLowerCase())) throw new IsletError("invalid_spec", "a password cannot contain the username", { path: "password" });
 }
 
 /**
@@ -30,9 +30,9 @@ export function localPasswordBackend(store: Store): PasswordBackend {
       const stored = await store.passwordHash(id);
       decoy ??= hashPassword(`decoy ${crypto.randomUUID()}`);
       const ok = await Bun.password.verify(password, stored ?? (await decoy)).catch(() => false);
-      if (!stored || !ok) throw new HangarError("unauthorized", INVALID_LOGIN, { retryable: false });
+      if (!stored || !ok) throw new IsletError("unauthorized", INVALID_LOGIN, { retryable: false });
       const user = await store.getUser(id);
-      if (!user) throw new HangarError("unauthorized", INVALID_LOGIN, { retryable: false });
+      if (!user) throw new IsletError("unauthorized", INVALID_LOGIN, { retryable: false });
       return { id: user.id, name: user.name, email: user.email, admin: user.admin };
     },
   };

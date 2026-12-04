@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { HangarError, PROTOCOL, type ResolvedSpec, type RuntimeRequest, type VerbResponse } from "@islet/protocol";
+import { IsletError, PROTOCOL, type ResolvedSpec, type RuntimeRequest, type VerbResponse } from "@islet/protocol";
 import { specHash } from "@islet/core";
 import { waitForState, type ProviderClient } from "./client.ts";
 
@@ -23,8 +23,8 @@ async function expectError(code: string, fn: () => Promise<unknown>): Promise<vo
   try {
     await fn();
   } catch (error) {
-    if (error instanceof HangarError && error.code === code) return;
-    throw new Error(`expected ${code}, got ${error instanceof HangarError ? error.code : String(error)}`);
+    if (error instanceof IsletError && error.code === code) return;
+    throw new Error(`expected ${code}, got ${error instanceof IsletError ? error.code : String(error)}`);
   }
   throw new Error(`expected ${code}, got success`);
 }
@@ -149,7 +149,7 @@ export async function runConformance(client: ProviderClient, options: Conformanc
       const status = await client.call("status", { envId });
       if (status.state !== "deleted") throw new Error(`state after delete: ${status.state}`);
     } catch (error) {
-      if (!(error instanceof HangarError && error.code === "not_found")) throw error;
+      if (!(error instanceof IsletError && error.code === "not_found")) throw error;
     }
   });
   // Resuming an archived environment creates it again under its own id.

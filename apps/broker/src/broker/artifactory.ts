@@ -1,7 +1,7 @@
 import {
   ArtifactoryTokenRequest,
   Ecosystem,
-  HangarError,
+  IsletError,
   PACKAGE_TYPE,
   type ArtifactoryRepository,
   type ArtifactoryView,
@@ -59,7 +59,7 @@ export class Artifactory {
 
   #configured(): string {
     const url = this.url;
-    if (!url) throw new HangarError("not_found", "this Hangar has no Artifactory configured");
+    if (!url) throw new IsletError("not_found", "this Hangar has no Artifactory configured");
     return url;
   }
 
@@ -82,7 +82,7 @@ export class Artifactory {
     try {
       return await this.#fetch(url, { headers: { accept, ...(token ? { authorization: `Bearer ${token}` } : {}) }, signal: AbortSignal.timeout(TIMEOUT_MS) });
     } catch (error) {
-      throw new HangarError("backend_unavailable", `cannot reach Artifactory: ${error instanceof Error ? error.message : String(error)}`);
+      throw new IsletError("backend_unavailable", `cannot reach Artifactory: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -91,9 +91,9 @@ export class Artifactory {
     const url = this.#configured();
     // Real Artifactory answers 406 to a ping that only accepts JSON: it returns text/plain "OK".
     const ping = await this.#get(`${url}/api/system/ping`, token, "text/plain");
-    const rejected = (status: number) => new HangarError("invalid_spec", `Artifactory rejected the token (HTTP ${status})`, { path: "token" });
+    const rejected = (status: number) => new IsletError("invalid_spec", `Artifactory rejected the token (HTTP ${status})`, { path: "token" });
     if (ping.status === 401 || ping.status === 403) throw rejected(ping.status);
-    if (!ping.ok) throw new HangarError("backend_unavailable", `Artifactory answered HTTP ${ping.status} to a ping`);
+    if (!ping.ok) throw new IsletError("backend_unavailable", `Artifactory answered HTTP ${ping.status} to a ping`);
     const access = `${new URL(url).origin}/access/api/v1/tokens/me`;
     const me = await this.#get(access, token);
     if (me.status === 401 || me.status === 403) throw rejected(me.status);
@@ -118,7 +118,7 @@ export class Artifactory {
     await this.#audited(user.id, "artifactory.token", async () => {
       const request = parseOrThrow(ArtifactoryTokenRequest, body, "token");
       const token = request.token.trim();
-      if (/\s/.test(token)) throw new HangarError("invalid_spec", "the token has whitespace in it", { path: "token" });
+      if (/\s/.test(token)) throw new IsletError("invalid_spec", "the token has whitespace in it", { path: "token" });
       const checked = await this.#check(token);
       const username = checked.username ?? request.username?.trim();
       await this.#store.putArtifactoryAccount({ owner: user.id, token, username, expiresAt: checked.expiresAt }, new Date(this.#now()).toISOString());
@@ -128,7 +128,7 @@ export class Artifactory {
 
   async disconnect(user: Principal): Promise<void> {
     await this.#audited(user.id, "artifactory.disconnect", async () => {
-      if (!(await this.#store.deleteArtifactoryAccount(user.id))) throw new HangarError("not_found", "no Artifactory account is connected");
+      if (!(await this.#store.deleteArtifactoryAccount(user.id))) throw new IsletError("not_found", "no Artifactory account is connected");
     });
   }
 
@@ -139,9 +139,9 @@ export class Artifactory {
     const token = (await this.#store.getArtifactoryAccount(user.id))?.token;
     const response = await this.#get(`${url}/api/repositories${ecosystem ? `?packageType=${PACKAGE_TYPE[ecosystem]}` : ""}`, token);
     if (response.status === 401 || response.status === 403) {
-      throw new HangarError("forbidden", token ? "Artifactory refused your token; connect it again under Connected accounts" : "Artifactory needs a token to list repositories; connect it under Connected accounts");
+      throw new IsletError("forbidden", token ? "Artifactory refused your token; connect it again under Connected accounts" : "Artifactory needs a token to list repositories; connect it under Connected accounts");
     }
-    if (!response.ok) throw new HangarError("backend_unavailable", `Artifactory answered HTTP ${response.status}`);
+    if (!response.ok) throw new IsletError("backend_unavailable", `Artifactory answered HTTP ${response.status}`);
     const items = (await response.json().catch(() => [])) as { key?: string; type?: string; packageType?: string; description?: string }[];
     const seen = new Set<string>();
     return (Array.isArray(items) ? items : [])

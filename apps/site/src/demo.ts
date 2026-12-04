@@ -2,7 +2,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Policy, type HangarAccess } from "@islet/protocol";
+import { Policy, type IsletAccess } from "@islet/protocol";
 import { inProcessClient } from "@islet/provider-kit";
 import { memoryProvider } from "@islet/provider-memory";
 import { silentLogger } from "@islet/telemetry";
@@ -102,7 +102,7 @@ export async function recordDemo(): Promise<Demo> {
   const gatewayPort = await freePort();
   let brokerRef: Awaited<ReturnType<typeof startBroker>> | undefined;
   /** Each environment's latest credential, as its create or resume was given it. */
-  const access = new Map<string, HangarAccess>();
+  const access = new Map<string, IsletAccess>();
   /** The home a provider gives an environment: one per provider, so a moved one starts on a fresh disk. */
   const homeOf = (provider: string, envId: string) => join(dir, "disks", provider, envId);
   const PATHS = ["~/workspace"];
@@ -112,7 +112,7 @@ export async function recordDemo(): Promise<Demo> {
   const pricedProvider = (name: string, cloud: string, region: string) => {
     const memory = memoryProvider({ readyAfterMs: 0, regions: [region], disk: { methods: ["volume-clone"], snapshots: true }, pricing: { cloud, region } });
     const remember = (request: unknown) => {
-      const r = request as { envId: string; hangar?: HangarAccess };
+      const r = request as { envId: string; hangar?: IsletAccess };
       if (r.hangar) access.set(r.envId, r.hangar);
       return r;
     };
@@ -120,7 +120,7 @@ export async function recordDemo(): Promise<Demo> {
       ...memory,
       async create(request: Parameters<typeof memory.create>[0]) {
         const created = await memory.create(request);
-        const { hangar, source } = request as { hangar?: HangarAccess; source?: { envId?: string } };
+        const { hangar, source } = request as { hangar?: IsletAccess; source?: { envId?: string } };
         if (hangar) access.set(created.envId, hangar);
         const home = homeOf(name, created.envId);
         // As the bundle's restore step does once the environment starts: the broker has the snapshot by then.

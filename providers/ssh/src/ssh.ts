@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { localRunner, type Runner } from "@islet/provider-docker";
 import type { SshConfig, SshHost } from "./config.ts";
 
@@ -41,7 +41,7 @@ export function sshRunner(host: SshHost, config: SshConfig, exec: Runner = local
   return async (argv, opts = {}) => {
     const r = await exec(sshArgv(host, config, [host.bin, ...argv]), opts);
     if ((r.code === 255 && SSH_FAILURE.test(r.stderr)) || /\bkilled by SIGKILL$/.test(r.stderr)) {
-      throw new HangarError("backend_unavailable", `host ${host.name} (${host.address}) is unreachable or timed out: ${r.stderr.trim().split("\n").slice(-3).join(" | ")}`);
+      throw new IsletError("backend_unavailable", `host ${host.name} (${host.address}) is unreachable or timed out: ${r.stderr.trim().split("\n").slice(-3).join(" | ")}`);
     }
     return r;
   };
@@ -74,7 +74,7 @@ export async function issueCert(
     const keyPath = join(dir, "id_ed25519");
     const must = async (argv: string[]) => {
       const r = await keygen(argv);
-      if (r.code !== 0) throw new HangarError("internal", `ssh-keygen failed: ${r.stderr.trim() || r.stdout.trim()}`);
+      if (r.code !== 0) throw new IsletError("internal", `ssh-keygen failed: ${r.stderr.trim() || r.stdout.trim()}`);
     };
     await must(["-q", "-t", "ed25519", "-N", "", "-C", input.identity, "-f", keyPath]);
     // Backdated a minute so a host whose clock lags slightly still accepts it.
@@ -89,6 +89,6 @@ export async function issueCert(
 
 export async function caPublicKey(caKey: string, keygen: Runner = localRunner("ssh-keygen")): Promise<string> {
   const r = await keygen(["-y", "-f", caKey]);
-  if (r.code !== 0) throw new HangarError("internal", `cannot read the SSH CA key ${caKey}: ${r.stderr.trim()}`);
+  if (r.code !== 0) throw new IsletError("internal", `cannot read the SSH CA key ${caKey}: ${r.stderr.trim()}`);
   return r.stdout.trim();
 }

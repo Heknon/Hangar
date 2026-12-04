@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { ApiToken, HangarError, HelloResponse, LoginResponse, Me, PROTOCOL, TokenScope } from "@islet/protocol";
+import { ApiToken, IsletError, HelloResponse, LoginResponse, Me, PROTOCOL, TokenScope } from "@islet/protocol";
 import { parseSpecText } from "@islet/core";
 import { clientFor } from "../api.ts";
 import { parse, positionals } from "../args.ts";
@@ -44,7 +44,7 @@ async function passwordLogin(apiRoot: string, username: string, password: string
       body: JSON.stringify({ username, password, ...(provider ? { provider } : {}) }),
     });
   } catch (error) {
-    throw new HangarError("backend_unavailable", `cannot reach ${apiRoot}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new IsletError("backend_unavailable", `cannot reach ${apiRoot}: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (!response.ok) throw await errorFrom(response, "POST /v1/auth/login");
   const session = LoginResponse.parse(await response.json());
@@ -75,7 +75,7 @@ async function login(argv: string[], ctx: Ctx): Promise<number> {
   }
   const { wellKnown, apiRoot } = await discover(url);
   if (!wellKnown.protocols.includes(PROTOCOL)) {
-    throw new HangarError("unsupported_protocol", `the instance speaks ${wellKnown.protocols.join(", ")}; this CLI speaks ${PROTOCOL}`);
+    throw new IsletError("unsupported_protocol", `the instance speaks ${wellKnown.protocols.join(", ")}; this CLI speaks ${PROTOCOL}`);
   }
   let entry: InstanceEntry;
   if (values.provider !== undefined && values.username === undefined) throw new UsageError("--provider picks who checks a password: give --username too", loginUsage);
@@ -87,7 +87,7 @@ async function login(argv: string[], ctx: Ctx): Promise<number> {
     entry = { url: apiRoot, token: values.token ?? (await readSecret(ctx, "token: ")) };
   } else {
     const { issuer, clientId } = wellKnown.auth;
-    if (!issuer || !clientId) throw new HangarError("backend_unavailable", "the instance signs in with OIDC but does not publish auth.issuer and auth.clientId");
+    if (!issuer || !clientId) throw new IsletError("backend_unavailable", "the instance signs in with OIDC but does not publish auth.issuer and auth.clientId");
     const tokens = await deviceLogin(issuer, clientId, {
       onCode: (a) => {
         ctx.err(`To sign in, open ${a.verification_uri} and enter the code ${a.user_code}\n`);
@@ -124,7 +124,7 @@ async function logout(argv: string[], ctx: Ctx): Promise<number> {
   const { name, entry } = updateConfig(path, (config) => {
     const name = given ?? ctx.instance ?? ctx.env.ISLET_INSTANCE ?? config.current;
     const entry = name ? config.instances[name] : undefined;
-    if (!name || !entry) throw new HangarError("not_found", name ? `this CLI knows no instance named ${name}` : "not signed in to any instance");
+    if (!name || !entry) throw new IsletError("not_found", name ? `this CLI knows no instance named ${name}` : "not signed in to any instance");
     config.instances[name] = { url: entry.url };
     return { name, entry };
   });
@@ -192,7 +192,7 @@ async function instanceUse(argv: string[], ctx: Ctx): Promise<number> {
   const [name] = positionals(rest, ["name"], instanceUseUsage);
   const path = configPath(ctx.env);
   const entry = updateConfig(path, (config) => {
-    if (!config.instances[name!]) throw new HangarError("not_found", `this CLI knows no instance named ${name}; hangar instance list shows the ones it knows`);
+    if (!config.instances[name!]) throw new IsletError("not_found", `this CLI knows no instance named ${name}; hangar instance list shows the ones it knows`);
     config.current = name;
     return config.instances[name!]!;
   });
@@ -212,7 +212,7 @@ async function instanceRemove(argv: string[], ctx: Ctx): Promise<number> {
   const [name] = positionals(rest, ["name"], instanceRemoveUsage);
   const path = configPath(ctx.env);
   const config = loadConfig(path);
-  if (!config.instances[name!]) throw new HangarError("not_found", `this CLI knows no instance named ${name}`);
+  if (!config.instances[name!]) throw new IsletError("not_found", `this CLI knows no instance named ${name}`);
   if (!values.yes && interactive(ctx)) ctx.err(`This forgets ${name} (${config.instances[name!]!.url}) and your sign-in to it.\n`);
   await confirmByName(ctx, name!, values.yes, instanceRemoveUsage, `hangar instance remove ${name}`);
   const current = updateConfig(path, (fresh) => {

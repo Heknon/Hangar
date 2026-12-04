@@ -1,7 +1,7 @@
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { Duplex } from "node:stream";
-import { HangarError, RunRequest, type RunEvent } from "@islet/protocol";
+import { IsletError, RunRequest, type RunEvent } from "@islet/protocol";
 import { controlFailure, openControl, parseOrThrow, type ControlFailure } from "@islet/core";
 import { addPersonal } from "@islet/telemetry";
 import { WebSocket as WsWebSocket } from "ws";
@@ -71,7 +71,7 @@ export async function streamRun(broker: Broker, user: Principal, ref: string, bo
             // Never connected: say where the broker tried, and what to set, rather than a bare close code.
             if (error.code !== "backend_unavailable") return reject(error);
             // Whatever answered behind a registered gateway's name, if anything, is not said back.
-            if (access.pinned) return reject(new HangarError("backend_unavailable", GATEWAY_UNREACHABLE));
+            if (access.pinned) return reject(new IsletError("backend_unavailable", GATEWAY_UNREACHABLE));
             const at = new URL(access.url.replace(/^ws/, "http")).host;
             reject(runFailure(controlFailure(error), at, ref, broker.config.gatewayInternalUrl !== undefined));
             return;
@@ -93,20 +93,20 @@ export async function streamRun(broker: Broker, user: Principal, ref: string, bo
  * marked as its own is put down to them; a key mismatch between the broker and either is the instance's fault, never
  * the user's sign-in (503, not 401). Anything else did not come from the gateway at all.
  */
-export function runFailure(failure: ControlFailure | undefined, at: string, ref: string, internalUrlSet: boolean): HangarError {
+export function runFailure(failure: ControlFailure | undefined, at: string, ref: string, internalUrlSet: boolean): IsletError {
   if (failure?.at === "gateway" && failure.verdict === "token-rejected") {
-    return new HangarError("backend_unavailable", `the gateway at ${at} did not accept the broker's token: it checks tokens against the broker's signing keys (its /.well-known/jwks.json), so the gateway's brokerUrl must reach this broker`);
+    return new IsletError("backend_unavailable", `the gateway at ${at} did not accept the broker's token: it checks tokens against the broker's signing keys (its /.well-known/jwks.json), so the gateway's brokerUrl must reach this broker`);
   }
   if (failure?.at === "gateway") {
-    return new HangarError("backend_unavailable", `the environment's control runtime did not answer the gateway (it said ${failure.status}); it may be stopping, restarting or crashed: see hangar status ${ref}`);
+    return new IsletError("backend_unavailable", `the environment's control runtime did not answer the gateway (it said ${failure.status}); it may be stopping, restarting or crashed: see hangar status ${ref}`);
   }
   if (failure?.at === "runtime" && failure.verdict === "assertion-rejected") {
-    return new HangarError("backend_unavailable", `the environment's control runtime did not accept the broker's token: the signing keys it was given (ISLET_ASSERTION_KEYS, or the broker's JWKS) do not hold the key the broker signs with now; it takes them when it starts, so hangar pause ${ref} and hangar resume ${ref} give it the current ones`);
+    return new IsletError("backend_unavailable", `the environment's control runtime did not accept the broker's token: the signing keys it was given (ISLET_ASSERTION_KEYS, or the broker's JWKS) do not hold the key the broker signs with now; it takes them when it starts, so hangar pause ${ref} and hangar resume ${ref} give it the current ones`);
   }
-  if (failure?.at === "runtime") return new HangarError("backend_unavailable", `the environment's control runtime is busy (it said ${failure.status}); try again shortly`);
+  if (failure?.at === "runtime") return new IsletError("backend_unavailable", `the environment's control runtime is busy (it said ${failure.status}); try again shortly`);
   const answered = failure?.status ? ` (something there that is not Hangar's gateway answered ${failure.status})` : "";
   const hint = internalUrlSet ? "" : "; if the broker cannot reach the gateway there, set gatewayInternalUrl in its config";
-  return new HangarError("backend_unavailable", `the broker could not reach the gateway at ${at}${answered}${hint}`);
+  return new IsletError("backend_unavailable", `the broker could not reach the gateway at ${at}${answered}${hint}`);
 }
 
 /** The words of a command, its directory and its variables: personal data of the request that runs it. */
@@ -134,10 +134,10 @@ export async function runUpgrade(broker: Broker, user: Principal, ref: string, r
   await new Promise<void>((resolve, reject) => {
     // A registered gateway at the address checked just now, never a second lookup; whatever answers there is not said back.
     const upstream = (target.protocol === "https:" ? httpsRequest : httpRequest)(target, { method: "GET", headers, ...(access.pinned ? { lookup: pinnedLookup(access.pinned) } : {}) });
-    const failed = (fallback: HangarError) => {
+    const failed = (fallback: IsletError) => {
       if (!access.pinned) return reject(fallback);
       broker.logger.info("A run did not reach a registered gateway", { env_id: access.envId, reason: fallback.message });
-      reject(new HangarError("backend_unavailable", GATEWAY_UNREACHABLE));
+      reject(new IsletError("backend_unavailable", GATEWAY_UNREACHABLE));
     };
     upstream.on("upgrade", (response, upstreamSocket, upstreamHead) => {
       const lines = [`HTTP/1.1 101 ${response.statusMessage ?? "Switching Protocols"}`];
@@ -157,9 +157,9 @@ export async function runUpgrade(broker: Broker, user: Principal, ref: string, r
     });
     upstream.on("response", (response) => {
       response.resume();
-      failed(new HangarError(response.statusCode === 401 ? "unauthorized" : "backend_unavailable", `the gateway answered ${response.statusCode} instead of connecting to the environment`));
+      failed(new IsletError(response.statusCode === 401 ? "unauthorized" : "backend_unavailable", `the gateway answered ${response.statusCode} instead of connecting to the environment`));
     });
-    upstream.on("error", (error) => failed(new HangarError("backend_unavailable", `the gateway is unreachable: ${error.message}`)));
+    upstream.on("error", (error) => failed(new IsletError("backend_unavailable", `the gateway is unreachable: ${error.message}`)));
     upstream.end();
   });
 }

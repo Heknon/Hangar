@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { text } from "node:stream/consumers";
-import { HangarError, type Status } from "@islet/protocol";
+import { IsletError, type Status } from "@islet/protocol";
 import { context, contextFromCarrier, initTracing } from "@islet/telemetry";
 import { dispatch, isErrorResponse, type Provider } from "./provider.ts";
 
@@ -30,7 +30,7 @@ export function createProviderHandler(provider: Provider, options: HttpProviderO
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? "/", "http://provider");
     if (options.token && !tokenMatches(req.headers.authorization, options.token)) {
-      sendJson(res, 401, { error: new HangarError("unauthorized", "missing or invalid bearer token").toBody() });
+      sendJson(res, 401, { error: new IsletError("unauthorized", "missing or invalid bearer token").toBody() });
       return;
     }
     if (req.method === "GET" && url.pathname === "/v1/events") {
@@ -39,7 +39,7 @@ export function createProviderHandler(provider: Provider, options: HttpProviderO
     }
     const match = /^\/v1\/([a-z]+)$/.exec(url.pathname);
     if (req.method !== "POST" || !match) {
-      sendJson(res, 404, { error: new HangarError("not_found", `no route ${req.method} ${url.pathname}`).toBody() });
+      sendJson(res, 404, { error: new IsletError("not_found", `no route ${req.method} ${url.pathname}`).toBody() });
       return;
     }
     let body: unknown;
@@ -47,7 +47,7 @@ export function createProviderHandler(provider: Provider, options: HttpProviderO
       const raw = await text(req);
       body = raw ? JSON.parse(raw) : {};
     } catch {
-      sendJson(res, 400, { error: new HangarError("invalid_spec", "request body is not JSON").toBody() });
+      sendJson(res, 400, { error: new IsletError("invalid_spec", "request body is not JSON").toBody() });
       return;
     }
     const header = (name: string) => (typeof req.headers[name] === "string" ? (req.headers[name] as string) : undefined);
@@ -55,7 +55,7 @@ export function createProviderHandler(provider: Provider, options: HttpProviderO
     const traceparent = header("traceparent");
     const caller = contextFromCarrier(traceparent ? { traceparent } : undefined);
     const response = await context.with(caller, () => dispatch(provider, match[1]!, body));
-    sendJson(res, isErrorResponse(response) ? HangarError.from(response.error).httpStatus : 200, response);
+    sendJson(res, isErrorResponse(response) ? IsletError.from(response.error).httpStatus : 200, response);
   };
 }
 

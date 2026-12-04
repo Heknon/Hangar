@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Capacity, HangarError, Region } from "@islet/protocol";
+import { Capacity, IsletError, Region } from "@islet/protocol";
 
 /**
  * An AWS region in Hangar's portable words (next.md section 9, "Placement"): what a spec's `region: eu-de` means
@@ -85,10 +85,10 @@ export function parseConfig(input: unknown): AwsConfig {
   const parsed = AwsConfig.safeParse(input);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;
-    throw new HangarError("invalid_spec", `aws provider config: ${issue.path.join(".")}: ${issue.message}`);
+    throw new IsletError("invalid_spec", `aws provider config: ${issue.path.join(".")}: ${issue.message}`);
   }
-  if (!parsed.data.bundleImage && !parsed.data.bundleDir) throw new HangarError("invalid_spec", "aws provider config: set bundleImage (or bundleDir)");
-  if (parsed.data.bundleImage && parsed.data.bundleDir) throw new HangarError("invalid_spec", "aws provider config: set bundleImage or bundleDir, not both");
+  if (!parsed.data.bundleImage && !parsed.data.bundleDir) throw new IsletError("invalid_spec", "aws provider config: set bundleImage (or bundleDir)");
+  if (parsed.data.bundleImage && parsed.data.bundleDir) throw new IsletError("invalid_spec", "aws provider config: set bundleImage or bundleDir, not both");
   return parsed.data;
 }
 

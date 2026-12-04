@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
-import { HangarError, Policy, type Template } from "@islet/protocol";
+import { IsletError, Policy, type Template } from "@islet/protocol";
 import { inProcessClient, type ProviderClient } from "@islet/provider-kit";
 import { memoryProvider } from "@islet/provider-memory";
 import { silentLogger } from "@islet/telemetry";
@@ -51,7 +51,7 @@ const refusal = async (promise: Promise<unknown>) => {
   try {
     await promise;
   } catch (error) {
-    if (error instanceof HangarError) return { code: error.code, message: error.message, path: error.path };
+    if (error instanceof IsletError) return { code: error.code, message: error.message, path: error.path };
     throw error;
   }
   throw new Error("expected a refusal");

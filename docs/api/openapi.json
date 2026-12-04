@@ -2790,7 +2790,7 @@
         ],
         "type": "object"
       },
-      "HangarCustomizations": {
+      "IsletCustomizations": {
         "properties": {
           "agents": {
             "items": {
@@ -2952,7 +2952,7 @@
         },
         "type": "object"
       },
-      "HangarCustomizationsInput": {
+      "IsletCustomizationsInput": {
         "additionalProperties": false,
         "properties": {
           "agents": {
@@ -6614,7 +6614,7 @@
             "additionalProperties": {},
             "properties": {
               "hangar": {
-                "$ref": "#/components/schemas/HangarCustomizations"
+                "$ref": "#/components/schemas/IsletCustomizations"
               }
             },
             "type": "object"
@@ -6953,7 +6953,7 @@
             "additionalProperties": {},
             "properties": {
               "hangar": {
-                "$ref": "#/components/schemas/HangarCustomizationsInput"
+                "$ref": "#/components/schemas/IsletCustomizationsInput"
               }
             },
             "type": "object"

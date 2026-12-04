@@ -20,7 +20,7 @@ export function pickRegion(requested: string, regions: readonly string[]): strin
 }
 
 type Hangar = { arch?: Arch | undefined; capacity?: Capacity | undefined; region?: string | undefined };
-const hangarOf = (spec: Spec): Hangar => (spec.customizations?.hangar ?? {}) as Hangar;
+const isletOf = (spec: Spec): Hangar => (spec.customizations?.hangar ?? {}) as Hangar;
 
 /**
  * Everything in `spec` the provider cannot meet, from its capabilities alone, each with the reason: top-level
@@ -48,7 +48,7 @@ export function unmetFields(spec: Spec, capabilities: Capabilities, name = capab
   }
   if (size.gpu === true && !max.gpu) out.push({ field: "hostRequirements.gpu", reason: `the ${provider} provider has no GPUs` });
 
-  const { arch, capacity, region } = hangarOf(spec);
+  const { arch, capacity, region } = isletOf(spec);
   const placement = capabilities.placement;
   if (arch && !placement.arch.includes(arch)) {
     out.push({ field: "customizations.hangar.arch", reason: placement.arch.length ? `the ${provider} provider runs ${placement.arch.join(" and ")}, not ${arch}` : `the ${provider} provider cannot promise an architecture` });
@@ -76,7 +76,7 @@ export interface UnmetOptions {
 
 /** Where the provider places an environment for `spec`, assuming `unmetFields` found nothing. */
 export function placementFor(spec: Spec, capabilities: Capabilities): Placement {
-  const { arch, capacity, region } = hangarOf(spec);
+  const { arch, capacity, region } = isletOf(spec);
   const { placement } = capabilities;
   const picked = region ? pickRegion(region, placement.regions) : placement.regions[0];
   const ran = arch ?? (placement.arch.length === 1 ? placement.arch[0] : undefined);

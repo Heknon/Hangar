@@ -743,7 +743,7 @@ export type GatewayViewList = {
   items: GatewayView[];
 };
 
-export type HangarCustomizations = {
+export type IsletCustomizations = {
   agents?: string[];
   arch?: Arch;
   capacity?: Capacity;
@@ -782,7 +782,7 @@ export type HangarCustomizations = {
   zones?: ZoneCeiling;
 };
 
-export type HangarCustomizationsInput = {
+export type IsletCustomizationsInput = {
   agents?: string[];
   arch?: Arch;
   capacity?: Capacity;
@@ -1775,7 +1775,7 @@ export type Spec = {
     [key: string]: string | null;
   };
   customizations?: {
-    hangar?: HangarCustomizations;
+    hangar?: IsletCustomizations;
     [key: string]: unknown;
   };
   features?: {
@@ -1854,7 +1854,7 @@ export type SpecInput = {
     [key: string]: string | null;
   };
   customizations?: {
-    hangar?: HangarCustomizationsInput;
+    hangar?: IsletCustomizationsInput;
     [key: string]: unknown;
   };
   features?: {

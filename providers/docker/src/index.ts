@@ -6,7 +6,7 @@ import {
   BootstrapReport,
   CONTROL_PORT,
   CONTROL_RUNTIME,
-  HangarError,
+  IsletError,
   OPTIONAL_FIELDS,
   REQUIRED_FIELDS,
   RuntimeManifest,
@@ -152,12 +152,12 @@ const time = (value: string | undefined) => {
 };
 
 /** A failed command's error; `quiet` (an untrusted host) keeps what kind of failure it was and drops the host's text. */
-function runError(what: string, r: RunResult, quiet = false): HangarError {
+function runError(what: string, r: RunResult, quiet = false): IsletError {
   const detail = tail(r);
   if (/cannot connect to the docker daemon|is the docker daemon running|error during connect|connection refused/i.test(detail)) {
-    return new HangarError("backend_unavailable", `${what}: ${quiet ? "the docker daemon cannot be reached" : detail}`);
+    return new IsletError("backend_unavailable", `${what}: ${quiet ? "the docker daemon cannot be reached" : detail}`);
   }
-  return new HangarError("internal", `${what} failed (exit ${r.code})${quiet ? "" : `: ${detail}`}`);
+  return new IsletError("internal", `${what} failed (exit ${r.code})${quiet ? "" : `: ${detail}`}`);
 }
 
 export const homeOf = (spec: Spec) => (!spec.remoteUser || spec.remoteUser === "root" ? "/root" : `/home/${spec.remoteUser}`);
@@ -171,12 +171,12 @@ export const unneededComponents = (spec: Spec, runtimes: readonly RuntimeRequest
 const declaredSecrets = (spec: Spec) => spec.customizations?.hangar?.secrets ?? [];
 
 function checkRunArgs(value: unknown, allow: readonly string[]): string[] {
-  if (!allow.length) throw new HangarError("unsupported_field", "docker provider does not allow runArgs (see allowRunArgs)", { path: "runArgs" });
-  if (!Array.isArray(value)) throw new HangarError("invalid_spec", "runArgs must be an array of strings", { path: "runArgs" });
+  if (!allow.length) throw new IsletError("unsupported_field", "docker provider does not allow runArgs (see allowRunArgs)", { path: "runArgs" });
+  if (!Array.isArray(value)) throw new IsletError("invalid_spec", "runArgs must be an array of strings", { path: "runArgs" });
   return value.map((arg: unknown, i) => {
     // Values must be attached with `=`: a bare positional would become the image name.
     if (typeof arg !== "string" || !arg.startsWith("-") || !allow.includes(arg.split("=")[0]!)) {
-      throw new HangarError("unsupported_field", `runArgs[${i}] ${JSON.stringify(arg)} is not allowed; allowed flags: ${allow.join(", ")} (as --flag=value)`, { path: `runArgs.${i}` });
+      throw new IsletError("unsupported_field", `runArgs[${i}] ${JSON.stringify(arg)} is not allowed; allowed flags: ${allow.join(", ")} (as --flag=value)`, { path: `runArgs.${i}` });
     }
     return arg;
   });
@@ -184,7 +184,7 @@ function checkRunArgs(value: unknown, allow: readonly string[]): string[] {
 
 function checkSecrets(spec: Spec, secrets: Record<string, string>): void {
   const missing = declaredSecrets(spec).filter((name) => !Object.hasOwn(secrets, name));
-  if (missing.length) throw new HangarError("invalid_spec", `secrets declared by the spec were not provided: ${missing.join(", ")}`, { path: "secrets" });
+  if (missing.length) throw new IsletError("invalid_spec", `secrets declared by the spec were not provided: ${missing.join(", ")}`, { path: "secrets" });
 }
 
 /** A runtime's kind from the bundle directory's manifest when it is readable here, else the defaults. */
@@ -209,7 +209,7 @@ export function checkNetwork(spec: Spec, runtimes: readonly RuntimeRequest[], co
   // Control is in every environment, so the host network can run none: it would have no endpoint either.
   const ws = [...new Set([CONTROL_RUNTIME, ...runtimes.map((runtime) => runtime.name)])].filter((name) => kindOf(name) === "ws");
   if (ws.length) {
-    throw new HangarError(
+    throw new IsletError(
       "invalid_spec",
       `network profile ${profile} is Docker's host network, which publishes no ports, so ${ws.join(", ")} would have no endpoint (and fixed runtime ports collide between environments); map ${profile} to a bridge network (e.g. "bridge" or a named one) in the docker provider's networks`,
       { path: "customizations.hangar.network" },
@@ -222,31 +222,31 @@ export function checkSpec(spec: Spec, config: DockerConfig): void {
   const known = new Set<string>([...REQUIRED_FIELDS, ...OPTIONAL_FIELDS, ...IGNORED_FIELDS]);
   for (const [field, value] of Object.entries(spec)) {
     if (value === undefined) continue;
-    if (!known.has(field)) throw new HangarError("unsupported_field", `docker provider does not support ${field}`, { path: field });
+    if (!known.has(field)) throw new IsletError("unsupported_field", `docker provider does not support ${field}`, { path: field });
   }
   for (const field of ["mounts", "dockerComposeFile"] as const) {
-    if (spec[field] !== undefined) throw new HangarError("unsupported_field", `docker provider does not support ${field}`, { path: field });
+    if (spec[field] !== undefined) throw new IsletError("unsupported_field", `docker provider does not support ${field}`, { path: field });
   }
   if (spec.runArgs !== undefined) checkRunArgs(spec.runArgs, config.allowRunArgs);
   if (spec.features && Object.keys(spec.features).length) {
-    throw new HangarError("unsupported_field", "docker provider does not install devcontainer features; bake them into the image", { path: "features" });
+    throw new IsletError("unsupported_field", "docker provider does not install devcontainer features; bake them into the image", { path: "features" });
   }
-  if (spec.hostRequirements?.gpu === true) throw new HangarError("unsupported_field", "docker provider does not provide GPUs", { path: "hostRequirements.gpu" });
+  if (spec.hostRequirements?.gpu === true) throw new IsletError("unsupported_field", "docker provider does not provide GPUs", { path: "hostRequirements.gpu" });
   if (spec.build) {
     if (!config.buildRoot) {
-      throw new HangarError("unsupported_field", "docker provider cannot build images without a build root on the docker host; use image", { path: "build" });
+      throw new IsletError("unsupported_field", "docker provider cannot build images without a build root on the docker host; use image", { path: "build" });
     }
     buildPaths(spec.build, config.buildRoot);
   } else if (!spec.image) {
-    throw new HangarError("invalid_spec", "spec needs image or build", { path: "image" });
+    throw new IsletError("invalid_spec", "spec needs image or build", { path: "image" });
   }
   const profile = spec.customizations?.hangar?.network;
   // With no profiles configured, every environment uses the default network; there is no egress control to honor.
   if (profile !== undefined && Object.keys(config.networks).length > 0 && !Object.hasOwn(config.networks, profile)) {
-    throw new HangarError("unsupported_field", `network profile ${profile} is not configured on this docker provider`, { path: "customizations.hangar.network" });
+    throw new IsletError("unsupported_field", `network profile ${profile} is not configured on this docker provider`, { path: "customizations.hangar.network" });
   }
   if (!config.bundleDir && !config.bundleImage) {
-    throw new HangarError("internal", "docker provider has no bundle: set ISLET_DOCKER_BUNDLE_DIR or ISLET_DOCKER_BUNDLE_IMAGE");
+    throw new IsletError("internal", "docker provider has no bundle: set ISLET_DOCKER_BUNDLE_DIR or ISLET_DOCKER_BUNDLE_IMAGE");
   }
 }
 
@@ -255,8 +255,8 @@ function buildPaths(build: NonNullable<Spec["build"]>, root: string) {
   const inside = (path: string) => path === base || path.startsWith(`${base}/`);
   const context = posix.resolve(base, build.context ?? ".");
   const dockerfile = posix.resolve(base, build.dockerfile);
-  if (!inside(context)) throw new HangarError("invalid_spec", "build.context escapes the build root", { path: "build.context" });
-  if (!inside(dockerfile)) throw new HangarError("invalid_spec", "build.dockerfile escapes the build root", { path: "build.dockerfile" });
+  if (!inside(context)) throw new IsletError("invalid_spec", "build.context escapes the build root", { path: "build.context" });
+  if (!inside(dockerfile)) throw new IsletError("invalid_spec", "build.dockerfile escapes the build root", { path: "build.dockerfile" });
   return { context, dockerfile };
 }
 
@@ -442,7 +442,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
 
   const get = async (envId: string): Promise<Inspect> => {
     const info = await find(envId);
-    if (!info) throw new HangarError("not_found", `environment ${envId} not found`);
+    if (!info) throw new IsletError("not_found", `environment ${envId} not found`);
     return info;
   };
 
@@ -489,17 +489,17 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
 
   const ensureImage = async (ref: string, path: string) => {
     if (config.pullPolicy !== "always" && (await imageExists(ref))) return;
-    if (config.pullPolicy === "never") throw new HangarError("invalid_spec", "the image is not on the docker host, and pullPolicy is never", { path });
+    if (config.pullPolicy === "never") throw new IsletError("invalid_spec", "the image is not on the docker host, and pullPolicy is never", { path });
     // The image comes from the user's spec: telemetry carries a keyed hash of it, never the reference.
     logger.info("Pulling the environment's image", { image_hash: ref });
     const r = await run(["pull", ref], { timeoutMs: config.pullTimeoutMs });
     if (r.code === 0) return;
     // The bundle image is the operator's, not the user's spec: whatever stops it is the provider being unusable.
-    if (path === "bundleImage") throw new HangarError("backend_unavailable", `the provider's bundle image ${ref} cannot be pulled (${said(r)}); point the provider at a bundle that exists (bundleDir or bundleImage)`);
+    if (path === "bundleImage") throw new IsletError("backend_unavailable", `the provider's bundle image ${ref} cannot be pulled (${said(r)}); point the provider at a bundle that exists (bundleDir or bundleImage)`);
     if (/not found|manifest unknown|denied|invalid reference|repository does not exist/i.test(tail(r))) {
-      throw new HangarError("invalid_spec", `cannot pull the image: ${quiet ? "the registry refused it or it does not exist" : withoutRef(tail(r), ref)}`, { path });
+      throw new IsletError("invalid_spec", `cannot pull the image: ${quiet ? "the registry refused it or it does not exist" : withoutRef(tail(r), ref)}`, { path });
     }
-    throw new HangarError("backend_unavailable", `pulling the image failed: ${withoutRef(said(r), ref)}`);
+    throw new IsletError("backend_unavailable", `pulling the image failed: ${withoutRef(said(r), ref)}`);
   };
 
   const resolveImage = async (spec: Spec, specHash: string): Promise<string> => {
@@ -513,7 +513,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     logger.info("Building the environment's image", { image_hash: tag });
     const args = Object.entries(spec.build.args ?? {}).flatMap(([k, v]) => ["--build-arg", `${k}=${v}`]);
     const r = await run(["build", "-t", tag, "-f", dockerfile, ...args, context], { timeoutMs: config.pullTimeoutMs });
-    if (r.code !== 0) throw new HangarError("invalid_spec", `docker build failed: ${said(r, 10)}`, { path: "build" });
+    if (r.code !== 0) throw new IsletError("invalid_spec", `docker build failed: ${said(r, 10)}`, { path: "build" });
     return tag;
   };
 
@@ -719,7 +719,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     create: async (request) => {
       const { requestId, owner, spec } = request;
       refuseSharedVolume(spec, "docker");
-      if (request.envId !== undefined && !ENV_ID.test(request.envId)) throw new HangarError("invalid_spec", `envId ${request.envId} is not one this provider gives`, { path: "envId" });
+      if (request.envId !== undefined && !ENV_ID.test(request.envId)) throw new IsletError("invalid_spec", `envId ${request.envId} is not one this provider gives`, { path: "envId" });
       const envId = request.envId ?? `env-${sha256(`${owner}\0${requestId}`).slice(0, 12)}`;
       const inFlight = pending.get(envId);
       if (inFlight && !inFlight.cancelled) return { envId, state: pendingStatus(inFlight).state };
@@ -728,7 +728,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       ).split("\n").filter((name) => name.startsWith(`${config.namePrefix}-env-`));
       const [existing] = await inspect(names);
       if (existing) return { envId: existing.Config.Labels?.[LABEL.envId] ?? envId, state: (await toStatus(existing)).state };
-      if (request.envId !== undefined && (await find(envId))) throw new HangarError("conflict", `environment ${envId} still exists`);
+      if (request.envId !== undefined && (await find(envId))) throw new IsletError("conflict", `environment ${envId} still exists`);
 
       checkSpec(spec, config);
       const offered = await capabilities();
@@ -762,13 +762,13 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     },
 
     resume: async ({ envId, secrets, assertion, git, hangar, telemetry, context }) => {
-      if (pending.has(envId)) throw new HangarError("conflict", `environment ${envId} is still provisioning`);
+      if (pending.has(envId)) throw new IsletError("conflict", `environment ${envId} is still provisioning`);
       const info = await get(envId);
       if (info.State.Status === "running") return { state: (await toStatus(info)).state };
       const labels = info.Config.Labels ?? {};
       const spec = (parseJson(labels[LABEL.spec] ?? "") ?? {}) as Spec;
       if (secrets === undefined && declaredSecrets(spec).length) {
-        throw new HangarError("invalid_spec", `start needs secrets: the spec declares ${declaredSecrets(spec).join(", ")} and the provider does not store them`, { path: "secrets" });
+        throw new IsletError("invalid_spec", `start needs secrets: the spec declares ${declaredSecrets(spec).join(", ")} and the provider does not store them`, { path: "secrets" });
       }
       checkSecrets(spec, secrets ?? {});
       await must("docker start", ["start", containerName(config.namePrefix, envId)]);
@@ -782,7 +782,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
 
     pause: async ({ envId, level }) => {
       pauseLevel(level, DOCKER_PAUSE, options.name ?? "docker");
-      if (pending.has(envId)) throw new HangarError("conflict", `environment ${envId} is still provisioning`);
+      if (pending.has(envId)) throw new IsletError("conflict", `environment ${envId} is still provisioning`);
       const inspect = await get(envId);
       // With snapshots, stopping runs one before init exits: give it the time.
       const spec = (parseJson(inspect.Config.Labels?.[LABEL.spec] ?? "") ?? {}) as Spec;
@@ -811,7 +811,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     connect: async ({ envId }) => {
       const info = await get(envId);
       const status = await toStatus(info);
-      if (status.state !== "ready") throw new HangarError("conflict", `environment ${envId} is ${status.state}, not ready`);
+      if (status.state !== "ready") throw new IsletError("conflict", `environment ${envId} is ${status.state}, not ready`);
       const published = (parseJson(info.Config.Labels?.[LABEL.endpoints] ?? "[]") ?? []) as { runtime: string; port: number }[];
       const host = config.publishHost.includes(":") ? `[${config.publishHost}]` : config.publishHost;
       // Its address on the bridge the daemon's containers share: other environments there dial it directly.

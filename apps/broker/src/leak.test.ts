@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import WebSocket, { WebSocketServer } from "ws";
-import { HangarError, type ControlOpenInput } from "@islet/protocol";
+import { IsletError, type ControlOpenInput } from "@islet/protocol";
 import { openControl } from "@islet/core";
 import { assertionVerifier, startControl, type ControlServer } from "../../../packages/bundle/src/control/server.ts";
 import { forgetSecrets, pseudonym, setTelemetryKey } from "@islet/telemetry";
@@ -416,7 +416,7 @@ function leakKind(): ProviderKindDefinition {
       return {
         ...inner,
         async create(request) {
-          if (failKindCreate) throw new HangarError("backend_unavailable", `sandbox ${String(row.settings.region)} (${String(row.settings.zones)}) refused key ${String(row.auth.accessKey)}`);
+          if (failKindCreate) throw new IsletError("backend_unavailable", `sandbox ${String(row.settings.region)} (${String(row.settings.zones)}) refused key ${String(row.auth.accessKey)}`);
           return inner.create(request);
         },
       };
@@ -714,7 +714,7 @@ function start(db: Db) {
       env: { ...process.env, AWS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, AWS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey, ISLET_KMS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, ISLET_KMS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey, CRON_SECRET },
       repoReader: {
         async read({ url }) {
-          throw new HangarError("backend_unavailable", `cannot read ${url} into ${homePath} for ${email} (${ldapDn}) with Bearer ${LEAK_SECRETS.githubToken}`);
+          throw new IsletError("backend_unavailable", `cannot read ${url} into ${homePath} for ${email} (${ldapDn}) with Bearer ${LEAK_SECRETS.githubToken}`);
         },
       },
     },

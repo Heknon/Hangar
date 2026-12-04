@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BlockList } from "node:net";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { checkedRequest, OutboundRefused } from "./outbound.ts";
 import { signRequest, type AwsCredentials as S3Credentials } from "@islet/aws";
 
@@ -66,7 +66,7 @@ export function costExplorer(options: CostExplorerOptions): BilledSource {
       try {
         return await once<T>(target, payload);
       } catch (error) {
-        if (!(error instanceof HangarError) || !error.retryable || attempt >= backoff.length) throw error;
+        if (!(error instanceof IsletError) || !error.retryable || attempt >= backoff.length) throw error;
         await sleep(backoff[attempt]!);
       }
     }
@@ -87,12 +87,12 @@ export function costExplorer(options: CostExplorerOptions): BilledSource {
     try {
       answer = await checkedRequest(url, { method: "POST", headers, body, allow: options.allow, timeoutMs: options.timeoutMs ?? 30_000, maxBytes: 8 * 1024 * 1024 });
     } catch (error) {
-      throw new HangarError("backend_unavailable", `Cost Explorer could not be reached (${error instanceof OutboundRefused ? error.message : error instanceof Error ? error.message : String(error)})`, { retryable: true });
+      throw new IsletError("backend_unavailable", `Cost Explorer could not be reached (${error instanceof OutboundRefused ? error.message : error instanceof Error ? error.message : String(error)})`, { retryable: true });
     }
     if (answer.status !== 200) {
       // AWS's own error type, not its message: the message can quote the request.
       const type = /"__type"\s*:\s*"(?:[^"#]*#)?([A-Za-z]+)"/.exec(answer.body)?.[1] ?? "unknown";
-      throw new HangarError("backend_unavailable", `Cost Explorer answered ${answer.status} (${type})`, { retryable: answer.status >= 500 || answer.status === 429 || RETRYABLE.has(type) });
+      throw new IsletError("backend_unavailable", `Cost Explorer answered ${answer.status} (${type})`, { retryable: answer.status >= 500 || answer.status === 429 || RETRYABLE.has(type) });
     }
     return JSON.parse(answer.body) as T;
   };

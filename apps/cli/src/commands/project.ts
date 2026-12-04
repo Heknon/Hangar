@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { z } from "zod";
-import { HangarError, parseRuntimeRef, SpecCheckResponse, TemplateView, type Spec } from "@islet/protocol";
+import { IsletError, parseRuntimeRef, SpecCheckResponse, TemplateView, type Spec } from "@islet/protocol";
 import { checkPolicy, loadPolicy, parseSpecText, permissivePolicy, resolveSpec, specHash } from "@islet/core";
 import { clientFor } from "../api.ts";
 import { parse, positionals } from "../args.ts";
@@ -88,7 +88,7 @@ async function specCommand(argv: string[], ctx: Ctx): Promise<number> {
       const name = values.template ?? "default";
       const path = [`${name}.jsonc`, `${name}.json`].map((file) => join(dir, file)).find((p) => existsSync(p));
       if (path) template = { name, spec: parseSpecText(readFileSync(path, "utf8"), `${name} template`) };
-      else if (values.template) throw new HangarError("not_found", `template ${name} not found in ${dir}`, { path: "template" });
+      else if (values.template) throw new IsletError("not_found", `template ${name} not found in ${dir}`, { path: "template" });
     }
     const hangar = { ...(repo ? { repo } : {}), ...(runtimes.length ? { runtimes: values.runtime! } : {}) };
     const resolved = resolveSpec({
@@ -235,7 +235,7 @@ async function initCommand(argv: string[], ctx: Ctx): Promise<number> {
   while (!existsSync(join(root, ".git")) && dirname(root) !== root) root = dirname(root);
   if (!existsSync(join(root, ".git"))) root = ctx.cwd;
   const path = join(root, ".hangar", "devcontainer.json");
-  if (existsSync(path)) throw new HangarError("conflict", `${path} exists already; edit it, or remove it to start again`);
+  if (existsSync(path)) throw new IsletError("conflict", `${path} exists already; edit it, or remove it to start again`);
   const ask = async (question: string, fallback: string) => {
     if (values.yes || !interactive(ctx)) return fallback;
     return (await ctx.prompt(`${question} [${fallback}]: `)).trim() || fallback;

@@ -32,7 +32,7 @@ export const Inputs = z
   });
 export type Inputs = z.output<typeof Inputs>;
 
-/** Parse inputs.json text. Throws SyntaxError for incomplete JSON (still being written) and HangarError for invalid inputs. */
+/** Parse inputs.json text. Throws SyntaxError for incomplete JSON (still being written) and IsletError for invalid inputs. */
 export function parseInputs(text: string): Inputs {
   return parseOrThrow(Inputs, JSON.parse(text), "inputs.json");
 }

@@ -138,13 +138,13 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
     return max ? { max: { ...max, count: max.count ?? 1 } } : undefined;
   }, [chosen?.source]);
   // The template's runtimes as it writes them (a version range kept), and whether it locks them.
-  const templateHangar = useMemo(() => {
+  const templateIslet = useMemo(() => {
     if (!chosen?.source) return { runtimes: undefined, locked: false };
     const hangar = (parseJsonc(chosen.source) as { customizations?: { hangar?: { runtimes?: unknown; locked?: unknown } } } | undefined)?.customizations?.hangar;
     const runtimes = Array.isArray(hangar?.runtimes) ? hangar.runtimes.filter((r): r is string => typeof r === "string") : undefined;
     return { runtimes, locked: Array.isArray(hangar?.locked) && hangar.locked.some((path) => typeof path === "string" && LOCKS_RUNTIMES.has(path)) };
   }, [chosen?.source]);
-  const templateRuntimes = templateHangar.runtimes;
+  const templateRuntimes = templateIslet.runtimes;
   // A pick is for the template it was made with: another template starts from its own choice.
   useEffect(() => setPicked(undefined), [template]);
   const knownRefs = useMemo(() => new Set([...(templates.data ?? []), ...(catalog.data ?? [])].map((t) => t.ref)), [templates.data, catalog.data]);
@@ -394,7 +394,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
               {" "}Hangar's own control channel is always there, so <code>hangar shell</code> and <code>hangar run</code> work with none of these.
             </>
           )}
-          {templateHangar.locked
+          {templateIslet.locked
             ? ""
             : picked === undefined && templateRuntimes
               ? " The template chose these; your pick replaces them."
@@ -414,7 +414,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
           ) : (
             <p className="muted small">Loading…</p>
           )
-        ) : templateHangar.locked ? (
+        ) : templateIslet.locked ? (
           <p className="small">
             This template sets its runtimes:{" "}
             {runtimes.length ? (
@@ -446,7 +446,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
             ))}
           </div>
         )}
-        {picked !== undefined && templateRuntimes && !templateHangar.locked && (
+        {picked !== undefined && templateRuntimes && !templateIslet.locked && (
           <p className="small">
             <Button size="sm" variant="ghost" onClick={() => setPicked(undefined)}>
               Use the template's

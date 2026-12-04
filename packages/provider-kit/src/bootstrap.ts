@@ -1,5 +1,5 @@
 import { currentCarrier, redactSecrets } from "@islet/telemetry";
-import { HangarError, PROBLEM_RETRYABLE, type EnvironmentTelemetry, type BootstrapReport, type Diagnostics, type Problem, type ProblemCode, type Status } from "@islet/protocol";
+import { IsletError, PROBLEM_RETRYABLE, type EnvironmentTelemetry, type BootstrapReport, type Diagnostics, type Problem, type ProblemCode, type Status } from "@islet/protocol";
 
 export const MAX_EVENTS = 20;
 export const MAX_LOG_LINES = 100;
@@ -87,7 +87,7 @@ export function bootstrapProblem(report: BootstrapReport): Problem {
 export function refuseSharedVolume(spec: { customizations?: { hangar?: { volume?: { name: string; scope: string } } } }, provider: string): void {
   const volume = spec.customizations?.hangar?.volume;
   if (volume && volume.scope !== "environment") {
-    throw new HangarError("unsupported_field", `the ${provider} provider cannot share storage volume ${volume.name} across environments (scope ${volume.scope}); use the kubernetes provider, or a volume with scope environment`, {
+    throw new IsletError("unsupported_field", `the ${provider} provider cannot share storage volume ${volume.name} across environments (scope ${volume.scope}); use the kubernetes provider, or a volume with scope environment`, {
       path: "customizations.hangar.storage",
     });
   }

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { ComponentName, HangarCustomizations } from "@islet/protocol";
+import type { ComponentName, IsletCustomizations } from "@islet/protocol";
 
 /** The command that shows a component is in the image. */
 export const COMPONENT_COMMANDS: Record<ComponentName, string> = {
@@ -23,7 +23,7 @@ export const ALL_COMPONENTS = Object.keys(COMPONENT_COMMANDS) as ComponentName[]
  * runtime (which t3-server requires), narrowed to the agents the spec names, and node with any of them (the
  * agent CLIs run on it; code-server carries its own). Hangar's own program is compiled and needs none of them.
  */
-export function neededComponents(hangar: Pick<HangarCustomizations, "agents">, runtimes: readonly string[]): ComponentName[] {
+export function neededComponents(hangar: Pick<IsletCustomizations, "agents">, runtimes: readonly string[]): ComponentName[] {
   const agentsRun = runtimes.includes("agents") || runtimes.includes("t3-server");
   const agents = !agentsRun ? [] : hangar.agents ? AGENT_COMPONENTS.filter((agent) => hangar.agents!.includes(agent)) : AGENT_COMPONENTS;
   return [

@@ -1,5 +1,5 @@
 import { bundledSheet, type LivePricing, type PriceSheet } from "@islet/pricing";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import type { HcloudApi, HcloudPricing, HcloudServerType } from "./api.ts";
 
 /** Hetzner's architectures in Hangar's words. */
@@ -32,7 +32,7 @@ export function hetznerLivePricing(options: { api: HcloudApi; now?: () => number
   return {
     name: "Hetzner's pricing API",
     async sheet(cloud, location) {
-      if (cloud !== "hetzner") throw new HangarError("unsupported", `Hetzner prices only its own servers, not ${cloud}`);
+      if (cloud !== "hetzner") throw new IsletError("unsupported", `Hetzner prices only its own servers, not ${cloud}`);
       const { pricing, types, at } = await read();
       return sheetFrom(pricing, types, location, new Date(at).toISOString());
     },
@@ -51,7 +51,7 @@ export function sheetFrom(pricing: HcloudPricing, types: readonly HcloudServerTy
     compute[priced.name] = { onDemand: Number(price.price_hourly.net), monthly: Number(price.price_monthly.net) };
     skus[priced.name] = { cpus: type.cores, memoryGb: type.memory, arch: archOf(type) };
   }
-  if (!Object.keys(compute).length) throw new HangarError("backend_unavailable", `Hetzner lists no server prices for ${location}`, { retryable: false });
+  if (!Object.keys(compute).length) throw new IsletError("backend_unavailable", `Hetzner lists no server prices for ${location}`, { retryable: false });
   const ipv4 = pricing.primary_ips.find((ip) => ip.type === "ipv4")?.prices.find((p) => p.location === location);
   return {
     cloud: "hetzner",

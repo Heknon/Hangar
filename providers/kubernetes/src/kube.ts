@@ -5,7 +5,7 @@ import { request as httpsRequest, type RequestOptions } from "node:https";
 import type { Duplex } from "node:stream";
 import { homedir } from "node:os";
 import { parse as parseYaml } from "yaml";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 
 export interface KubeAuth {
   server: string;
@@ -56,7 +56,7 @@ const SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount";
 const fileOrData = (data: unknown, file: unknown, base: string, allowFiles = true): Buffer | undefined => {
   if (typeof data === "string") return Buffer.from(data, "base64");
   if (typeof file === "string") {
-    if (!allowFiles) throw new HangarError("invalid_spec", `this kubeconfig may not reference local files (${file}); embed the *-data fields instead`);
+    if (!allowFiles) throw new IsletError("invalid_spec", `this kubeconfig may not reference local files (${file}); embed the *-data fields instead`);
     return readFileSync(file.startsWith("/") ? file : `${base}/${file}`);
   }
   return undefined;
@@ -76,7 +76,7 @@ export function loadKubeAuth(options: { kubeconfig?: string; context?: string } 
     };
   }
   const path = options.kubeconfig ?? process.env.KUBECONFIG?.split(":")[0] ?? `${homedir()}/.kube/config`;
-  if (!existsSync(path)) throw new HangarError("backend_unavailable", `no kubeconfig at ${path} and not running in a cluster`);
+  if (!existsSync(path)) throw new IsletError("backend_unavailable", `no kubeconfig at ${path} and not running in a cluster`);
   return parseKubeconfig(readFileSync(path, "utf8"), options.context, path.replace(/\/[^/]*$/, "") || ".");
 }
 
@@ -93,14 +93,14 @@ export function parseKubeconfig(text: string, contextName?: string, base = ".", 
   };
   const name = contextName ?? config["current-context"];
   const context = config.contexts?.find((c) => c.name === name)?.context;
-  if (!context) throw new HangarError("backend_unavailable", `kubeconfig has no context ${name ?? "(none)"}`);
+  if (!context) throw new IsletError("backend_unavailable", `kubeconfig has no context ${name ?? "(none)"}`);
   const cluster = config.clusters?.find((c) => c.name === context.cluster)?.cluster;
   const user = config.users?.find((u) => u.name === context.user)?.user ?? {};
-  if (!cluster || typeof cluster.server !== "string") throw new HangarError("backend_unavailable", `kubeconfig has no cluster ${context.cluster}`);
+  if (!cluster || typeof cluster.server !== "string") throw new IsletError("backend_unavailable", `kubeconfig has no cluster ${context.cluster}`);
   if (user.exec || user["auth-provider"]) {
-    throw new HangarError("backend_unavailable", "kubeconfig exec and auth-provider plugins are not supported; use a token or client certificate");
+    throw new IsletError("backend_unavailable", "kubeconfig exec and auth-provider plugins are not supported; use a token or client certificate");
   }
-  if (!allowFiles && typeof user.tokenFile === "string") throw new HangarError("invalid_spec", "this kubeconfig may not reference local files (tokenFile)");
+  if (!allowFiles && typeof user.tokenFile === "string") throw new IsletError("invalid_spec", "this kubeconfig may not reference local files (tokenFile)");
   const tokenFile = typeof user.tokenFile === "string" ? readFileSync(user.tokenFile, "utf8").trim() : undefined;
   const auth: KubeAuth = { server: cluster.server.replace(/\/$/, "") };
   const ca = fileOrData(cluster["certificate-authority-data"], cluster["certificate-authority"], base, allowFiles);
@@ -135,7 +135,7 @@ export function kubeAuthFromValues(values: KubeAuthValues): KubeAuth {
   const base: KubeAuth = values.kubeconfig
     ? parseKubeconfig(values.kubeconfig, values.context, ".", { allowFiles: false })
     : { server: (values.server ?? "").replace(/\/$/, "") };
-  if (!base.server) throw new HangarError("invalid_spec", "the API server URL is required", { path: "apiServer" });
+  if (!base.server) throw new IsletError("invalid_spec", "the API server URL is required", { path: "apiServer" });
   const auth: KubeAuth = { ...base };
   if (values.ca) auth.ca = Buffer.from(values.ca);
   if (values.insecureSkipTlsVerify) auth.insecureSkipTlsVerify = true;
@@ -160,18 +160,18 @@ function requestOptions(auth: KubeAuth, method: string, path: string, headers: R
 
 const send = (url: URL, options: RequestOptions) => (url.protocol === "https:" ? httpsRequest(url, options) : httpRequest(url, options));
 
-function apiError(status: number, body: string, method: string, path: string): HangarError {
+function apiError(status: number, body: string, method: string, path: string): IsletError {
   let message = body.slice(0, 300);
   try {
     message = (JSON.parse(body) as { message?: string }).message ?? message;
   } catch {}
   const what = `${method} ${path}: ${message}`;
-  if (status === 404) return new HangarError("not_found", what);
-  if (status === 409) return new HangarError("conflict", what);
-  if (status === 401) return new HangarError("unauthorized", `kubernetes rejected the provider's credentials: ${what}`, { retryable: false });
-  if (status === 403) return new HangarError("forbidden", `kubernetes RBAC denied ${what}`);
-  if (status === 422 || status === 400) return new HangarError("invalid_spec", `kubernetes rejected ${what}`);
-  return new HangarError("backend_unavailable", `kubernetes ${status} on ${what}`);
+  if (status === 404) return new IsletError("not_found", what);
+  if (status === 409) return new IsletError("conflict", what);
+  if (status === 401) return new IsletError("unauthorized", `kubernetes rejected the provider's credentials: ${what}`, { retryable: false });
+  if (status === 403) return new IsletError("forbidden", `kubernetes RBAC denied ${what}`);
+  if (status === 422 || status === 400) return new IsletError("invalid_spec", `kubernetes rejected ${what}`);
+  return new IsletError("backend_unavailable", `kubernetes ${status} on ${what}`);
 }
 
 export function kubeClient(auth: KubeAuth | (() => KubeAuth)): KubeClient {
@@ -187,7 +187,7 @@ export function kubeClient(auth: KubeAuth | (() => KubeAuth)): KubeClient {
       return new Promise((resolve, reject) => {
         const req = send(url, reqOptions);
         req.setTimeout(30_000, () => req.destroy(new Error("timed out")));
-        req.on("error", (error) => reject(new HangarError("backend_unavailable", `kubernetes API ${a.server} unreachable: ${error.message}`)));
+        req.on("error", (error) => reject(new IsletError("backend_unavailable", `kubernetes API ${a.server} unreachable: ${error.message}`)));
         req.on("response", (res) => {
           let text = "";
           res.setEncoding("utf8");
@@ -200,7 +200,7 @@ export function kubeClient(auth: KubeAuth | (() => KubeAuth)): KubeClient {
             try {
               resolve((text ? JSON.parse(text) : {}) as never);
             } catch {
-              reject(new HangarError("backend_unavailable", `kubernetes returned non-JSON for ${method} ${path}`));
+              reject(new IsletError("backend_unavailable", `kubernetes returned non-JSON for ${method} ${path}`));
             }
           });
         });
@@ -282,7 +282,7 @@ function execOverWebSocket(auth: KubeAuth, path: string, stdin: string | undefin
   });
   return new Promise((resolve, reject) => {
     const req = send(url, options);
-    const fail = (message: string) => reject(new HangarError("backend_unavailable", `exec ${path.split("?")[0]}: ${message}`));
+    const fail = (message: string) => reject(new IsletError("backend_unavailable", `exec ${path.split("?")[0]}: ${message}`));
     req.setTimeout(60_000, () => req.destroy(new Error("timed out")));
     req.on("error", (error) => fail(error.message));
     req.on("response", (res: IncomingMessage) => {

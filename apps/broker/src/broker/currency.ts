@@ -1,4 +1,4 @@
-import { CurrencyView, DisplayCurrencyRequest, HangarError } from "@islet/protocol";
+import { CurrencyView, DisplayCurrencyRequest, IsletError } from "@islet/protocol";
 import { parseOrThrow } from "@islet/core";
 import { BASE_CURRENCY, ecbRates, fixedRates, type ExchangeRates } from "@islet/pricing";
 import type { Logger } from "@islet/telemetry";
@@ -138,7 +138,7 @@ export class Currencies {
 
   #parse(body: unknown): string | null {
     const { currency } = parseOrThrow(DisplayCurrencyRequest.strict(), body, "currency");
-    if (currency !== null && !known(currency)) throw new HangarError("invalid_spec", `${currency} is not a currency code this broker knows (ISO 4217, like EUR)`, { path: "currency" });
+    if (currency !== null && !known(currency)) throw new IsletError("invalid_spec", `${currency} is not a currency code this broker knows (ISO 4217, like EUR)`, { path: "currency" });
     return currency;
   }
 }

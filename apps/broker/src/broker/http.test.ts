@@ -3,7 +3,7 @@ import { inProcessClient } from "@islet/provider-kit";
 import { memoryProvider } from "@islet/provider-memory";
 import { memoryTracing } from "@islet/telemetry/testing";
 import { rawRequest, testBroker, TOKENS } from "../testkit.ts";
-import { HangarError, ZoneDeploy } from "@islet/protocol";
+import { IsletError, ZoneDeploy } from "@islet/protocol";
 import { JSON_BODY_LIMIT, pathNames, ZONE_DEPLOY_BODY_LIMIT } from "./http.ts";
 
 describe("broker HTTP robustness", () => {
@@ -70,7 +70,7 @@ describe("broker HTTP robustness", () => {
       // What reaches the zone is the point here, not the zone: the deploy answers with what it parsed.
       t.broker.zones.deploy = async (_env, _zone, body) => {
         const parsed = ZoneDeploy.safeParse(body);
-        if (!parsed.success) throw new HangarError("invalid_spec", "deploy: the manifest is too long");
+        if (!parsed.success) throw new IsletError("invalid_spec", "deploy: the manifest is too long");
         return { length: parsed.data.manifest.length } as never;
       };
       const deploy = (body: string) => fetch(`${t.url}/v1/environments/${envId}/zones/z-1a2b/apps`, { method: "POST", headers: { authorization: `Bearer ${TOKENS.alice}`, "content-type": "application/json" }, body });

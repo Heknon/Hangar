@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { ErrorBody, HangarError, type ErrorCode } from "@islet/protocol";
+import { ErrorBody, IsletError, type ErrorCode } from "@islet/protocol";
 
 /**
  * `hangar zone`: how an agent inside an environment asks for zones (extra namespaces to deploy into, test
@@ -55,7 +55,7 @@ function access(): Access {
   try {
     return JSON.parse(readFileSync(file, "utf8")) as Access;
   } catch {
-    throw new HangarError("unauthorized", `no broker credential at ${file}: zones are not available in this environment`);
+    throw new IsletError("unauthorized", `no broker credential at ${file}: zones are not available in this environment`);
   }
 }
 
@@ -72,14 +72,14 @@ async function call<T = Record<string, unknown>>(method: string, path: string, b
       signal: AbortSignal.timeout(60_000),
     });
   } catch (error) {
-    throw new HangarError("backend_unavailable", `cannot reach Hangar at ${url}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new IsletError("backend_unavailable", `cannot reach Hangar at ${url}: ${error instanceof Error ? error.message : String(error)}`);
   }
   const parsed = (await response.json().catch(() => ({}))) as T & { error?: unknown };
   if (!response.ok) {
     // The API's error, with its code, so the CLI exits as for any other command (3 not found, 4 denied, 5 unavailable).
     const error = ErrorBody.safeParse(parsed.error);
-    if (error.success) throw HangarError.from(error.data);
-    throw new HangarError(BY_STATUS[response.status] ?? (response.status >= 500 ? "backend_unavailable" : "internal"), `${method} ${path} returned HTTP ${response.status}`);
+    if (error.success) throw IsletError.from(error.data);
+    throw new IsletError(BY_STATUS[response.status] ?? (response.status >= 500 ? "backend_unavailable" : "internal"), `${method} ${path} returned HTTP ${response.status}`);
   }
   return parsed;
 }

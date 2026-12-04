@@ -1,4 +1,4 @@
-import { HangarError, PROTOCOL, type ParsedRequest, type VerbResponseInput, type ZoneKindInfo, type ZoneVerb } from "@islet/protocol";
+import { IsletError, PROTOCOL, type ParsedRequest, type VerbResponseInput, type ZoneKindInfo, type ZoneVerb } from "@islet/protocol";
 import { defineProvider, type Provider } from "./provider.ts";
 
 type MaybePromise<T> = T | Promise<T>;
@@ -31,7 +31,7 @@ export interface ZoneProviderDefinition {
 }
 
 const noEnvironments = () => {
-  throw new HangarError("unsupported_field", "this is a zone provider: it builds zones, not environments", { path: "provider" });
+  throw new IsletError("unsupported_field", "this is a zone provider: it builds zones, not environments", { path: "provider" });
 };
 
 /** Turn a zone plugin into a provider any transport can serve (`serveCli`, `serveHttp`, `inProcessClient`). */
@@ -43,7 +43,7 @@ export function defineZoneProvider(definition: ZoneProviderDefinition): Provider
     Object.entries(definition.kinds).map(([kind, k]) => [kind, { apps: !!definition.apps, units: k.units ?? [], options: k.options ?? {}, ...(k.description ? { description: k.description } : {}), ...(k.format ? { format: k.format } : {}) }]),
   );
   const kindOf = (kind: string) => {
-    if (!definition.kinds[kind]) throw new HangarError("unsupported_field", `${definition.name} builds ${kinds.join(", ")} zones, not ${kind}`, { path: "kind" });
+    if (!definition.kinds[kind]) throw new IsletError("unsupported_field", `${definition.name} builds ${kinds.join(", ")} zones, not ${kind}`, { path: "kind" });
     return definition.kinds[kind]!;
   };
   return defineProvider(definition.name, {
@@ -65,11 +65,11 @@ export function defineZoneProvider(definition: ZoneProviderDefinition): Provider
     list: () => ({ items: [] }),
     zoneCreate: (request) => {
       const kind = kindOf(request.kind);
-      if (!(kind.targets ?? ["dynamic"]).includes(request.target.mode)) throw new HangarError("unsupported_field", `${request.kind} zones take a ${(kind.targets ?? ["dynamic"]).join(" or ")} target`, { path: "target" });
+      if (!(kind.targets ?? ["dynamic"]).includes(request.target.mode)) throw new IsletError("unsupported_field", `${request.kind} zones take a ${(kind.targets ?? ["dynamic"]).join(" or ")} target`, { path: "target" });
       const unknown = Object.keys(request.options).filter((o) => !(o in (kind.options ?? {})));
-      if (unknown.length) throw new HangarError("invalid_spec", `${request.kind} zones take no option ${unknown.join(", ")}`, { path: "options" });
+      if (unknown.length) throw new IsletError("invalid_spec", `${request.kind} zones take no option ${unknown.join(", ")}`, { path: "options" });
       const units = Object.keys(request.size.units ?? {}).filter((u) => !(kind.units ?? []).includes(u));
-      if (units.length) throw new HangarError("invalid_spec", `${request.kind} zones count ${(kind.units ?? []).join(", ") || "no units"}, not ${units.join(", ")}`, { path: "size.units" });
+      if (units.length) throw new IsletError("invalid_spec", `${request.kind} zones count ${(kind.units ?? []).join(", ") || "no units"}, not ${units.join(", ")}`, { path: "size.units" });
       return definition.zoneCreate(request);
     },
     zoneStatus: definition.zoneStatus,

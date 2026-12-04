@@ -356,8 +356,8 @@ describe("workload identity", () => {
     expect(ok.text).toContain(`<SubjectFromWebIdentityToken>env:alice/${deployer}</SubjectFromWebIdentityToken>`);
     expect(ok.text).toMatch(/<AccessKeyId>ASIA[0-9A-F]{16}<\/AccessKeyId>/);
     // Wrong audience; someone else's environment (the trust policy's sub condition); a forged signature; expired.
-    const hangarAud = (await env(credential)<IdentityTokenResponse>("POST", "/v1/environment/identity-token", {})).body.token;
-    expect((await assume({ WebIdentityToken: hangarAud })).text).toContain("<Code>InvalidIdentityToken</Code><Message>Incorrect token audience</Message>");
+    const isletAud = (await env(credential)<IdentityTokenResponse>("POST", "/v1/environment/identity-token", {})).body.token;
+    expect((await assume({ WebIdentityToken: isletAud })).text).toContain("<Code>InvalidIdentityToken</Code><Message>Incorrect token audience</Message>");
     const bobs = await create("a", "bobs-deployer", TOKENS.bob);
     const bobToken = (await env(bobs.credential)<IdentityTokenResponse>("POST", "/v1/environment/identity-token", { audience: "sts.amazonaws.com" })).body.token;
     const denied = await assume({ WebIdentityToken: bobToken });

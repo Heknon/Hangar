@@ -7,7 +7,7 @@ import {
   type Capabilities,
   CONTROL_RUNTIME,
   envIdAdoptable,
-  HangarError,
+  IsletError,
   type ParsedRequest,
   type PauseDescriptor,
   type Placement,
@@ -103,8 +103,8 @@ const TOMBSTONE_MS = 6 * 3600_000;
 const NO_CAPACITY = ["resource_unavailable", "placement_error"];
 
 const fault = (problem: ProblemCode, message: string, options: { retryable?: boolean } = {}) =>
-  new HangarError(problem === "quota_exceeded" ? "quota_exceeded" : "backend_unavailable", message, { retryable: options.retryable ?? PROBLEM_RETRYABLE[problem], cause: { problem } });
-const problemOf = (error: HangarError): ProblemCode =>
+  new IsletError(problem === "quota_exceeded" ? "quota_exceeded" : "backend_unavailable", message, { retryable: options.retryable ?? PROBLEM_RETRYABLE[problem], cause: { problem } });
+const problemOf = (error: IsletError): ProblemCode =>
   (error.cause as { problem?: ProblemCode } | undefined)?.problem ?? (error.code === "quota_exceeded" ? "quota_exceeded" : error.code === "backend_unavailable" ? "backend_unavailable" : "unknown");
 
 /** An environment's definition, in its SSH key's labels: no secrets, and nothing it does not need to answer status. */
@@ -190,7 +190,7 @@ export type HetznerProvider = Provider & { reap(): Promise<number>; settled(): P
 
 export function hetznerProvider(configInput: HetznerConfigInput, options: HetznerProviderOptions): HetznerProvider {
   const config = parseConfig(configInput);
-  if (!options.key || options.key.length < 16) throw new HangarError("invalid_spec", "the Hetzner provider needs a key of at least 16 characters (ISLET_HETZNER_KEY): it keys the owner labels and derives the SSH keys", { path: "key" });
+  if (!options.key || options.key.length < 16) throw new IsletError("invalid_spec", "the Hetzner provider needs a key of at least 16 characters (ISLET_HETZNER_KEY): it keys the owner labels and derives the SSH keys", { path: "key" });
   const secret = options.key;
   const name = options.name ?? "hetzner";
   const prefix = config.namePrefix;
@@ -296,9 +296,9 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
   /** Every definition of an envId, fresh: the live one (at most one) and those deletes renamed. */
   const defsOf = async (envId: string) => (await api.sshKeys({ ...ours, [LABEL.role]: "definition", [LABEL.env]: envId })).map(toDef).filter((d): d is Def => !!d);
   const liveOf = (defs: Def[]) => defs.filter((d) => !d.dead).sort((a, b) => a.key.created.localeCompare(b.key.created) || a.key.id - b.key.id)[0];
-  const notFound = (envId: string) => new HangarError("not_found", `environment ${envId} not found`);
-  const deletedError = () => new HangarError("conflict", "the environment was deleted while this ran", { cause: { deleted: true } });
-  const isDeleted = (error: unknown) => error instanceof HangarError && (error.cause as { deleted?: boolean } | undefined)?.deleted === true;
+  const notFound = (envId: string) => new IsletError("not_found", `environment ${envId} not found`);
+  const deletedError = () => new IsletError("conflict", "the environment was deleted while this ran", { cause: { deleted: true } });
+  const isDeleted = (error: unknown) => error instanceof IsletError && (error.cause as { deleted?: boolean } | undefined)?.deleted === true;
   const busyRecent = (meta: EnvMeta) => !!meta.busy && now() - Date.parse(meta.busy.at) < BUSY_MS;
   /** The definition's key id, per request. */
   const keyIds = new Map<string, number>();
@@ -314,7 +314,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
   /** Whether the request was deleted: its key renamed, or gone. */
   const tombstoned = async (meta: EnvMeta) => {
     const key = await api.sshKey(await keyIdOf(meta).catch(() => -1)).catch((error: unknown) => {
-      if (error instanceof HangarError) throw error;
+      if (error instanceof IsletError) throw error;
       return undefined;
     });
     return !key || !!deadOf(key);
@@ -348,7 +348,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
     return write;
   };
   const refuseBusy = (meta: EnvMeta) => {
-    if (pending.has(meta.envId) || busyRecent(meta)) throw new HangarError("conflict", `environment ${meta.envId} is busy (${meta.busy?.verb ?? "provisioning, pausing or resuming"}); try again shortly`, { retryable: true });
+    if (pending.has(meta.envId) || busyRecent(meta)) throw new IsletError("conflict", `environment ${meta.envId} is busy (${meta.busy?.verb ?? "provisioning, pausing or resuming"}); try again shortly`, { retryable: true });
   };
   /** The definition of an environment that exists, fresh: what every verb but create starts from. */
   const liveMeta = async (envId: string): Promise<EnvMeta> => {
@@ -362,10 +362,10 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
   const until = async <T>(what: string, check: () => Promise<T | undefined>, timeoutMs: number, cancelled?: () => boolean): Promise<T> => {
     const deadline = now() + timeoutMs;
     for (;;) {
-      if (cancelled?.()) throw new HangarError("conflict", "cancelled by a delete");
+      if (cancelled?.()) throw new IsletError("conflict", "cancelled by a delete");
       const value = await check();
       if (value !== undefined) return value;
-      if (now() > deadline) throw new HangarError("backend_unavailable", `${what} did not happen in time`, { retryable: true });
+      if (now() > deadline) throw new IsletError("backend_unavailable", `${what} did not happen in time`, { retryable: true });
       await sleep(config.pollMs);
     }
   };
@@ -385,7 +385,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       "the Volume becoming ready",
       async () => {
         const volume = await api.volume(volumeId);
-        if (!volume) throw new HangarError("not_found", "the environment's Volume is gone");
+        if (!volume) throw new IsletError("not_found", "the environment's Volume is gone");
         return ready(volume) ? volume : undefined;
       },
       timeoutMs,
@@ -490,7 +490,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       }
     }
     const sheet = bundledSheet("hetzner", location);
-    if (!sheet) throw new HangarError("backend_unavailable", `no prices for ${location}`);
+    if (!sheet) throw new IsletError("backend_unavailable", `no prices for ${location}`);
     return sheet;
   };
   /**
@@ -557,7 +557,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
     // environments would route through, addresses the project's owner chose.
     const subnetsOk = network.subnets.every((s) => s.ip_range === config.networkRange);
     if (network.ip_range !== config.networkRange || !subnetsOk || network.labels[LABEL.managed] !== "true" || network.labels[LABEL.provider] !== prefix) {
-      throw new HangarError("conflict", `the project already has a Network named ${netName} that is not this provider's (or not ${config.networkRange}); remove or rename it`);
+      throw new IsletError("conflict", `the project already has a Network named ${netName} that is not this provider's (or not ${config.networkRange}); remove or rename it`);
     }
     return network;
   };
@@ -581,7 +581,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
         const routed = network?.routes.some((r) => r.destination === "0.0.0.0/0" && r.gateway === ip);
         if (nat && nat.status !== "deleting" && !nat.labels[LABEL.idle] && routed) return;
       } catch (error) {
-        if (!(error instanceof HangarError && error.message === NAT_GONE)) throw error;
+        if (!(error instanceof IsletError && error.message === NAT_GONE)) throw error;
       }
       if (tries >= 3) throw fault("backend_unavailable", "the NAT server kept going away while this environment needed it", { retryable: true });
       logger.info("The NAT server went away as it was claimed; making it again");
@@ -648,7 +648,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       "the NAT server joining the Network",
       async () => {
         const current = await api.server(natId);
-        if (!current || current.status === "deleting") throw new HangarError("backend_unavailable", NAT_GONE, { retryable: true });
+        if (!current || current.status === "deleting") throw new IsletError("backend_unavailable", NAT_GONE, { retryable: true });
         return current.private_net.find((n) => n.network === network.id)?.ip;
       },
       config.bootTimeoutMs,
@@ -696,7 +696,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
     return server;
   };
   const launchError = (error: unknown): unknown => {
-    if (isHcloudError(error, "resource_limit_exceeded")) return new HangarError("quota_exceeded", "Hetzner refused the server: the project's limits are reached (resource_limit_exceeded); ask Hetzner to raise them");
+    if (isHcloudError(error, "resource_limit_exceeded")) return new IsletError("quota_exceeded", "Hetzner refused the server: the project's limits are reached (resource_limit_exceeded); ask Hetzner to raise them");
     if (isHcloudError(error, ...NO_CAPACITY)) return fault("insufficient_resources", `Hetzner has no capacity for this server type in the location now (${error.hcloud})`, { retryable: true });
     return error;
   };
@@ -778,10 +778,10 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       } catch (error) {
         if (entry.cancelled || isDeleted(error)) {
           entry.cancelled = true;
-          await undo(entry, meta).catch((e: unknown) => logger.warn("Undoing work a delete stopped failed; the reaper retries", { env_id: envId, error: HangarError.wrap(e).message }));
+          await undo(entry, meta).catch((e: unknown) => logger.warn("Undoing work a delete stopped failed; the reaper retries", { env_id: envId, error: IsletError.wrap(e).message }));
           throw deletedError();
         }
-        const wrapped = HangarError.wrap(error);
+        const wrapped = IsletError.wrap(error);
         logger.warn("An environment's operation on Hetzner failed; its status shows why", { env_id: envId, error: wrapped.message });
         await options.fail?.(entry, error).catch(() => undefined);
         entry.error = { code: problemOf(wrapped), message: wrapped.message };
@@ -840,7 +840,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
         try {
           volume = (await api.createVolume({ name: volumeName, size: meta.sizeGb, location: meta.location, labels: labelsFor(meta, "env") })).volume;
         } catch (error) {
-          if (!isHcloudError(error, "uniqueness_error")) throw isHcloudError(error, "resource_limit_exceeded") ? new HangarError("quota_exceeded", "Hetzner refused the Volume: the project's limits are reached (resource_limit_exceeded)") : error;
+          if (!isHcloudError(error, "uniqueness_error")) throw isHcloudError(error, "resource_limit_exceeded") ? new IsletError("quota_exceeded", "Hetzner refused the Volume: the project's limits are reached (resource_limit_exceeded)") : error;
           volume = await api.volumeByName(volumeName);
           if (!volume || madeElsewhere(volume.labels, meta)) throw error;
         }
@@ -853,7 +853,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       try {
         server = await launch(meta, entry);
       } catch (error) {
-        if (kept || i + 1 >= picks.length || !(error instanceof HangarError && problemOf(error) === "insufficient_resources")) throw error;
+        if (kept || i + 1 >= picks.length || !(error instanceof IsletError && problemOf(error) === "insufficient_resources")) throw error;
         logger.info("No capacity for the server in its location; trying the next one", { env_id: meta.envId });
         const doomed = volume.id;
         await api.deleteVolume(doomed);
@@ -973,8 +973,8 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       const inner = Status.parse(await dockerOn(meta, server).status({ protocol: "islet/1", envId }));
       return { ...inner, envId, owner: meta.owner, specHash: meta.specHash, labels: meta.labels, runtimes: meta.runtimes, placement: meta.placement, createdAt: meta.createdAt };
     } catch (error) {
-      if (error instanceof HangarError && error.code === "not_found") return failed(meta, "node_lost", "the environment's container is not on its server");
-      if (error instanceof HangarError && error.code === "backend_unavailable") return { ...statusBase(meta), state: "bootstrapping", phase: "agent" };
+      if (error instanceof IsletError && error.code === "not_found") return failed(meta, "node_lost", "the environment's container is not on its server");
+      if (error instanceof IsletError && error.code === "backend_unavailable") return { ...statusBase(meta), state: "bootstrapping", phase: "agent" };
       throw error;
     }
   };
@@ -1073,7 +1073,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
     if (servers.some((s) => s.labels[LABEL.role] === "env")) return false;
     return !defs.map(toDef).some((d) => d && !d.dead && (pending.has(d.meta.envId) || busyRecent(d.meta)));
   };
-  const reapSoon = () => void reap().catch((error: unknown) => logger.warn("The reaper pass failed; the next one retries", { error: HangarError.wrap(error).message }));
+  const reapSoon = () => void reap().catch((error: unknown) => logger.warn("The reaper pass failed; the next one retries", { error: IsletError.wrap(error).message }));
 
   const provider = defineProvider(name, {
     capabilities,
@@ -1081,8 +1081,8 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
     create: async (request) => {
       const { requestId, owner, spec } = request;
       refuseSharedVolume(spec, name);
-      if (request.source) throw new HangarError("unsupported", `the ${name} provider has no disk snapshots; forks use light snapshots`);
-      if (request.envId !== undefined && !envIdAdoptable(ENV_IDS, request.envId)) throw new HangarError("invalid_spec", `envId ${request.envId} is not one this provider takes`, { path: "envId" });
+      if (request.source) throw new IsletError("unsupported", `the ${name} provider has no disk snapshots; forks use light snapshots`);
+      if (request.envId !== undefined && !envIdAdoptable(ENV_IDS, request.envId)) throw new IsletError("invalid_spec", `envId ${request.envId} is not one this provider takes`, { path: "envId" });
       const envId = request.envId ?? `env-${createHash("sha256").update(`${owner}\0${requestId}`).digest("hex").slice(0, 12)}`;
       const inFlight = pending.get(envId);
       if (inFlight && !inFlight.cancelled) return { envId, state: (await statusOf(envId)).state };
@@ -1090,14 +1090,14 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       const existing = liveOf(defs);
       if (existing && existing.meta.phase !== "deleted") {
         if (existing.meta.requestId === requestId && existing.meta.owner === owner) return { envId, state: (await statusOf(envId, defs)).state };
-        throw new HangarError("conflict", `environment ${envId} still exists`);
+        throw new IsletError("conflict", `environment ${envId} still exists`);
       }
       // A delete is final: the request it deleted does not come back (a create with a new request id does).
-      if (defs.some((d) => d.meta.requestId === requestId)) throw new HangarError("conflict", `environment ${envId} was deleted; create it again with a new request`);
+      if (defs.some((d) => d.meta.requestId === requestId)) throw new IsletError("conflict", `environment ${envId} was deleted; create it again with a new request`);
       const offeredCaps = await capabilities();
       refuseUnmet(spec, offeredCaps);
       const missing = declared(spec).filter((s) => !Object.hasOwn(request.secrets, s));
-      if (missing.length) throw new HangarError("invalid_spec", `secrets declared by the spec were not provided: ${missing.join(", ")}`, { path: "secrets" });
+      if (missing.length) throw new IsletError("invalid_spec", `secrets declared by the spec were not provided: ${missing.join(", ")}`, { path: "secrets" });
       const hangar = (spec.customizations?.hangar ?? {}) as { arch?: "amd64" | "arm64"; region?: string };
       const arch = hangar.arch ?? "amd64";
       const placement = placementFor(spec, offeredCaps);
@@ -1106,7 +1106,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       const keptVolume = keptDef ? await api.volume(keptDef.meta.volumeId!) : undefined;
       // Only its owner's create takes a kept disk back: by the definition, and by the Volume's own owner label.
       if (keptDef && keptVolume && (keptDef.meta.owner !== owner || keptVolume.labels[LABEL.owner] !== opaque(secret, "o", owner))) {
-        throw new HangarError("conflict", `environment ${envId} has a kept disk that is not this owner's`);
+        throw new IsletError("conflict", `environment ${envId} has a kept disk that is not this owner's`);
       }
       const kept =keptVolume && keptVolume.server === null && !defs.some((d) => !d.dead && d.meta.volumeId === keptVolume.id) ? keptVolume : undefined;
       const allowed = kept ? [kept.location.name] : locationsFor(hangar.region, locations);
@@ -1143,7 +1143,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
         // The same request, made by a concurrent try: its answer.
         const same = (await defsOf(envId)).find((d) => d.meta.requestId === requestId && !d.dead);
         if (same) return { envId, state: (await statusOf(envId)).state };
-        throw new HangarError("conflict", `environment ${envId} is being made by another request`);
+        throw new IsletError("conflict", `environment ${envId} is being made by another request`);
       }
       track(meta, "create", { ...statusBase(meta), state: "provisioning", phase: "volume" }, (entry) => provision(entry, meta, request, kept, kept ? [{ location: kept.location.name, type: picks[0]!.type }] : picks), { fail: failedCreate(meta) });
       return { envId, state: "provisioning" as const };
@@ -1153,7 +1153,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       const { envId } = request;
       const meta = await liveMeta(envId);
       refuseBusy(meta);
-      if (!meta.volumeId) throw new HangarError("conflict", `environment ${envId} never finished its create; delete it and create it again`);
+      if (!meta.volumeId) throw new IsletError("conflict", `environment ${envId} never finished its create; delete it and create it again`);
       const [server] = await serversOf(envId, meta);
       if (server?.status === "running" && meta.server?.id === server.id && meta.server.hostKey) {
         const inner = await Promise.resolve(dockerOn(meta, server).status({ protocol: "islet/1", envId })).catch(() => undefined);
@@ -1167,7 +1167,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
         });
         return { state: "bootstrapping" as const };
       }
-      if (server && server.status !== "off" && server.status !== "running") throw new HangarError("conflict", `environment ${envId} is ${server.status === "initializing" || server.status === "starting" ? "starting" : "stopping"}; try again shortly`);
+      if (server && server.status !== "off" && server.status !== "running") throw new IsletError("conflict", `environment ${envId} is ${server.status === "initializing" || server.status === "starting" ? "starting" : "stopping"}; try again shortly`);
       delete meta.failure;
       track(meta, "resume", { ...statusBase(meta), state: "provisioning", phase: server ? "server" : "volume" }, async (entry) => {
         if (!server) return replace(entry, meta, request);
@@ -1199,12 +1199,12 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
         });
         return { state: "paused" as const };
       }
-      if (server.status !== "running" && server.status !== "off") throw new HangarError("conflict", `environment ${envId} is ${server.status === "initializing" || server.status === "starting" ? "starting" : "stopping"}; try again shortly`);
+      if (server.status !== "running" && server.status !== "off") throw new IsletError("conflict", `environment ${envId} is ${server.status === "initializing" || server.status === "starting" ? "starting" : "stopping"}; try again shortly`);
       track(meta, "pause", { ...statusBase(meta), state: "pausing" }, async (entry) => {
         const cancelled = () => !!entry.cancelled;
         if (server.status === "running" && meta.server?.hostKey) {
           // The container stops first, so the environment's own shutdown (a snapshot, a flush) runs.
-          await Promise.resolve(dockerOn(meta, server).pause({ protocol: "islet/1", envId })).catch((error: unknown) => logger.warn("Stopping the container failed; pausing the server anyway", { env_id: envId, error: HangarError.wrap(error).message }));
+          await Promise.resolve(dockerOn(meta, server).pause({ protocol: "islet/1", envId })).catch((error: unknown) => logger.warn("Stopping the container failed; pausing the server anyway", { env_id: envId, error: IsletError.wrap(error).message }));
         }
         if (entry.cancelled) throw deletedError();
         meta.phase = "paused";
@@ -1257,7 +1257,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
           if (!current || current.meta.volumeId !== volumeId) await api.deleteVolume(volumeId).catch(() => undefined);
         }
         await reap();
-      })().catch((error: unknown) => logger.warn("Finishing a delete failed; the reaper retries", { env_id: envId, error: HangarError.wrap(error).message }));
+      })().catch((error: unknown) => logger.warn("Finishing a delete failed; the reaper retries", { env_id: envId, error: IsletError.wrap(error).message }));
       return { state: "deleted" as const };
     },
 
@@ -1266,9 +1266,9 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
     connect: async ({ envId }) => {
       const meta = await liveMeta(envId);
       const [server] = await serversOf(envId, meta);
-      if (!server || server.status !== "running" || meta.server?.id !== server.id) throw new HangarError("conflict", `environment ${envId} is not running`);
+      if (!server || server.status !== "running" || meta.server?.id !== server.id) throw new IsletError("conflict", `environment ${envId} is not running`);
       const address = addressOf(server);
-      if (!address) throw new HangarError("backend_unavailable", "the server has no address the broker can reach");
+      if (!address) throw new IsletError("backend_unavailable", "the server has no address the broker can reach");
       const host = address.includes(":") ? `[${address}]` : address;
       const privateIp = server.private_net[0]?.ip;
       const { endpoints } = await dockerOn(meta, server).connect({ protocol: "islet/1", envId });

@@ -1,4 +1,4 @@
-import { HangarError, ProbeResult, type Capabilities, type DiskMethod, type ProbeCheck, type ProbeScope } from "@islet/protocol";
+import { IsletError, ProbeResult, type Capabilities, type DiskMethod, type ProbeCheck, type ProbeScope } from "@islet/protocol";
 import { redactSecrets } from "@islet/telemetry";
 import type { Db, Row } from "./db.ts";
 import type { ProviderScope } from "./store.ts";
@@ -127,7 +127,7 @@ export function usableMethods(capabilities: Capabilities, probe: ProbeResult | u
 
 /** What a probe that could not run says about every capability it was asked to check. */
 export function failedProbe(capabilities: Capabilities, scope: ProbeScope, error: unknown, now: number): ProbeResult {
-  const reason = error instanceof HangarError && error.code === "unsupported" ? "the provider has no probe, so this cannot be checked" : `the probe could not run: ${error instanceof Error ? error.message : String(error)}`;
+  const reason = error instanceof IsletError && error.code === "unsupported" ? "the provider has no probe, so this cannot be checked" : `the probe could not run: ${error instanceof Error ? error.message : String(error)}`;
   const names = [...(capabilities.fork?.methods ?? []).map(forkCapability), ...(capabilities.snapshots?.disk ? ["snapshots.disk"] : [])];
   return { checkedAt: new Date(now).toISOString(), scope, results: Object.fromEntries(names.map((name) => [name, { available: false, reason }])) };
 }

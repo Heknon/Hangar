@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 
 export interface ExecResult {
   code: number;
@@ -26,7 +26,7 @@ export async function mustExec(command: string, args: readonly string[], options
   const result = await exec(command, args, options);
   if (result.code !== 0) {
     const tail = (result.stderr.trim() || result.stdout.trim()).split("\n").slice(-3).join(" | ");
-    throw new HangarError("backend_unavailable", `${command} ${args.slice(0, 2).join(" ")} failed (exit ${result.code}): ${tail}`);
+    throw new IsletError("backend_unavailable", `${command} ${args.slice(0, 2).join(" ")} failed (exit ${result.code}): ${tail}`);
   }
   return result.stdout;
 }

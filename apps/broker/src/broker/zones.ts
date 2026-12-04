@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import {
   durationMs,
-  HangarError,
+  IsletError,
   ZoneDeploy,
   ZoneRequest,
   ZoneSize,
@@ -93,7 +93,7 @@ export class Zones {
   }
 
   #deny(decision: Extract<ZoneDecision, { decision: "deny" }>): never {
-    throw new HangarError(decision.code, decision.reason, decision.path ? { path: decision.path } : {});
+    throw new IsletError(decision.code, decision.reason, decision.path ? { path: decision.path } : {});
   }
 
   async #pending(zoneId: string): Promise<ZoneRequestRow[]> {
@@ -133,7 +133,7 @@ export class Zones {
 
   async #mustGet(env: EnvRow, zoneId: string): Promise<ZoneRow> {
     const zone = await this.#o.store.getZone(zoneId);
-    if (!zone || zone.envId !== env.envId) throw new HangarError("not_found", `zone ${zoneId} not found`);
+    if (!zone || zone.envId !== env.envId) throw new IsletError("not_found", `zone ${zoneId} not found`);
     return zone;
   }
 
@@ -191,7 +191,7 @@ export class Zones {
   async #client(env: EnvRow, zone: Pick<ZoneRow, "zoneProvider">): Promise<ProviderClient> {
     if (!zone.zoneProvider) return this.#o.providerFor(env);
     const client = this.#o.zoneProviders?.[zone.zoneProvider];
-    if (!client) throw new HangarError("backend_unavailable", `zone provider ${zone.zoneProvider} is no longer configured`);
+    if (!client) throw new IsletError("backend_unavailable", `zone provider ${zone.zoneProvider} is no longer configured`);
     return client;
   }
 
@@ -214,7 +214,7 @@ export class Zones {
     const able = kind ? candidates.filter((c) => builds(c, kind)) : [];
     if (!kind || !able.length) {
       const offered = [...new Set(candidates.flatMap((c) => c.caps.zoneKinds))];
-      throw new HangarError("unsupported_field", `no zone provider here builds ${mode} ${asked ?? ""} zones (kinds on offer: ${offered.join(", ") || "none"})`.replace("  ", " "), { path: "zones" });
+      throw new IsletError("unsupported_field", `no zone provider here builds ${mode} ${asked ?? ""} zones (kinds on offer: ${offered.join(", ") || "none"})`.replace("  ", " "), { path: "zones" });
     }
     return { kind, candidates: able };
   }
@@ -245,7 +245,7 @@ export class Zones {
   #pick(candidates: Candidate[], target: { provider?: string | undefined } | undefined, kind: string): Candidate {
     if (!target?.provider) return candidates[0]!;
     const named = candidates.find((c) => c.name === target.provider || (c.name === undefined && c.envProvider === target.provider));
-    if (!named) throw new HangarError("policy_denied", `policy builds ${kind} zones on ${target.provider}, which cannot build this one`, { path: "zones" });
+    if (!named) throw new IsletError("policy_denied", `policy builds ${kind} zones on ${target.provider}, which cannot build this one`, { path: "zones" });
     return named;
   }
 
@@ -274,7 +274,7 @@ export class Zones {
       });
       this.#o.audit(env.owner, `zones.create:${zone.zoneId}`, env.envId, "ok");
     } catch (error) {
-      const wrapped = HangarError.wrap(error);
+      const wrapped = IsletError.wrap(error);
       await this.#o.store.updateZone(zone.zoneId, { state: "failed", message: wrapped.message });
       this.#o.audit(env.owner, `zones.create:${zone.zoneId}`, env.envId, wrapped.code);
       throw wrapped;
@@ -310,7 +310,7 @@ export class Zones {
     const parsed = ZoneRequest.safeParse(body);
     if (!parsed.success) {
       const issue = parsed.error.issues[0]!;
-      throw new HangarError("invalid_spec", `zone request: ${issue.path.join(".") || "(root)"}: ${issue.message}`, { path: issue.path.join(".") });
+      throw new IsletError("invalid_spec", `zone request: ${issue.path.join(".") || "(root)"}: ${issue.message}`, { path: issue.path.join(".") });
     }
     const { kind, candidates } = await this.#kind(env, parsed.data.kind, parsed.data.target.mode);
     const ask = { ...parsed.data, kind };
@@ -319,7 +319,7 @@ export class Zones {
     const chosen = this.#pick(candidates, decision.target, kind);
     const info = chosen.caps.zoneKindInfo[kind];
     const unknown = Object.keys(ask.options ?? {}).filter((o) => info && !(o in info.options));
-    if (unknown.length) throw new HangarError("invalid_spec", `${kind} zones take no option ${unknown.join(", ")} (they take ${Object.keys(info!.options).join(", ") || "none"})`, { path: "options" });
+    if (unknown.length) throw new IsletError("invalid_spec", `${kind} zones take no option ${unknown.join(", ")} (they take ${Object.keys(info!.options).join(", ") || "none"})`, { path: "options" });
     const zone: ZoneRow = {
       zoneId: id("z-"),
       envId: env.envId,
@@ -350,9 +350,9 @@ export class Zones {
   /** More (or less) of a zone: within limits at once, beyond them for an approver. Shrinking is always granted. */
   async resize(env: EnvRow, zoneId: string, body: unknown): Promise<Zone> {
     const zone = await this.#mustGet(env, zoneId);
-    if (!HOLDING.has(zone.state)) throw new HangarError("conflict", `zone ${zoneId} is ${zone.state}`);
+    if (!HOLDING.has(zone.state)) throw new IsletError("conflict", `zone ${zoneId} is ${zone.state}`);
     const { size, reason } = parseOr(body, (b) => ({ size: ZoneSize.parse((b as { size?: unknown }).size), reason: String((b as { reason?: unknown }).reason ?? "") }));
-    if (!reason) throw new HangarError("invalid_spec", "a resize needs a reason, for the approver", { path: "reason" });
+    if (!reason) throw new IsletError("invalid_spec", "a resize needs a reason, for the approver", { path: "reason" });
     // Growing a zone is using zones (a Team feature in cloud mode); shrinking one is always allowed.
     if (grows(zone.size, size)) await this.#o.entitled?.(env.owner, env.createdBy);
     const decision = decideZone(this.#o.policy, await this.#context(env, zone.zoneId), { kind: zone.kind, target: zone.target, size });
@@ -370,11 +370,11 @@ export class Zones {
   /** Answer the maxLifetime checkpoint (or move it ahead early): `by` from the current expiry. */
   async extend(env: EnvRow, zoneId: string, body: unknown): Promise<Zone> {
     const zone = await this.#mustGet(env, zoneId);
-    if (!HOLDING.has(zone.state)) throw new HangarError("conflict", `zone ${zoneId} is ${zone.state}`);
-    if (!zone.expiresAt) throw new HangarError("conflict", `zone ${zoneId} has no lifetime checkpoint to extend`);
+    if (!HOLDING.has(zone.state)) throw new IsletError("conflict", `zone ${zoneId} is ${zone.state}`);
+    if (!zone.expiresAt) throw new IsletError("conflict", `zone ${zoneId} has no lifetime checkpoint to extend`);
     const { by, reason } = parseOr(body, (b) => ({ by: String((b as { by?: unknown }).by ?? ""), reason: String((b as { reason?: unknown }).reason ?? "") }));
-    if (!/^\d+(s|m|h|d)$/.test(by)) throw new HangarError("invalid_spec", "extend needs `by`, a duration like 4h", { path: "by" });
-    if (!reason) throw new HangarError("invalid_spec", "an extension needs a reason, for the approver", { path: "reason" });
+    if (!/^\d+(s|m|h|d)$/.test(by)) throw new IsletError("invalid_spec", "extend needs `by`, a duration like 4h", { path: "by" });
+    if (!reason) throw new IsletError("invalid_spec", "an extension needs a reason, for the approver", { path: "reason" });
     // More lifetime is using zones (a Team feature in cloud mode); running out the lifetime it has is not.
     await this.#o.entitled?.(env.owner, env.createdBy);
     const until = new Date(Math.max(Date.parse(zone.expiresAt), this.#o.now()) + durationMs(by)).toISOString();
@@ -395,9 +395,9 @@ export class Zones {
   /** Keep a zone past its environment going idle (an unattended soak test), up to its checkpoint. */
   async touch(env: EnvRow, zoneId: string, body: unknown): Promise<Zone> {
     const zone = await this.#mustGet(env, zoneId);
-    if (!HOLDING.has(zone.state)) throw new HangarError("conflict", `zone ${zoneId} is ${zone.state}`);
+    if (!HOLDING.has(zone.state)) throw new IsletError("conflict", `zone ${zoneId} is ${zone.state}`);
     const { for: span } = parseOr(body, (b) => ({ for: String((b as { for?: unknown }).for ?? "1h") }));
-    if (!/^\d+(s|m|h|d)$/.test(span)) throw new HangarError("invalid_spec", "touch takes `for`, a duration like 2h", { path: "for" });
+    if (!/^\d+(s|m|h|d)$/.test(span)) throw new IsletError("invalid_spec", "touch takes `for`, a duration like 2h", { path: "for" });
     const until = this.#o.now() + durationMs(span);
     const capped = zone.expiresAt ? Math.min(until, Date.parse(zone.expiresAt)) : until;
     await this.#o.store.updateZone(zoneId, { keepUntil: new Date(capped).toISOString() });
@@ -406,7 +406,7 @@ export class Zones {
 
   async #ready(env: EnvRow, zoneId: string): Promise<ZoneRow> {
     const zone = await this.#mustGet(env, zoneId);
-    if (zone.state !== "ready" && zone.state !== "checkpoint") throw new HangarError("conflict", `zone ${zoneId} is ${zone.state}, not ready`);
+    if (zone.state !== "ready" && zone.state !== "checkpoint") throw new IsletError("conflict", `zone ${zoneId} is ${zone.state}, not ready`);
     return zone;
   }
 
@@ -416,7 +416,7 @@ export class Zones {
     const parsed = ZoneDeploy.safeParse(body);
     if (!parsed.success) {
       const issue = parsed.error.issues[0]!;
-      throw new HangarError("invalid_spec", `deploy: ${issue.path.join(".") || "(root)"}: ${issue.message}`, { path: issue.path.join(".") });
+      throw new IsletError("invalid_spec", `deploy: ${issue.path.join(".") || "(root)"}: ${issue.message}`, { path: issue.path.join(".") });
     }
     const provider = await this.#client(env, zone);
     try {
@@ -424,7 +424,7 @@ export class Zones {
       this.#o.audit(actor, `zones.deploy:${zoneId}:${parsed.data.app}`, env.envId, "ok");
       return app;
     } catch (error) {
-      this.#o.audit(actor, `zones.deploy:${zoneId}:${parsed.data.app}`, env.envId, HangarError.wrap(error).code);
+      this.#o.audit(actor, `zones.deploy:${zoneId}:${parsed.data.app}`, env.envId, IsletError.wrap(error).code);
       throw error;
     }
   }
@@ -449,7 +449,7 @@ export class Zones {
 
   async credentials(env: EnvRow, zoneId: string): Promise<ZoneCredentials> {
     const zone = await this.#mustGet(env, zoneId);
-    if (zone.state !== "ready" && zone.state !== "checkpoint") throw new HangarError("conflict", `zone ${zoneId} is ${zone.state}, not ready`);
+    if (zone.state !== "ready" && zone.state !== "checkpoint") throw new IsletError("conflict", `zone ${zoneId} is ${zone.state}, not ready`);
     return (await this.#client(env, zone)).call("zoneCredentials", { zoneId });
   }
 
@@ -504,16 +504,16 @@ export class Zones {
 
   async decide(user: Principal, requestId: string, approve: boolean, body: unknown, envOf: (envId: string) => Promise<EnvRow | undefined>): Promise<ZoneApproval> {
     const request = await this.#o.store.getZoneRequest(requestId);
-    if (!request) throw new HangarError("not_found", `zone request ${requestId} not found`);
+    if (!request) throw new IsletError("not_found", `zone request ${requestId} not found`);
     if (!mayDecide(this.#o.policy, request, user.id, user.admin)) {
-      if (request.owner === user.id) throw new HangarError("forbidden", "you cannot approve your own zone request; its rule's approvers decide it");
-      throw new HangarError("not_found", `zone request ${requestId} not found`);
+      if (request.owner === user.id) throw new IsletError("forbidden", "you cannot approve your own zone request; its rule's approvers decide it");
+      throw new IsletError("not_found", `zone request ${requestId} not found`);
     }
     const note = typeof (body as { note?: unknown })?.note === "string" ? (body as { note: string }).note.slice(0, 500) : undefined;
     // A pending request whose owner's Team has lapsed since is not approved: it can only be denied.
     if (approve) await this.#o.entitled?.(request.owner, undefined);
     if (!(await this.#o.store.decideZoneRequest(requestId, approve ? "approved" : "denied", user.id, note, this.#iso))) {
-      throw new HangarError("conflict", `zone request ${requestId} was already decided`);
+      throw new IsletError("conflict", `zone request ${requestId} was already decided`);
     }
     this.#o.audit(user.id, `zones.${approve ? "approve" : "deny"}:${request.type}:${request.zoneId}`, request.envId, "ok");
     this.#o.onDecided?.((this.#o.now() - Date.parse(request.createdAt)) / 1000, approve ? "approved" : "denied");
@@ -606,7 +606,7 @@ function parseOr<T>(body: unknown, parse: (b: unknown) => T): T {
   try {
     return parse(body ?? {});
   } catch (error) {
-    throw new HangarError("invalid_spec", `invalid request: ${(error as Error).message.split("\n")[0]}`);
+    throw new IsletError("invalid_spec", `invalid request: ${(error as Error).message.split("\n")[0]}`);
   }
 }
 

@@ -6,7 +6,7 @@ import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import type { TLSSocket } from "node:tls";
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { HangarError, PREVIEW_CONTROL_SCOPE, PREVIEW_LINK_PARAM, previewPort } from "@islet/protocol";
+import { IsletError, PREVIEW_CONTROL_SCOPE, PREVIEW_LINK_PARAM, previewPort } from "@islet/protocol";
 import { addContext, context, contextFromCarrier, createLogger, currentCarrier, SpanKind, withContext, withSpan, type Logger, type Span } from "@islet/telemetry";
 import { ENV_ID } from "../broker/broker.ts";
 import { gatewayMetrics, type GatewayMetrics } from "../broker/metrics.ts";
@@ -308,7 +308,7 @@ export type GatewayVerdict = "token-rejected" | "upstream-unavailable" | "port-u
 
 /** A preview whose port has nothing listening: the environment is up, its app is not. */
 const PORT_CLOSED = Symbol("port closed");
-const verdictOf = (error: HangarError): GatewayVerdict | undefined =>
+const verdictOf = (error: IsletError): GatewayVerdict | undefined =>
   (error as { [PORT_CLOSED]?: boolean })[PORT_CLOSED] ? "port-unavailable" : error.code === "unauthorized" ? "token-rejected" : error.code === "backend_unavailable" ? "upstream-unavailable" : undefined;
 
 /** Whether a person's browser is asking for a page (a navigation), which gets a page back instead of JSON. */
@@ -320,7 +320,7 @@ function previewPage(title: string, body: string): string {
   return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;color:#1f2328;background:#fff}@media(prefers-color-scheme:dark){body{color:#e6edf3;background:#0d1117}}h1{font-size:1.25rem}</style><h1>${escapeHtml(title)}</h1><p>${escapeHtml(body)}</p>`;
 }
 
-function gatewayHeaders(req: IncomingMessage, error: HangarError): { status: number; headers: Record<string, string> } {
+function gatewayHeaders(req: IncomingMessage, error: IsletError): { status: number; headers: Record<string, string> } {
   const verdict = verdictOf(error);
   const origin = req.headers.origin;
   return {
@@ -336,7 +336,7 @@ function gatewayHeaders(req: IncomingMessage, error: HangarError): { status: num
   };
 }
 
-function errorResponse(req: IncomingMessage, res: ServerResponse, error: HangarError, page?: { title: string; body: string }): void {
+function errorResponse(req: IncomingMessage, res: ServerResponse, error: IsletError, page?: { title: string; body: string }): void {
   if (res.headersSent) {
     res.destroy();
     return;
@@ -352,7 +352,7 @@ function errorResponse(req: IncomingMessage, res: ServerResponse, error: HangarE
 }
 
 /** What a preview's visitor reads for each refusal. */
-function previewPageFor(error: HangarError, route: Route): { title: string; body: string } {
+function previewPageFor(error: IsletError, route: Route): { title: string; body: string } {
   const verdict = verdictOf(error);
   if (verdict === "port-unavailable") return { title: `Nothing is listening on port ${route.preview}`, body: `The environment is running, but no app answers on port ${route.preview} inside it yet. Start the app (listening on 127.0.0.1 or 0.0.0.0), then reload this page.` };
   if (verdict === "token-rejected") return { title: "This preview needs access", body: `${error.message}. Open the preview again from Hangar (hangar port preview, or the environment's Ports in the console), or ask for a new share link.` };
@@ -360,7 +360,7 @@ function previewPageFor(error: HangarError, route: Route): { title: string; body
   return { title: "This preview cannot be opened", body: error.message };
 }
 
-function socketError(req: IncomingMessage, socket: Duplex, error: HangarError): void {
+function socketError(req: IncomingMessage, socket: Duplex, error: IsletError): void {
   const body = JSON.stringify({ error: error.toBody() });
   const { status, headers } = gatewayHeaders(req, error);
   const lines = Object.entries({ ...headers, "content-length": String(Buffer.byteLength(body)), connection: "close" }).map(([k, v]) => `${k}: ${v}`);
@@ -448,10 +448,10 @@ export function createGateway(options: GatewayOptions): Gateway {
    * A share link visitor's place among the environment's link channels through this gateway, taken before a channel
    * is opened: what gives it back (once, whenever called), or the refusal. Anyone else needs none.
    */
-  const linkPlace = (route: Route, verified: Verified): (() => void) | HangarError => {
+  const linkPlace = (route: Route, verified: Verified): (() => void) | IsletError => {
     if (!verified.link) return () => {};
     const held = linkChannelsHeld.get(route.envId) ?? 0;
-    if (held >= linkChannels) return new HangarError("quota_exceeded", `share links' visitors already have ${linkChannels} requests open to this environment through this gateway; try again in a moment`);
+    if (held >= linkChannels) return new IsletError("quota_exceeded", `share links' visitors already have ${linkChannels} requests open to this environment through this gateway; try again in a moment`);
     linkChannelsHeld.set(route.envId, held + 1);
     let given = false;
     return () => {
@@ -466,7 +466,7 @@ export function createGateway(options: GatewayOptions): Gateway {
   // gateway (someone's own) opens previews with tokens only.
   const redeemLink: ReturnType<typeof linkRedeemer> = options.gatewaySecret
     ? linkRedeemer({ brokerUrl, gatewaySecret: options.gatewaySecret, fetch: fetchImpl, ...(options.linkCheckMs !== undefined ? { checkMs: options.linkCheckMs } : {}) })
-    : () => Promise.reject(new HangarError("forbidden", "share links open only through the operator's gateway; this one is registered to its owner, so open the preview signed in"));
+    : () => Promise.reject(new IsletError("forbidden", "share links open only through the operator's gateway; this one is registered to its owner, so open the preview signed in"));
   /**
    * Keeps a preview's open connection honest: `cut` once it has lived previewTunnelMaxMs, and for a share link's
    * visitor once the link stops opening it (revoked, expired, its port private or closed), asked again every
@@ -484,7 +484,7 @@ export function createGateway(options: GatewayOptions): Gateway {
           (redeemed) => redeemed.expiresAt <= Date.now() && cut(),
           // A broker that does not answer is not the link's fault; a refusal is. So this fails open: while the
           // broker is unreachable an open connection stays, and it is cut on the first check after it answers.
-          (error: unknown) => HangarError.wrap(error).code === "unauthorized" && cut(),
+          (error: unknown) => IsletError.wrap(error).code === "unauthorized" && cut(),
         );
       }, Math.max(linkCheckMs, 200));
     }
@@ -532,7 +532,7 @@ export function createGateway(options: GatewayOptions): Gateway {
   };
 
   /** The verdict on the span, and a log line saying what the client should do next. */
-  const refused = (call: Call, route: Route | undefined, error: HangarError) => {
+  const refused = (call: Call, route: Route | undefined, error: IsletError) => {
     const verdict = verdictOf(error);
     const span = call.span;
     call.outcome = verdict ?? error.code;
@@ -575,8 +575,8 @@ export function createGateway(options: GatewayOptions): Gateway {
   const verify = async (req: IncomingMessage, route: Route): Promise<Verified> => {
     const { candidates, rest } = findTokens(req, route);
     if (!candidates.length) {
-      if (!route.browser) throw new HangarError("unauthorized", `missing token: at a path of this gateway a runtime takes a token in a header only; a browser opens it at ${route.envId}--${route.runtime}.${options.hostSuffix}`);
-      throw new HangarError("unauthorized", "missing token");
+      if (!route.browser) throw new IsletError("unauthorized", `missing token: at a path of this gateway a runtime takes a token in a header only; a browser opens it at ${route.envId}--${route.runtime}.${options.hostSuffix}`);
+      throw new IsletError("unauthorized", "missing token");
     }
     let firstError: unknown;
     for (const candidate of candidates) {
@@ -588,11 +588,11 @@ export function createGateway(options: GatewayOptions): Gateway {
         return { ...candidate, rest, ...(await verifyOne(candidate.token, route)) };
       } catch (error) {
         // An unreachable broker or a paused environment says so, ahead of a token that did not verify.
-        if (error instanceof HangarError && error.code === "backend_unavailable") throw error;
+        if (error instanceof IsletError && error.code === "backend_unavailable") throw error;
         firstError ??= error;
       }
     }
-    throw new HangarError("unauthorized", `invalid token: ${firstError instanceof Error ? firstError.message : String(firstError)}`);
+    throw new IsletError("unauthorized", `invalid token: ${firstError instanceof Error ? firstError.message : String(firstError)}`);
   };
 
   /** The broker's signed round trip: its token for this gateway, answered with the nonce keyed by this gateway's own token. */
@@ -618,11 +618,11 @@ export function createGateway(options: GatewayOptions): Gateway {
    * and comes from a page on another origin. Previews of one environment may call each other (an app's
    * front end on 3000 and its API on 8080); nothing else may call another route with its cookie.
    */
-  const crossOrigin = (req: IncomingMessage, verified: Verified, upgrade: boolean): HangarError | undefined => {
+  const crossOrigin = (req: IncomingMessage, verified: Verified, upgrade: boolean): IsletError | undefined => {
     if (!fromCookie(verified.source) || (!upgrade && SAFE_METHODS.has(req.method ?? "GET"))) return undefined;
     const from = originHost(typeof req.headers.origin === "string" ? req.headers.origin : undefined);
     if (from === undefined || sameSite(req, from)) return undefined;
-    return new HangarError("forbidden", "a page on another origin may not use this route's Hangar cookie; open it from its own address, or send a token");
+    return new IsletError("forbidden", "a page on another origin may not use this route's Hangar cookie; open it from its own address, or send a token");
   };
 
   /**
@@ -656,12 +656,12 @@ export function createGateway(options: GatewayOptions): Gateway {
   };
 
   /** A preview channel's failure as the gateway's answer: nothing listening, too busy, or the runtime not reached. */
-  const channelFailure = (cause: Error, channel: ChannelStream | undefined): HangarError => {
+  const channelFailure = (cause: Error, channel: ChannelStream | undefined): IsletError => {
     const error = channel?.failure ?? cause;
-    if (!(error instanceof ChannelError)) return new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`);
-    if (error.reason === "port-closed") return Object.assign(new HangarError("backend_unavailable", error.message), { [PORT_CLOSED]: true });
-    if (error.reason === "busy") return new HangarError("quota_exceeded", error.message);
-    return new HangarError("backend_unavailable", error.message);
+    if (!(error instanceof ChannelError)) return new IsletError("backend_unavailable", `upstream unreachable: ${error.message}`);
+    if (error.reason === "port-closed") return Object.assign(new IsletError("backend_unavailable", error.message), { [PORT_CLOSED]: true });
+    if (error.reason === "busy") return new IsletError("quota_exceeded", error.message);
+    return new IsletError("backend_unavailable", error.message);
   };
 
   /** The cookie that keeps a visitor in: the token (asked for in the query), or a share link's secret, on the route's own path. */
@@ -713,7 +713,7 @@ export function createGateway(options: GatewayOptions): Gateway {
     const route = routeOf(req, options.hostSuffix);
     if (!route) {
       call.outcome = "not_found";
-      errorResponse(req, res, new HangarError("not_found", "no such route"));
+      errorResponse(req, res, new IsletError("not_found", "no such route"));
       return;
     }
     // Browsers send preflights without credentials, so the gateway answers them; the real request still needs a
@@ -735,7 +735,7 @@ export function createGateway(options: GatewayOptions): Gateway {
       return;
     }
     identify(span, route);
-    const page = (error: HangarError) => (route.preview !== undefined ? previewPageFor(error, route) : undefined);
+    const page = (error: IsletError) => (route.preview !== undefined ? previewPageFor(error, route) : undefined);
     let verified: Verified;
     try {
       verified = await verify(req, route);
@@ -747,8 +747,8 @@ export function createGateway(options: GatewayOptions): Gateway {
         res.end();
         return;
       }
-      refused(call, route, HangarError.wrap(error));
-      errorResponse(req, res, HangarError.wrap(error), page(HangarError.wrap(error)));
+      refused(call, route, IsletError.wrap(error));
+      errorResponse(req, res, IsletError.wrap(error), page(IsletError.wrap(error)));
       return;
     }
     identify(span, route, verified.user);
@@ -759,7 +759,7 @@ export function createGateway(options: GatewayOptions): Gateway {
       return;
     }
     const place = linkPlace(route, verified);
-    if (place instanceof HangarError) {
+    if (place instanceof IsletError) {
       refused(call, route, place);
       errorResponse(req, res, place);
       return;
@@ -783,7 +783,7 @@ export function createGateway(options: GatewayOptions): Gateway {
       upstreamRes.pipe(res);
     });
     upstreamReq.on("error", (error) => {
-      const failure = preview ? channelFailure(error, channel()) : new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`);
+      const failure = preview ? channelFailure(error, channel()) : new IsletError("backend_unavailable", `upstream unreachable: ${error.message}`);
       refused(call, route, failure);
       errorResponse(req, res, failure, page(failure));
       answered();
@@ -853,21 +853,21 @@ export function createGateway(options: GatewayOptions): Gateway {
     socket.once("end", leave);
     socket.once("close", leave);
     const route = routeOf(req, options.hostSuffix);
-    if (!route) return ((call.outcome = "not_found"), socketError(req, socket, new HangarError("not_found", "no such route")), settled());
+    if (!route) return ((call.outcome = "not_found"), socketError(req, socket, new IsletError("not_found", "no such route")), settled());
     identify(span, route);
     let verified: Verified;
     try {
       verified = await verify(req, route);
     } catch (error) {
-      refused(call, route, HangarError.wrap(error));
-      return (socketError(req, socket, HangarError.wrap(error)), settled());
+      refused(call, route, IsletError.wrap(error));
+      return (socketError(req, socket, IsletError.wrap(error)), settled());
     }
     identify(span, route, verified.user);
     if (gone) return ((call.outcome = "client-closed"), settled());
     const forbidden = crossOrigin(req, verified, true);
     if (forbidden) return ((call.outcome = forbidden.code), socketError(req, socket, forbidden), settled());
     const place = linkPlace(route, verified);
-    if (place instanceof HangarError) return (refused(call, route, place), socketError(req, socket, place), settled());
+    if (place instanceof IsletError) return (refused(call, route, place), socketError(req, socket, place), settled());
     // Given back when the attempt ends without a tunnel, and with the tunnel otherwise.
     socket.once("close", place);
     active.add(route.envId);
@@ -882,7 +882,7 @@ export function createGateway(options: GatewayOptions): Gateway {
     };
     // An upstream that takes the upgrade and never answers it would hold the channel for as long as the client waits.
     const waiting = setTimeout(() => {
-      const failure = new HangarError("backend_unavailable", `the ${preview ? "app" : "runtime"} did not answer the WebSocket upgrade within ${Math.round(upgradeTimeoutMs / 1000)} s`);
+      const failure = new IsletError("backend_unavailable", `the ${preview ? "app" : "runtime"} did not answer the WebSocket upgrade within ${Math.round(upgradeTimeoutMs / 1000)} s`);
       abandon();
       refused(call, route, failure);
       socketError(req, socket, failure);
@@ -935,7 +935,7 @@ export function createGateway(options: GatewayOptions): Gateway {
       clearTimeout(waiting);
       place();
       if (gone) return settled();
-      const failure = preview ? channelFailure(error, channel()) : new HangarError("backend_unavailable", `upstream unreachable: ${error.message}`);
+      const failure = preview ? channelFailure(error, channel()) : new IsletError("backend_unavailable", `upstream unreachable: ${error.message}`);
       refused(call, route, failure);
       socketError(req, socket, failure);
       settled();

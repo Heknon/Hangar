@@ -1,5 +1,5 @@
 import {
-  HangarError,
+  IsletError,
   PROTOCOL_MAJOR,
   Verbs,
   type ErrorResponse,
@@ -15,7 +15,7 @@ type MaybePromise<T> = T | Promise<T>;
 
 type Handler<V extends Verb> = (request: ParsedRequest<V>) => MaybePromise<VerbResponseInput<V>>;
 
-/** A provider: one handler per verb. Handlers receive validated requests and throw `HangarError`. Zone, probe and snapshot verbs are optional. */
+/** A provider: one handler per verb. Handlers receive validated requests and throw `IsletError`. Zone, probe and snapshot verbs are optional. */
 export type ProviderHandlers = { [V in Exclude<Verb, OptionalVerb>]: Handler<V> } & { [V in OptionalVerb]?: Handler<V> };
 
 export interface Provider extends ProviderHandlers {
@@ -33,7 +33,7 @@ export function isVerb(value: string): value is Verb {
 export function checkProtocol(protocol: unknown): void {
   const match = typeof protocol === "string" ? /^hangar\/(\d+)$/.exec(protocol) : null;
   if (!match || Number(match[1]) !== PROTOCOL_MAJOR) {
-    throw new HangarError("unsupported_protocol", `protocol ${String(protocol)} is not supported; this provider speaks hangar/${PROTOCOL_MAJOR}`);
+    throw new IsletError("unsupported_protocol", `protocol ${String(protocol)} is not supported; this provider speaks hangar/${PROTOCOL_MAJOR}`);
   }
 }
 
@@ -79,23 +79,23 @@ export function userTemplate(spec: unknown): string[] {
 
 async function handle(provider: ProviderHandlers, verb: string, raw: Record<string, unknown>): Promise<unknown | ErrorResponse> {
   try {
-    if (!isVerb(verb)) throw new HangarError("not_found", `unknown verb ${verb}`);
+    if (!isVerb(verb)) throw new IsletError("not_found", `unknown verb ${verb}`);
     checkProtocol(raw.protocol ?? "islet/1");
     const parsed = Verbs[verb].request.safeParse(raw);
     if (!parsed.success) {
       const issue = parsed.error.issues[0]!;
-      throw new HangarError("invalid_spec", `${verb}: ${issue.path.join(".") || "(root)"}: ${issue.message}`, { path: issue.path.join(".") });
+      throw new IsletError("invalid_spec", `${verb}: ${issue.path.join(".") || "(root)"}: ${issue.message}`, { path: issue.path.join(".") });
     }
     const handler = provider[verb] as ((request: unknown) => MaybePromise<unknown>) | undefined;
     if (!handler) {
-      if ((ZONE_VERBS as readonly string[]).includes(verb)) throw new HangarError("unsupported_field", `this provider has no zones (it does not implement ${verb})`, { path: "zones" });
+      if ((ZONE_VERBS as readonly string[]).includes(verb)) throw new IsletError("unsupported_field", `this provider has no zones (it does not implement ${verb})`, { path: "zones" });
       // Snapshot and probe verbs: the provider says it cannot, and the broker falls back to what it can do itself.
-      throw new HangarError("unsupported", `this provider does not implement ${verb}`);
+      throw new IsletError("unsupported", `this provider does not implement ${verb}`);
     }
     const response = await handler(parsed.data);
     return Verbs[verb].response.parse(response);
   } catch (error) {
-    return { error: HangarError.wrap(error).toBody() };
+    return { error: IsletError.wrap(error).toBody() };
   }
 }
 

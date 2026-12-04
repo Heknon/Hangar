@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Duration } from "./duration.ts";
-import { HangarError } from "./errors.ts";
+import { IsletError } from "./errors.ts";
 
 /**
  * Zones: extra capacity an environment asks for to deploy into, test against or spread across, beyond its
@@ -37,7 +37,7 @@ export type ComputeSize = ZoneSize & { cpus: number; memory: string };
 
 /** The size as a compute size, or a clear error for a kind that needs CPU and memory. */
 export function computeSize(size: ZoneSize, kind: string): ComputeSize {
-  if (size.cpus === undefined || size.memory === undefined) throw new HangarError("invalid_spec", `${kind} zones need a size with cpus and memory`, { path: "size" });
+  if (size.cpus === undefined || size.memory === undefined) throw new IsletError("invalid_spec", `${kind} zones need a size with cpus and memory`, { path: "size" });
   return size as ComputeSize;
 }
 

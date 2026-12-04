@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Environment, ErrorResponse, HangarError, type ErrorCode } from "@islet/protocol";
+import { Environment, ErrorResponse, IsletError, type ErrorCode } from "@islet/protocol";
 import { discover, refreshTokens } from "./auth.ts";
 import type { SelectedInstance, InstanceEntry } from "./config.ts";
 
@@ -14,7 +14,7 @@ export interface RequestOptions {
   accept?: string;
 }
 
-/** The Hangar API over fetch: bearer auth with automatic OIDC refresh, and `{error}` bodies turned into HangarErrors. */
+/** The Hangar API over fetch: bearer auth with automatic OIDC refresh, and `{error}` bodies turned into IsletErrors. */
 export class BrokerClient {
   private selected: SelectedInstance | undefined;
   private readonly select: () => SelectedInstance;
@@ -65,7 +65,7 @@ export class BrokerClient {
     return expiresAt !== undefined && Date.parse(expiresAt) - REFRESH_EARLY_MS < Date.now();
   }
 
-  /** Raw request; refreshes once on an expiring token or a 401. Throws HangarError on any non-2xx. */
+  /** Raw request; refreshes once on an expiring token or a 401. Throws IsletError on any non-2xx. */
   async fetch(method: string, path: string, options: RequestOptions = {}): Promise<Response> {
     if (this.expiresSoon()) await this.refresh();
     let response = await this.send(method, path, options);
@@ -94,7 +94,7 @@ export class BrokerClient {
       if (options.signal?.aborted) throw error;
       const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
       const why = (cause as { code?: unknown }).code ?? (cause instanceof Error ? cause.message : String(cause));
-      throw new HangarError("backend_unavailable", `cannot reach the Hangar instance at ${this.url} (${String(why)})`);
+      throw new IsletError("backend_unavailable", `cannot reach the Hangar instance at ${this.url} (${String(why)})`);
     }
   }
 
@@ -107,13 +107,13 @@ export class BrokerClient {
       try {
         body = JSON.parse(text);
       } catch {
-        throw new HangarError("internal", `${method} ${path}: broker returned invalid JSON`);
+        throw new IsletError("internal", `${method} ${path}: broker returned invalid JSON`);
       }
     }
     const parsed = schema.safeParse(body);
     if (!parsed.success) {
       const issue = parsed.error.issues[0];
-      throw new HangarError("internal", `${method} ${path}: unexpected response from broker (${issue ? `${issue.path.join(".") || "(root)"}: ${issue.message}` : "invalid"})`);
+      throw new IsletError("internal", `${method} ${path}: unexpected response from broker (${issue ? `${issue.path.join(".") || "(root)"}: ${issue.message}` : "invalid"})`);
     }
     return parsed.data;
   }
@@ -134,12 +134,12 @@ export class BrokerClient {
   }
 }
 
-export async function errorFrom(response: Response, what: string): Promise<HangarError> {
+export async function errorFrom(response: Response, what: string): Promise<IsletError> {
   const body: unknown = await response.json().catch(() => undefined);
   const parsed = ErrorResponse.safeParse(body);
-  if (parsed.success) return HangarError.from(parsed.data.error);
+  if (parsed.success) return IsletError.from(parsed.data.error);
   const code = STATUS_CODES[response.status] ?? (response.status >= 500 ? "backend_unavailable" : "internal");
-  return new HangarError(code, `${what} returned HTTP ${response.status}`);
+  return new IsletError(code, `${what} returned HTTP ${response.status}`);
 }
 
 /** Event data is the Environment JSON; `{type, environment}` (EnvironmentEvent) is accepted too. */

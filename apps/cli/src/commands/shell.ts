@@ -1,4 +1,4 @@
-import { HangarError, type ControlExit } from "@islet/protocol";
+import { IsletError, type ControlExit } from "@islet/protocol";
 import type { ControlConnection } from "@islet/core";
 import { parse, positionals } from "../args.ts";
 import { clientFor, environments } from "../api.ts";
@@ -59,8 +59,8 @@ export async function shell(argv: string[], ctx: Ctx): Promise<number> {
   const dropNotice = coalesce((total) => stdout.write(`\r\n[hangar: ${total} bytes of output were dropped: this connection fell behind]\r\n`));
 
   /** One connection: resolves with why it ended (exit, a refusal, or a drop worth reconnecting after). */
-  const attach = async (): Promise<{ error?: HangarError }> => {
-    let error: HangarError | undefined;
+  const attach = async (): Promise<{ error?: IsletError }> => {
+    let error: IsletError | undefined;
     const current = await openSession(client, env!, { type: "shell", ...size(), ...(session ? { session, offset: received } : {}) }, {
       opened: (message) => {
         if (session) {
@@ -99,24 +99,24 @@ export async function shell(argv: string[], ctx: Ctx): Promise<number> {
   let attempt = 0;
   try {
     for (;;) {
-      let error: HangarError | undefined;
+      let error: IsletError | undefined;
       try {
         // Each attempt asks for a fresh token: the last one may have expired while away.
         ({ error } = await attach());
       } catch (cause) {
         // The broker could not hand out a token (unreachable, or the environment is restarting).
-        error = HangarError.wrap(cause);
+        error = IsletError.wrap(cause);
         if (!session || !["backend_unavailable", "conflict"].includes(error.code)) throw error;
-        error = new HangarError("backend_unavailable", error.message);
+        error = new IsletError("backend_unavailable", error.message);
       }
       if (exit) return exit.code;
       // Gone for good: refused, the shell ended, or another client took it. Only a dropped connection is worth another try.
       // The shell would not take more input: its connection went, the shell did not. Say so, and come back to it.
       if (session && error?.code === "quota_exceeded") {
         ctx.err(`\r\nhangar: ${error.message}; input sent since was not delivered. Reattaching to the same shell (Ctrl-C reaches it)\r\n`);
-        error = new HangarError("backend_unavailable", error.message);
+        error = new IsletError("backend_unavailable", error.message);
       }
-      if (!session || !error || error.code !== "backend_unavailable") throw error ?? new HangarError("backend_unavailable", `the shell in ${env} closed without an exit code`);
+      if (!session || !error || error.code !== "backend_unavailable") throw error ?? new IsletError("backend_unavailable", `the shell in ${env} closed without an exit code`);
       if (reattached) {
         lostSince = undefined;
         attempt = 0;
@@ -124,7 +124,7 @@ export async function shell(argv: string[], ctx: Ctx): Promise<number> {
       }
       lostSince ??= Date.now();
       const waited = Math.round((Date.now() - lostSince) / 1000);
-      if (Date.now() - lostSince > reattachMs) throw new HangarError("backend_unavailable", `could not reach ${env} again within ${Math.round(reattachMs / 60_000)} minutes, so that shell is gone; hangar shell ${env} opens a new one`);
+      if (Date.now() - lostSince > reattachMs) throw new IsletError("backend_unavailable", `could not reach ${env} again within ${Math.round(reattachMs / 60_000)} minutes, so that shell is gone; hangar shell ${env} opens a new one`);
       ctx.err(`\r\x1b[2Khangar: connection lost; reconnecting to ${env}${waited >= 3 ? ` (${waited}s)` : ""}…`);
       await Bun.sleep(BACKOFF_MS[Math.min(attempt++, BACKOFF_MS.length - 1)]!);
     }

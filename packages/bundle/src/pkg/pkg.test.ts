@@ -70,9 +70,9 @@ const ctx = (credentials: PkgCredentials | undefined, config = configFor(temp())
 
 describe("find_package", () => {
   it("finds a package in the default repository first, with the plain install command", async () => {
-    const found = await findPackage(ctx(alice), "pypi", "Hangar_Demo", "1.0.0");
-    expect(found.found[0]).toMatchObject({ repo: "pypi-official", default: true, versions: ["1.0.0"], commands: ["uv pip install Hangar_Demo==1.0.0", "pip install Hangar_Demo==1.0.0"] });
-    expect(found.summary).toBe("Hangar_Demo 1.0.0 is in the default repository pypi-official");
+    const found = await findPackage(ctx(alice), "pypi", "Islet_Demo", "1.0.0");
+    expect(found.found[0]).toMatchObject({ repo: "pypi-official", default: true, versions: ["1.0.0"], commands: ["uv pip install Islet_Demo==1.0.0", "pip install Islet_Demo==1.0.0"] });
+    expect(found.summary).toBe("Islet_Demo 1.0.0 is in the default repository pypi-official");
   });
 
   it("searches every other repository of the type, reports where it is and the command for that repository, and skips unreadable ones", async () => {

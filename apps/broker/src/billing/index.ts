@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { BlockList } from "node:net";
-import { BillingView, BindSubscriptionRequest, CheckoutRequest, HangarError, type BillingConflict, type BillingInvoice, type BillingRedirect, type PlanFeature, type PlanQuota } from "@islet/protocol";
+import { BillingView, BindSubscriptionRequest, CheckoutRequest, IsletError, type BillingConflict, type BillingInvoice, type BillingRedirect, type PlanFeature, type PlanQuota } from "@islet/protocol";
 import { parseOrThrow } from "@islet/core";
 import { addPersonal, pseudonym, withContext, type Logger } from "@islet/telemetry";
 import type { BrokerConfig } from "../config.ts";
@@ -137,7 +137,7 @@ export function configuredProvider(config: BrokerConfig, env: NodeJS.ProcessEnv,
   const paddle = payments.paddle;
   const required = (name: string) => () => {
     const value = env[name];
-    if (!value) throw new HangarError("backend_unavailable", `billing.payments is paddle, but ${name} is not set in the broker's environment`);
+    if (!value) throw new IsletError("backend_unavailable", `billing.payments is paddle, but ${name} is not set in the broker's environment`);
     return value;
   };
   return paddleProvider({
@@ -267,7 +267,7 @@ class Billing implements BillingService {
   async #manage(user: Principal, slug: string): Promise<{ id: string; slug: string }> {
     await this.#o.requireOrgRole(user, slug, "admin");
     const org = await this.#orgBySlug(slug);
-    if (!org) throw new HangarError("not_found", `no org ${slug}`);
+    if (!org) throw new IsletError("not_found", `no org ${slug}`);
     return org;
   }
 
@@ -319,12 +319,12 @@ class Billing implements BillingService {
     return this.#o.audited(user.id, `orgs.billing.checkout:${slug}`, async () => {
       const org = await this.#manage(user, slug);
       const provider = this.#provider;
-      if (!provider) throw new HangarError("conflict", "Hangar is free during the beta: there is nothing to buy, and Team features are already on");
-      if (this.#o.config.billing.enterpriseOrgs.includes(slug)) throw new HangarError("conflict", `${slug} is on an Enterprise agreement, billed outside the console`);
+      if (!provider) throw new IsletError("conflict", "Hangar is free during the beta: there is nothing to buy, and Team features are already on");
+      if (this.#o.config.billing.enterpriseOrgs.includes(slug)) throw new IsletError("conflict", `${slug} is on an Enterprise agreement, billed outside the console`);
       // Reserved, then the provider's calls, then recorded: no database lock is held while the provider answers.
       return this.#holding(org.id, async () => {
         const sub = await this.#sub(org.id);
-        if (sub && sub.status !== "canceled") throw new HangarError("conflict", `${slug} already has a subscription; change it under Manage billing`);
+        if (sub && sub.status !== "canceled") throw new IsletError("conflict", `${slug} already has a subscription; change it under Manage billing`);
         for (const open of await this.#openCheckouts(org.id)) {
           if (open.openedBy === user.id && open.interval === request.interval && this.#o.now() - open.createdAt.getTime() < CHECKOUT_TTL_MS) return { url: open.url };
           await this.#closeCheckout(open, `a checkout for ${slug} has just been paid; its subscription shows here within a minute, then change it under Manage billing`);
@@ -345,7 +345,7 @@ class Billing implements BillingService {
         if (!(await this.#admins(org.id)).has(user.id)) {
           const [mine] = (await this.#openCheckouts(org.id)).filter((open) => open.transactionRef === made.transactionRef);
           if (mine) await this.#closeCheckout(mine, `a checkout for ${slug} has just been paid`);
-          throw new HangarError("forbidden", `you are no longer an owner or admin of ${slug}, so you cannot open its checkout`);
+          throw new IsletError("forbidden", `you are no longer an owner or admin of ${slug}, so you cannot open its checkout`);
         }
         return { url: made.url };
       });
@@ -381,7 +381,7 @@ class Billing implements BillingService {
           if (taken.length) break;
         }
       }
-      if (Date.now() > deadline) throw new HangarError("conflict", "this org's checkout is being opened or closed right now; try again in a moment", { retryable: true });
+      if (Date.now() > deadline) throw new IsletError("conflict", "this org's checkout is being opened or closed right now; try again in a moment", { retryable: true });
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     this.#aheadSeen.delete(orgId);
@@ -395,7 +395,7 @@ class Billing implements BillingService {
   /** Cancels an unpaid checkout at the provider and records it closed; refuses with `paid` when it has been paid meanwhile. */
   async #closeCheckout(open: CheckoutRow, paid: string, db: Queryable = this.#o.db): Promise<void> {
     const closed = await this.#provider!.closeCheckout(open.transactionRef);
-    if (!closed) throw new HangarError("conflict", paid, { retryable: true });
+    if (!closed) throw new IsletError("conflict", paid, { retryable: true });
     await db.query("update billing_checkouts set closed_at = $3 where payment_provider = $1 and transaction_ref = $2 and closed_at is null", [this.payments, open.transactionRef, this.#now().toISOString()]);
   }
 
@@ -409,7 +409,7 @@ class Billing implements BillingService {
           await this.#closeCheckout(open, "paid");
           closed++;
         } catch (error) {
-          if (!(error instanceof HangarError && error.code === "conflict")) throw error;
+          if (!(error instanceof IsletError && error.code === "conflict")) throw error;
         }
       }
       return closed;
@@ -444,7 +444,7 @@ class Billing implements BillingService {
     return this.#o.audited(user.id, `orgs.billing.portal:${slug}`, async () => {
       const org = await this.#manage(user, slug);
       const sub = await this.#sub(org.id);
-      if (!this.#provider || !sub?.customerRef) throw new HangarError("conflict", `${slug} has no subscription yet, so there is nothing to manage; subscribe first`);
+      if (!this.#provider || !sub?.customerRef) throw new IsletError("conflict", `${slug} has no subscription yet, so there is nothing to manage; subscribe first`);
       return { url: await this.#provider.portalUrl(sub.customerRef, sub.subscriptionRef) };
     }, () => `org:${slug}`);
   }
@@ -459,12 +459,12 @@ class Billing implements BillingService {
   async invoice(user: Principal, slug: string, id: string): Promise<BillingRedirect> {
     const org = await this.#manage(user, slug);
     const sub = await this.#sub(org.id);
-    if (!this.#provider || !sub?.subscriptionRef) throw new HangarError("not_found", "no such invoice");
+    if (!this.#provider || !sub?.subscriptionRef) throw new IsletError("not_found", "no such invoice");
     return { url: await this.#provider.invoiceUrl(sub.subscriptionRef, id) };
   }
 
   async webhook(provider: string, headers: Record<string, string | string[] | undefined>, body: Uint8Array): Promise<{ ok: true; duplicate?: boolean }> {
-    if (!this.#provider || provider !== this.payments) throw new HangarError("not_found", `no route POST /v1/billing/${provider}`);
+    if (!this.#provider || provider !== this.payments) throw new IsletError("not_found", `no route POST /v1/billing/${provider}`);
     const event = await this.#provider.verifyWebhook(headers, body);
     let outcome: { duplicate: boolean; applied: string };
     try {
@@ -705,7 +705,7 @@ class Billing implements BillingService {
     const org = await this.#orgBySlug(slug);
     if (!org) return;
     const sub = await this.#sub(org.id);
-    if (sub && sub.status !== "canceled") throw new HangarError("conflict", `${slug} still has a subscription; cancel it under Billing, Manage billing, then delete the org once it has ended`);
+    if (sub && sub.status !== "canceled") throw new IsletError("conflict", `${slug} still has a subscription; cancel it under Billing, Manage billing, then delete the org once it has ended`);
     if (!this.#provider) return;
     const paid = `${slug}'s checkout has just been paid; its subscription shows on the Billing page within a minute: cancel it under Manage billing, then delete ${slug} once it has ended`;
     await this.#holding(org.id, async () => {
@@ -714,12 +714,12 @@ class Billing implements BillingService {
       // read (its checkout then closed, so not in the list) refuses the delete too. One whose webhook comes after the
       // delete is canceled and refunded as a deleted org's (#applyState, and billing-sync's sweep).
       const now = await this.#sub(org.id);
-      if (now && now.status !== "canceled") throw new HangarError("conflict", paid, { retryable: true });
+      if (now && now.status !== "canceled") throw new IsletError("conflict", paid, { retryable: true });
     });
   }
 
   #operator(user: Principal): void {
-    if (!user.admin) throw new HangarError("forbidden", "billing conflicts are for this Hangar's operator admins");
+    if (!user.admin) throw new IsletError("forbidden", "billing conflicts are for this Hangar's operator admins");
   }
 
   /** GET /v1/billing/conflicts: newest first, those not resolved yet unless `all`. */
@@ -736,12 +736,12 @@ class Billing implements BillingService {
   /** POST /v1/billing/conflicts/{id}:resolve: an operator looked into it (and bound, refunded or left it). */
   async resolveConflict(user: Principal, id: string): Promise<BillingConflict> {
     this.#operator(user);
-    if (!/^[0-9]{1,18}$/.test(id)) throw new HangarError("not_found", `no billing conflict ${id}`);
+    if (!/^[0-9]{1,18}$/.test(id)) throw new IsletError("not_found", `no billing conflict ${id}`);
     return this.#o.audited(user.id, `billing.conflicts.resolve:${id}`, async () => {
       const { db } = this.#o;
       await db.query("update billing_conflicts set resolved_at = $3, resolved_by = $4 where payment_provider = $1 and id = $2 and resolved_at is null", [this.payments, id, this.#now().toISOString(), user.id]);
       const { rows } = await db.query("select c.*, o.slug from billing_conflicts c left join orgs o on o.id = c.org_id and o.deleted_at is null where c.payment_provider = $1 and c.id = $2", [this.payments, id]);
-      if (!rows[0]) throw new HangarError("not_found", `no billing conflict ${id}`);
+      if (!rows[0]) throw new IsletError("not_found", `no billing conflict ${id}`);
       return conflictView(rows[0]);
     });
   }
@@ -755,32 +755,32 @@ class Billing implements BillingService {
     this.#operator(user);
     const request = parseOrThrow(BindSubscriptionRequest, body ?? {}, "bind");
     const provider = this.#provider;
-    if (!provider) throw new HangarError("conflict", "payments are off (the free beta): there is nothing to bind");
-    if (!/^[A-Za-z0-9_]{1,64}$/.test(subscriptionRef)) throw new HangarError("not_found", "no such subscription at the payment provider");
+    if (!provider) throw new IsletError("conflict", "payments are off (the free beta): there is nothing to bind");
+    if (!/^[A-Za-z0-9_]{1,64}$/.test(subscriptionRef)) throw new IsletError("not_found", "no such subscription at the payment provider");
     // The audit names the subscription by an opaque id of Hangar's, never the provider's.
     return this.#o.audited(user.id, `billing.bind:${request.org}:sub-${pseudonym(`subscription\0${subscriptionRef}`)}`, async () => {
       const org = await this.#orgBySlug(request.org);
-      if (!org) throw new HangarError("not_found", `no org ${request.org}`, { path: "org" });
+      if (!org) throw new IsletError("not_found", `no org ${request.org}`, { path: "org" });
       const state = await provider.subscription(subscriptionRef);
-      if (!state.status || state.status === "canceled") throw new HangarError("conflict", `the subscription is ${state.status ?? state.providerStatus ?? "in a state Hangar does not know"} at the provider: there is nothing to bind`);
-      if (!state.teamPrice) throw new HangarError("conflict", "none of the subscription's items is at a Team price (billing.payments.paddle.prices), so it cannot give an org Team");
+      if (!state.status || state.status === "canceled") throw new IsletError("conflict", `the subscription is ${state.status ?? state.providerStatus ?? "in a state Hangar does not know"} at the provider: there is nothing to bind`);
+      if (!state.teamPrice) throw new IsletError("conflict", "none of the subscription's items is at a Team price (billing.payments.paddle.prices), so it cannot give an org Team");
       // Under the org's checkout lock, and in one transaction: what the checks read is what is bound, and the org's
       // own open checkouts are closed with it (once bound the org has its subscription, and a checkout left open
       // could still be paid for a second one). One paid meanwhile refuses the bind.
       const result = await this.#holding(org.id, () =>
         this.#o.db.transaction(async (tx) => {
           const { rows } = await tx.query("select org_id from subscriptions where subscription_ref = $1", [subscriptionRef]);
-          if (rows[0] && rows[0].org_id !== org.id) throw new HangarError("conflict", "the subscription is bound to another org already");
+          if (rows[0] && rows[0].org_id !== org.id) throw new IsletError("conflict", "the subscription is bound to another org already");
           // Another org's by what Hangar knows: a checkout Hangar opened for it (its webhooks may be late), or custom
           // data naming another org that exists. Those are not an operator's to move.
           const checkout = rows[0] ? undefined : await this.#checkoutOf(tx, state);
-          if (checkout && checkout.orgId !== org.id) throw new HangarError("conflict", "the subscription came from a checkout Hangar opened for another org: it is that org's, and binds to it when its webhook arrives (or at the next billing sync)");
+          if (checkout && checkout.orgId !== org.id) throw new IsletError("conflict", "the subscription came from a checkout Hangar opened for another org: it is that org's, and binds to it when its webhook arrives (or at the next billing sync)");
           if (state.orgId && state.orgId !== org.id) {
             const { rows: named } = await tx.query("select 1 from orgs where id = $1 and deleted_at is null", [state.orgId]);
-            if (named.length) throw new HangarError("conflict", "the subscription's custom data names another org of this Hangar's; bind it to that org, or have support correct its custom data at the provider first");
+            if (named.length) throw new IsletError("conflict", "the subscription's custom data names another org of this Hangar's; bind it to that org, or have support correct its custom data at the provider first");
           }
           const current = await this.#sub(org.id, tx, true);
-          if (current && current.subscriptionRef !== subscriptionRef && current.status !== "canceled") throw new HangarError("conflict", `${org.slug} has a live subscription of its own; it ends first (or cancel it under Manage billing)`);
+          if (current && current.subscriptionRef !== subscriptionRef && current.status !== "canceled") throw new IsletError("conflict", `${org.slug} has a live subscription of its own; it ends first (or cancel it under Manage billing)`);
           for (const open of await this.#openCheckouts(org.id, tx)) {
             if (open.transactionRef === checkout?.transactionRef) continue;
             await this.#closeCheckout(open, `${org.slug}'s own checkout has just been paid; its subscription shows within a minute, so there is nothing to bind`, tx);
@@ -802,7 +802,7 @@ class Billing implements BillingService {
    */
   payPage(): { html: string; csp: string } {
     const payments = this.#o.config.billing.payments;
-    if (payments.provider !== "paddle") throw new HangarError("not_found", "no route GET /v1/billing/paddle/pay");
+    if (payments.provider !== "paddle") throw new IsletError("not_found", "no route GET /v1/billing/paddle/pay");
     const nonce = randomBytes(16).toString("base64");
     const token = payments.paddle.clientToken;
     const sandbox = payments.paddle.environment === "sandbox";

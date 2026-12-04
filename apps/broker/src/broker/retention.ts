@@ -1,4 +1,4 @@
-import { HangarError, RetentionSettings, type Policy, type RetentionView } from "@islet/protocol";
+import { IsletError, RetentionSettings, type Policy, type RetentionView } from "@islet/protocol";
 import { parseOrThrow } from "@islet/core";
 import type { Audited } from "./audit.ts";
 import type { Store } from "./store.ts";
@@ -73,7 +73,7 @@ export class Retention {
         const days = settings[kind];
         if (days === undefined) continue;
         const { min, max } = this.rule(kind);
-        if (days < min || days > max) throw new HangarError("policy_denied", `policy keeps ${kind} between ${min} and ${max} days (retention.${kind})`, { path: kind });
+        if (days < min || days > max) throw new IsletError("policy_denied", `policy keeps ${kind} between ${min} and ${max} days (retention.${kind})`, { path: kind });
       }
       await this.#store.putRetention(owner, settings, actor);
       return this.view(owner);

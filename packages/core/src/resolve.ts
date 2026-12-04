@@ -1,4 +1,4 @@
-import { HangarError, ZoneCeiling, type ResolvedSpec, type Spec } from "@islet/protocol";
+import { IsletError, ZoneCeiling, type ResolvedSpec, type Spec } from "@islet/protocol";
 import { canonicalJson, getPath, isPlainObject, specHash } from "./util.ts";
 import { checkZoneNarrowing } from "./zones.ts";
 
@@ -136,7 +136,7 @@ export function checkUserLayer(spec: Spec): void {
   walk(spec, "");
   const first = paths[0];
   if (first) {
-    throw new HangarError("forbidden", `per-user overrides may only change ${USER_ALLOWED.join(", ")}; got ${first}`, { path: first });
+    throw new IsletError("forbidden", `per-user overrides may only change ${USER_ALLOWED.join(", ")}; got ${first}`, { path: first });
   }
 }
 
@@ -176,7 +176,7 @@ export function resolveSpec(input: ResolveInput): Resolved {
       for (const lock of locked) {
         const path = expandLockPath(lock);
         if (canonicalJson(getPath(before, path)) !== canonicalJson(getPath(after, path))) {
-          throw new HangarError(
+          throw new IsletError(
             "locked_field",
             `${path} is locked by template ${input.template.name} and cannot be changed by ${LAYER_WORDS[layers[i]!.name]}`,
             { path },
@@ -202,7 +202,7 @@ export function resolveSpec(input: ResolveInput): Resolved {
   merged.workspaceFolder ??= defaultWorkspaceFolder(hangar.repo);
 
   if (merged.image === undefined && merged.build === undefined) {
-    throw new HangarError("invalid_spec", "the resolved spec has neither image nor build", { path: "image" });
+    throw new IsletError("invalid_spec", "the resolved spec has neither image nor build", { path: "image" });
   }
   checkSecretRefs(merged as ResolvedSpec);
 
@@ -228,10 +228,10 @@ export function checkSecretRefs(spec: ResolvedSpec): void {
       for (const match of value.matchAll(SECRET_REF)) {
         const inMcp = /^customizations\.hangar\.mcp\.[^.]+\.(env|headers)\./.test(path);
         if (!inMcp && !allowedPrefixes.some((prefix) => path.startsWith(prefix))) {
-          throw new HangarError("invalid_spec", `secret references are not allowed at ${path}`, { path });
+          throw new IsletError("invalid_spec", `secret references are not allowed at ${path}`, { path });
         }
         if (!declared.has(match[1]!)) {
-          throw new HangarError("invalid_spec", `secret ${match[1]} is referenced at ${path} but not listed in customizations.hangar.secrets`, { path });
+          throw new IsletError("invalid_spec", `secret ${match[1]} is referenced at ${path} but not listed in customizations.hangar.secrets`, { path });
         }
       }
     } else if (Array.isArray(value)) {

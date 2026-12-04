@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { inProcessClient } from "@islet/provider-kit";
 import { containerName, LABEL, type Inspect, type Runner } from "@islet/provider-docker";
 import { certArgs, configFromArgs, issueCert, outerId, parseConfig, parseEnvId, shellQuote, sshArgv, sshProvider, sshRunner, USER_CA_ENV, type SshHost } from "./index.ts";
@@ -24,7 +24,7 @@ function fakeHost(name: string) {
   const containers = new Map<string, FakeContainer>();
   const state = { down: false, calls: [] as string[][], arch: "x86_64", daemonDown: false, inspectsBeforeDown: Infinity };
   const runner: Runner = async (argv) => {
-    if (state.down) throw new HangarError("backend_unavailable", `host ${name} is unreachable`);
+    if (state.down) throw new IsletError("backend_unavailable", `host ${name} is unreachable`);
     state.calls.push(argv);
     const [cmd, ...rest] = argv;
     const value = (flag: string) => rest.flatMap((a, i) => (a === flag ? [rest[i + 1]!] : []));

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { CONTROL_RUNTIME, HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Arch, type Capabilities, type DiskMethod, type DiskSource, type PauseDescriptor, type Problem, type State, type Status, type ZoneSize } from "@islet/protocol";
+import { CONTROL_RUNTIME, IsletError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Arch, type Capabilities, type DiskMethod, type DiskSource, type PauseDescriptor, type Problem, type State, type Status, type ZoneSize } from "@islet/protocol";
 import { parseSize, placementFor } from "@islet/core";
 import { defineProvider, pauseLevel, refuseUnmet, type Provider } from "@islet/provider-kit";
 import { cloudEstimate, type LivePricing } from "@islet/pricing";
@@ -157,7 +157,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
 
   const get = (store: Store, envId: string): Record_ => {
     const record = store.envs[envId];
-    if (!record || record.target === "deleted") throw new HangarError("not_found", `environment ${envId} not found`);
+    if (!record || record.target === "deleted") throw new IsletError("not_found", `environment ${envId} not found`);
     return record;
   };
 
@@ -187,7 +187,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
   /** Throws `unsupported` when `capability` was revoked: the provider finding out at the call, as a real one would. */
   const usable = (store: Store, capability: string) => {
     const reason = store.revoked?.[capability];
-    if (reason) throw new HangarError("unsupported", reason, { retryable: false });
+    if (reason) throw new IsletError("unsupported", reason, { retryable: false });
   };
   const diskVerbs = options.disk
     ? {
@@ -207,7 +207,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
           return { handle, state: "ready" as const, size: 4096 };
         },
         snapshotStatus: ({ handle }: { handle: string }) => {
-          if (!load().diskSnapshots?.[handle]) throw new HangarError("not_found", `disk snapshot ${handle} not found`);
+          if (!load().diskSnapshots?.[handle]) throw new IsletError("not_found", `disk snapshot ${handle} not found`);
           return { state: "ready" as const, size: 4096 };
         },
         snapshotDelete: ({ handle }: { handle: string }) => {
@@ -219,7 +219,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
         snapshotRestore: ({ envId, handle }: { envId: string; handle: string }) => {
           const store = load();
           const record = get(store, envId);
-          if (!store.diskSnapshots?.[handle]) throw new HangarError("not_found", `disk snapshot ${handle} not found`);
+          if (!store.diskSnapshots?.[handle]) throw new IsletError("not_found", `disk snapshot ${handle} not found`);
           record.restored = handle;
           save(store);
           return { state: view(record).state };
@@ -252,7 +252,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     zoneResize: ({ zoneId, size }) => {
       const store = load();
       const zone = store.zones?.[zoneId];
-      if (!zone || zone.deleted) throw new HangarError("not_found", `zone ${zoneId} not found`);
+      if (!zone || zone.deleted) throw new IsletError("not_found", `zone ${zoneId} not found`);
       zone.size = size;
       save(store);
       return { state: "ready" as const };
@@ -276,16 +276,16 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     zoneDeploy: ({ zoneId, app, manifest }) => {
       const store = load();
       const zone = store.zones?.[zoneId];
-      if (!zone || zone.deleted) throw new HangarError("not_found", `zone ${zoneId} not found`);
+      if (!zone || zone.deleted) throw new IsletError("not_found", `zone ${zoneId} not found`);
       const objects = manifestObjects(manifest);
-      if (!objects.length) throw new HangarError("invalid_spec", "the manifest has no objects", { path: "manifest" });
+      if (!objects.length) throw new IsletError("invalid_spec", "the manifest has no objects", { path: "manifest" });
       (zone.apps ??= {})[app] = { objects, deployedAt: new Date(now()).toISOString() };
       save(store);
       return { name: app, state: "ready" as const, objects: objects.map((o) => ({ ...o, ready: true, status: "ready" })), deployedAt: zone.apps[app]!.deployedAt };
     },
     zoneApps: ({ zoneId }) => {
       const zone = load().zones?.[zoneId];
-      if (!zone || zone.deleted) throw new HangarError("not_found", `zone ${zoneId} not found`);
+      if (!zone || zone.deleted) throw new IsletError("not_found", `zone ${zoneId} not found`);
       return {
         items: Object.entries(zone.apps ?? {})
           .sort(([a], [b]) => a.localeCompare(b))
@@ -306,27 +306,27 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     },
     zoneCredentials: ({ zoneId }) => {
       const zone = load().zones?.[zoneId];
-      if (!zone || zone.deleted) throw new HangarError("not_found", `zone ${zoneId} not found`);
+      if (!zone || zone.deleted) throw new IsletError("not_found", `zone ${zoneId} not found`);
       const expiresAt = new Date(now() + 3_600_000).toISOString();
       return { kind: "kubeconfig" as const, namespace: zone.handle, expiresAt, kubeconfig: `apiVersion: v1\nkind: Config\n# memory provider: no cluster\ncontexts: [{ name: ${zone.handle}, context: { namespace: ${zone.handle} } }]\n` };
     },
     create: ({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, source }) => {
       for (const field of OPTIONAL_FIELDS) {
         if (spec[field] !== undefined && !supported.includes(field)) {
-          throw new HangarError("unsupported_field", `memory provider does not support ${field}`, { path: field });
+          throw new IsletError("unsupported_field", `memory provider does not support ${field}`, { path: field });
         }
       }
       refuseUnmet(spec, capabilities());
       const store = load();
       const existing = Object.entries(store.envs).find(([, r]) => r.requestId === requestId && r.target !== "deleted");
       if (existing) return { envId: existing[0], state: view(existing[1]).state };
-      if (reuse !== undefined && store.envs[reuse] && store.envs[reuse].target !== "deleted") throw new HangarError("conflict", `environment ${reuse} still exists`);
+      if (reuse !== undefined && store.envs[reuse] && store.envs[reuse].target !== "deleted") throw new IsletError("conflict", `environment ${reuse} still exists`);
       if (source) {
         // A method it does not advertise, or one revoked since its probe: `unsupported`, and nothing is made.
-        if (!options.disk?.methods?.includes(source.method)) throw new HangarError("unsupported", `the memory provider has no ${source.method}`);
+        if (!options.disk?.methods?.includes(source.method)) throw new IsletError("unsupported", `the memory provider has no ${source.method}`);
         usable(store, `fork.${source.method}`);
         if (source.envId) get(store, source.envId);
-        if (source.handle && !store.diskSnapshots?.[source.handle]) throw new HangarError("not_found", `disk snapshot ${source.handle} not found`);
+        if (source.handle && !store.diskSnapshots?.[source.handle]) throw new IsletError("not_found", `disk snapshot ${source.handle} not found`);
       }
       const envId = reuse ?? `env-${randomUUID().slice(0, 8)}`;
       const at = new Date(now()).toISOString();
@@ -386,7 +386,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
     status: ({ envId }) => view(get(load(), envId)),
     connect: ({ envId }) => {
       const record = get(load(), envId);
-      if (view(record).state !== "ready") throw new HangarError("conflict", `environment ${envId} is ${view(record).state}, not ready`);
+      if (view(record).state !== "ready") throw new IsletError("conflict", `environment ${envId} is ${view(record).state}, not ready`);
       return {
         endpoints: started(record.status.runtimes)
           .filter((runtime) => runtime.kind !== "none")
@@ -431,7 +431,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
   };
   const inside: MemoryTestHooks["inside"] = async (envId) => {
     const record = get(load(), envId);
-    if (!record.inside) throw new HangarError("not_found", `${envId} was made before the memory provider kept what it would see`);
+    if (!record.inside) throw new IsletError("not_found", `${envId} was made before the memory provider kept what it would see`);
     return record.inside;
   };
   return Object.assign(provider, { setLastActiveAt, crash, revoke, diskOf, inside });

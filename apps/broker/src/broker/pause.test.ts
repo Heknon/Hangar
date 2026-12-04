@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { HangarError, Policy, type Environment, type VerbRequest } from "@islet/protocol";
+import { IsletError, Policy, type Environment, type VerbRequest } from "@islet/protocol";
 import { inProcessClient } from "@islet/provider-kit";
 import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
@@ -28,12 +28,12 @@ async function setup(options: { snapshots?: boolean; lifecycle?: Record<string, 
       // `before`: the provider refuses without acting; otherwise it acts and the answer is lost.
       if (options.fail?.before && options.fail.verb === verb && failures > 0) {
         failures--;
-        throw new HangarError("backend_unavailable", `${verb} failed`);
+        throw new IsletError("backend_unavailable", `${verb} failed`);
       }
       const out = await inner.call(verb, request);
       if (options.fail?.verb === verb && failures > 0) {
         failures--;
-        throw new HangarError("backend_unavailable", `${verb} timed out`);
+        throw new IsletError("backend_unavailable", `${verb} timed out`);
       }
       return out;
     },
@@ -308,7 +308,7 @@ describe("pause levels", () => {
     providers.forEnv = async (row) => {
       if (armed && failOnce) {
         failOnce = false;
-        throw new HangarError("backend_unavailable", "provider lookup failed");
+        throw new IsletError("backend_unavailable", "provider lookup failed");
       }
       return forEnv(row);
     };

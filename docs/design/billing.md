@@ -114,7 +114,7 @@ because snapshots go to the operator's own.
   the database or the network. A unit test asserts that in this mode the billing module is never
   imported.
 - `cloud` mode binds `PlanEntitlements`, which reads `subscriptions` (cached per request).
-- A denial is a `HangarError` with code `plan_required` (new, not retryable). It carries the feature
+- A denial is a `IsletError` with code `plan_required` (new, not retryable). It carries the feature
   name, so the CLI and console can say "Zones are part of Team" with a link.
 - Checks run at the action, not in the UI: creating a zone request, sharing an environment, adding a
   webhook, enabling SSO. The console hides what is unavailable, but the API is the gate.

@@ -4,7 +4,7 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
-import { HangarError, Policy, type Environment, type ErrorBody, type Template, type Verb } from "@islet/protocol";
+import { IsletError, Policy, type Environment, type ErrorBody, type Template, type Verb } from "@islet/protocol";
 import type { ProviderClient } from "@islet/provider-kit";
 import { BrokerConfig } from "./config.ts";
 import { adaptPglite, postgresDb, type Db } from "./broker/db.ts";
@@ -261,8 +261,8 @@ export function sandboxKind(
     },
     define(input, auth) {
       const region = typeof input.region === "string" ? input.region : "";
-      if (!/^[a-z]+-[0-9]$/.test(region)) throw new HangarError("invalid_spec", `region ${region || "(none)"} is not a region like lab-1`, { path: "region" });
-      if (typeof auth?.accessKey !== "string" || !auth.accessKey) throw new HangarError("invalid_spec", "an access key is needed", { path: "auth.accessKey" });
+      if (!/^[a-z]+-[0-9]$/.test(region)) throw new IsletError("invalid_spec", `region ${region || "(none)"} is not a region like lab-1`, { path: "region" });
+      if (typeof auth?.accessKey !== "string" || !auth.accessKey) throw new IsletError("invalid_spec", "an access key is needed", { path: "auth.accessKey" });
       return { settings: { region, zones: Array.isArray(input.zones) ? input.zones : [] }, auth: { accessKey: auth.accessKey } };
     },
     async test(definition) {

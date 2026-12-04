@@ -1,7 +1,7 @@
 import { chownSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { EnvironmentCredentials, EnvironmentForgeTokens, type EnvironmentArtifactory, type EnvironmentForgeToken, type HangarAccess } from "@islet/protocol";
+import { EnvironmentCredentials, EnvironmentForgeTokens, type EnvironmentArtifactory, type EnvironmentForgeToken, type IsletAccess } from "@islet/protocol";
 import type { Owner } from "./materialize/fsutil.ts";
 
 /** Refetch this often, and this long before the earliest token expires. */
@@ -131,7 +131,7 @@ export function includeInSystemGitconfig(path: string, include: string): void {
   writeFileSync(path, `${current}${current && !current.endsWith("\n") ? "\n" : ""}# Added by Hangar: forge credentials from the credential agent.\n[include]\n\tpath = ${include}\n`, { mode: 0o644 });
 }
 
-async function getJson(access: HangarAccess, path: string, fetchImpl: typeof fetch): Promise<{ status: number; body: unknown }> {
+async function getJson(access: IsletAccess, path: string, fetchImpl: typeof fetch): Promise<{ status: number; body: unknown }> {
   let response: Response;
   try {
     response = await fetchImpl(`${access.url.replace(/\/$/, "")}${path}`, {
@@ -150,7 +150,7 @@ async function getJson(access: HangarAccess, path: string, fetchImpl: typeof fet
 }
 
 /** Everything the agent writes, in one fetch; a broker without /v1/environment/credentials still serves forge tokens. */
-export async function fetchCredentials(access: HangarAccess, fetchImpl: typeof fetch = fetch): Promise<EnvironmentCredentials> {
+export async function fetchCredentials(access: IsletAccess, fetchImpl: typeof fetch = fetch): Promise<EnvironmentCredentials> {
   const current = await getJson(access, "/v1/environment/credentials", fetchImpl);
   if (current.status !== 404) {
     const parsed = EnvironmentCredentials.safeParse(current.body);
@@ -171,7 +171,7 @@ export function nextDelay(items: readonly { expiresAt?: string | undefined }[], 
 }
 
 export interface CredentialAgentOptions {
-  access: HangarAccess;
+  access: IsletAccess;
   paths: ForgePaths;
   helper: string;
   owner: Owner | undefined;

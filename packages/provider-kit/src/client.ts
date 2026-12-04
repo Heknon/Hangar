@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { HangarError, PROTOCOL, Verbs, type Verb, type VerbRequest, type VerbResponse } from "@islet/protocol";
+import { IsletError, PROTOCOL, Verbs, type Verb, type VerbRequest, type VerbResponse } from "@islet/protocol";
 import { carrierEnv, currentContext, injectHeaders, SpanKind, withSpan } from "@islet/telemetry";
 import { isolatedCommand } from "./bun-command.ts";
 import { dispatch, isErrorResponse, type Provider } from "./provider.ts";
@@ -16,9 +16,9 @@ export interface ProviderClient {
 }
 
 function unwrap<V extends Verb>(verb: V, response: unknown): VerbResponse<V> {
-  if (isErrorResponse(response)) throw HangarError.from(response.error);
+  if (isErrorResponse(response)) throw IsletError.from(response.error);
   const parsed = Verbs[verb].response.safeParse(response);
-  if (!parsed.success) throw new HangarError("internal", `provider returned an invalid ${verb} response: ${parsed.error.message}`);
+  if (!parsed.success) throw new IsletError("internal", `provider returned an invalid ${verb} response: ${parsed.error.message}`);
   return parsed.data as VerbResponse<V>;
 }
 
@@ -53,7 +53,7 @@ export function cliClient(command: readonly string[], options: { env?: NodeJS.Pr
     call(verb, request, callOptions) {
       return callSpan("cli", verb, () => new Promise((resolve, reject) => {
         const signal = callOptions?.signal;
-        if (signal?.aborted) return reject(new HangarError("backend_unavailable", `provider ${verb} was given up before it started`));
+        if (signal?.aborted) return reject(new IsletError("backend_unavailable", `provider ${verb} was given up before it started`));
         // W3C trace context for the provider process, as the TRACEPARENT and TRACESTATE env vars.
         const env: NodeJS.ProcessEnv = { ...(options.env ?? process.env) };
         delete env.TRACEPARENT;
@@ -71,19 +71,19 @@ export function cliClient(command: readonly string[], options: { env?: NodeJS.Pr
         child.stderr.on("data", (chunk) => (stderr += chunk));
         child.on("error", (error) => {
           clearTimeout(timer);
-          reject(new HangarError("backend_unavailable", `could not run provider ${bin}: ${error.message}`));
+          reject(new IsletError("backend_unavailable", `could not run provider ${bin}: ${error.message}`));
         });
         child.on("close", (code) => {
           clearTimeout(timer);
           const line = stdout.trim().split("\n").at(-1);
           if (code !== 0 || !line) {
-            reject(new HangarError("backend_unavailable", `provider ${bin} ${verb} exited ${code}: ${stderr.trim().split("\n").slice(-5).join(" | ")}`));
+            reject(new IsletError("backend_unavailable", `provider ${bin} ${verb} exited ${code}: ${stderr.trim().split("\n").slice(-5).join(" | ")}`));
             return;
           }
           try {
             resolve(unwrap(verb, JSON.parse(line)));
           } catch (error) {
-            reject(error instanceof HangarError ? error : new HangarError("internal", `provider ${bin} wrote invalid JSON: ${line.slice(0, 200)}`));
+            reject(error instanceof IsletError ? error : new IsletError("internal", `provider ${bin} wrote invalid JSON: ${line.slice(0, 200)}`));
           }
         });
         // A provider that exits without reading its request breaks the pipe; its exit (above) says what failed.
@@ -109,11 +109,11 @@ export function httpClient(baseUrl: string, token?: string, fetchImpl: typeof fe
             body: JSON.stringify(withProtocol(request)),
           });
         } catch (error) {
-          throw new HangarError("backend_unavailable", `provider ${base} is unreachable: ${String(error)}`);
+          throw new IsletError("backend_unavailable", `provider ${base} is unreachable: ${String(error)}`);
         }
         const body: unknown = await response.json().catch(() => ({}));
         if (!response.ok && !isErrorResponse(body)) {
-          throw new HangarError("backend_unavailable", `provider ${base} returned HTTP ${response.status}`);
+          throw new IsletError("backend_unavailable", `provider ${base} returned HTTP ${response.status}`);
         }
         return unwrap(verb, body);
       });
@@ -134,9 +134,9 @@ export async function waitForState(
     options.onStatus?.(status);
     if (states.includes(status.state)) return status;
     if (status.state === "failed" && !states.includes("failed")) {
-      throw new HangarError("internal", `environment ${envId} failed: ${status.message ?? "no message"}`);
+      throw new IsletError("internal", `environment ${envId} failed: ${status.message ?? "no message"}`);
     }
-    if (Date.now() > deadline) throw new HangarError("internal", `timed out waiting for ${envId} to be ${states.join("/")}; last state ${status.state}`);
+    if (Date.now() > deadline) throw new IsletError("internal", `timed out waiting for ${envId} to be ${states.join("/")}; last state ${status.state}`);
     await new Promise((resolve) => setTimeout(resolve, options.intervalMs ?? 500));
   }
 }

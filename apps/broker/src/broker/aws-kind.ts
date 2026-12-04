@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { AwsAuth, AwsProviderSettings, HangarError, type ProviderKindView } from "@islet/protocol";
+import { AwsAuth, AwsProviderSettings, IsletError, type ProviderKindView } from "@islet/protocol";
 import { parseOrThrow } from "@islet/core";
 import type { AwsCredentials, Transport } from "@islet/aws";
 import { AWS_PERMISSIONS, type AwsConfigInput, awsProvider, BUCKET_NAME, notPublic, roleCredentials, testConnection, UNSCOPED_NOTE, unsupportedPartition, WEB_IDENTITY_AUDIENCE, webIdentityCredentials, webIdentitySubject } from "@islet/provider-aws";
@@ -60,7 +60,7 @@ export function awsKind(options: AwsKindOptions = {}): ProviderKindDefinition {
     if (a.method === "accessKey") return () => ({ accessKeyId: a.accessKeyId, secretAccessKey: a.secretAccessKey });
     return () => {
       const identity = brokerIdentity(ctx);
-      if (!identity) throw new HangarError("backend_unavailable", "this broker's own AWS identity is no longer set up; give the provider an access key");
+      if (!identity) throw new IsletError("backend_unavailable", "this broker's own AWS identity is no longer set up; give the provider an access key");
       return identity;
     };
   };
@@ -173,15 +173,15 @@ export function awsKind(options: AwsKindOptions = {}): ProviderKindDefinition {
     viewFor: (owner, ctx) => view(ctx, externalIdFor(owner, ctx)),
     define(input, given, ctx, owner) {
       const s = parseOrThrow(AwsProviderSettings, { instanceProfile: "islet-instance", ...input }, "provider");
-      if (!given) throw new HangarError("invalid_spec", "a provider needs credentials (auth)", { path: "auth" });
+      if (!given) throw new IsletError("invalid_spec", "a provider needs credentials (auth)", { path: "auth" });
       const auth = parseOrThrow(AwsAuth, given, "auth");
       const partition = unsupportedPartition(s.region);
-      if (partition) throw new HangarError("invalid_spec", partition, { path: "region" });
-      if (auth.method === "broker" && !brokerIdentity(ctx)) throw new HangarError("invalid_spec", "this broker has no AWS identity of its own; sign in with an access key", { path: "auth.method" });
+      if (partition) throw new IsletError("invalid_spec", partition, { path: "region" });
+      if (auth.method === "broker" && !brokerIdentity(ctx)) throw new IsletError("invalid_spec", "this broker has no AWS identity of its own; sign in with an access key", { path: "auth.method" });
       // The confused-deputy guard: a role made for one user's ExternalId serves only that user's providers.
-      if (s.externalId !== externalIdFor(owner, ctx)) throw new HangarError("invalid_spec", "the External ID must be the one Hangar gave you (the setup steps show it); the role must require it", { path: "externalId" });
-      if (s.snapshotBucket && !BUCKET_NAME.test(s.snapshotBucket)) throw new HangarError("invalid_spec", "the bucket name must be lowercase letters, digits and dashes", { path: "snapshotBucket" });
-      if (s.createBucket && !s.snapshotBucket) throw new HangarError("invalid_spec", "name the bucket to make", { path: "snapshotBucket" });
+      if (s.externalId !== externalIdFor(owner, ctx)) throw new IsletError("invalid_spec", "the External ID must be the one Hangar gave you (the setup steps show it); the role must require it", { path: "externalId" });
+      if (s.snapshotBucket && !BUCKET_NAME.test(s.snapshotBucket)) throw new IsletError("invalid_spec", "the bucket name must be lowercase letters, digits and dashes", { path: "snapshotBucket" });
+      if (s.createBucket && !s.snapshotBucket) throw new IsletError("invalid_spec", "name the bucket to make", { path: "snapshotBucket" });
       const settings: ProviderSettingsRow = Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined));
       return { settings, auth: auth as unknown as ProviderAuthRow };
     },

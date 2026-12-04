@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import type { Environment, ProblemCode } from "@islet/protocol";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { inProcessClient, problem, type ProviderClient } from "@islet/provider-kit";
 import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
@@ -23,7 +23,7 @@ async function setup() {
   const inner = inProcessClient(memory);
   const client: ProviderClient = {
     description: inner.description,
-    call: (verb, request) => (backend.down ? Promise.reject(new HangarError("backend_unavailable", "kubernetes API unreachable")) : inner.call(verb, request)),
+    call: (verb, request) => (backend.down ? Promise.reject(new IsletError("backend_unavailable", "kubernetes API unreachable")) : inner.call(verb, request)),
   };
   const dataDir = tempDir();
   const running_ = await startBroker(testConfig(dataDir), {

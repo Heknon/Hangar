@@ -8,7 +8,7 @@
     result = hangar.environments.run(env["envId"], ["make", "test"])
     print(result.exit_code, result.stdout)
 
-`AsyncHangar` has the same methods as coroutines. Every operation in the document is also `call(operation_id, ...)`.
+`AsyncIslet` has the same methods as coroutines. Every operation in the document is also `call(operation_id, ...)`.
 """
 
 from __future__ import annotations
@@ -31,11 +31,11 @@ from ._generated import OPERATIONS
 from .webhooks import SIGNATURE_HEADER, WebhookVerificationError, sign_webhook, verify_webhook
 
 __all__ = [
-    "AsyncHangar",
+    "AsyncIslet",
     "DEFAULT_RETRIES",
     "DEFAULT_TIMEOUT",
     "Hangar",
-    "HangarError",
+    "IsletError",
     "OPERATIONS",
     "RunResult",
     "SIGNATURE_HEADER",
@@ -59,7 +59,7 @@ _IDEMPOTENT = frozenset({"GET", "HEAD", "PUT", "DELETE", "OPTIONS"})
 _MAX_RETRY_AFTER = 10.0
 
 
-class HangarError(Exception):
+class IsletError(Exception):
     """An error the broker answered: its code (`not_found`, `forbidden`, ...), status and whether retrying may help.
 
     With status 0 the broker did not answer: code `unreachable` (no connection; the cause is `__cause__`) or `timeout`.
@@ -76,7 +76,7 @@ class HangarError(Exception):
         self.retry_after = retry_after
 
     def __repr__(self) -> str:
-        return f"HangarError({self.status}, {self.code!r}, {self.message!r})"
+        return f"IsletError({self.status}, {self.code!r}, {self.message!r})"
 
 
 @dataclass
@@ -123,14 +123,14 @@ class Hangar:
         return self.base_url + path + (f"?{urllib.parse.urlencode(pairs)}" if pairs else "")
 
     def _open(self, operation_id: str, params: Mapping[str, Any] | None, query: Query | None, body: Any):
-        """The broker's answer, tried again as `retries` says; HangarError when it refuses or cannot be reached."""
+        """The broker's answer, tried again as `retries` says; IsletError when it refuses or cannot be reached."""
         method = OPERATIONS[operation_id][0]
         retries = self.retries if method in _IDEMPOTENT else 0
         attempt = 0
         while True:
             try:
                 return self._attempt(method, self.url(operation_id, params, query), body)
-            except HangarError as error:
+            except IsletError as error:
                 if attempt >= retries or not _worth_retrying(error):
                     raise
                 time.sleep(error.retry_after if error.retry_after is not None else 0.25 * 2**attempt)
@@ -157,7 +157,7 @@ class Hangar:
             except ValueError:
                 detail = {"message": raw[:500]}
             after = error.headers.get("retry-after")
-            raise HangarError(
+            raise IsletError(
                 error.code,
                 detail.get("code", "internal"),
                 detail.get("message") or f"the broker answered {error.code}",
@@ -169,9 +169,9 @@ class Hangar:
         except Exception as error:
             deadline.cancel()
             if deadline.expired or isinstance(error, (TimeoutError, socket.timeout)) or isinstance(getattr(error, "reason", None), (TimeoutError, socket.timeout)):
-                raise HangarError(0, "timeout", f"{method} {url} had no answer within {self.timeout} s", True) from error
+                raise IsletError(0, "timeout", f"{method} {url} had no answer within {self.timeout} s", True) from error
             if isinstance(error, (urllib.error.URLError, OSError, http.client.HTTPException)):
-                raise HangarError(0, "unreachable", f"could not reach {url}: {getattr(error, 'reason', error)}", True) from error
+                raise IsletError(0, "unreachable", f"could not reach {url}: {getattr(error, 'reason', error)}", True) from error
             raise
 
     def call(self, operation_id: str, params: Mapping[str, Any] | None = None, query: Query | None = None, body: Any = None) -> Any:
@@ -186,7 +186,7 @@ class Hangar:
                     raise TimeoutError
             except Exception as error:
                 if deadline.expired or isinstance(error, (TimeoutError, socket.timeout)):
-                    raise HangarError(0, "timeout", f"{operation_id} had no answer within {self.timeout} s", True) from error
+                    raise IsletError(0, "timeout", f"{operation_id} had no answer within {self.timeout} s", True) from error
                 raise
             finally:
                 deadline.cancel()
@@ -209,7 +209,7 @@ class Hangar:
         return self.call("me")
 
 
-def _worth_retrying(error: HangarError) -> bool:
+def _worth_retrying(error: IsletError) -> bool:
     """Whether asking again may help: not after a timeout or a 409, nor when the broker asks to wait too long."""
     if error.code == "timeout" or error.status == 409:
         return False
@@ -358,7 +358,7 @@ class _Environments:
                 result.signal = event.get("signal")
                 result.timed_out = bool(event.get("timedOut"))
             elif channel == "error":
-                raise HangarError(500, event["code"], event["message"], False)
+                raise IsletError(500, event["code"], event["message"], False)
         result.stdout = b"".join(out["stdout"]).decode("utf8", "replace")
         result.stderr = b"".join(out["stderr"]).decode("utf8", "replace")
         return result
@@ -372,9 +372,9 @@ class _Environments:
             if current["state"] in wanted:
                 return current
             if current["state"] == "failed":
-                raise HangarError(409, "conflict", f"{env} failed: {current.get('message', 'no message')}", False)
+                raise IsletError(409, "conflict", f"{env} failed: {current.get('message', 'no message')}", False)
             if time.monotonic() > deadline:
-                raise HangarError(0, "timeout", f"{env} is still {current['state']}", True)
+                raise IsletError(0, "timeout", f"{env} is still {current['state']}", True)
             time.sleep(interval)
 
     def preview(self, env: str, port: int, visibility: str | None = None) -> types.ExposedPort:
@@ -470,7 +470,7 @@ async def _iterate(target: Any, *args: Any, **kwargs: Any) -> AsyncIterator[Any]
         yield item
 
 
-class AsyncHangar(_Async):
+class AsyncIslet(_Async):
     """`Hangar`, with every call a coroutine: `await hangar.environments.get("web")`, `async for env in hangar.environments.all()`."""
 
     def __init__(self, url: str, token: str | None = None, **options: Any):

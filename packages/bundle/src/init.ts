@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { durationMs, HangarError } from "@islet/protocol";
+import { durationMs, IsletError } from "@islet/protocol";
 import { addContext, addEnvironmentNames, addPersonal, capped, contextFromCarrier, createLogger, initTracing, linkTo, registerSecret, TRACING_OFF, withContext, withSpan, type Tracing } from "@islet/telemetry";
 import { ACTIVITY_POLL_MS, pollActivity } from "./activity.ts";
 import { bootstrap, StepFailed, type Snapshotter } from "./bootstrap.ts";
@@ -53,20 +53,20 @@ const snapshot = (reason: "pause" | "periodic") => {
   if (!snapshotter) return Promise.resolve();
   return takeInTurn(reason).then(
     () => logger.info("Snapshot uploaded"),
-    (error: unknown) => logger.warn("Snapshot failed; the next one tries again", { error: HangarError.wrap(error) }),
+    (error: unknown) => logger.warn("Snapshot failed; the next one tries again", { error: IsletError.wrap(error) }),
   );
 };
 
 // The broker's requests for a snapshot now (a named one, a fork's), through the control runtime.
 serveSnapshotRequests(join(paths.control, "snapshots"), async () => {
-  if (shuttingDown) throw new HangarError("conflict", "the environment is stopping");
-  if (!snapshotter) throw new HangarError("conflict", "the environment is not ready, or snapshots are off");
+  if (shuttingDown) throw new IsletError("conflict", "the environment is stopping");
+  if (!snapshotter) throw new IsletError("conflict", "the environment is not ready, or snapshots are off");
   return takeInTurn("manual");
 }, {
   report: (event, error) => {
     if (event === "uploaded") logger.info("A requested snapshot was uploaded");
-    else if (event === "failed") logger.warn("A requested snapshot failed", { error: HangarError.wrap(error) });
-    else logger.warn("Reading snapshot requests failed", { error: HangarError.wrap(error) });
+    else if (event === "failed") logger.warn("A requested snapshot failed", { error: IsletError.wrap(error) });
+    else logger.warn("Reading snapshot requests failed", { error: IsletError.wrap(error) });
   },
 });
 
@@ -150,7 +150,7 @@ async function main(): Promise<void> {
   try {
     inputs = await waitForInputs(paths.inputs);
   } catch (cause) {
-    const error = HangarError.wrap(cause);
+    const error = IsletError.wrap(cause);
     reporter.fail("inputs", error.message, []);
     logger.error("Reading inputs failed: the provider wrote an invalid inputs.json", { error });
     return;
@@ -192,7 +192,7 @@ async function main(): Promise<void> {
   } catch (error) {
     if (shuttingDown) return;
     if (!(error instanceof StepFailed)) {
-      const wrapped = HangarError.wrap(error);
+      const wrapped = IsletError.wrap(error);
       reporter.fail(reporter.current.step ?? "bootstrap", wrapped.message, []);
       logger.error("Bootstrap failed", { step: reporter.current.step, error: wrapped });
     }

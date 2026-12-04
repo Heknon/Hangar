@@ -1,7 +1,7 @@
 import { chownSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { HangarError, MaterializedReport, type EnvironmentArtifactory } from "@islet/protocol";
+import { IsletError, MaterializedReport, type EnvironmentArtifactory } from "@islet/protocol";
 import { cloneRepo } from "./clone.ts";
 import { componentDirs, componentPath, componentStatus, detectImage, loadComponents, selectComponents, type Found } from "./components.ts";
 import { userEnv } from "./env.ts";
@@ -33,7 +33,7 @@ export class StepFailed extends Error {}
  * A step error with what a runtime or command printed (`output`): that goes to the step log and
  * bootstrap.json, which the user reads, and never into Hangar's own log lines or spans.
  */
-export class StepError extends HangarError {
+export class StepError extends IsletError {
   readonly output: string;
   constructor(message: string, output: string) {
     super("internal", message);
@@ -212,7 +212,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
         options.onStep?.(name, (performance.now() - started) / 1000, "ok");
         return out;
       } catch (cause) {
-        const error = HangarError.wrap(cause);
+        const error = IsletError.wrap(cause);
         const full = cause instanceof StepError && cause.output ? `${error.message}: ${cause.output}` : error.message;
         options.onStep?.(name, (performance.now() - started) / 1000, "failed");
         log(`hangar: ${full}`);
@@ -285,21 +285,21 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     try {
       image = await detectImage(paths.home, needed, { ...identity, env: { ...base, PATH: componentPath(base.PATH, paths.home, { head: [], tail: [] }) } });
     } catch (error) {
-      log(`detecting the image's tools failed, so the bundle's are used: ${HangarError.wrap(error).message}`);
+      log(`detecting the image's tools failed, so the bundle's are used: ${IsletError.wrap(error).message}`);
     }
     const t3Request = inputs.runtimes.find((request) => request.name === "t3-server")?.version;
     const choices = selectComponents({ home: paths.home, needed, bundle: loadComponents(paths.home), image, tools: hangar.tools, ranges: t3Request ? { t3: t3Request } : {} });
     for (const choice of choices) log(`${choice.name}: ${choice.source}${choice.version ? ` ${choice.version}` : ""}${choice.path ? ` at ${choice.path}` : ""}${choice.note ? ` (${choice.note})` : ""}`);
     reporter.components(choices.map(componentStatus));
     const t3 = choices.find((choice) => choice.name === "t3");
-    if (t3?.source === "missing") throw new HangarError("not_found", `t3-server needs T3 Code, and neither the image (t3 ${t3Request ?? "at the bundle's version"}) nor the bundle has it`);
+    if (t3?.source === "missing") throw new IsletError("not_found", `t3-server needs T3 Code, and neither the image (t3 ${t3Request ?? "at the bundle's version"}) nor the bundle has it`);
     const agents = choices.filter((choice) => (AGENT_COMPONENTS as readonly string[]).includes(choice.name));
     if (agents.length && agents.every((choice) => choice.source === "missing")) {
       const which = agents.map((choice) => COMPONENT_COMMANDS[choice.name]).join(", ");
-      throw new HangarError("not_found", `the agents runtime needs an agent CLI, and neither the image nor the bundle has any of ${which} (build the bundle without --no-agents, or use an image that has one)`);
+      throw new IsletError("not_found", `the agents runtime needs an agent CLI, and neither the image nor the bundle has any of ${which} (build the bundle without --no-agents, or use an image that has one)`);
     }
     if (choices.find((choice) => choice.name === "code-server")?.source === "missing") {
-      throw new HangarError("not_found", "the code-server runtime needs code-server, and neither the image nor the bundle has it (build the bundle with --code-server)");
+      throw new IsletError("not_found", "the code-server runtime needs code-server, and neither the image nor the bundle has it (build the bundle with --code-server)");
     }
     return choices;
   });
@@ -327,7 +327,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
       try {
         includeUserProfile(user.home, profile);
       } catch (error) {
-        log(`login shells will not get the environment's variables: ${HangarError.wrap(error).message}`);
+        log(`login shells will not get the environment's variables: ${IsletError.wrap(error).message}`);
       }
     }
     return prepared;
@@ -347,7 +347,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
       writeForgeFiles(forge, [], paths.gitHelper, owner);
       if (isRoot) includeInSystemGitconfig("/etc/gitconfig", forge.gitconfig);
     } catch (error) {
-      log(`forge files: ${HangarError.wrap(error).message}`);
+      log(`forge files: ${IsletError.wrap(error).message}`);
     }
     const config = packages.config;
     // Refreshes rewrite every tool config with the new token, once the first full setup below has run.
@@ -419,7 +419,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
       const restored = await applySnapshot(archive, { home: user.home, paths: snapshotPaths, ...(gitContext ? { git: gitContext } : {}), scratch, owner, log });
       log(`restored ${restored.paths.join(", ") || "no state paths"}${restored.wip ? " and uncommitted work" : ""}`);
     } catch (error) {
-      const message = HangarError.wrap(error).message;
+      const message = IsletError.wrap(error).message;
       log(`could not restore a snapshot: ${message}; starting without it`);
       restoreNote = `started without restoring a snapshot (${message})`;
     }
@@ -429,7 +429,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     for (const argv of hookCommands(spec[name])) {
       appendLog(logPath, `$ ${argv.join(" ")}`);
       const code = await run({ argv, env, cwd, logPath, ...identity });
-      if (code !== 0) throw new HangarError("internal", `${name} exited with ${code}`);
+      if (code !== 0) throw new IsletError("internal", `${name} exited with ${code}`);
     }
   };
 
@@ -504,7 +504,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
         const lines = tailLines(runtime.logPath, 200);
         for (const line of lines) log(line);
         const cause = lines.filter((line) => !/^hangar: (starting|.* exited with)/.test(line)).at(-1);
-        throw new StepError(HangarError.wrap(error).message, cause ?? "");
+        throw new StepError(IsletError.wrap(error).message, cause ?? "");
       }
       log(`${entry.manifest.name} is healthy`);
     }

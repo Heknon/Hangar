@@ -6,7 +6,7 @@ import {
   EnvironmentPage,
   environmentsQueryString,
   ForkResponse,
-  HangarError,
+  IsletError,
   Resumable,
   Snapshot,
   type PauseLevel,
@@ -61,7 +61,7 @@ export interface ListInput {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const timedOut = (ref: string, last: Environment | undefined) =>
-  new HangarError("internal", `timed out waiting for ${last?.name ?? ref}${last ? `; it is still ${last.state}` : ""}`, { retryable: true });
+  new IsletError("internal", `timed out waiting for ${last?.name ?? ref}${last ? `; it is still ${last.state}` : ""}`, { retryable: true });
 
 const envPath = (ref: string, suffix = "") => `/v1/environments/${encodeURIComponent(ref)}${suffix}`;
 const One = z.union([z.object({ environment: ApiEnvironment }).transform((v) => v.environment), ApiEnvironment]);

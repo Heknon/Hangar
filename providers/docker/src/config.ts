@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
-import { Arch, HangarError, Region } from "@islet/protocol";
+import { Arch, IsletError, Region } from "@islet/protocol";
 
 export const DockerConfig = z.strictObject({
   /** Prefix for containers, volumes and built images, so several providers can share a daemon. */
@@ -53,10 +53,10 @@ export function parseConfig(input: unknown): DockerConfig {
   const parsed = DockerConfig.safeParse(input);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;
-    throw new HangarError("invalid_spec", `docker provider config: ${issue.path.join(".")}: ${issue.message}`);
+    throw new IsletError("invalid_spec", `docker provider config: ${issue.path.join(".")}: ${issue.message}`);
   }
   if (parsed.data.bundleDir && parsed.data.bundleImage) {
-    throw new HangarError("invalid_spec", "docker provider config: set bundleDir or bundleImage, not both");
+    throw new IsletError("invalid_spec", "docker provider config: set bundleDir or bundleImage, not both");
   }
   return parsed.data;
 }
@@ -66,7 +66,7 @@ const json = (name: string, value: string | undefined): unknown => {
   try {
     return JSON.parse(value);
   } catch {
-    throw new HangarError("invalid_spec", `${name} is not valid JSON`);
+    throw new IsletError("invalid_spec", `${name} is not valid JSON`);
   }
 };
 

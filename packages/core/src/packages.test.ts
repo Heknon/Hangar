@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { HangarError, type ResolvedSpec } from "@islet/protocol";
+import { IsletError, type ResolvedSpec } from "@islet/protocol";
 import { DEFAULT_OPERATOR_INSTRUCTIONS, fillPlaceholders, joinInstructions } from "./instructions.ts";
 import { checkPolicy, loadPolicy, parsePolicyText } from "./policy.ts";
 import { checkUserLayer, resolveSpec } from "./resolve.ts";
@@ -52,7 +52,7 @@ describe("package sources and environment instructions", () => {
       try {
         fn();
       } catch (error) {
-        return error instanceof HangarError ? `${error.code}:${error.path}` : String(error);
+        return error instanceof IsletError ? `${error.code}:${error.path}` : String(error);
       }
     };
     expect(deny(() => check(resolved({ packages: { npm: { default: "npm-remote-public" } } })))).toBe("policy_denied:customizations.hangar.packages.npm.default");

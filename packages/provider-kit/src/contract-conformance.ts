@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { HangarError, type Arch, type Capacity, type ResolvedSpec, type RuntimeRequest } from "@islet/protocol";
+import { IsletError, type Arch, type Capacity, type ResolvedSpec, type RuntimeRequest } from "@islet/protocol";
 import { pickRegion, specHash } from "@islet/core";
 import { waitForState, type ProviderClient } from "./client.ts";
 import type { ConformanceResult } from "./conformance.ts";
@@ -93,7 +93,7 @@ export async function runContractConformance(client: ProviderClient, options: Co
   };
   const capabilities = await client.call("capabilities", {});
   const { placement } = capabilities;
-  const withHangar = (fields: Record<string, unknown>, extra: Partial<ResolvedSpec> = {}): ResolvedSpec => {
+  const withIslet = (fields: Record<string, unknown>, extra: Partial<ResolvedSpec> = {}): ResolvedSpec => {
     const spec = { ...options.spec, ...extra, customizations: { ...options.spec.customizations, hangar: { ...options.spec.customizations.hangar, ...fields } } } as ResolvedSpec;
     return spec;
   };
@@ -111,18 +111,18 @@ export async function runContractConformance(client: ProviderClient, options: Co
       const { envId: made } = await client.call("create", request(spec));
       await client.call("delete", { envId: made }).catch(() => undefined);
     } catch (error) {
-      if (error instanceof HangarError && error.code === "unsupported_field" && error.path === path) return;
-      throw new Error(`${what}: expected unsupported_field at ${path}, got ${error instanceof HangarError ? `${error.code} at ${error.path}` : String(error)}`);
+      if (error instanceof IsletError && error.code === "unsupported_field" && error.path === path) return;
+      throw new Error(`${what}: expected unsupported_field at ${path}, got ${error instanceof IsletError ? `${error.code} at ${error.path}` : String(error)}`);
     }
     throw new Error(`${what}: the provider created it`);
   };
 
   await step("refuses before create an architecture, capacity or region it cannot meet", async () => {
     const arch = (["amd64", "arm64"] as const).find((a) => !placement.arch.includes(a));
-    if (arch) await refused(`arch ${arch}`, withHangar({ arch }), "customizations.hangar.arch");
-    if (!placement.capacity.includes("spot")) await refused("spot capacity", withHangar({ capacity: "spot" satisfies Capacity }), "customizations.hangar.capacity");
+    if (arch) await refused(`arch ${arch}`, withIslet({ arch }), "customizations.hangar.arch");
+    if (!placement.capacity.includes("spot")) await refused("spot capacity", withIslet({ capacity: "spot" satisfies Capacity }), "customizations.hangar.capacity");
     const region = ["asia", "us", "eu"].find((r) => !pickRegion(r, placement.regions));
-    if (region) await refused(`region ${region}`, withHangar({ region }), "customizations.hangar.region");
+    if (region) await refused(`region ${region}`, withIslet({ region }), "customizations.hangar.region");
     const { items } = await client.call("list", { owner: "conformance", labels: { "islet.dev/conformance": "contract" } });
     if (items.length) throw new Error(`a refused create left ${items.map((i) => i.envId).join(", ")}`);
   });
@@ -135,7 +135,7 @@ export async function runContractConformance(client: ProviderClient, options: Co
   const user = options.user ?? (options.spec.remoteUser ? { name: options.spec.remoteUser, uid: 1000 } : undefined);
   const userName = user?.name ?? options.spec.remoteUser;
   const home = userName && userName !== "root" ? `/home/${userName}` : "/root";
-  const spec = withHangar(wanted, { postStartCommand: HOOK });
+  const spec = withIslet(wanted, { postStartCommand: HOOK });
 
   await step("creates with what it can meet, and reports where it placed it", async () => {
     envId = (await client.call("create", request(spec))).envId;

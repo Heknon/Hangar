@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { inProcessClient } from "../../provider-kit/src/index.ts";
 import { memoryProvider } from "../../../providers/memory/src/index.ts";
 import { testBroker, TOKENS } from "../../../apps/broker/src/testkit.ts";
-import { Hangar, HangarError, signWebhook, verifyWebhook, WebhookVerificationError, type WebhookEvent } from "./index.ts";
+import { Hangar, IsletError, signWebhook, verifyWebhook, WebhookVerificationError, type WebhookEvent } from "./index.ts";
 
 /** The SDK against a broker in this process (the memory provider): every call goes over HTTP, as it would in use. */
 
@@ -57,13 +57,13 @@ describe("@islet/sdk", () => {
     expect((await hangar.call("getEnvironment", { params: { env: made.envId } })).name).toBe("sdk-one");
   });
 
-  it("throws the broker's errors as HangarError, with their code and status", async () => {
+  it("throws the broker's errors as IsletError, with their code and status", async () => {
     const error = await client().environments.get("nowhere").catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(HangarError);
+    expect(error).toBeInstanceOf(IsletError);
     expect(error).toMatchObject({ status: 404, code: "not_found", retryable: false });
-    expect((error as HangarError).requestId).toBeString();
-    expect(await client("not-a-token-0123456789").me().catch((e: HangarError) => [e.status, e.code])).toEqual([401, "unauthorized"]);
-    const invalid = await client().webhooks.create({ url: "ftp://example.test/", events: ["env.ready"] }).catch((e: HangarError) => e);
+    expect((error as IsletError).requestId).toBeString();
+    expect(await client("not-a-token-0123456789").me().catch((e: IsletError) => [e.status, e.code])).toEqual([401, "unauthorized"]);
+    const invalid = await client().webhooks.create({ url: "ftp://example.test/", events: ["env.ready"] }).catch((e: IsletError) => e);
     expect(invalid).toMatchObject({ status: 400, code: "invalid_spec" });
   });
 
@@ -90,7 +90,7 @@ describe("@islet/sdk", () => {
     expect(rotated.secret).not.toBe(hook.secret);
     expect((await hangar.webhooks.deliveries(hook.id))[0]).toMatchObject({ id: test.id, state: "delivered" });
     await hangar.webhooks.delete(hook.id);
-    expect(await hangar.webhooks.get(hook.id).catch((e: HangarError) => e.status)).toBe(404);
+    expect(await hangar.webhooks.get(hook.id).catch((e: IsletError) => e.status)).toBe(404);
   });
 
   it("verifies signatures within the replay window only, and refuses malformed ones", () => {

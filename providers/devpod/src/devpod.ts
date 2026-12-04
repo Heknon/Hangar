@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import type { DevpodConfig } from "./config.ts";
 
 export interface RunResult {
@@ -33,7 +33,7 @@ export function runDevpod(inv: DevpodInvocation, args: string[], options: { stdi
     child.stderr.on("data", (chunk) => (stderr += chunk));
     child.on("error", (error) => {
       clearTimeout(timer);
-      reject(new HangarError("backend_unavailable", `could not run ${bin}: ${error.message}`));
+      reject(new IsletError("backend_unavailable", `could not run ${bin}: ${error.message}`));
     });
     child.on("close", (code) => {
       clearTimeout(timer);

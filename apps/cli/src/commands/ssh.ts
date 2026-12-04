@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { ConnectResponse, HangarError, type SshEndpoint } from "@islet/protocol";
+import { ConnectResponse, IsletError, type SshEndpoint } from "@islet/protocol";
 import { parse, positionals, splitCommand, splitDashDash } from "../args.ts";
 import type { BrokerClient } from "../broker.ts";
 import { json, next, UsageError, type Ctx } from "../io.ts";
@@ -59,7 +59,7 @@ export const sshCommand: Command = { path: ["ssh"], args: "[<env>]", section: "W
  * inside the environment. Errors go to stderr, where ssh shows them.
  */
 async function stdio(env: string, port: number, client: BrokerClient): Promise<number> {
-  let failure: HangarError | undefined;
+  let failure: IsletError | undefined;
   // Whoever reads our output went away (`| head`): hang up, as a pipe would.
   let readerGone = false;
   const write = (stream: NodeJS.WriteStream, data: Uint8Array) => writeOut(stream, data, () => ((readerGone = true), connection.close()));
@@ -78,7 +78,7 @@ async function stdio(env: string, port: number, client: BrokerClient): Promise<n
   stdin.pause();
   if (readerGone) return 0;
   if (failure && failure.code === "not_found" && /nothing listens/.test(failure.message)) {
-    throw new HangarError("not_found", `${failure.message}: the environment has no sshd there; add the sshd runtime to its template (customizations.hangar.runtimes), or start one and pass --port`);
+    throw new IsletError("not_found", `${failure.message}: the environment has no sshd there; add the sshd runtime to its template (customizations.hangar.runtimes), or start one and pass --port`);
   }
   if (failure) throw failure;
   return 0;
@@ -96,7 +96,7 @@ async function prepare(client: BrokerClient, env: string, publicKey: string): Pr
   let out = "";
   let err = "";
   let code: number | undefined;
-  let failure: HangarError | undefined;
+  let failure: IsletError | undefined;
   const connection = await openSession(client, env, { type: "run", argv: ["sh", "-c", PREPARE] }, {
     stdout: (data) => (out += Buffer.from(data).toString()),
     stderr: (data) => (err += Buffer.from(data).toString()),
@@ -107,7 +107,7 @@ async function prepare(client: BrokerClient, env: string, publicKey: string): Pr
   connection.closeStdin();
   await connection.closed;
   if (failure) throw failure;
-  if (code !== 0) throw new HangarError("internal", `installing your key in ${env} failed (exit ${code}): ${err.trim() || "no output"}`);
+  if (code !== 0) throw new IsletError("internal", `installing your key in ${env} failed (exit ${code}): ${err.trim() || "no output"}`);
   return loginUser(env, out.trim().split("\n").at(-1));
 }
 
@@ -118,9 +118,9 @@ async function prepare(client: BrokerClient, env: string, publicKey: string): Pr
 export const SSH_USER = /^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/;
 
 export function loginUser(env: string, answer: string | undefined): string {
-  if (!answer) throw new HangarError("internal", `${env} did not say which user to log in as`);
-  if (/^\d+$/.test(answer)) throw new HangarError("unsupported_field", `${env} runs as uid ${answer}, which has no user name in its image, and sshd can only log in a user it can look up; use hangar shell ${env} instead`);
-  if (!SSH_USER.test(answer)) throw new HangarError("internal", `${env} answered with a user name that is not one (${JSON.stringify(answer.slice(0, 40))}); nothing was written`);
+  if (!answer) throw new IsletError("internal", `${env} did not say which user to log in as`);
+  if (/^\d+$/.test(answer)) throw new IsletError("unsupported_field", `${env} runs as uid ${answer}, which has no user name in its image, and sshd can only log in a user it can look up; use hangar shell ${env} instead`);
+  if (!SSH_USER.test(answer)) throw new IsletError("internal", `${env} answered with a user name that is not one (${JSON.stringify(answer.slice(0, 40))}); nothing was written`);
   return answer;
 }
 
@@ -134,7 +134,7 @@ function publicKeyFile(given: string | undefined, home: string): string {
     return given;
   }
   const found = ["id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"].map((name) => join(home, ".ssh", name)).find(existsSync);
-  if (!found) throw new HangarError("not_found", "no ssh key found in ~/.ssh; create one with ssh-keygen -t ed25519, or pass --key <public key>");
+  if (!found) throw new IsletError("not_found", "no ssh key found in ~/.ssh; create one with ssh-keygen -t ed25519, or pass --key <public key>");
   return found;
 }
 
@@ -176,7 +176,7 @@ export function hostBlock(options: { host: string; envId: string; user: string; 
 async function resolveEnv(client: BrokerClient, env: string): Promise<{ envId: string; name: string; owner: string }> {
   const response = await client.fetch("GET", `/v1/environments/${encodeURIComponent(env)}`);
   const body = (await response.json()) as { envId: string; name: string; owner: string };
-  if (!ENV_ID.test(body.envId) || !ENV_NAME.test(body.name)) throw new HangarError("internal", `the broker answered with an envId or name that is not one for ${env}`);
+  if (!ENV_ID.test(body.envId) || !ENV_NAME.test(body.name)) throw new IsletError("internal", `the broker answered with an envId or name that is not one for ${env}`);
   return { envId: body.envId, name: body.name, owner: body.owner };
 }
 
@@ -226,7 +226,7 @@ function spawnSsh(ctx: Ctx, args: string[]): Promise<number> {
   const command = ctx.env.ISLET_SSH ? splitCommand(ctx.env.ISLET_SSH) : ["ssh"];
   return new Promise((resolve, reject) => {
     const child = spawn(command[0]!, [...command.slice(1), ...args], { stdio: "inherit", env: ctx.env as NodeJS.ProcessEnv });
-    child.on("error", () => reject(new HangarError("not_found", `could not run ${command[0]}; install OpenSSH's client`)));
+    child.on("error", () => reject(new IsletError("not_found", `could not run ${command[0]}; install OpenSSH's client`)));
     child.on("close", (code) => resolve(code ?? 255));
   });
 }

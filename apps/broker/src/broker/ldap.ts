@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { ConnectionOptions } from "node:tls";
 import { Client, InvalidCredentialsError, SizeLimitExceededError, type Entry } from "ldapts";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import type { LdapConfig } from "../config.ts";
 
 export interface PasswordIdentity {
@@ -18,7 +18,7 @@ export interface PasswordBackend {
 }
 
 export const INVALID_LOGIN = "invalid username or password";
-const invalid = () => new HangarError("unauthorized", INVALID_LOGIN, { retryable: false });
+const invalid = () => new IsletError("unauthorized", INVALID_LOGIN, { retryable: false });
 
 /** RFC 4515 §3: escape a value for use inside a search filter. */
 export function escapeFilterValue(value: string): string {
@@ -51,11 +51,11 @@ function tlsOptions(config: LdapConfig): ConnectionOptions {
 export function ldapBackend(config: LdapConfig, env: NodeJS.ProcessEnv = process.env): PasswordBackend {
   const servicePassword = () => {
     const value = config.bindPassword ?? (config.bindPasswordEnv ? env[config.bindPasswordEnv] : undefined);
-    if (!value) throw new HangarError("backend_unavailable", `the LDAP service password is not set${config.bindPasswordEnv ? ` (${config.bindPasswordEnv})` : ""}`);
+    if (!value) throw new IsletError("backend_unavailable", `the LDAP service password is not set${config.bindPasswordEnv ? ` (${config.bindPasswordEnv})` : ""}`);
     return value;
   };
   const unavailable = (step: string, error: unknown) =>
-    new HangarError("backend_unavailable", `the directory is unavailable (${step}: ${error instanceof Error ? error.message : String(error)})`);
+    new IsletError("backend_unavailable", `the directory is unavailable (${step}: ${error instanceof Error ? error.message : String(error)})`);
   const { attributes } = config;
 
   return {
@@ -70,7 +70,7 @@ export function ldapBackend(config: LdapConfig, env: NodeJS.ProcessEnv = process
           if (config.startTLS) await client.startTLS(tls);
           await client.bind(config.bindDN, servicePassword());
         } catch (error) {
-          throw error instanceof HangarError ? error : unavailable("service bind", error);
+          throw error instanceof IsletError ? error : unavailable("service bind", error);
         }
 
         let entries: Entry[];

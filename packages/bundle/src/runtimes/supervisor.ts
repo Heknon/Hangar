@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { substitute } from "../env.ts";
 import { appendLog, tailLines } from "../step-log.ts";
 import { exitCode, run, spawnLogged, stopChild, type Identity } from "../proc.ts";
@@ -112,10 +112,10 @@ export function supervise(entry: RuntimeEntry, context: RuntimeContext) {
       const deadline = Date.now() + timeoutMs;
       while (!healthy) {
         if (earlyExits >= MAX_EARLY_EXITS) {
-          throw new HangarError("internal", `runtime ${manifest.name} exited ${earlyExits} times before becoming healthy`);
+          throw new IsletError("internal", `runtime ${manifest.name} exited ${earlyExits} times before becoming healthy`);
         }
         if (Date.now() > deadline) {
-          throw new HangarError("internal", `runtime ${manifest.name} did not become healthy within ${Math.round(timeoutMs / 1000)}s`);
+          throw new IsletError("internal", `runtime ${manifest.name} did not become healthy within ${Math.round(timeoutMs / 1000)}s`);
         }
         await sleep(100);
       }

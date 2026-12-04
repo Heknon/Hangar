@@ -31,8 +31,8 @@ async function setup(withArtifactory = true) {
     const response = await fetch(`${t.url}/v1/environment/credentials`, { headers: { authorization: `Bearer ${token}` } });
     return { status: response.status, body: (await response.json()) as EnvironmentCredentials };
   };
-  const hangarOf = () => (provider.calls.filter((c) => c.verb === "create").at(-1)!.request as VerbRequest<"create">).hangar;
-  return { ...t, fake, provider, alice: t.as(TOKENS.alice), bob: t.as(TOKENS.bob), credentials, hangarOf };
+  const isletOf = () => (provider.calls.filter((c) => c.verb === "create").at(-1)!.request as VerbRequest<"create">).hangar;
+  return { ...t, fake, provider, alice: t.as(TOKENS.alice), bob: t.as(TOKENS.bob), credentials, isletOf };
 }
 
 describe("Artifactory accounts", () => {
@@ -72,7 +72,7 @@ describe("Artifactory accounts", () => {
     const env = await t.alice<Environment & { spec: { customizations: { hangar: Record<string, unknown> } } }>("POST", "/v1/environments", { template: "default" });
     expect(env.status).toBe(202);
     expect(env.body.spec.customizations.hangar.operator).toEqual({ artifactory: { url: t.fake.url, ecosystems: { pypi: { default: "pypi-official" }, apt: { default: { "debian-12": "debian-bookworm" } } } }, osPackages: "allow" });
-    const access = t.hangarOf();
+    const access = t.isletOf();
     expect(access?.token).toMatch(/^hgv_/);
     expect((await t.credentials(access!.token)).body).toEqual({ forges: [], artifactory: { url: t.fake.url, username: "alice", token: "alice-token", expiresAt: "2030-01-01T00:00:00.000Z" } });
 
@@ -81,7 +81,7 @@ describe("Artifactory accounts", () => {
     expect((await t.credentials("hgv_nope")).status).toBe(401);
 
     await t.bob("POST", "/v1/environments", { template: "default" });
-    expect((await t.credentials(t.hangarOf()!.token)).body).toEqual({ forges: [] });
+    expect((await t.credentials(t.isletOf()!.token)).body).toEqual({ forges: [] });
   });
 
   it("mints no environment credential and refuses package overrides without Artifactory", async () => {
@@ -89,7 +89,7 @@ describe("Artifactory accounts", () => {
     expect((await t.alice<ArtifactoryView>("GET", "/v1/artifactory")).body).toEqual({ configured: false, connected: false });
     expect((await t.alice("GET", "/v1/artifactory/repositories")).status).toBe(404);
     await t.alice("POST", "/v1/environments", { template: "default" });
-    expect(t.hangarOf()).toBeUndefined();
+    expect(t.isletOf()).toBeUndefined();
     const preview = await t.alice<SpecPreviewResponse>("POST", "/v1/specs:preview", { source: '{ "customizations": { "hangar": { "packages": { "pypi": { "default": "pypi-ml" } } } } }' });
     expect(preview.body).toMatchObject({ ok: false, error: { code: "policy_denied", path: "customizations.hangar.packages" } });
   });

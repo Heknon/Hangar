@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { HangarError, zoneLabels, type ParsedRequest, type VerbResponseInput, computeSize, type ComputeSize, type ZoneSize, type ZoneTarget } from "@islet/protocol";
+import { IsletError, zoneLabels, type ParsedRequest, type VerbResponseInput, computeSize, type ComputeSize, type ZoneSize, type ZoneTarget } from "@islet/protocol";
 import { parseSize } from "@islet/core";
 import type { KubernetesConfig } from "./config.ts";
 import type { KubeClient, KubeObject } from "./kube.ts";
@@ -85,7 +85,7 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
     try {
       return await kube.request("POST", collection, object);
     } catch (error) {
-      if (error instanceof HangarError && error.code === "conflict") return undefined;
+      if (error instanceof IsletError && error.code === "conflict") return undefined;
       throw error;
     }
   };
@@ -104,14 +104,14 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
   };
   const mustFind = async (zoneId: string) => {
     const found = await findZone(zoneId);
-    if (!found) throw new HangarError("not_found", `zone ${zoneId} not found`);
+    if (!found) throw new IsletError("not_found", `zone ${zoneId} not found`);
     return found;
   };
 
   const caPem = (): string => {
     if (z.apiServerCa) return z.apiServerCa.includes("-----BEGIN") ? z.apiServerCa : readFileSync(z.apiServerCa, "utf8");
     if (existsSync(IN_CLUSTER_CA)) return readFileSync(IN_CLUSTER_CA, "utf8");
-    throw new HangarError("backend_unavailable", "zones need the API server's CA for environments: set zones.apiServerCa in the kubernetes provider config");
+    throw new IsletError("backend_unavailable", "zones need the API server's CA for environments: set zones.apiServerCa in the kubernetes provider config");
   };
 
   const apps = appsFor(kube, config);
@@ -133,7 +133,7 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
       const warnings: string[] = [];
       let namespace: string;
       if (target.mode === "dynamic") {
-        if (z.dynamic === "off") throw new HangarError("unsupported_field", "this kubernetes provider does not make namespaces for zones (zones.dynamic is off)", { path: "zones" });
+        if (z.dynamic === "off") throw new IsletError("unsupported_field", "this kubernetes provider does not make namespaces for zones (zones.dynamic is off)", { path: "zones" });
         namespace = zoneNamespaceName(config, zoneId);
         if (z.dynamic === "projectrequest") {
           // OpenShift: any user may request a project (unless self-provisioning is off) and becomes its admin.
@@ -150,7 +150,7 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
         }
       } else {
         if (!z.fixedNamespaces.includes(target.namespace)) {
-          throw new HangarError("policy_denied", `namespace ${target.namespace} is not one this provider may put zones in (zones.fixedNamespaces)`, { path: "zones" });
+          throw new IsletError("policy_denied", `namespace ${target.namespace} is not one this provider may put zones in (zones.fixedNamespaces)`, { path: "zones" });
         }
         namespace = target.namespace;
       }
@@ -174,7 +174,7 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
       // A backstop only: Hangar checks every deploy against the zone's size itself. Namespace admins may not set
       // their own quota (Kubernetes' admin role has no resourcequotas create), so a fixed zone often has none.
       await createOrKeep(`${at}/resourcequotas`, { apiVersion: "v1", kind: "ResourceQuota", metadata: { name, labels }, spec: quotaSpec(size) }).catch((error: unknown) => {
-        if (!(error instanceof HangarError && error.code === "forbidden")) throw error;
+        if (!(error instanceof IsletError && error.code === "forbidden")) throw error;
       });
       if (target.mode === "dynamic") {
         // A quota on cpu and memory refuses pods that set no resources; give them modest defaults.
@@ -242,7 +242,7 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
       const { namespace } = await mustFind(zoneId);
       const used = await apps.footprint(zoneId, namespace);
       if (used.cpus > size.cpus || used.memory > parseSize(size.memory)) {
-        throw new HangarError("conflict", `the zone's apps already use ${used.cpus} CPUs and ${Math.ceil(used.memory / 1e6)}MB; remove or shrink apps before making it smaller`, { path: "size" });
+        throw new IsletError("conflict", `the zone's apps already use ${used.cpus} CPUs and ${Math.ceil(used.memory / 1e6)}MB; remove or shrink apps before making it smaller`, { path: "size" });
       }
       await kube.request("PATCH", `/api/v1/namespaces/${namespace}/serviceaccounts/${zoneObjectName(zoneId)}`, { metadata: { annotations: { "islet.dev/zone-size": JSON.stringify(size) } } }, MERGE);
       await kube.request("PATCH", `/api/v1/namespaces/${namespace}/resourcequotas/${zoneObjectName(zoneId)}`, { spec: quotaSpec(size) }, MERGE).catch(() => undefined);
@@ -276,7 +276,7 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
         remove(`/apis/networking.k8s.io/v1/namespaces/${namespace}/networkpolicies/${name}`),
         // Forbidden here means the provider could not have made one (namespace admins cannot set quotas).
         remove(`/api/v1/namespaces/${namespace}/resourcequotas/${name}`).catch((error: unknown) => {
-          if (!(error instanceof HangarError && error.code === "forbidden")) throw error;
+          if (!(error instanceof IsletError && error.code === "forbidden")) throw error;
         }),
         remove(`/apis/rbac.authorization.k8s.io/v1/namespaces/${namespace}/rolebindings/${name}`),
         remove(`/apis/rbac.authorization.k8s.io/v1/namespaces/${namespace}/roles/${name}`),
@@ -313,7 +313,7 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
         spec: { expirationSeconds: z.tokenTtlSeconds },
       });
       const token = response.status?.token;
-      if (!token) throw new HangarError("backend_unavailable", `the API server returned no token for zone ${zoneId}`);
+      if (!token) throw new IsletError("backend_unavailable", `the API server returned no token for zone ${zoneId}`);
       const expiresAt = response.status?.expirationTimestamp ?? new Date(now() + z.tokenTtlSeconds * 1000).toISOString();
       const ca = Buffer.from(caPem()).toString("base64");
       const kubeconfig = [

@@ -1,4 +1,4 @@
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 
 /** Everything a command touches outside its arguments, so tests can run commands in-process. */
 export interface Ctx {
@@ -41,7 +41,7 @@ export function renderError(error: unknown): string {
     const command = error.usage ? /^usage: (hangar(?: [a-z][a-z-]*)*)/.exec(error.usage)?.[1] : undefined;
     return `error usage: ${error.message}\n${error.usage ? `${usageLines(error.usage)}\n${command ? `Run ${command} --help for more.\n` : ""}` : ""}`;
   }
-  const hangar = HangarError.wrap(error);
+  const hangar = IsletError.wrap(error);
   return `error ${hangar.code}: ${hangar.message}${hangar.path ? ` (at ${hangar.path})` : ""}\n`;
 }
 

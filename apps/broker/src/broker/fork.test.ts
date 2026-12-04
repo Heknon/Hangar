@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
 import { GatewayFileConfig } from "../config.ts";
-import { HangarError, Policy, type Environment, type ForkResponse, type ProviderView, type Snapshot, type VerbRequest } from "@islet/protocol";
+import { IsletError, Policy, type Environment, type ForkResponse, type ProviderView, type Snapshot, type VerbRequest } from "@islet/protocol";
 import { inProcessClient, type Provider } from "@islet/provider-kit";
 import { memoryProvider } from "@islet/provider-memory";
 import { silentLogger } from "@islet/telemetry";
@@ -90,9 +90,9 @@ async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-sna
     async call(verb: Parameters<typeof provider.call>[0], request: Parameters<typeof provider.call>[1]) {
       if (verb === "create" && hooks.failCreate) throw new Error("the provider is out of capacity");
       if (verb === "probe" && hooks.slowProbe) await new Promise((resolve) => setTimeout(resolve, 200));
-      if (verb === "status" && hooks.failStatus) throw new HangarError("backend_unavailable", "the provider's API is not answering");
-      if (verb === "snapshotRestore" && hooks.failRestore) throw new HangarError("backend_unavailable", "the volume snapshot is not ready");
-      if (verb === "resume" && hooks.failResume) throw new HangarError("backend_unavailable", "no node has room");
+      if (verb === "status" && hooks.failStatus) throw new IsletError("backend_unavailable", "the provider's API is not answering");
+      if (verb === "snapshotRestore" && hooks.failRestore) throw new IsletError("backend_unavailable", "the volume snapshot is not ready");
+      if (verb === "resume" && hooks.failResume) throw new IsletError("backend_unavailable", "no node has room");
       if (verb === "snapshotStatus" && hooks.diskStatus) return hooks.diskStatus as never;
       let out = await provider.call(verb, request);
       if (verb === "snapshotCreate") out = { ...(out as object), ...(hooks.diskSize !== undefined ? { size: hooks.diskSize } : {}), ...(hooks.diskPending ? { state: "pending" } : {}) } as typeof out;
@@ -414,7 +414,7 @@ describe("named snapshots", () => {
     hooks.diskPending = false;
     const real = t.provider.call.bind(t.provider);
     t.provider.call = (async (verb: string, request: unknown) => {
-      if (verb === "snapshotStatus") throw new HangarError("unsupported", "this provider does not implement snapshotStatus", { retryable: false });
+      if (verb === "snapshotStatus") throw new IsletError("unsupported", "this provider does not implement snapshotStatus", { retryable: false });
       return real(verb as never, request as never);
     }) as typeof t.provider.call;
     const one = async () => (await t.alice<Items<Snapshot>>("GET", "/v1/environments/app/snapshots")).body.items.find((s) => s.name === "d")!;

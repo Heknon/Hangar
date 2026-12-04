@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 
 /**
  * The lifecycle lease a piece of work holds (next.md section 5; `Broker.#withLease`), carried with the work
@@ -27,8 +27,8 @@ export function heldLease(envId?: string): HeldLease | undefined {
 }
 
 /** What work that lost its lease gets: a retryable conflict, since the other holder is changing the environment. */
-export function leaseLost(envId: string): HangarError {
-  return new HangarError("conflict", `the change to environment ${envId} lost its lease to another one; try again`, { retryable: true });
+export function leaseLost(envId: string): IsletError {
+  return new IsletError("conflict", `the change to environment ${envId} lost its lease to another one; try again`, { retryable: true });
 }
 
 /**

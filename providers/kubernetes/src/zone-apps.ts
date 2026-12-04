@@ -1,5 +1,5 @@
 import { parseAllDocuments } from "yaml";
-import { HangarError, zoneLabels, type ZoneApp, type ComputeSize } from "@islet/protocol";
+import { IsletError, zoneLabels, type ZoneApp, type ComputeSize } from "@islet/protocol";
 import { parseSize } from "@islet/core";
 import type { KubernetesConfig } from "./config.ts";
 import type { KubeClient, KubeObject } from "./kube.ts";
@@ -80,12 +80,12 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
     let kinds = discovery.get(apiVersion);
     if (!kinds) {
       const list = await kube.request<{ resources?: { name: string; kind: string; namespaced: boolean }[] } | undefined>("GET", base(apiVersion), undefined, { allow404: true });
-      if (!list) throw new HangarError("invalid_spec", `the cluster does not serve ${apiVersion}`, { path: "manifest" });
+      if (!list) throw new IsletError("invalid_spec", `the cluster does not serve ${apiVersion}`, { path: "manifest" });
       kinds = new Map(list.resources?.filter((r) => !r.name.includes("/")).map((r) => [r.kind, { resource: r.name, namespaced: r.namespaced }]) ?? []);
       discovery.set(apiVersion, kinds);
     }
     const found = kinds.get(kind);
-    if (!found) throw new HangarError("invalid_spec", `the cluster has no ${kind} in ${apiVersion}`, { path: "manifest" });
+    if (!found) throw new IsletError("invalid_spec", `the cluster has no ${kind} in ${apiVersion}`, { path: "manifest" });
     return found;
   };
 
@@ -95,21 +95,21 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
     const objects: KubeObject[] = [];
     const labels = { ...zoneLabels(zoneId, envId), "islet.dev/app": app, "islet.dev/managed": "true" };
     for (const doc of docs) {
-      if (doc.errors.length) throw new HangarError("invalid_spec", `manifest: ${doc.errors[0]!.message}`, { path: "manifest" });
+      if (doc.errors.length) throw new IsletError("invalid_spec", `manifest: ${doc.errors[0]!.message}`, { path: "manifest" });
       const value = doc.toJS() as unknown;
       if (value === null || value === undefined) continue;
       const list = isObject(value) && value.kind === "List" && Array.isArray(value.items) ? (value.items as unknown[]) : [value];
       for (const item of list) {
         if (!isObject(item) || typeof item.apiVersion !== "string" || typeof item.kind !== "string" || !isObject(item.metadata) || typeof item.metadata.name !== "string") {
-          throw new HangarError("invalid_spec", "every manifest object needs apiVersion, kind and metadata.name", { path: "manifest" });
+          throw new IsletError("invalid_spec", "every manifest object needs apiVersion, kind and metadata.name", { path: "manifest" });
         }
         const group = item.apiVersion.includes("/") ? item.apiVersion.split("/")[0]! : "";
         if (REFUSED_KINDS.has(item.kind) || REFUSED_GROUPS.has(group)) {
-          throw new HangarError("policy_denied", `${item.kind} ${item.metadata.name}: a zone's access, quota and network policy are Hangar's, not an app's`, { path: "manifest" });
+          throw new IsletError("policy_denied", `${item.kind} ${item.metadata.name}: a zone's access, quota and network policy are Hangar's, not an app's`, { path: "manifest" });
         }
         const metadata = item.metadata as Record<string, unknown>;
         if (metadata.namespace !== undefined && metadata.namespace !== namespace) {
-          throw new HangarError("invalid_spec", `${item.kind} ${String(metadata.name)} names namespace ${String(metadata.namespace)}; an app lives in its zone (${namespace})`, { path: "manifest" });
+          throw new IsletError("invalid_spec", `${item.kind} ${String(metadata.name)} names namespace ${String(metadata.namespace)}; an app lives in its zone (${namespace})`, { path: "manifest" });
         }
         const stamped = structuredClone(item) as Record<string, unknown> & KubeObject;
         stamped.metadata = { ...(stamped.metadata as object), namespace, labels: { ...((stamped.metadata as { labels?: Record<string, string> }).labels ?? {}), ...labels } } as unknown as KubeObject["metadata"];
@@ -137,7 +137,7 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
         objects.push(stamped);
       }
     }
-    if (!objects.length) throw new HangarError("invalid_spec", "the manifest has no objects", { path: "manifest" });
+    if (!objects.length) throw new IsletError("invalid_spec", "the manifest has no objects", { path: "manifest" });
     return objects;
   };
 
@@ -227,7 +227,7 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
       const cpus = Math.round((others.cpus + mine.cpus) * 1000) / 1000;
       const memory = others.memory + mine.memory;
       if (cpus > size.cpus || memory > parseSize(size.memory)) {
-        throw new HangarError(
+        throw new IsletError(
           "quota_exceeded",
           `the zone holds ${size.cpus} CPUs and ${size.memory}; with this app its apps would need ${cpus} CPUs and ${Math.ceil(memory / 1e6)}MB (limits × replicas). Lower the app's limits or replicas, or resize the zone`,
           { path: "manifest" },
@@ -236,13 +236,13 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
       const items: InventoryItem[] = [];
       for (const object of objects) {
         const { resource, namespaced } = await resourceFor(object.apiVersion as string, object.kind as string);
-        if (!namespaced) throw new HangarError("policy_denied", `${String(object.kind)} ${object.metadata.name} is cluster-scoped; an app lives in its zone's namespace`, { path: "manifest" });
+        if (!namespaced) throw new IsletError("policy_denied", `${String(object.kind)} ${object.metadata.name} is cluster-scoped; an app lives in its zone's namespace`, { path: "manifest" });
         items.push({ apiVersion: object.apiVersion as string, kind: object.kind as string, name: object.metadata.name, resource });
       }
       const seen = new Set<string>();
       for (const item of items) {
         const key = `${item.kind}/${item.name}`;
-        if (seen.has(key)) throw new HangarError("invalid_spec", `${key} appears twice in the manifest`, { path: "manifest" });
+        if (seen.has(key)) throw new IsletError("invalid_spec", `${key} appears twice in the manifest`, { path: "manifest" });
         seen.add(key);
       }
       // The inventory is written before anything is applied: an object is never live without being on it.

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { Arch, HangarError, Region } from "@islet/protocol";
+import { Arch, IsletError, Region } from "@islet/protocol";
 
 const LabelMap = z.record(z.string(), z.string());
 const Selector = z.strictObject({ namespaceSelector: LabelMap.optional(), podSelector: LabelMap.optional() });
@@ -132,7 +132,7 @@ export function parseConfig(value: unknown, source = "kubernetes provider config
   const parsed = KubernetesConfig.safeParse(value);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;
-    throw new HangarError("invalid_spec", `${source}: ${issue.path.join(".") || "(root)"}: ${issue.message}`);
+    throw new IsletError("invalid_spec", `${source}: ${issue.path.join(".") || "(root)"}: ${issue.message}`);
   }
   return parsed.data;
 }

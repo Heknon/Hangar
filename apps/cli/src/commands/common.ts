@@ -1,4 +1,4 @@
-import { HangarError, HelloResponse, PROTOCOL, type Environment, type EnvironmentCost, type PricingSource, type State } from "@islet/protocol";
+import { IsletError, HelloResponse, PROTOCOL, type Environment, type EnvironmentCost, type PricingSource, type State } from "@islet/protocol";
 import type { BrokerClient } from "../broker.ts";
 import type { ApiEnvironment, Environments } from "../api.ts";
 import { isAvailable } from "../available.ts";
@@ -15,7 +15,7 @@ export async function envArg(ctx: Ctx, given: string | undefined, usage: string,
   if (ctx.env.ISLET_ENV_ID) return ctx.env.ISLET_ENV_ID;
   if (!interactive(ctx)) throw new UsageError(`missing <env>: name the ${what}`, usage);
   const { items } = await api.list({});
-  if (!items.length) throw new HangarError("not_found", "you have no environments; create one with hangar new <name>");
+  if (!items.length) throw new IsletError("not_found", "you have no environments; create one with hangar new <name>");
   return pick(ctx, `Which ${what}?`, items.map((env) => ({ value: env.name, label: `${env.name}  ${env.state}` })));
 }
 
@@ -89,9 +89,9 @@ export async function waitFor(ctx: Ctx, api: Environments, ref: string, targets:
         if (targets.includes(env.state)) return true;
         if (env.state === "failed") {
           const why = env.problem?.message ?? env.message ?? "no reason given";
-          throw new HangarError("internal", `${env.name} failed${env.phase ? ` during ${env.phase}` : ""}: ${why}; hangar status ${env.name} shows what happened`);
+          throw new IsletError("internal", `${env.name} failed${env.phase ? ` during ${env.phase}` : ""}: ${why}; hangar status ${env.name} shows what happened`);
         }
-        if (env.state === "deleted") throw new HangarError("not_found", `${env.name} was deleted while waiting`);
+        if (env.state === "deleted") throw new IsletError("not_found", `${env.name} was deleted while waiting`);
         return false;
       },
       timeoutMs,

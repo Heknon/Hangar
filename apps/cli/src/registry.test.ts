@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { fullTree } from "./commands/full.ts";
 import { environmentTree } from "./commands/index.ts";
 import { UsageError } from "./io.ts";
@@ -106,10 +106,10 @@ describe("the command tree", () => {
 
   it("maps errors to section 2's exit codes", async () => {
     expect(exitCode(new UsageError("x"))).toBe(2);
-    expect(exitCode(new HangarError("not_found", "x"))).toBe(3);
-    for (const code of ["unauthorized", "forbidden", "policy_denied", "quota_exceeded"] as const) expect(exitCode(new HangarError(code, "x"))).toBe(4);
-    expect(exitCode(new HangarError("backend_unavailable", "x"))).toBe(5);
-    expect(exitCode(new HangarError("conflict", "x"))).toBe(1);
+    expect(exitCode(new IsletError("not_found", "x"))).toBe(3);
+    for (const code of ["unauthorized", "forbidden", "policy_denied", "quota_exceeded"] as const) expect(exitCode(new IsletError(code, "x"))).toBe(4);
+    expect(exitCode(new IsletError("backend_unavailable", "x"))).toBe(5);
+    expect(exitCode(new IsletError("conflict", "x"))).toBe(1);
     expect(exitCode(new Error("x"))).toBe(1);
     expect(await cli(["list", "--nope"])).toMatchObject({ code: 2, err: "error usage: unknown option --nope\nusage: hangar list [--all] [options]\nRun hangar list --help for more.\n" });
     expect(await cli(["--nope", "list"])).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: --nope goes after a command/) });

@@ -1,6 +1,6 @@
 import { createInterface } from "node:readline/promises";
 import { text } from "node:stream/consumers";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { splitDashDash, wantsHelp } from "./args.ts";
 import { setAvailable } from "./available.ts";
 import { renderError, UsageError, type Ctx } from "./io.ts";
@@ -77,7 +77,7 @@ async function dispatch(tree: Tree, argv: string[], ctx: Ctx): Promise<number> {
 }
 
 const nextStep = (error: unknown): string | undefined => {
-  if (!(error instanceof HangarError)) return undefined;
+  if (!(error instanceof IsletError)) return undefined;
   if (error.code === "unauthorized" && !/hangar (login|instance)|broker credential/.test(error.message)) return "hangar login, to sign in again";
   if (error.code === "backend_unavailable" && /cannot reach the Hangar instance/.test(error.message)) return "hangar instance list, to check the URL; or try again shortly";
   if (error.code === "not_found" && /^environment \S+ not found$/.test(error.message)) return "hangar list --all, to see yours and the ones that can be brought back";
@@ -101,7 +101,7 @@ export async function run(tree: Tree, argv: string[], ctx: Ctx): Promise<number>
     }
     // Under --json every failure is one JSON object on stderr, a usage error too (exit 2 tells them apart).
     if (asJson && error instanceof UsageError) ctx.err(`${JSON.stringify({ error: { code: "usage", message: error.message, retryable: false } })}\n`);
-    else if (asJson) ctx.err(`${JSON.stringify({ error: HangarError.wrap(error).toBody() })}\n`);
+    else if (asJson) ctx.err(`${JSON.stringify({ error: IsletError.wrap(error).toBody() })}\n`);
     else {
       ctx.err(renderError(error));
       const step = nextStep(error);

@@ -14,7 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
-type hangarProvider struct {
+type isletProvider struct {
 	version string
 }
 
@@ -25,15 +25,15 @@ type providerModel struct {
 
 // New answers the provider, for providerserver.
 func New(version string) func() provider.Provider {
-	return func() provider.Provider { return &hangarProvider{version: version} }
+	return func() provider.Provider { return &isletProvider{version: version} }
 }
 
-func (p *hangarProvider) Metadata(_ context.Context, _ provider.MetadataRequest, resp *provider.MetadataResponse) {
+func (p *isletProvider) Metadata(_ context.Context, _ provider.MetadataRequest, resp *provider.MetadataResponse) {
 	resp.TypeName = "hangar"
 	resp.Version = p.version
 }
 
-func (p *hangarProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
+func (p *isletProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "Manage a Hangar broker: templates, providers, tokens, shares, orgs, webhooks and gateways.",
 		Attributes: map[string]schema.Attribute{
@@ -50,7 +50,7 @@ func (p *hangarProvider) Schema(_ context.Context, _ provider.SchemaRequest, res
 	}
 }
 
-func (p *hangarProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
+func (p *isletProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
 	var config providerModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
@@ -77,7 +77,7 @@ func (p *hangarProvider) Configure(ctx context.Context, req provider.ConfigureRe
 	resp.DataSourceData = c
 }
 
-func (p *hangarProvider) Resources(context.Context) []func() resource.Resource {
+func (p *isletProvider) Resources(context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
 		newTemplateResource,
 		newProviderResource,
@@ -90,7 +90,7 @@ func (p *hangarProvider) Resources(context.Context) []func() resource.Resource {
 	}
 }
 
-func (p *hangarProvider) DataSources(context.Context) []func() datasource.DataSource {
+func (p *isletProvider) DataSources(context.Context) []func() datasource.DataSource {
 	return []func() datasource.DataSource{
 		newEnvironmentDataSource,
 		newTemplateDataSource,

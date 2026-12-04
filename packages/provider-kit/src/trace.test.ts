@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { memoryTracing, type MemoryTracing } from "@islet/telemetry/testing";
 import { withSpan } from "@islet/telemetry";
 import { cliClient, httpClient, inProcessClient } from "./client.ts";
@@ -11,7 +11,7 @@ import { serveProvider } from "./http.ts";
 import { defineProvider } from "./provider.ts";
 
 const unused = () => {
-  throw new HangarError("internal", "not used in this test");
+  throw new IsletError("internal", "not used in this test");
 };
 const provider = defineProvider("stub", {
   capabilities: unused,

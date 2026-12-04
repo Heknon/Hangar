@@ -14,7 +14,7 @@ harness ──Hangar protocol──▶ broker ──provider protocol──▶ p
 
 | Path | Role |
 | --- | --- |
-| `packages/protocol` | Zod schemas for every wire message. No runtime logic beyond `HangarError`. |
+| `packages/protocol` | Zod schemas for every wire message. No runtime logic beyond `IsletError`. |
 | `packages/core` | JSONC parsing, the four-layer resolver, `specHash`, policy checks, secret resolution, and the control runtime's framing and client. |
 | `packages/provider-kit` | CLI and HTTP transports, provider clients, the conformance suite. |
 | `packages/pricing` | Price sheets (the bundled one and the live interface), estimates for a spec and its pause levels, and the ledger's arithmetic. See [Cost](#cost). |

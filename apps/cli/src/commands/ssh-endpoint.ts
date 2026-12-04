@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HangarError, type SshEndpoint } from "@islet/protocol";
+import { IsletError, type SshEndpoint } from "@islet/protocol";
 
 /** A provider's own ssh address (the ssh provider's certificate endpoint), as ssh's arguments and files. */
 
@@ -28,7 +28,7 @@ export function writeSshFiles(endpoint: SshEndpoint): string {
   const privateKey = credential.type === "cert" ? credential.privateKey : credential.type === "key" ? credential.value : undefined;
   if (credential.type !== "none" && !privateKey) {
     rmSync(dir, { recursive: true, force: true });
-    throw new HangarError("internal", "the ssh endpoint has a certificate but no private key");
+    throw new IsletError("internal", "the ssh endpoint has a certificate but no private key");
   }
   if (privateKey) writeFileSync(join(dir, "id"), withNewline(privateKey), { mode: 0o600 });
   if (credential.type === "cert" && credential.value) writeFileSync(join(dir, "id-cert.pub"), withNewline(credential.value), { mode: 0o600 });

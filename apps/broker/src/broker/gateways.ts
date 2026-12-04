@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { GatewayRequest, HangarError, type GatewayCreated, type GatewayView } from "@islet/protocol";
+import { GatewayRequest, IsletError, type GatewayCreated, type GatewayView } from "@islet/protocol";
 import { parseOrThrow } from "@islet/core";
 import { addSecrets } from "@islet/telemetry";
 import type { Audited } from "./audit.ts";
@@ -132,7 +132,7 @@ export class Gateways {
   async byToken(authorization: string | undefined): Promise<GatewayRow> {
     const token = /^Bearer\s+(hgw_\S+)$/i.exec(authorization ?? "")?.[1];
     const row = token ? await this.#o.store.gatewayByTokenHash(sha256Hex(token)) : undefined;
-    if (!row) throw new HangarError("unauthorized", "invalid gateway token");
+    if (!row) throw new IsletError("unauthorized", "invalid gateway token");
     return row;
   }
 
@@ -150,7 +150,7 @@ export class Gateways {
    */
   async attachable(user: Principal, id: string): Promise<void> {
     const row = await this.#o.store.getGateway(id);
-    if (!row || !(await this.#mayUse(user.id, row))) throw new HangarError("invalid_spec", `no gateway ${id} you can attach; register one with POST /v1/gateways`, { path: "gateway" });
+    if (!row || !(await this.#mayUse(user.id, row))) throw new IsletError("invalid_spec", `no gateway ${id} you can attach; register one with POST /v1/gateways`, { path: "gateway" });
   }
 
   /** Whether `owner`'s providers may go through gateway `row`: their own, or an org's they administer now. */
@@ -167,10 +167,10 @@ export class Gateways {
    */
   async usable(id: string, provider: string, owner: string): Promise<GatewayRow> {
     const row = await this.#o.store.getGateway(id);
-    if (!row) throw new HangarError("backend_unavailable", `provider ${provider} names gateway ${id}, which is gone; attach another or none`);
-    if (!(await this.#mayUse(owner, row))) throw new HangarError("backend_unavailable", `provider ${provider} names gateway ${id}, which you may no longer use; attach another or none`);
-    if (!row.verifiedAt) throw new HangarError("backend_unavailable", `gateway ${id} has not passed a check yet; start it, then check it (POST /v1/gateways/${id}:check)`);
-    if (row.lastError) throw new HangarError("backend_unavailable", `gateway ${id} failed its last check (${row.lastError}); fix it, then check it again`);
+    if (!row) throw new IsletError("backend_unavailable", `provider ${provider} names gateway ${id}, which is gone; attach another or none`);
+    if (!(await this.#mayUse(owner, row))) throw new IsletError("backend_unavailable", `provider ${provider} names gateway ${id}, which you may no longer use; attach another or none`);
+    if (!row.verifiedAt) throw new IsletError("backend_unavailable", `gateway ${id} has not passed a check yet; start it, then check it (POST /v1/gateways/${id}:check)`);
+    if (row.lastError) throw new IsletError("backend_unavailable", `gateway ${id} failed its last check (${row.lastError}); fix it, then check it again`);
     return row;
   }
 
@@ -188,7 +188,7 @@ export class Gateways {
       await this.#o.orgs.require(user, slug, "admin");
       return row;
     }
-    throw new HangarError("not_found", `no gateway ${id}`);
+    throw new IsletError("not_found", `no gateway ${id}`);
   }
 }
 

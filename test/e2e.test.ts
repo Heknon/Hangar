@@ -86,7 +86,7 @@ function expectOk(r: { code: number; out: string; err: string }) {
   expect(r.code, r.err || r.out).toBe(0);
 }
 
-function hangarJson<T>(...args: string[]): T {
+function isletJson<T>(...args: string[]): T {
   const r = hangar(...args, "--json");
   if (r.code !== 0) throw new Error(`hangar ${args.join(" ")} failed: ${r.err}`);
   return JSON.parse(r.out) as T;
@@ -171,12 +171,12 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
 
   it("signs in, creates with hangar new, opens through the gateway, pauses, resumes, renames and deletes", async () => {
     expect(hangar("login", brokerUrl, "--token", TOKEN).code).toBe(0);
-    expect(hangarJson<{ id: string }>("whoami").id).toBe("alice");
+    expect(isletJson<{ id: string }>("whoami").id).toBe("alice");
 
     const connected = await fetch(`${brokerUrl}/v1/forges/github.test/token`, { method: "PUT", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ token: "pat-e2e" }) });
     expect(await connected.json()).toMatchObject({ connected: true, account: "alice-gh", via: "token" });
 
-    const env = hangarJson<{ envId: string; name: string; state: string }>("new", "e2e-app", "--runtime", "echo");
+    const env = isletJson<{ envId: string; name: string; state: string }>("new", "e2e-app", "--runtime", "echo");
     expect(env.state).toBe("ready");
     if (useRealBundle && bridgeGateway) {
       const container = `${PREFIX}-${env.envId}`;
@@ -187,7 +187,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
 
     const connect = async () => {
       // open --json prints the endpoint it would open, its gateway token included.
-      const echo = hangarJson<{ runtime: string; kind: string; url: string; token: string }>("open", "e2e-app", "echo");
+      const echo = isletJson<{ runtime: string; kind: string; url: string; token: string }>("open", "e2e-app", "echo");
       expect(echo.url).toContain(`/e/${env.envId}/echo/`);
       return echo;
     };
@@ -209,8 +209,8 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
       expect(reply).toContain("hello hangar");
     }
 
-    expect(hangarJson<{ state: string }>("pause", "e2e-app").state).toBe("paused");
-    expect(hangarJson<{ state: string }>("resume", "e2e-app").state).toBe("ready");
+    expect(isletJson<{ state: string }>("pause", "e2e-app").state).toBe("paused");
+    expect(isletJson<{ state: string }>("resume", "e2e-app").state).toBe("ready");
     if (useRealBundle && bridgeGateway) {
       // The restart rotated the environment's credential; the new one works.
       const report = JSON.parse(spawnSync("docker", ["exec", `${PREFIX}-${env.envId}`, "cat", "/run/islet/bootstrap.json"], { encoding: "utf8" }).stdout);
@@ -219,8 +219,8 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     echo = await connect();
     expect((await fetch(echo.url.replace(/^ws/, "http"), { headers: { "x-islet-token": echo.token } })).status).toBeLessThan(500);
 
-    expect(hangarJson<{ name: string }>("rename", "e2e-app", "e2e-api").name).toBe("e2e-api");
-    expect(hangarJson<{ items: { name: string }[] }>("list").items.map((e) => e.name)).toEqual(["e2e-api"]);
+    expect(isletJson<{ name: string }>("rename", "e2e-app", "e2e-api").name).toBe("e2e-api");
+    expect(isletJson<{ items: { name: string }[] }>("list").items.map((e) => e.name)).toEqual(["e2e-api"]);
     expectOk(hangar("delete", "e2e-api", "--yes"));
     expect(hangar("delete", env.envId).code).toBe(3);
     expect(hangar("status", env.envId).code).toBe(3);
@@ -238,10 +238,10 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
 
   it.skipIf(!useRealBundle)("starts an environment with control alone: healthy, nothing to connect to, nothing but python and uv, and hangar run works", async () => {
     expect(hangar("login", brokerUrl, "--token", TOKEN).code).toBe(0);
-    const env = hangarJson<Created>("new", "e2e-bare", "--runtime", "control");
+    const env = isletJson<Created>("new", "e2e-bare", "--runtime", "control");
     expect(env.state).toBe("ready");
     expect(names(env.runtimes)).toEqual(["control"]);
-    expect(hangarJson<Created>("status", "e2e-bare").running).toEqual([{ name: "control", kind: "ws", healthy: true }]);
+    expect(isletJson<Created>("status", "e2e-bare").running).toEqual([{ name: "control", kind: "ws", healthy: true }]);
     expect(await endpoints(env.envId)).toEqual([]);
     expect(names(report(env.envId).components)).toEqual(["python", "uv"]);
     // Control runs as the environment's user, not root, and is all hangar run needs.
@@ -255,7 +255,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
 
   it.skipIf(!useRealBundle)("runs the agent CLIs by default, and T3 Code and VS Code only when chosen", async () => {
     expect(hangar("login", brokerUrl, "--token", TOKEN).code).toBe(0);
-    const plain = hangarJson<Created>("new", "e2e-plain");
+    const plain = isletJson<Created>("new", "e2e-plain");
     expect(names(plain.runtimes)).toEqual(["control", "agents"]);
     expect(names(report(plain.envId).components)).toEqual(["node", "claude-code", "codex", "opencode", "python", "uv"]);
     // What no chosen runtime needs is hidden from the container: T3 Code's and code-server's directories are empty.
@@ -265,9 +265,9 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     expectOk(hangar("delete", "e2e-plain", "--yes"));
 
     if (existsSync(join(BUNDLE, "components/t3/t3"))) {
-      const t3 = hangarJson<Created>("new", "e2e-t3", "--runtime", "t3-server");
+      const t3 = isletJson<Created>("new", "e2e-t3", "--runtime", "t3-server");
       expect(names(t3.runtimes)).toEqual(["control", "t3-server"]);
-      expect(hangarJson<Created>("status", "e2e-t3").running).toEqual([
+      expect(isletJson<Created>("status", "e2e-t3").running).toEqual([
         { name: "control", kind: "ws", healthy: true },
         { name: "agents", kind: "none", healthy: true },
         { name: "t3-server", kind: "ws", healthy: true },
@@ -277,12 +277,12 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     } else console.warn("this bundle has no T3 Code: the t3-server part is not run");
 
     if (existsSync(join(BUNDLE, "components/code-server/bin/code-server"))) {
-      const code = hangarJson<Created>("new", "e2e-code", "--runtime", "code-server");
+      const code = isletJson<Created>("new", "e2e-code", "--runtime", "code-server");
       expect(names(code.runtimes)).toEqual(["control", "code-server"]);
       expect(names(report(code.envId).components)).toEqual(["python", "uv", "code-server"]);
       expect((await endpoints(code.envId)).map((e) => e.runtime)).toEqual(["code-server"]);
       // open --json prints the endpoint it would open, its gateway token included.
-      const { url, token } = hangarJson<{ url: string; token: string }>("open", "e2e-code", "code-server");
+      const { url, token } = isletJson<{ url: string; token: string }>("open", "e2e-code", "code-server");
       expect(url).toContain(`/e/${code.envId}/code-server/`);
       const base = url.replace(/^ws/, "http");
       const health = await fetch(`${base}healthz`, { headers: { "x-islet-token": token } });

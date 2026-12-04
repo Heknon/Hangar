@@ -270,7 +270,7 @@ export type GitCredential = z.infer<typeof GitCredential>;
  * How the environment reaches the broker for its owner's forge tokens: a per-environment credential,
  * minted at create and rotated at every start, that can only read those tokens.
  */
-export const HangarAccess = z.object({
+export const IsletAccess = z.object({
   url: z.string().min(1),
   token: z.string().min(1),
   /**
@@ -280,7 +280,7 @@ export const HangarAccess = z.object({
    */
   restore: z.boolean().optional(),
 });
-export type HangarAccess = z.infer<typeof HangarAccess>;
+export type IsletAccess = z.infer<typeof IsletAccess>;
 
 /**
  * Where an environment's bootstrap reports its traces: the W3C context of the call that created or
@@ -415,7 +415,7 @@ export const Verbs = {
       secrets: z.record(z.string(), z.string()).default({}),
       assertion: AssertionConfig.optional(),
       git: GitCredential.optional(),
-      hangar: HangarAccess.optional(),
+      hangar: IsletAccess.optional(),
       telemetry: EnvironmentTelemetry.optional(),
       context: EnvironmentContext.optional(),
       /**
@@ -432,7 +432,7 @@ export const Verbs = {
       secrets: z.record(z.string(), z.string()).optional(),
       assertion: AssertionConfig.optional(),
       git: GitCredential.optional(),
-      hangar: HangarAccess.optional(),
+      hangar: IsletAccess.optional(),
       telemetry: EnvironmentTelemetry.optional(),
       context: EnvironmentContext.optional(),
     }),

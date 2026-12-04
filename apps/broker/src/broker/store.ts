@@ -1,4 +1,4 @@
-import { HangarError, type TokenLimits, type TokenScope, type PauseState, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@islet/protocol";
+import { IsletError, type TokenLimits, type TokenScope, type PauseState, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@islet/protocol";
 import { randomBytes } from "node:crypto";
 import { parseDuration } from "@islet/core";
 import { probe, type Db, type Queryable } from "./db.ts";
@@ -254,7 +254,7 @@ function decodeCursor(cursor: string): [string, string] {
     const value: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
     if (Array.isArray(value) && value.length === 2 && typeof value[1] === "string" && !Number.isNaN(Date.parse(String(value[0])))) return [String(value[0]), value[1]];
   } catch {}
-  throw new HangarError("invalid_spec", "invalid cursor", { path: "cursor" });
+  throw new IsletError("invalid_spec", "invalid cursor", { path: "cursor" });
 }
 const likePattern = (text: string) => `%${text.replace(/[\\%_]/g, "\\$&")}%`;
 const seconds = (duration: string | undefined) => (duration ? Math.round(parseDuration(duration) / 1000) : null);
@@ -735,7 +735,7 @@ async function unique<T>(what: string, fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (error) {
-    if ((error as { code?: unknown }).code === "23505") throw new HangarError("conflict", what);
+    if ((error as { code?: unknown }).code === "23505") throw new IsletError("conflict", what);
     throw error;
   }
 }

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { HangarError, Region } from "@islet/protocol";
+import { IsletError, Region } from "@islet/protocol";
 
 export const SshHost = z.strictObject({
   /** Short name encoded in envIds (`env-<name>-<hex>`), so it must stay stable while environments exist. */
@@ -51,10 +51,10 @@ export function parseConfig(input: unknown): SshConfig {
   const parsed = SshConfig.safeParse(input);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;
-    throw new HangarError("invalid_spec", `ssh provider config: ${issue.path.join(".")}: ${issue.message}`);
+    throw new IsletError("invalid_spec", `ssh provider config: ${issue.path.join(".")}: ${issue.message}`);
   }
   if (Boolean(parsed.data.bundleDir) === Boolean(parsed.data.bundleImage)) {
-    throw new HangarError("invalid_spec", "ssh provider config: set exactly one of bundleDir or bundleImage");
+    throw new IsletError("invalid_spec", "ssh provider config: set exactly one of bundleDir or bundleImage");
   }
   return parsed.data;
 }
@@ -64,7 +64,7 @@ const json = (name: string, value: string | undefined): unknown => {
   try {
     return JSON.parse(value);
   } catch {
-    throw new HangarError("invalid_spec", `${name} is not valid JSON`);
+    throw new IsletError("invalid_spec", `${name} is not valid JSON`);
   }
 };
 
@@ -73,10 +73,10 @@ function readConfigFile(path: string): Record<string, unknown> {
   try {
     text = readFileSync(path, "utf8");
   } catch (error) {
-    throw new HangarError("invalid_spec", `cannot read ssh provider config ${path}: ${String(error)}`);
+    throw new IsletError("invalid_spec", `cannot read ssh provider config ${path}: ${String(error)}`);
   }
   const value: unknown = /\.json$/i.test(path) ? json(path, text) : parseYaml(text);
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new HangarError("invalid_spec", `${path} must contain an object`);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new IsletError("invalid_spec", `${path} must contain an object`);
   return value as Record<string, unknown>;
 }
 

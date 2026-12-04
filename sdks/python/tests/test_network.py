@@ -9,7 +9,7 @@ import time
 import unittest
 from collections import Counter
 
-from hangar_sdk import DEFAULT_RETRIES, DEFAULT_TIMEOUT, Hangar, HangarError
+from hangar_sdk import DEFAULT_RETRIES, DEFAULT_TIMEOUT, Hangar, IsletError
 
 hits: Counter[str] = Counter()
 stop = threading.Event()
@@ -110,23 +110,23 @@ class OnABadNetwork(unittest.TestCase):
         self.assertEqual(hits["GET later"], 2)
 
     def test_gives_up_after_its_retries(self) -> None:
-        with self.assertRaises(HangarError) as caught:
+        with self.assertRaises(IsletError) as caught:
             self.at("always").me()
         self.assertEqual((caught.exception.status, caught.exception.code, caught.exception.retryable), (503, "backend_unavailable", True))
         self.assertEqual(hits["GET always"], 1 + DEFAULT_RETRIES)
 
     def test_never_sends_a_post_twice_nor_retries_what_cannot_help(self) -> None:
-        with self.assertRaises(HangarError):
+        with self.assertRaises(IsletError):
             self.at("always").environments.pause("web")
         self.assertEqual(hits["POST always"], 1)
-        with self.assertRaises(HangarError) as caught:
+        with self.assertRaises(IsletError) as caught:
             self.at("refuse").me()
         self.assertEqual(caught.exception.code, "invalid_spec")
         self.assertEqual(hits["GET refuse"], 1)
 
-    def test_times_out_as_hangar_error_without_trying_again(self) -> None:
+    def test_times_out_as_islet_error_without_trying_again(self) -> None:
         started = time.monotonic()
-        with self.assertRaises(HangarError) as caught:
+        with self.assertRaises(IsletError) as caught:
             self.at("hang", timeout=0.3).me()
         self.assertLess(time.monotonic() - started, 2)
         self.assertEqual((caught.exception.status, caught.exception.code, caught.exception.retryable), (0, "timeout", True))
@@ -135,7 +135,7 @@ class OnABadNetwork(unittest.TestCase):
     def test_times_out_an_answer_that_trickles_at_the_deadline_however_often_bytes_come(self) -> None:
         for prefix in ("trickle", "slowhead"):
             started = time.monotonic()
-            with self.assertRaises(HangarError) as caught:
+            with self.assertRaises(IsletError) as caught:
                 self.at(prefix, timeout=1.5).me()
             took = time.monotonic() - started
             self.assertEqual((caught.exception.status, caught.exception.code), (0, "timeout"), prefix)
@@ -145,25 +145,25 @@ class OnABadNetwork(unittest.TestCase):
 
     def test_gives_up_at_once_when_asked_to_wait_too_long_and_never_retries_a_409(self) -> None:
         started = time.monotonic()
-        with self.assertRaises(HangarError) as caught:
+        with self.assertRaises(IsletError) as caught:
             self.at("toolong").me()
         self.assertLess(time.monotonic() - started, 1)
         self.assertEqual((caught.exception.status, caught.exception.retry_after), (429, 3600.0))
         self.assertEqual(hits["GET toolong"], 1)
-        with self.assertRaises(HangarError) as conflict:
+        with self.assertRaises(IsletError) as conflict:
             self.at("taken").webhooks.delete("wh-1")
         self.assertEqual((conflict.exception.status, conflict.exception.retryable), (409, True))
         self.assertEqual(hits["DELETE taken"], 1)
 
-    def test_unreachable_is_a_hangar_error(self) -> None:
-        with self.assertRaises(HangarError) as caught:
+    def test_unreachable_is_a_islet_error(self) -> None:
+        with self.assertRaises(IsletError) as caught:
             Hangar("http://127.0.0.1:1", "t", retries=0).me()
         self.assertEqual((caught.exception.status, caught.exception.code, caught.exception.retryable), (0, "unreachable", True))
         self.assertIn("could not reach http://127.0.0.1:1/v1/me", caught.exception.message)
         self.assertIsNotNone(caught.exception.__cause__)
 
     def test_wait_for_runs_out_with_code_timeout(self) -> None:
-        with self.assertRaises(HangarError) as caught:
+        with self.assertRaises(IsletError) as caught:
             self.at("pending").environments.wait_for("web", "ready", timeout=0, interval=0.001)
         self.assertEqual((caught.exception.code, caught.exception.message), ("timeout", "web is still pending"))
 

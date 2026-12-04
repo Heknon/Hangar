@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { exportJWK, generateKeyPair } from "jose";
-import { HangarError, PROTOCOL, RunEvent, type ControlOpenInput } from "@islet/protocol";
+import { IsletError, PROTOCOL, RunEvent, type ControlOpenInput } from "@islet/protocol";
 import { openControl } from "@islet/core";
 import { inProcessClient } from "@islet/provider-kit";
 import { memoryProvider } from "@islet/provider-memory";
@@ -36,7 +36,7 @@ const faults = { status: false, pause: false, listOmits: new Set<string>(), noCo
 const withControl = {
   ...memory,
   async status(request: Parameters<typeof memory.status>[0]) {
-    if (faults.status) throw new HangarError("backend_unavailable", "the backend is down");
+    if (faults.status) throw new IsletError("backend_unavailable", "the backend is down");
     statusCalls.set(request.envId, (statusCalls.get(request.envId) ?? 0) + 1);
     if (faults.slowStatus.has(request.envId)) await Bun.sleep(30_000);
     return memory.status(request);
@@ -47,7 +47,7 @@ const withControl = {
     return { items: items.filter((item) => !faults.listOmits.has(item.envId)) };
   },
   async pause(request: Parameters<typeof memory.pause>[0]) {
-    if (faults.pause) throw new HangarError("backend_unavailable", "the backend is down");
+    if (faults.pause) throw new IsletError("backend_unavailable", "the backend is down");
     return memory.pause(request);
   },
   async connect(request: Parameters<typeof memory.connect>[0]) {

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { EnvironmentName, HangarError, parseRuntimeRef, PauseLevel, SpecCheckResponse, StorageUsage, type Spec, type WsEndpoint } from "@islet/protocol";
+import { EnvironmentName, IsletError, parseRuntimeRef, PauseLevel, SpecCheckResponse, StorageUsage, type Spec, type WsEndpoint } from "@islet/protocol";
 import { parseSpecText } from "@islet/core";
 import { clientFor, environments, type ApiEnvironment } from "../api.ts";
 import { parse, parseLabels, parseSeconds, positionals, splitCommand } from "../args.ts";
@@ -402,7 +402,7 @@ async function openCommand(argv: string[], ctx: Ctx): Promise<number> {
   const endpoint = web.find((e) => e.runtime === "t3-server") ?? web[0];
   if (!endpoint) {
     const has = endpoints.map((e) => e.runtime);
-    throw new HangarError("not_found", `${ref} has no ${runtime ? `web runtime named ${runtime}` : "web runtime"}${has.length ? `; it has ${has.join(", ")}` : ""}`);
+    throw new IsletError("not_found", `${ref} has no ${runtime ? `web runtime named ${runtime}` : "web runtime"}${has.length ? `; it has ${has.join(", ")}` : ""}`);
   }
   if (values.json) {
     ctx.out(json(endpoint));

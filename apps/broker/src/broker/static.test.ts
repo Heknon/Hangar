@@ -117,7 +117,7 @@ describe("the docs and the public site beside the console", () => {
       const signedIn = await rawRequest(`${cloudUrl}/`, { headers: { cookie } });
       expect([signedIn.body, signedIn.headers.vary]).toEqual([INDEX, "Cookie"]);
     }
-    expect((await rawRequest(`${cloudUrl}/`, { headers: { cookie: "not_hangar_session=1" } })).body).toBe("<title>landing</title>");
+    expect((await rawRequest(`${cloudUrl}/`, { headers: { cookie: "not_islet_session=1" } })).body).toBe("<title>landing</title>");
     expect((await rawRequest(`${cloudUrl}/environments`)).body).toBe(INDEX);
     expect((await rawRequest(`${cloudUrl}/site/index.html`)).body).toBe("api 404");
   });

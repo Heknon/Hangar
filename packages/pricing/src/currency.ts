@@ -1,4 +1,4 @@
-import { type Estimate, type ExchangeRatesView, HangarError } from "@islet/protocol";
+import { type Estimate, type ExchangeRatesView, IsletError } from "@islet/protocol";
 
 /**
  * Currencies (next.md section 10): Hangar stores and computes every amount in US dollars. A price sheet in another
@@ -29,7 +29,7 @@ export function parseEcbRates(xml: string): ExchangeRates {
     if (Number.isFinite(rate) && rate > 0) perEur[match[1]!] = rate;
   }
   const usd = perEur.USD;
-  if (!day || !usd) throw new HangarError("backend_unavailable", "the ECB's reference rates could not be read", { retryable: true });
+  if (!day || !usd) throw new IsletError("backend_unavailable", "the ECB's reference rates could not be read", { retryable: true });
   return { source: "ecb", asOf: day, perUsd: Object.fromEntries(Object.entries(perEur).map(([currency, rate]) => [currency, round(rate / usd, 8)])) };
 }
 

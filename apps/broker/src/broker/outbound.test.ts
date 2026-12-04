@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { allowList, checkedFetch, type CheckedInit } from "./outbound.ts";
 import { s3Store } from "./snapshot-store.ts";
 
@@ -89,8 +89,8 @@ describe("a bucket read through checkedFetch", () => {
   test("an archive larger than the policy allows is refused in the broker's words", async () => {
     const big = store(MB);
     const error = await big.get(`over/size-${2 * MB}`).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(HangarError);
-    expect((error as HangarError).message).toBe("the snapshot store could not be reached (GET): refused, the answer is too large");
+    expect(error).toBeInstanceOf(IsletError);
+    expect((error as IsletError).message).toBe("the snapshot store could not be reached (GET): refused, the answer is too large");
   });
 
   const drain = async (body: NodeJS.ReadableStream) => {
@@ -125,25 +125,25 @@ describe("a bucket read through checkedFetch", () => {
     // A bucket that stops sending is given up after the idle limit, in the broker's words.
     const stalled = (await store(3 * MB, 400).open!(`stall/size-${2 * MB}`))!;
     const error = await drain(stalled.body).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(HangarError);
-    expect((error as HangarError).message).toContain("the snapshot store could not be reached (GET)");
+    expect(error).toBeInstanceOf(IsletError);
+    expect((error as IsletError).message).toContain("the snapshot store could not be reached (GET)");
   }, 15_000);
 
   test("an archive opened for a restore is cut at the policy's size, in the broker's words", async () => {
     const refused = await store(3 * MB).open!(`over/size-${4 * MB}`).catch((e: unknown) => e);
-    expect((refused as HangarError).message).toBe("the snapshot store could not be reached (GET): refused, the answer is too large");
+    expect((refused as IsletError).message).toBe("the snapshot store could not be reached (GET): refused, the answer is too large");
     // Nothing said how large: it fails as it is read, once it passes the size.
     const cut = (await store(3 * MB).open!(`cut/undeclared/size-${5 * MB}`))!;
     expect(cut.size).toBeUndefined();
     const error = await drain(cut.body).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(HangarError);
-    expect((error as HangarError).message).toBe("the snapshot store could not be reached (GET): refused, the answer is too large");
+    expect(error).toBeInstanceOf(IsletError);
+    expect((error as IsletError).message).toBe("the snapshot store could not be reached (GET): refused, the answer is too large");
     expect(sent["/b/cut/undeclared/size-" + 5 * MB]).toBeLessThan(5 * MB);
   });
 
   test("an error, a write's answer and the readiness probe read only 64 KB", async () => {
     // With no maxBytes (the check, the bucket test), a GET of an archive's size is refused too.
     const error = await store().get(`probe/size-${MB}`).catch((e: unknown) => e);
-    expect((error as HangarError).message).toContain("refused, the answer is too large");
+    expect((error as IsletError).message).toContain("refused, the answer is too large");
   });
 });

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { HangarError, PROTOCOL, ZoneCredentials, type ZoneSize } from "@islet/protocol";
+import { IsletError, PROTOCOL, ZoneCredentials, type ZoneSize } from "@islet/protocol";
 import type { ProviderClient } from "./client.ts";
 import type { ConformanceResult } from "./conformance.ts";
 
@@ -20,8 +20,8 @@ const expectCode = async (code: string, fn: () => Promise<unknown>) => {
   try {
     await fn();
   } catch (error) {
-    if (error instanceof HangarError && error.code === code) return;
-    throw new Error(`expected ${code}, got ${error instanceof HangarError ? `${error.code}: ${error.message}` : String(error)}`);
+    if (error instanceof IsletError && error.code === code) return;
+    throw new Error(`expected ${code}, got ${error instanceof IsletError ? `${error.code}: ${error.message}` : String(error)}`);
   }
   throw new Error(`expected ${code}, got success`);
 };
@@ -72,7 +72,7 @@ export async function runZoneConformance(client: ProviderClient, options: ZoneCo
       const status = await client.call("zoneStatus", { zoneId: `z-${randomBytes(6).toString("hex")}` });
       if (status.state !== "deleted") throw new Error(`state ${status.state}`);
     } catch (error) {
-      if (!(error instanceof HangarError && error.code === "not_found")) throw error;
+      if (!(error instanceof IsletError && error.code === "not_found")) throw error;
     }
   });
   await step("zoneCreate is accepted", async () => {
@@ -111,7 +111,7 @@ export async function runZoneConformance(client: ProviderClient, options: ZoneCo
         const status = await client.call("zoneStatus", { zoneId });
         if (status.state !== "deleted") throw new Error(`after delete: ${status.state}`);
       } catch (error) {
-        if (!(error instanceof HangarError && error.code === "not_found")) throw error;
+        if (!(error instanceof IsletError && error.code === "not_found")) throw error;
       }
     },
     true,

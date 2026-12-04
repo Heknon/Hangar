@@ -68,13 +68,13 @@ print(result.exit_code, result.stdout)
 hangar.environments.delete(env["envId"])
 ```
 
-The methods have the same names in snake case: `wait_for`, `run_stream`, `close_port`, `share_link`. `AsyncHangar` has the same methods as coroutines, for asyncio code:
+The methods have the same names in snake case: `wait_for`, `run_stream`, `close_port`, `share_link`. `AsyncIslet` has the same methods as coroutines, for asyncio code:
 
 ```python
-from hangar_sdk import AsyncHangar
+from hangar_sdk import AsyncIslet
 
 async def main():
-    hangar = AsyncHangar("https://islet.example.com", token=os.environ["ISLET_TOKEN"])
+    hangar = AsyncIslet("https://islet.example.com", token=os.environ["ISLET_TOKEN"])
     me = await hangar.me()
 ```
 
@@ -82,7 +82,7 @@ Any operation is `call(operation_id, params=..., query=..., body=...)`.
 
 ## Errors and retries
 
-Both clients raise `HangarError` when the broker answers with an error. It carries the broker's `code` (such as `not_found` or `forbidden`), the HTTP `status`, whether retrying may help, and the request ID the broker logged, which is what to quote in a bug report.
+Both clients raise `IsletError` when the broker answers with an error. It carries the broker's `code` (such as `not_found` or `forbidden`), the HTTP `status`, whether retrying may help, and the request ID the broker logged, which is what to quote in a bug report.
 
 A request that cannot reach the broker has status 0 and code `unreachable` or `timeout`. Each attempt waits 30 seconds by default. GET, HEAD, PUT and DELETE are retried twice on a connection failure, a retryable error or a 5xx, after 250 ms and then 500 ms, or after the broker's `Retry-After`. POST and PATCH are never retried, so a create never happens twice. Change both with the client's options: `timeoutMs` and `retries` in TypeScript, `timeout` and `retries` in Python.
 

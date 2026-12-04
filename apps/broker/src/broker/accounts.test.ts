@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { HangarError, type ApiToken, type LoginResponse, type Me } from "@islet/protocol";
+import { IsletError, type ApiToken, type LoginResponse, type Me } from "@islet/protocol";
 import { readAudit, tempDir, testBroker, testConfig, TOKENS } from "../testkit.ts";
 import type { IncomingMessage } from "node:http";
 import { LoginLimiter, safeReturnPath } from "./accounts.ts";
@@ -22,7 +22,7 @@ const fakeDirectory = (): PasswordBackend & { calls: number; delayMs: number } =
       // As LDAP does: case, width and insignificant spaces do not tell two names apart.
       username = username.normalize("NFKC").trim().toLowerCase();
       const user = USERS[username];
-      if (!user || user.password !== password) throw new HangarError("unauthorized", INVALID_LOGIN);
+      if (!user || user.password !== password) throw new IsletError("unauthorized", INVALID_LOGIN);
       return { id: username, name: user.name, email: user.email, admin: user.admin ?? false };
     },
   };

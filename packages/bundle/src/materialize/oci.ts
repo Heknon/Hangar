@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { extractTar } from "./tar.ts";
 
 export interface OciRef {
@@ -55,19 +55,19 @@ function createClient(ref: OciRef, fetchImpl: typeof fetch) {
     let response = await fetchImpl(url, { headers: headers() });
     if (response.status === 401 && !token) {
       const challenge = parseChallenge(response.headers.get("www-authenticate") ?? "");
-      if (!challenge) throw new HangarError("unauthorized", `registry ${ref.registry} needs credentials Hangar does not have`);
+      if (!challenge) throw new IsletError("unauthorized", `registry ${ref.registry} needs credentials Hangar does not have`);
       const tokenUrl = new URL(challenge.realm!);
       if (challenge.service) tokenUrl.searchParams.set("service", challenge.service);
       tokenUrl.searchParams.set("scope", challenge.scope ?? `repository:${ref.repository}:pull`);
       const tokenResponse = await fetchImpl(tokenUrl);
-      if (!tokenResponse.ok) throw new HangarError("unauthorized", `registry token endpoint returned ${tokenResponse.status}`);
+      if (!tokenResponse.ok) throw new IsletError("unauthorized", `registry token endpoint returned ${tokenResponse.status}`);
       const body = (await tokenResponse.json()) as { token?: string; access_token?: string };
       token = body.token ?? body.access_token;
-      if (!token) throw new HangarError("unauthorized", "registry token endpoint returned no token");
+      if (!token) throw new IsletError("unauthorized", "registry token endpoint returned no token");
       response = await fetchImpl(url, { headers: headers() });
     }
     if (!response.ok) {
-      throw new HangarError("backend_unavailable", `GET ${url} returned ${response.status}`);
+      throw new IsletError("backend_unavailable", `GET ${url} returned ${response.status}`);
     }
     return response;
   };
@@ -79,7 +79,7 @@ const sha256 = (data: Buffer) => `sha256:${createHash("sha256").update(data).dig
 async function verified(response: Response, digest: string): Promise<Buffer> {
   const data = Buffer.from(await response.arrayBuffer());
   if (digest.startsWith("sha256:") && sha256(data) !== digest) {
-    throw new HangarError("invalid_spec", `content digest mismatch: expected ${digest}, got ${sha256(data)}`);
+    throw new IsletError("invalid_spec", `content digest mismatch: expected ${digest}, got ${sha256(data)}`);
   }
   return data;
 }
@@ -98,12 +98,12 @@ export async function pullOci(ref: OciRef, dest: string, fetchImpl: typeof fetch
     const pick =
       manifest.manifests.find((entry) => entry.platform?.os === "linux" && entry.platform.architecture === "amd64") ??
       manifest.manifests[0];
-    if (!pick) throw new HangarError("invalid_spec", `OCI index for ${ref.repository} is empty`);
+    if (!pick) throw new IsletError("invalid_spec", `OCI index for ${ref.repository} is empty`);
     response = await client.get(`manifests/${pick.digest}`, MANIFEST_TYPES);
     raw = await verified(response, pick.digest);
     manifest = JSON.parse(raw.toString("utf8")) as Manifest;
   }
-  if (!manifest.layers?.length) throw new HangarError("invalid_spec", `OCI manifest for ${ref.repository} has no layers`);
+  if (!manifest.layers?.length) throw new IsletError("invalid_spec", `OCI manifest for ${ref.repository} has no layers`);
   for (const layer of manifest.layers) {
     const blob = await verified(await client.get(`blobs/${layer.digest}`), layer.digest);
     const title = layer.annotations?.["org.opencontainers.image.title"];

@@ -1,5 +1,5 @@
 import pg from "pg";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { SpanKind, SpanStatusCode, withSpan } from "@islet/telemetry";
 
 export type Row = Record<string, unknown>;
@@ -65,7 +65,7 @@ export function postgresDb(url: string, options: { max?: number } = {}): Db {
   pool.on("error", () => undefined);
   probePool.on("error", () => undefined);
   lockPool.on("error", () => undefined);
-  const busy = () => new HangarError("backend_unavailable", "other work of the same owner is still running; try again shortly");
+  const busy = () => new IsletError("backend_unavailable", "other work of the same owner is still running; try again shortly");
   let probesRunning = 0;
   return {
     query: <R extends Row>(text: string, params?: unknown[]) => pool.query<R>(text, params),

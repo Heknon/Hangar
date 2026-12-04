@@ -2,7 +2,7 @@ import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, rm
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { parseOrThrow } from "@islet/core";
 
 /** One Hangar instance this CLI knows: its URL and, while signed in, its tokens. */
@@ -66,7 +66,7 @@ export function loadConfig(path: string, warn: (message: string) => void = (mess
   try {
     value = JSON.parse(text);
   } catch {
-    throw new HangarError("invalid_spec", `${path} is not valid JSON`);
+    throw new IsletError("invalid_spec", `${path} is not valid JSON`);
   }
   const config = parseOrThrow(Config, value, path);
   const kept = (config as { servers?: unknown }).servers;
@@ -111,7 +111,7 @@ export function updateConfig<T>(path: string, change: (config: Config) => T): T 
         continue;
       }
       if (age > 10_000) rmSync(lock, { force: true });
-      else if (waited > 15_000) throw new HangarError("conflict", `${path} is locked by another hangar (${lock}); try again`);
+      else if (waited > 15_000) throw new IsletError("conflict", `${path} is locked by another hangar (${lock}); try again`);
       else pause(10);
     }
   }
@@ -147,12 +147,12 @@ export function selectInstance(env: Record<string, string | undefined>, name: st
   const selected = name ?? env.ISLET_INSTANCE ?? config.current;
   const entry = selected === undefined ? undefined : config.instances[selected];
   if (!selected || !entry) {
-    throw new HangarError(
+    throw new IsletError(
       "unauthorized",
       selected ? `this CLI knows no instance named ${selected}; hangar instance list shows the ones it knows` : "not signed in to any Hangar instance; run hangar login <url>",
     );
   }
-  if (!entry.token) throw new HangarError("unauthorized", `signed out of ${selected}; run hangar login to sign in again`);
+  if (!entry.token) throw new IsletError("unauthorized", `signed out of ${selected}; run hangar login to sign in again`);
   return {
     name: selected,
     entry,

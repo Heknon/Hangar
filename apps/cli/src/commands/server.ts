@@ -5,7 +5,7 @@ import { createServer as createNetServer } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { permissivePolicy } from "@islet/core";
-import { HangarError, Policy } from "@islet/protocol";
+import { IsletError, Policy } from "@islet/protocol";
 import { parse, positionals } from "../args.ts";
 import { configPath, updateConfig } from "../config.ts";
 import { embeddedConsoleDir } from "../console.ts";
@@ -127,7 +127,7 @@ function bundleSource(ctx: Ctx, given: string | undefined): { env: Record<string
       const pulled = spawnSync("docker", ["pull", "-q", ref], { encoding: "utf8" });
       if (pulled.status !== 0) {
         const tail = (pulled.stderr || pulled.stdout).trim().split("\n").at(-1) ?? "";
-        throw new HangarError("backend_unavailable", `the bundle image ${ref} (${why}) is not on this machine and cannot be pulled (${tail}); pass --bundle <dir|image>, or ${BUILD_ONE}`);
+        throw new IsletError("backend_unavailable", `the bundle image ${ref} (${why}) is not on this machine and cannot be pulled (${tail}); pass --bundle <dir|image>, or ${BUILD_ONE}`);
       }
     }
     return { env: { ISLET_DOCKER_BUNDLE_IMAGE: ref }, says: `${ref} (image, ${why})` };
@@ -242,7 +242,7 @@ export function lockDataDir(dataDir: string): () => void {
     if (createExclusive(path)) return () => rmSync(path, { force: true });
     const pid = readPid(path);
     if (pid === undefined) continue;
-    if (isLocalServer(pid)) throw new HangarError("conflict", `${dataDir} is in use by another hangar server start --local (pid ${pid}); stop it, or pass --data <dir> for a second one`);
+    if (isLocalServer(pid)) throw new IsletError("conflict", `${dataDir} is in use by another hangar server start --local (pid ${pid}); stop it, or pass --data <dir> for a second one`);
     if (createExclusive(takeover)) {
       try {
         if (readPid(path) === pid) rmSync(path, { force: true });
@@ -261,10 +261,10 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
   const port = options.port === undefined ? 7080 : Number(options.port);
   if (!Number.isInteger(port) || port < 1 || port > 65534) throw new UsageError("--port is a port number", serverStartUsage);
   if (spawnSync("docker", ["info"], { stdio: "ignore" }).status !== 0) {
-    throw new HangarError("backend_unavailable", "hangar server start --local runs environments on Docker, and docker info failed; start Docker and try again");
+    throw new IsletError("backend_unavailable", "hangar server start --local runs environments on Docker, and docker info failed; start Docker and try again");
   }
   for (const [p, what] of [[port, "API"], [port + 1, "gateway"]] as const) {
-    if (!(await portFree(p))) throw new HangarError("conflict", `port ${p} (the ${what}) is in use; --local uses --port and the port after it, so pass --port <n> with two free ports`);
+    if (!(await portFree(p))) throw new IsletError("conflict", `port ${p} (the ${what}) is in use; --local uses --port and the port after it, so pass --port <n> with two free ports`);
   }
   const defaultData = join(ctx.env.XDG_DATA_HOME || join(ctx.env.HOME || homedir(), ".local", "share"), "hangar", "local");
   const dataDir = resolve(ctx.cwd, options.data ?? defaultData);

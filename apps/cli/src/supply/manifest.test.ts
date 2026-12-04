@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { parseImageRef, parseManifest } from "./manifest.ts";
 
 const digest = `sha256:${"a".repeat(64)}`;
@@ -10,8 +10,8 @@ const refused = (text: string) => {
   try {
     parseManifest(text);
   } catch (error) {
-    expect(error).toBeInstanceOf(HangarError);
-    return (error as HangarError).message;
+    expect(error).toBeInstanceOf(IsletError);
+    return (error as IsletError).message;
   }
   throw new Error("expected the manifest to be refused");
 };

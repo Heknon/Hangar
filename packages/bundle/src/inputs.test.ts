@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { addPersonal, scrubText, withContext } from "@islet/telemetry";
 import { parseInputs, personalNames } from "./inputs.ts";
 import { hookCommands } from "./hooks.ts";
@@ -60,8 +60,8 @@ describe("parseInputs", () => {
   });
 
   it("rejects secret names that could escape the secrets dir", () => {
-    expect(() => parseInputs(JSON.stringify({ ...base, secrets: { "../etc": "x" } }))).toThrow(HangarError);
-    expect(() => parseInputs(JSON.stringify({ ...base, secrets: { "..": "x" } }))).toThrow(HangarError);
+    expect(() => parseInputs(JSON.stringify({ ...base, secrets: { "../etc": "x" } }))).toThrow(IsletError);
+    expect(() => parseInputs(JSON.stringify({ ...base, secrets: { "..": "x" } }))).toThrow(IsletError);
   });
 
   it("rejects an invalid spec with a path", () => {
@@ -72,8 +72,8 @@ describe("parseInputs", () => {
         return caught;
       }
     })();
-    expect(error).toBeInstanceOf(HangarError);
-    expect((error as HangarError).message).toContain("bogus");
+    expect(error).toBeInstanceOf(IsletError);
+    expect((error as IsletError).message).toContain("bogus");
   });
 
   it("throws SyntaxError for a partially written file", () => {

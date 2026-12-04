@@ -1,4 +1,4 @@
-import { HangarError, type Estimate, type LevelCost, type Note, type PauseDescriptor, type PricedSize, type ProviderPricingSource, type RateCard, type Spec } from "@islet/protocol";
+import { IsletError, type Estimate, type LevelCost, type Note, type PauseDescriptor, type PricedSize, type ProviderPricingSource, type RateCard, type Spec } from "@islet/protocol";
 import { parseSize } from "@islet/core";
 import { BUNDLED_LABEL, bundledSheet, cloudRegion, SKUS } from "./bundled.ts";
 import type { LivePricing } from "./live.ts";
@@ -53,7 +53,7 @@ export function pickSku(cloud: string, size: Pick<PricedSize, "cpus" | "memoryGb
   const fits = skusOf(cloud, sheet)
     .filter((sku) => sku.cpus >= size.cpus && sku.memoryGb >= size.memoryGb && sku.arch === (arch ?? "amd64") && sheet.compute[sku.name])
     .sort((a, b) => sheet.compute[a.name]!.onDemand - sheet.compute[b.name]!.onDemand);
-  if (!fits[0]) throw new HangarError("unsupported_field", `${cloud} sells no ${arch ?? "amd64"} size with ${size.cpus} CPUs and ${size.memoryGb} GB of memory in ${sheet.region}`, { path: "hostRequirements" });
+  if (!fits[0]) throw new IsletError("unsupported_field", `${cloud} sells no ${arch ?? "amd64"} size with ${size.cpus} CPUs and ${size.memoryGb} GB of memory in ${sheet.region}`, { path: "hostRequirements" });
   return fits[0];
 }
 
@@ -146,7 +146,7 @@ export async function cloudEstimate(input: CloudEstimateInput): Promise<Estimate
   }
   // No source sells a size that fits: that, rather than an outage.
   if (noFit && noFits === failures.length) throw noFit;
-  throw new HangarError("backend_unavailable", `no pricing source could price this: ${failures.join("; ") || "none was tried"}`, { retryable: true });
+  throw new IsletError("backend_unavailable", `no pricing source could price this: ${failures.join("; ") || "none was tried"}`, { retryable: true });
 }
 
 /** An estimate from a rate card (policy.yaml), for on-prem providers: CPUs and memory per hour, disk per GB-month. */

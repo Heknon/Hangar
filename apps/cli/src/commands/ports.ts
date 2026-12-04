@@ -1,5 +1,5 @@
 import { createServer, type Server, type Socket } from "node:net";
-import { ExposedPort, HangarError, PortList, PreviewLink, type WsEndpoint } from "@islet/protocol";
+import { ExposedPort, IsletError, PortList, PreviewLink, type WsEndpoint } from "@islet/protocol";
 import { openControl, type ControlConnection } from "@islet/core";
 import { parse, positionals } from "../args.ts";
 import type { BrokerClient } from "../broker.ts";
@@ -209,15 +209,15 @@ async function forward(argv: string[], ctx: Ctx): Promise<number> {
         socket.on("end", () => connection!.closeStdin());
       },
       (error: unknown) => {
-        ctx.err(`connection ${id}: ${HangarError.wrap(error).message}\n`);
+        ctx.err(`connection ${id}: ${IsletError.wrap(error).message}\n`);
         done();
       },
     );
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", (error: NodeJS.ErrnoException) => {
-      if (error.code === "EADDRINUSE") reject(new HangarError("conflict", `localhost:${localPort} is already in use on this machine; pick another with --local-port`));
-      else if (error.code === "EACCES") reject(new HangarError("forbidden", `this machine does not let you listen on port ${localPort}; pick one above 1023 with --local-port`));
+      if (error.code === "EADDRINUSE") reject(new IsletError("conflict", `localhost:${localPort} is already in use on this machine; pick another with --local-port`));
+      else if (error.code === "EACCES") reject(new IsletError("forbidden", `this machine does not let you listen on port ${localPort}; pick one above 1023 with --local-port`));
       else reject(error);
     });
     server.listen(localPort, "127.0.0.1", () => resolve());
@@ -240,7 +240,7 @@ async function forward(argv: string[], ctx: Ctx): Promise<number> {
 }
 
 /** The next step when a connection found nothing on the port. */
-function nothingListens(error: HangarError, env: string, port: number): string {
+function nothingListens(error: IsletError, env: string, port: number): string {
   return /nothing listens/.test(error.message) ? `; start it in the environment (hangar shell ${env}) and connect again` : `; port ${port} could not be reached`;
 }
 

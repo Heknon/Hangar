@@ -1,4 +1,4 @@
-import { HangarError, type McpServer } from "@islet/protocol";
+import { IsletError, type McpServer } from "@islet/protocol";
 import { expandSecrets } from "@islet/core";
 
 export type ResolvedMcp =
@@ -33,10 +33,10 @@ export function parseJsonConfig(path: string, text: string | undefined): Record<
   try {
     value = JSON.parse(text);
   } catch (cause) {
-    throw new HangarError("invalid_spec", `${path} is not valid JSON; refusing to overwrite it`, { cause });
+    throw new IsletError("invalid_spec", `${path} is not valid JSON; refusing to overwrite it`, { cause });
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new HangarError("invalid_spec", `${path} is not a JSON object; refusing to overwrite it`);
+    throw new IsletError("invalid_spec", `${path} is not a JSON object; refusing to overwrite it`);
   }
   return value as Record<string, unknown>;
 }

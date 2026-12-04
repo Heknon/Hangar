@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { ForgeTokenRequest, HangarError, type EnvironmentForgeToken, type ForgeKind, type ForgeView, type Policy } from "@islet/protocol";
+import { ForgeTokenRequest, IsletError, type EnvironmentForgeToken, type ForgeKind, type ForgeView, type Policy } from "@islet/protocol";
 import { globAny, parseOrThrow } from "@islet/core";
 import type { BrokerConfig, ForgeConfig } from "../config.ts";
 import type { Audited, AuditLog } from "./audit.ts";
@@ -115,7 +115,7 @@ export class Forges {
 
   #forge(host: string): Forge {
     const forge = this.#forges.get(host);
-    if (!forge) throw new HangarError("not_found", `forge ${host} is not configured on this broker`);
+    if (!forge) throw new IsletError("not_found", `forge ${host} is not configured on this broker`);
     return forge;
   }
 
@@ -150,7 +150,7 @@ export class Forges {
   async startOAuth(user: Principal, host: string): Promise<{ authorizeUrl: string; browserNonce: string }> {
     return this.#audited(user.id, `forges.oauth-start:${host}`, async () => {
       const forge = this.#forge(host);
-      if (!forge.oauth) throw new HangarError("invalid_spec", `forge ${host} has no OAuth app configured; use a personal access token`);
+      if (!forge.oauth) throw new IsletError("invalid_spec", `forge ${host} has no OAuth app configured; use a personal access token`);
       const state = b64url(32);
       const verifier = b64url(48);
       const browserNonce = b64url(32);
@@ -188,12 +188,12 @@ export class Forges {
       return await this.#audited(owner, `forges.connect:${host}`, async () => {
         const browserNonce = browserNonces[0];
         if (!browserNonce || sha256Hex(browserNonce) !== pending.browserHash) {
-          throw new HangarError("forbidden", "Finish connecting in the same browser you started from.");
+          throw new IsletError("forbidden", "Finish connecting in the same browser you started from.");
         }
         const denied = query.get("error");
-        if (denied) throw new HangarError("forbidden", query.get("error_description") ?? denied);
+        if (denied) throw new IsletError("forbidden", query.get("error_description") ?? denied);
         const code = query.get("code");
-        if (!code) throw new HangarError("invalid_spec", "the forge sent no authorization code");
+        if (!code) throw new IsletError("invalid_spec", "the forge sent no authorization code");
         const forge = this.#forge(host);
         const tokens = await this.#token(forge, { grant_type: "authorization_code", code, redirect_uri: this.callbackUrl, code_verifier: pending.verifier });
         const { account } = await this.#user(forge, tokens.accessToken);
@@ -201,7 +201,7 @@ export class Forges {
         return back({ forge: host, connected: "1" });
       });
     } catch (error) {
-      return back({ forge: host, error: HangarError.wrap(error).message });
+      return back({ forge: host, error: IsletError.wrap(error).message });
     }
   }
 
@@ -218,7 +218,7 @@ export class Forges {
   async disconnect(user: Principal, host: string): Promise<void> {
     await this.#audited(user.id, `forges.disconnect:${host}`, async () => {
       const row = await this.#store.getForgeAccount(user.id, host);
-      if (!row) throw new HangarError("not_found", `no ${host} account is connected`);
+      if (!row) throw new IsletError("not_found", `no ${host} account is connected`);
       const forge = this.#forges.get(host);
       if (forge?.oauth && row.via === "oauth") await this.#revoke(forge, row).catch((error: unknown) => this.#logger.warn("Revoking a forge grant failed; the user can revoke it at the forge", { forge: host, user_id: user.id, error }));
       await this.#store.deleteForgeAccount(user.id, host);
@@ -252,11 +252,11 @@ export class Forges {
       const tokens = await this.#token(forge, { grant_type: "refresh_token", refresh_token: row.refreshToken, redirect_uri: this.callbackUrl });
       await this.#store.setForgeTokens(owner, host, { ...tokens, refreshToken: tokens.refreshToken ?? row.refreshToken, scopes: tokens.scopes.length ? tokens.scopes : row.scopes }, this.#iso());
     } catch (error) {
-      const message = HangarError.wrap(error).message;
+      const message = IsletError.wrap(error).message;
       await this.#store.setForgeError(owner, host, message);
       this.#logger.warn("Refreshing a forge token failed; the account shows the error until it reconnects or a refresh works", { forge: host, user_id: owner, error: message });
       if (row.lastError !== message) {
-        this.#audit({ ts: this.#iso(), user: owner, action: `forges.refresh:${host}`, envId: null, specHash: null, result: HangarError.wrap(error).code });
+        this.#audit({ ts: this.#iso(), user: owner, action: `forges.refresh:${host}`, envId: null, specHash: null, result: IsletError.wrap(error).code });
       }
     }
   }
@@ -304,7 +304,7 @@ export class Forges {
     try {
       return await this.#fetch(url, { ...init, signal: AbortSignal.timeout(FORGE_TIMEOUT_MS) });
     } catch (error) {
-      throw new HangarError("backend_unavailable", `${what}: ${error instanceof Error ? error.message : String(error)}`);
+      throw new IsletError("backend_unavailable", `${what}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -322,7 +322,7 @@ export class Forges {
     const body = (await response.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string; error?: string; error_description?: string };
     if (!response.ok || !body.access_token) {
       const detail = body.error_description ?? body.error ?? `HTTP ${response.status}`;
-      throw new HangarError(response.status >= 500 ? "backend_unavailable" : "forbidden", `${forge.host} refused the token request: ${detail}`);
+      throw new IsletError(response.status >= 500 ? "backend_unavailable" : "forbidden", `${forge.host} refused the token request: ${detail}`);
     }
     return {
       accessToken: body.access_token,
@@ -336,11 +336,11 @@ export class Forges {
   async #user(forge: Forge, token: string, via: "oauth" | "token" = "oauth"): Promise<{ account: string; scopes: string[]; expiresAt: string | undefined }> {
     const headers = { authorization: `Bearer ${token}`, accept: "application/json" };
     const response = await this.#call(`${forge.apiUrl}/user`, { headers }, `cannot reach ${forge.host}`);
-    if (response.status === 401 || response.status === 403) throw new HangarError("invalid_spec", `${forge.host} rejected the token (HTTP ${response.status})`, { path: "token" });
-    if (!response.ok) throw new HangarError("backend_unavailable", `${forge.host} answered HTTP ${response.status} for the current user`);
+    if (response.status === 401 || response.status === 403) throw new IsletError("invalid_spec", `${forge.host} rejected the token (HTTP ${response.status})`, { path: "token" });
+    if (!response.ok) throw new IsletError("backend_unavailable", `${forge.host} answered HTTP ${response.status} for the current user`);
     const user = (await response.json().catch(() => ({}))) as { username?: string; login?: string };
     const account = forge.kind === "gitlab" ? user.username : user.login;
-    if (!account) throw new HangarError("backend_unavailable", `${forge.host} did not say who the token belongs to`);
+    if (!account) throw new IsletError("backend_unavailable", `${forge.host} did not say who the token belongs to`);
     if (via === "oauth") return { account, scopes: [], expiresAt: undefined };
     if (forge.kind === "github") {
       const scopes = (response.headers.get("x-oauth-scopes") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
@@ -366,7 +366,7 @@ export class Forges {
         },
         `cannot reach ${forge.host} to revoke`,
       );
-      if (!response.ok) throw new HangarError("backend_unavailable", `${forge.host} answered HTTP ${response.status} to the revoke`);
+      if (!response.ok) throw new IsletError("backend_unavailable", `${forge.host} answered HTTP ${response.status} to the revoke`);
       return;
     }
     const basic = Buffer.from(`${oauth.clientId}:${oauth.clientSecret}`).toString("base64");
@@ -375,7 +375,7 @@ export class Forges {
       { method: "DELETE", headers: { authorization: `Basic ${basic}`, accept: "application/vnd.github+json", "content-type": "application/json" }, body: JSON.stringify({ access_token: row.accessToken }) },
       `cannot reach ${forge.host} to revoke`,
     );
-    if (!response.ok && response.status !== 404) throw new HangarError("backend_unavailable", `${forge.host} answered HTTP ${response.status} to the revoke`);
+    if (!response.ok && response.status !== 404) throw new IsletError("backend_unavailable", `${forge.host} answered HTTP ${response.status} to the revoke`);
   }
 }
 

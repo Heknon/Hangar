@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { parseSpecText } from "./parse.ts";
 import { checkPolicy, parsePolicyText, stdioIdentity } from "./policy.ts";
 import { defaultWorkspaceFolder, resolveSpec } from "./resolve.ts";
@@ -31,7 +31,7 @@ function code(fn: () => unknown): string | undefined {
   try {
     fn();
   } catch (error) {
-    if (error instanceof HangarError) return `${error.code}:${error.path ?? ""}`;
+    if (error instanceof IsletError) return `${error.code}:${error.path ?? ""}`;
     throw error;
   }
   return undefined;

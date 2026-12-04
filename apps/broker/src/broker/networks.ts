@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { HangarError, PEER_ADDRESSES, peerAddress, type NetworkPair, type NetworkPath, type PeerNames } from "@islet/protocol";
+import { IsletError, PEER_ADDRESSES, peerAddress, type NetworkPair, type NetworkPath, type PeerNames } from "@islet/protocol";
 import type { Db } from "./db.ts";
 
 /**
@@ -52,7 +52,7 @@ export class Networks {
       "insert into networks (id, name, owner, created_by, created_at) values ($1, $2, $3, $4, $5) on conflict (owner, name) do nothing returning *",
       [id, name, owner, createdBy, new Date(this.#now()).toISOString()],
     );
-    if (!rows[0]) throw new HangarError("conflict", `there is already a network named ${name}`, { path: "name" });
+    if (!rows[0]) throw new IsletError("conflict", `there is already a network named ${name}`, { path: "name" });
     return network(rows[0]);
   }
 
@@ -207,7 +207,7 @@ export class Networks {
       for (const key of wanted) {
         if (out.has(key)) continue;
         while (used.has(next)) next++;
-        if (next >= PEER_ADDRESSES) throw new HangarError("quota_exceeded", "this environment has as many peers as it can number");
+        if (next >= PEER_ADDRESSES) throw new IsletError("quota_exceeded", "this environment has as many peers as it can number");
         const [peer, networkId] = key.split(" ") as [string, string];
         await tx.query("insert into network_addresses (env_id, peer_env_id, network_id, idx) values ($1, $2, $3, $4)", [envId, peer, networkId, next]);
         used.add(next);

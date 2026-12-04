@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { ErrorBody, HangarError, IDENTITY_DEFAULT_AUDIENCE, IdentityAudience, IdentityTokenResponse } from "@islet/protocol";
+import { ErrorBody, IsletError, IDENTITY_DEFAULT_AUDIENCE, IdentityAudience, IdentityTokenResponse } from "@islet/protocol";
 import { bundlePaths } from "./paths.ts";
 
 /**
@@ -40,7 +40,7 @@ function hosts(argv: string[], io: Io): number {
   try {
     text = readFileSync(file, "utf8");
   } catch {
-    throw new HangarError("not_found", `no peers' names at ${file}: this environment is in no network yet, or its control runtime has not joined (hangar network add <network> <env>)`);
+    throw new IsletError("not_found", `no peers' names at ${file}: this environment is in no network yet, or its control runtime has not joined (hangar network add <network> <env>)`);
   }
   const entries = parseHosts(text);
   if (values.json) io.out(`${JSON.stringify(entries, null, 2)}\n`);
@@ -86,7 +86,7 @@ async function token(argv: string[], io: Io): Promise<number> {
   try {
     access = JSON.parse(readFileSync(accessFile, "utf8")) as { url: string; token: string };
   } catch {
-    throw new HangarError("unauthorized", `no broker credential at ${accessFile}: workload identity is not available in this environment`);
+    throw new IsletError("unauthorized", `no broker credential at ${accessFile}: workload identity is not available in this environment`);
   }
   let response: Response;
   try {
@@ -97,13 +97,13 @@ async function token(argv: string[], io: Io): Promise<number> {
       signal: AbortSignal.timeout(30_000),
     });
   } catch (error) {
-    throw new HangarError("backend_unavailable", `cannot reach Hangar at ${access.url}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new IsletError("backend_unavailable", `cannot reach Hangar at ${access.url}: ${error instanceof Error ? error.message : String(error)}`);
   }
   const body = (await response.json().catch(() => ({}))) as { error?: unknown };
   if (!response.ok) {
     const error = ErrorBody.safeParse(body.error);
-    if (error.success) throw HangarError.from(error.data);
-    throw new HangarError(BY_STATUS[response.status as keyof typeof BY_STATUS] ?? (response.status >= 500 ? "backend_unavailable" : "internal"), `the broker answered HTTP ${response.status}`);
+    if (error.success) throw IsletError.from(error.data);
+    throw new IsletError(BY_STATUS[response.status as keyof typeof BY_STATUS] ?? (response.status >= 500 ? "backend_unavailable" : "internal"), `the broker answered HTTP ${response.status}`);
   }
   const answer = IdentityTokenResponse.parse(body);
   io.out(values.json ? `${JSON.stringify({ ...answer, audience }, null, 2)}\n` : `${answer.token}\n`);

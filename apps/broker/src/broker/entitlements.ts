@@ -1,4 +1,4 @@
-import { HangarError, type BillingConflict, type BillingInvoice, type BillingRedirect, type BillingView, type PlanFeature, type PlanQuota } from "@islet/protocol";
+import { IsletError, type BillingConflict, type BillingInvoice, type BillingRedirect, type BillingView, type PlanFeature, type PlanQuota } from "@islet/protocol";
 import type { Principal } from "./auth.ts";
 
 /**
@@ -46,7 +46,7 @@ const FEATURE_WORDS: Record<PlanFeature, string> = {
 const ENTERPRISE_ONLY: ReadonlySet<PlanFeature> = new Set(["scim", "siem", "custom_zone_plugins"]);
 
 /** The `plan_required` refusal for a denied decision, naming the feature and where to subscribe. */
-export function planRequired(feature: PlanFeature, decision: Exclude<Decision, { allowed: true }>, subject: Subject): HangarError {
+export function planRequired(feature: PlanFeature, decision: Exclude<Decision, { allowed: true }>, subject: Subject): IsletError {
   const plan = ENTERPRISE_ONLY.has(feature) ? "Enterprise" : "Team";
   const what = `${FEATURE_WORDS[feature]} part of ${plan}`;
   const why =
@@ -56,7 +56,7 @@ export function planRequired(feature: PlanFeature, decision: Exclude<Decision, {
         ? `${subject.org} is not on ${plan}`
         : `you are on Personal; ${plan} is per org, so create one or use an org you are in`;
   const next = decision.upgradeUrl ? `. An owner or admin of ${subject.org} can subscribe at ${decision.upgradeUrl}` : "";
-  return new HangarError("plan_required", `${what}: ${why}${next}`);
+  return new IsletError("plan_required", `${what}: ${why}${next}`);
 }
 
 /** Throws `plan_required` unless `subject` may use `feature`. */

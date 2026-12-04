@@ -1,7 +1,7 @@
 import type { Logger } from "@islet/telemetry";
 import { X509Certificate } from "node:crypto";
 import { parse as parseYaml } from "yaml";
-import { ClusterAuth, fieldShown, HangarError, KubernetesProviderSettings, type ProviderFormField, type ProviderKindView, type ProviderTestResult } from "@islet/protocol";
+import { ClusterAuth, fieldShown, IsletError, KubernetesProviderSettings, type ProviderFormField, type ProviderKindView, type ProviderTestResult } from "@islet/protocol";
 import { parseOrThrow } from "@islet/core";
 import type { Provider } from "@islet/provider-kit";
 import { clusterRoleYaml, kubeAuthFromValues, kubernetesProvider, OPENSHIFT_DEFAULTS, permissionViews, roleYaml, type KubeAuth, type KubeClient } from "@islet/provider-kubernetes";
@@ -45,7 +45,7 @@ export interface ProviderKindDefinition {
   /**
    * Checks the kind's own fields of an input (everything but name, kind, description and gateway) and returns
    * what is stored: the settings, and the credentials (`auth`: the input's, or on an edit without one, the stored
-   * ones). Throws an `invalid_spec` HangarError naming the field (`path`) that is wrong.
+   * ones). Throws an `invalid_spec` IsletError naming the field (`path`) that is wrong.
    */
   define(input: Record<string, unknown>, auth: ProviderAuthRow | undefined, ctx: KindContext, owner: string): { settings: ProviderSettingsRow; auth: ProviderAuthRow };
   /**
@@ -99,7 +99,7 @@ export function checkInput(
   auth: Record<string, unknown> | undefined,
   typed: Record<string, unknown> | undefined,
 ): { settings: Record<string, unknown>; auth: Record<string, unknown> | undefined } {
-  const invalid = (path: string, message: string) => new HangarError("invalid_spec", message, { path });
+  const invalid = (path: string, message: string) => new IsletError("invalid_spec", message, { path });
   const value = (key: string) => (key.startsWith("auth.") ? auth?.[key.slice(5)] : input[key]);
   const values: Record<string, unknown> = {};
   for (const field of view.fields) values[field.key] = value(field.key) ?? field.default;
@@ -126,7 +126,7 @@ export function checkInput(
   return kept;
 }
 
-function checkValue(field: ProviderKindView["fields"][number], given: unknown, invalid: (path: string, message: string) => HangarError): void {
+function checkValue(field: ProviderKindView["fields"][number], given: unknown, invalid: (path: string, message: string) => IsletError): void {
   const max = FIELD_MAX[field.type];
   const matches = (text: string) => !field.pattern || new RegExp(field.pattern.regex).test(text);
   if (field.type === "boolean") {
@@ -362,14 +362,14 @@ function kubernetesKind(kind: "kubernetes" | "openshift"): ProviderKindDefinitio
     define(input, given, ctx) {
       const { allowInsecureTls } = ctx.config.userProviders;
       const s = parseOrThrow(KubernetesProviderSettings, input, "provider");
-      if (!given) throw new HangarError("invalid_spec", "a provider needs credentials (auth)", { path: "auth" });
+      if (!given) throw new IsletError("invalid_spec", "a provider needs credentials (auth)", { path: "auth" });
       const chosen = (given as { context?: unknown }).context;
       const auth = parseOrThrow(ClusterAuth, chosen === "" ? { ...given, context: undefined } : given, "auth");
       if (auth.method === "kubeconfig") {
         const context = resolvedContext(auth.kubeconfig, auth.context);
         if (context) (auth as { context?: string }).context = context;
       }
-      if (s.insecureSkipTlsVerify && !allowInsecureTls) throw new HangarError("invalid_spec", "this broker does not allow skipping TLS verification", { path: "insecureSkipTlsVerify" });
+      if (s.insecureSkipTlsVerify && !allowInsecureTls) throw new IsletError("invalid_spec", "this broker does not allow skipping TLS verification", { path: "insecureSkipTlsVerify" });
       const settings: ProviderSettingsRow = {
         namespace: s.namespace,
         insecureSkipTlsVerify: s.insecureSkipTlsVerify,
@@ -385,19 +385,19 @@ function kubernetesKind(kind: "kubernetes" | "openshift"): ProviderKindDefinitio
       try {
         resolved = kubeAuth(settings, auth);
       } catch (error) {
-        if (!(error instanceof HangarError)) throw error;
-        throw new HangarError("invalid_spec", error.message, { path: kubeconfig ? "auth.kubeconfig" : (error.path ?? "auth") });
+        if (!(error instanceof IsletError)) throw error;
+        throw new IsletError("invalid_spec", error.message, { path: kubeconfig ? "auth.kubeconfig" : (error.path ?? "auth") });
       }
       let url: URL;
       try {
         url = new URL(resolved.server);
       } catch {
-        throw new HangarError("invalid_spec", `${resolved.server} is not a URL`, { path: kubeconfig ? "auth.kubeconfig" : "apiServer" });
+        throw new IsletError("invalid_spec", `${resolved.server} is not a URL`, { path: kubeconfig ? "auth.kubeconfig" : "apiServer" });
       }
       if (url.protocol !== "https:" && !(allowInsecureTls && url.protocol === "http:")) {
-        throw new HangarError("invalid_spec", "the API server must be an https:// URL", { path: kubeconfig ? "auth.kubeconfig" : "apiServer" });
+        throw new IsletError("invalid_spec", "the API server must be an https:// URL", { path: kubeconfig ? "auth.kubeconfig" : "apiServer" });
       }
-      if (resolved.insecureSkipTlsVerify && !allowInsecureTls) throw new HangarError("invalid_spec", "this broker does not allow skipping TLS verification", { path: "auth.kubeconfig" });
+      if (resolved.insecureSkipTlsVerify && !allowInsecureTls) throw new IsletError("invalid_spec", "this broker does not allow skipping TLS verification", { path: "auth.kubeconfig" });
       if (kubeconfig) settings.apiServer = resolved.server;
       return { settings, auth };
     },

@@ -1,4 +1,4 @@
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { UsageError, type Ctx } from "./io.ts";
 
 /**
@@ -77,7 +77,7 @@ export const EXIT = { ok: 0, failure: 1, usage: 2, notFound: 3, denied: 4, unava
 
 export function exitCode(error: unknown): number {
   if (error instanceof UsageError) return EXIT.usage;
-  if (!(error instanceof HangarError)) return EXIT.failure;
+  if (!(error instanceof IsletError)) return EXIT.failure;
   switch (error.code) {
     case "not_found":
       return EXIT.notFound;

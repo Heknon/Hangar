@@ -318,7 +318,7 @@ describe("hangar ssh", () => {
     const config = join(dir, "ssh_config");
     writeFileSync(config, "Host other\n  User someone\n");
     const key = join(dir, "id_test.pub");
-    writeFileSync(key, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHangarTestKeyHangarTestKeyHangarTestKey0 test@laptop\n");
+    writeFileSync(key, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIsletTestKeyIsletTestKeyIsletTestKey0 test@laptop\n");
     for (let i = 0; i < 2; i++) {
       const result = await hangar(["ssh", "setup", envName, "--key", key, "--config", config]);
       expect(result.code).toBe(0);
@@ -343,7 +343,7 @@ describe("hangar ssh", () => {
     const evil = await broker.broker.create(principal("alice"), { name: "evil-env", runtimes: ["echo"] });
     lying.add(evil.envId);
     mkdirSync(join(dir, ".ssh"), { recursive: true });
-    writeFileSync(join(dir, ".ssh", "id_ed25519.pub"), "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHangarLyingIdTestKeyLyingIdTestKey0000000 me@laptop\n");
+    writeFileSync(join(dir, ".ssh", "id_ed25519.pub"), "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIsletLyingIdTestKeyLyingIdTestKey0000000 me@laptop\n");
     // ssh would be this script, which records its argv: it must never run.
     const argvFile = join(dir, "ssh-argv");
     const fakeSsh = join(dir, "fake-ssh");

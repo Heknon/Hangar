@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { localRunner, type RunResult, type Runner } from "@islet/provider-docker";
 import { SSH_FAILURE, type SshConfig, type SshHost, sshArgv } from "@islet/provider-ssh";
 import { writePrivateFile } from "@islet/vm";
@@ -73,11 +73,11 @@ export function sshRunners(options: SshRunnerOptions) {
   };
   const failed = (target: ServerTarget, r: RunResult) => (r.code === 255 && SSH_FAILURE.test(r.stderr)) || /\bkilled by SIGKILL$/.test(r.stderr);
   const unreachable = (target: ServerTarget, r: RunResult) =>
-    new HangarError("backend_unavailable", `server ${target.name} could not be reached over SSH (${sshFailure(r.stderr)})`, { retryable: true, cause: { ssh: sshFailure(r.stderr) } });
+    new IsletError("backend_unavailable", `server ${target.name} could not be reached over SSH (${sshFailure(r.stderr)})`, { retryable: true, cause: { ssh: sshFailure(r.stderr) } });
 
   /** The pinned host key's file, written from the definition (so any process of the provider can connect). */
   const pin = (target: ServerTarget) => {
-    if (!target.hostKey || !/^ssh-ed25519 [A-Za-z0-9+/=]{60,100}$/.test(target.hostKey)) throw new HangarError("backend_unavailable", `server ${target.name} has no pinned host key yet`, { retryable: true });
+    if (!target.hostKey || !/^ssh-ed25519 [A-Za-z0-9+/=]{60,100}$/.test(target.hostKey)) throw new IsletError("backend_unavailable", `server ${target.name} has no pinned host key yet`, { retryable: true });
     const file = knownHosts(target);
     writePrivateFile(file, `${hostPattern(target)} ${target.hostKey}\n`);
     return file;
@@ -113,7 +113,7 @@ export function sshRunners(options: SshRunnerOptions) {
         seen = undefined;
       }
       if (!proof || !seen) return undefined;
-      if (!proofMatches(nonce, seen, proof)) throw new HangarError("backend_unavailable", `server ${target.name} could not prove its host key; it is not trusted`, { retryable: false, cause: { ssh: "host-key" } });
+      if (!proofMatches(nonce, seen, proof)) throw new IsletError("backend_unavailable", `server ${target.name} could not prove its host key; it is not trusted`, { retryable: false, cause: { ssh: "host-key" } });
       return `ssh-ed25519 ${seen}`;
     } finally {
       rmSync(file, { force: true });

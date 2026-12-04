@@ -832,11 +832,11 @@ keys.
 - **`@islet/sdk` (TypeScript, `packages/sdk`):** `new Hangar({ url, token })`, with `environments`
   (`create`, `list`, `get`, `run`, `runStream`, `waitFor`, `pause`, `resume`, `fork`, `snapshot`, `restore`,
   `share`, `preview`, `ports`, ...), `zones`, `webhooks`, `templates` and `providers`, a typed `call(operation,
-  args)` for every other route, `HangarError` (status, code, retryable, path, request id), and
+  args)` for every other route, `IsletError` (status, code, retryable, path, request id), and
   `verifyWebhook`. The types and the operation table are generated from the document; the layer on top is
   hand-written. `env.shell()`, `env.forward(port)`, `env.move()` and `islet.networks` are not built (they
   need the control channel's WebSocket and phase 4b).
-- **`islet-sdk` (Python, `sdks/python`):** `Hangar` and `AsyncHangar`, the same layer, standard library
+- **`islet-sdk` (Python, `sdks/python`):** `Hangar` and `AsyncIslet`, the same layer, standard library
   only (`urllib`; the async client runs it in a thread), with `TypedDict`s generated from the document.
   No `httpx` or `pydantic`: one less thing to pin in CI images and air gaps.
 - **Webhooks:** per user (personal) or per org (its admins manage it, and it gets the org's events). Each

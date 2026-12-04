@@ -2,7 +2,7 @@ import { accessSync, constants, createReadStream, fstatSync, mkdirSync, openSync
 import { dirname, join, normalize } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { OutboundRefused } from "./outbound.ts";
 import { type AwsCredentials, awsEncode as encode, sha256Hex, signRequest } from "@islet/aws";
 
@@ -35,7 +35,7 @@ const PROBE_KEY = ".readyz";
 
 const checkKey = (key: string) => {
   if (!/^[A-Za-z0-9._/-]+$/.test(key) || normalize(key) !== key || key.startsWith("/") || key.split("/").includes("..")) {
-    throw new HangarError("internal", `invalid snapshot key ${key}`);
+    throw new IsletError("internal", `invalid snapshot key ${key}`);
   }
 };
 
@@ -124,7 +124,7 @@ export function s3Store(options: S3StoreOptions): SnapshotStore {
     // Neither the endpoint nor the key: a store may be a person's own bucket, and these messages reach logs.
     // A refused address or answer (outbound.ts) says why only in the broker's own words.
     const refused = error instanceof OutboundRefused;
-    return new HangarError("backend_unavailable", `the snapshot store could not be reached (${method}): ${refused ? `refused, ${(error as Error).message}` : (error as Error).name === "TimeoutError" ? "no answer in time" : "the connection failed"}`);
+    return new IsletError("backend_unavailable", `the snapshot store could not be reached (${method}): ${refused ? `refused, ${(error as Error).message}` : (error as Error).name === "TimeoutError" ? "no answer in time" : "the connection failed"}`);
   };
   /** An answer's body: one larger than its call's cap fails here, as it is read, rather than when it was asked. */
   const read = async (method: string, response: Response): Promise<Buffer> => {
@@ -156,7 +156,7 @@ export function s3Store(options: S3StoreOptions): SnapshotStore {
   const fail = async (what: string, response: Response) => {
     const text = (await read(what, response)).toString("utf8").slice(0, 300);
     const code = /<Code>([A-Za-z]+)<\/Code>/.exec(text)?.[1];
-    return new HangarError(response.status === 403 ? "forbidden" : "backend_unavailable", `the snapshot store's ${what} failed: ${response.status}${code ? ` ${code}` : ""}`);
+    return new IsletError(response.status === 403 ? "forbidden" : "backend_unavailable", `the snapshot store's ${what} failed: ${response.status}${code ? ` ${code}` : ""}`);
   };
   return {
     kind: "s3",
@@ -202,7 +202,7 @@ export function s3Store(options: S3StoreOptions): SnapshotStore {
       source.once("error", (error) => body.destroy(unreachable("GET", error)));
       source.once("close", () => {
         clearTimeout(idle);
-        if (stalled) body.destroy(new HangarError("backend_unavailable", "the snapshot store could not be reached (GET): no answer in time"));
+        if (stalled) body.destroy(new IsletError("backend_unavailable", "the snapshot store could not be reached (GET): no answer in time"));
       });
       body.once("close", () => (clearTimeout(idle), source.destroy()));
       source.pipe(body);

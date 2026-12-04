@@ -1,4 +1,4 @@
-import { HangarError, type ResolvedSpec } from "@islet/protocol";
+import { IsletError, type ResolvedSpec } from "@islet/protocol";
 import type { DevpodConfig } from "./config.ts";
 
 export const FEATURE_DIR = "islet-agents";
@@ -11,8 +11,8 @@ const localFeature = (ref: string) => ref.startsWith("/") || ref.startsWith(".")
  * The Feature installs /opt/islet and declares an entrypoint that starts hangar environment boot as root.
  */
 export function devcontainerFor(spec: ResolvedSpec, config: DevpodConfig): Record<string, unknown> {
-  if (spec.build) throw new HangarError("unsupported_field", "the devpod provider has no build context for the repo's Dockerfile; set `image`", { path: "build" });
-  if (spec.dockerComposeFile !== undefined) throw new HangarError("unsupported_field", "the devpod provider does not support dockerComposeFile", { path: "dockerComposeFile" });
+  if (spec.build) throw new IsletError("unsupported_field", "the devpod provider has no build context for the repo's Dockerfile; set `image`", { path: "build" });
+  if (spec.dockerComposeFile !== undefined) throw new IsletError("unsupported_field", "the devpod provider does not support dockerComposeFile", { path: "dockerComposeFile" });
   const { customizations, containerEnv, features, mounts, workspaceFolder: _owned, ...rest } = spec;
   for (const hook of LIFECYCLE) delete rest[hook];
   const { hangar: _hangar, ...otherCustomizations } = customizations;

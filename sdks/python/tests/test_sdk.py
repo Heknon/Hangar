@@ -9,7 +9,7 @@ import os
 import threading
 import unittest
 
-from hangar_sdk import AsyncHangar, Hangar, HangarError, WebhookVerificationError, sign_webhook, verify_webhook
+from hangar_sdk import AsyncIslet, Hangar, IsletError, WebhookVerificationError, sign_webhook, verify_webhook
 from hangar_sdk import types
 
 URL = os.environ.get("ISLET_URL", "")
@@ -63,11 +63,11 @@ class AgainstABroker(unittest.TestCase):
         self.assertEqual(h.call("getEnvironment", {"env": made["envId"]})["name"], "py-one")
 
     def test_errors(self) -> None:
-        with self.assertRaises(HangarError) as caught:
+        with self.assertRaises(IsletError) as caught:
             self.hangar.environments.get("nowhere")
         self.assertEqual((caught.exception.status, caught.exception.code, caught.exception.retryable), (404, "not_found", False))
         self.assertTrue(caught.exception.request_id)
-        with self.assertRaises(HangarError) as caught:
+        with self.assertRaises(IsletError) as caught:
             Hangar(URL, "not-a-token-0123456789").me()
         self.assertEqual((caught.exception.status, caught.exception.code), (401, "unauthorized"))
 
@@ -95,13 +95,13 @@ class AgainstABroker(unittest.TestCase):
         self.assertNotEqual(h.webhooks.rotate(hook["id"])["secret"], hook["secret"])
         self.assertEqual(h.webhooks.deliveries(hook["id"])[0]["id"], delivery["id"])
         h.webhooks.delete(hook["id"])
-        with self.assertRaises(HangarError) as caught:
+        with self.assertRaises(IsletError) as caught:
             h.webhooks.get(hook["id"])
         self.assertEqual(caught.exception.status, 404)
 
     def test_async(self) -> None:
         async def go() -> list[str]:
-            client = AsyncHangar(URL, TOKEN)
+            client = AsyncIslet(URL, TOKEN)
             me = await client.me()
             names = [env["name"] async for env in client.environments.all(limit=1)]
             return [me["id"], *names]

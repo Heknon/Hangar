@@ -1,4 +1,4 @@
-import { durationMs, HangarError, type ControlExit, type RunEvent } from "@islet/protocol";
+import { durationMs, IsletError, type ControlExit, type RunEvent } from "@islet/protocol";
 import { parse, splitDashDash, positionals } from "../args.ts";
 import { clientFor, environments } from "../api.ts";
 import type { Command } from "../registry.ts";
@@ -52,7 +52,7 @@ export async function run(argv: string[], ctx: Ctx): Promise<number> {
   const line = (event: RunEvent) => ctx.out(`${JSON.stringify(event)}\n`);
 
   let exit: ControlExit | undefined;
-  let failure: HangarError | undefined;
+  let failure: IsletError | undefined;
   // Whoever reads our output went away (`| head`): hang up, as a pipe would.
   let readerGone = false;
   const write = (stream: NodeJS.WriteStream, data: Uint8Array) => writeOut(stream, data, () => ((readerGone = true), connection.close()));
@@ -106,7 +106,7 @@ export async function run(argv: string[], ctx: Ctx): Promise<number> {
   }
   if (interrupted > 1) return 130;
   if (readerGone) return 141;
-  throw failure ?? new HangarError("backend_unavailable", `the connection to ${env} closed before the command finished`);
+  throw failure ?? new IsletError("backend_unavailable", `the connection to ${env} closed before the command finished`);
 }
 
 export const runCommand: Command = { path: ["run"], args: "[<env>] -- <command…>", section: "Work inside", summary: "run one command and exit with its code", usage: runUsage, run };

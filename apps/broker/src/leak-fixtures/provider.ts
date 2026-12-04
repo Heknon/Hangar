@@ -15,7 +15,7 @@
  * each environment's name (LEAK_NAMES) and repeats it in every error, as a backend that keeps it would.
  */
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { defineProvider, runCli } from "@islet/provider-kit";
 import { memoryProvider } from "@islet/provider-memory";
 import { createLogger } from "@islet/telemetry";
@@ -53,16 +53,16 @@ const provider = defineProvider("leaky", {
     logger.info("Creating", { error: echo, secrets: request.secrets, name: request.owner, buffer: Buffer.from(JSON.stringify(request.secrets)) });
     if (request.source && on("LEAK_FAIL_SOURCE")) {
       logger.warn("Disk copy refused", { error: echo });
-      throw new HangarError("unsupported", `RBAC: cannot copy the disk of ${await record(request.source.envId ?? "")} for ${echo}`, { retryable: false });
+      throw new IsletError("unsupported", `RBAC: cannot copy the disk of ${await record(request.source.envId ?? "")} for ${echo}`, { retryable: false });
     }
-    if (request.labels?.fail === "yes" || on("LEAK_FAIL_CREATE")) throw new HangarError("backend_unavailable", `provider failed: ${echo}`);
+    if (request.labels?.fail === "yes" || on("LEAK_FAIL_CREATE")) throw new IsletError("backend_unavailable", `provider failed: ${echo}`);
     if (request.labels?.fail === "pull") {
       // A daemon's own words: the repository without its tag, as Docker prints it, and the whole reference.
       const ref = request.spec.image ?? "";
       const repo = ref.replace(/@.*$/, "").replace(/:[^/:]+$/, "");
       const said = `Error response from daemon: pull access denied for ${repo}, repository does not exist or may require 'docker login' | manifest for ${ref} not found`;
       logger.warn("Pull failed", { error: said });
-      throw new HangarError("backend_unavailable", said);
+      throw new IsletError("backend_unavailable", said);
     }
     const created = await inner.create(request);
     if (request.context?.name) writeFileSync(process.env.LEAK_NAMES!, JSON.stringify({ ...names(), [created.envId]: request.context.name }));
@@ -72,7 +72,7 @@ const provider = defineProvider("leaky", {
     if (on("LEAK_FAIL_PAUSE")) {
       // Its own log has what the request carries; its answer also has the record (name, owner, labels), which only the broker knows to keep out.
       logger.error("Pause failed", { error: `pause of ${JSON.stringify(request)} failed | ${noise}` });
-      throw new HangarError("backend_unavailable", `pause of ${JSON.stringify(request)} (${await record(request.envId)}) failed | ${noise}`);
+      throw new IsletError("backend_unavailable", `pause of ${JSON.stringify(request)} (${await record(request.envId)}) failed | ${noise}`);
     }
     return inner.pause(request);
   },
@@ -81,7 +81,7 @@ const provider = defineProvider("leaky", {
       // Its own log has what the request carries; its answer to the broker also has the record (owner, labels),
       // which only the broker knows to keep out of telemetry.
       logger.warn("Status failed", { error: `status of ${JSON.stringify(request)} failed | ${noise}` });
-      throw new HangarError("backend_unavailable", `status of ${JSON.stringify(request)} (${await record(request.envId)}) failed | ${noise}`);
+      throw new IsletError("backend_unavailable", `status of ${JSON.stringify(request)} (${await record(request.envId)}) failed | ${noise}`);
     }
     const status = await inner.status(request);
     if (on("LEAK_STATUS_FAILED")) return { ...status, state: "failed", message: `crashed: ${JSON.stringify(status)} | ${noise}` };
@@ -92,7 +92,7 @@ const provider = defineProvider("leaky", {
       // Every environment it still has, with its record (name included), in one error.
       const { items } = await inner.list(request);
       const all = await Promise.all(items.map((item) => record(item.envId)));
-      throw new HangarError("backend_unavailable", `list of ${JSON.stringify(request)} failed: ${all.join(", ")} | ${noise}`);
+      throw new IsletError("backend_unavailable", `list of ${JSON.stringify(request)} failed: ${all.join(", ")} | ${noise}`);
     }
     return inner.list(request);
   },
@@ -100,7 +100,7 @@ const provider = defineProvider("leaky", {
   probe: async (request) => {
     if (on("LEAK_FAIL_PROBE")) {
       logger.warn("Probe failed", { error: `probe of ${JSON.stringify(request)} failed | ${noise}` });
-      throw new HangarError("backend_unavailable", `probe of ${JSON.stringify(request)} failed | ${noise}`);
+      throw new IsletError("backend_unavailable", `probe of ${JSON.stringify(request)} failed | ${noise}`);
     }
     const found = await inner.probe!(request);
     return { ...found, results: { ...found.results, estimate: { available: false, reason: `no rate card for ${JSON.stringify(request)} | ${noise}` } } };
@@ -109,7 +109,7 @@ const provider = defineProvider("leaky", {
   estimate: async (request) => {
     if (on("LEAK_FAIL_ESTIMATE")) {
       logger.warn("Estimate failed", { error: `estimate of ${JSON.stringify(request)} failed | ${noise}` });
-      throw new HangarError("backend_unavailable", `no price list for ${JSON.stringify(request)} | ${noise}`);
+      throw new IsletError("backend_unavailable", `no price list for ${JSON.stringify(request)} | ${noise}`);
     }
     if (on("LEAK_EURO_ESTIMATE")) return { ...(await inner.estimate!(request)), currency: "EUR" };
     return inner.estimate!(request);
@@ -119,7 +119,7 @@ const provider = defineProvider("leaky", {
     if (on("LEAK_FAIL_CONNECT")) {
       // A peer's route asked of it (environment networks): its answer repeats the record, name included.
       logger.warn("Connect failed", { error: `connect of ${JSON.stringify(request)} failed | ${noise}` });
-      throw new HangarError("backend_unavailable", `connect of ${JSON.stringify(request)} (${await record(request.envId)}) failed at 10.42.7.9 | ${noise}`);
+      throw new IsletError("backend_unavailable", `connect of ${JSON.stringify(request)} (${await record(request.envId)}) failed at 10.42.7.9 | ${noise}`);
     }
     const { endpoints } = await inner.connect(request);
     const file = process.env.LEAK_CONTROL_URL;
@@ -129,14 +129,14 @@ const provider = defineProvider("leaky", {
   delete: async (request) => {
     if (on("LEAK_FAIL_DELETE")) {
       logger.error("Delete failed", { error: `delete of ${JSON.stringify(request)} failed | ${noise}` });
-      throw new HangarError("backend_unavailable", `delete of ${JSON.stringify(request)} (${await record(request.envId)}) failed | ${noise}`);
+      throw new IsletError("backend_unavailable", `delete of ${JSON.stringify(request)} (${await record(request.envId)}) failed | ${noise}`);
     }
     return inner.delete(request);
   },
   resume: async (request) => {
     if (on("LEAK_FAIL_START")) {
       logger.error("Start failed", { error: `start of ${JSON.stringify(request)} failed | ${noise}` });
-      throw new HangarError("backend_unavailable", `start of ${JSON.stringify(request)} (${await record(request.envId)}) failed | ${noise}`);
+      throw new IsletError("backend_unavailable", `start of ${JSON.stringify(request)} (${await record(request.envId)}) failed | ${noise}`);
     }
     return inner.resume(request);
   },

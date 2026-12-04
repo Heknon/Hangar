@@ -14,7 +14,7 @@ import { randomBytes } from "node:crypto";
 import { text } from "node:stream/consumers";
 import { checkPolicy, fillPlaceholders, INSTRUCTIONS_TITLE, operatorInstructions, parseSpecText, resolveSpec, specHash } from "@islet/core";
 import {
-  HangarError,
+  IsletError,
   Policy,
   sortStorage,
   StorageSort,
@@ -602,8 +602,8 @@ function send(res: ServerResponse, status: number, body: unknown, headers: Recor
   res.end(JSON.stringify(body));
 }
 
-const fail = (code: ConstructorParameters<typeof HangarError>[0], message: string, path?: string): never => {
-  throw new HangarError(code, message, path ? { path } : {});
+const fail = (code: ConstructorParameters<typeof IsletError>[0], message: string, path?: string): never => {
+  throw new IsletError(code, message, path ? { path } : {});
 };
 
 async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -739,7 +739,7 @@ function preview(source: string, providerName: string | undefined, user: string)
     const artifactory = { url: POLICY.artifactory!.url, defaults: Object.fromEntries(Object.entries(POLICY.artifactory!.ecosystems).map(([k, v]) => [k, (v as { default: unknown }).default])), allowRepos: POLICY.artifactory!.allowRepos, osPackages: POLICY.osPackages };
     return { ok: true, resolved, specHash: specHash(resolved), unsupported, ...(instructions ? { instructions } : {}), artifactory };
   } catch (cause) {
-    const error = HangarError.wrap(cause);
+    const error = IsletError.wrap(cause);
     return { ok: false, error: { code: error.code, message: error.message, ...(error.path ? { path: error.path } : {}) }, unsupported };
   }
 }
@@ -1448,7 +1448,7 @@ function streamAll(user: string, req: IncomingMessage, res: ServerResponse) {
 export function startMockBroker(port = PORT, host = HOST) {
   const server = createServer((req, res) => {
     route(req, res).catch((cause) => {
-      const error = HangarError.wrap(cause);
+      const error = IsletError.wrap(cause);
       if (res.headersSent) return res.end();
       send(res, error.httpStatus, { error: error.toBody() });
     });

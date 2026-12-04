@@ -1,5 +1,5 @@
 import { text } from "node:stream/consumers";
-import { HangarError, VERBS } from "@islet/protocol";
+import { IsletError, VERBS } from "@islet/protocol";
 import { carrierFromEnv, context, contextFromCarrier, initTracing } from "@islet/telemetry";
 import { dispatch, type Provider } from "./provider.ts";
 
@@ -25,7 +25,7 @@ export async function runCli(provider: Provider, argv = process.argv.slice(2)): 
     const input = process.stdin.isTTY ? "" : await text(process.stdin);
     body = input.trim() ? JSON.parse(input) : {};
   } catch (error) {
-    process.stdout.write(`${JSON.stringify({ error: new HangarError("invalid_spec", `request is not JSON: ${String(error)}`).toBody() })}\n`);
+    process.stdout.write(`${JSON.stringify({ error: new IsletError("invalid_spec", `request is not JSON: ${String(error)}`).toBody() })}\n`);
     return;
   }
   const tracing = await initTracing({ service: `islet-provider-${provider.name}`, exportTimeoutMs: CLI_FLUSH_MS, rootSampled: false });

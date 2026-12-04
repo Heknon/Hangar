@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { HangarError, RuntimeManifest, type RuntimeRequest } from "@islet/protocol";
+import { IsletError, RuntimeManifest, type RuntimeRequest } from "@islet/protocol";
 import { parseOrThrow } from "@islet/core";
 import { satisfies } from "./semver.ts";
 
@@ -16,7 +16,7 @@ export function loadRuntimes(dir: string): Map<string, RuntimeEntry> {
     const path = join(dir, entry.name, "runtime.json");
     if (!entry.isDirectory() || !existsSync(path)) continue;
     const manifest = parseOrThrow(RuntimeManifest, JSON.parse(readFileSync(path, "utf8")), path);
-    if (manifest.name !== entry.name) throw new HangarError("internal", `${path} names runtime ${manifest.name}, not ${entry.name}`);
+    if (manifest.name !== entry.name) throw new IsletError("internal", `${path} names runtime ${manifest.name}, not ${entry.name}`);
     out.set(manifest.name, { manifest, dir: join(dir, entry.name) });
   }
   return out;
@@ -31,13 +31,13 @@ export function resolveRuntimes(requests: readonly RuntimeRequest[], catalog: Ma
     if (!entry) {
       const available = [...catalog.keys()].sort().join(", ") || "none";
       const via = from ? ` (required by ${from})` : "";
-      throw new HangarError("not_found", `runtime ${name}${via} is not in this bundle; available: ${available}`, { path: "runtimes" });
+      throw new IsletError("not_found", `runtime ${name}${via} is not in this bundle; available: ${available}`, { path: "runtimes" });
     }
     if (!satisfies(entry.manifest.version, version)) {
-      throw new HangarError("not_found", `runtime ${name}@${version} was requested but the bundle has ${entry.manifest.version}`, { path: "runtimes" });
+      throw new IsletError("not_found", `runtime ${name}@${version} was requested but the bundle has ${entry.manifest.version}`, { path: "runtimes" });
     }
     if (order.includes(entry)) return;
-    if (visiting.has(name)) throw new HangarError("internal", `runtime ${name} requires itself`);
+    if (visiting.has(name)) throw new IsletError("internal", `runtime ${name} requires itself`);
     visiting.add(name);
     for (const dependency of entry.manifest.requires) visit(dependency, undefined, name);
     visiting.delete(name);

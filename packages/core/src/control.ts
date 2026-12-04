@@ -4,7 +4,7 @@ import {
   CONTROL_MAX_FRAME,
   ControlExit,
   ControlMessage,
-  HangarError,
+  IsletError,
   type ControlChannel,
   type ControlOpenInput,
 } from "@islet/protocol";
@@ -19,7 +19,7 @@ const encoder = new TextEncoder();
 
 export function encodeFrame(channel: ControlChannel, payload: Uint8Array | string = new Uint8Array()): Uint8Array {
   const body = typeof payload === "string" ? encoder.encode(payload) : payload;
-  if (body.length + 1 > CONTROL_MAX_FRAME) throw new HangarError("invalid_spec", `a control frame holds at most ${CONTROL_MAX_FRAME - 1} bytes`);
+  if (body.length + 1 > CONTROL_MAX_FRAME) throw new IsletError("invalid_spec", `a control frame holds at most ${CONTROL_MAX_FRAME - 1} bytes`);
   const frame = new Uint8Array(body.length + 1);
   frame[0] = CONTROL_CHANNELS[channel];
   frame.set(body, 1);
@@ -65,7 +65,7 @@ export interface ControlHandlers {
   stderr?(data: Uint8Array): void;
   exit?(exit: ControlExit): void;
   /** A refusal from the runtime (its `error` message), or the socket failing or closing before an exit. */
-  error?(error: HangarError): void;
+  error?(error: IsletError): void;
   /** The socket closed, after exit or error or not. */
   close?(code: number, reason: string): void;
 }
@@ -138,7 +138,7 @@ export function openControl(options: {
       else if (message.data.type === "dropped") handlers.dropped?.(message.data);
       else {
         finished = true;
-        handlers.error?.(new HangarError(errorCode(message.data.code), message.data.message));
+        handlers.error?.(new IsletError(errorCode(message.data.code), message.data.message));
       }
     }
   });
@@ -193,7 +193,7 @@ export function openControl(options: {
 }
 
 const KNOWN = new Set(["invalid_spec", "unauthorized", "forbidden", "not_found", "conflict", "quota_exceeded", "backend_unavailable", "internal"]);
-const errorCode = (code: string) => (KNOWN.has(code) ? code : "internal") as ConstructorParameters<typeof HangarError>[0];
+const errorCode = (code: string) => (KNOWN.has(code) ? code : "internal") as ConstructorParameters<typeof IsletError>[0];
 
 /** The header the gateway marks its own answers with (apps/broker's gateway, GATEWAY_HEADER). */
 const GATEWAY_HEADER = "x-islet-gateway";
@@ -217,7 +217,7 @@ export type ControlFailure =
   | { at: "runtime"; verdict: string; status: number }
   | { at: "unreached"; status?: number };
 
-export function controlFailure(error: HangarError): ControlFailure | undefined {
+export function controlFailure(error: IsletError): ControlFailure | undefined {
   const answer = (error as { answer?: ControlAnswer }).answer;
   if (answer?.gateway) return { at: "gateway", verdict: answer.gateway, status: answer.status };
   if (answer?.control) return { at: "runtime", verdict: answer.control, status: answer.status };
@@ -226,10 +226,10 @@ export function controlFailure(error: HangarError): ControlFailure | undefined {
 }
 
 /** What a close without an exit frame means, for a person. */
-function closeError(code: number, reason: string): HangarError {
-  if (code === CONTROL_CLOSE.replaced) return new HangarError("conflict", "another client attached to this shell");
-  if (code === CONTROL_CLOSE.limit) return new HangarError("quota_exceeded", reason || "the environment has too many open sessions");
-  if (code === CONTROL_CLOSE.refused) return new HangarError("unauthorized", reason || "the control runtime refused the token");
+function closeError(code: number, reason: string): IsletError {
+  if (code === CONTROL_CLOSE.replaced) return new IsletError("conflict", "another client attached to this shell");
+  if (code === CONTROL_CLOSE.limit) return new IsletError("quota_exceeded", reason || "the environment has too many open sessions");
+  if (code === CONTROL_CLOSE.refused) return new IsletError("unauthorized", reason || "the control runtime refused the token");
   // 1006: the connection dropped (or the upgrade was refused: the gateway's own answer is not readable here).
-  return new HangarError("backend_unavailable", `the connection to the environment closed${reason ? `: ${reason}` : ` (code ${code})`}`);
+  return new IsletError("backend_unavailable", `the connection to the environment closed${reason ? `: ${reason}` : ` (code ${code})`}`);
 }

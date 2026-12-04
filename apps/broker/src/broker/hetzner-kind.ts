@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { HangarError, HETZNER_LOCATIONS, HETZNER_NETWORK_ZONES, HetznerAuth, HetznerProviderSettings, type ProviderKindView, type ProviderPermission } from "@islet/protocol";
+import { IsletError, HETZNER_LOCATIONS, HETZNER_NETWORK_ZONES, HetznerAuth, HetznerProviderSettings, type ProviderKindView, type ProviderPermission } from "@islet/protocol";
 import { parseOrThrow } from "@islet/core";
 import type { Transport } from "@islet/aws";
 import { type HetznerConfigInput, hetznerProvider, OBJECT_STORAGE_LOCATIONS, objectStorageEndpoint, testHetznerConnection, ZONE_LOCATIONS } from "@islet/provider-hetzner";
@@ -125,15 +125,15 @@ export function hetznerKind(options: HetznerKindOptions = {}): ProviderKindDefin
     view,
     define(input, given) {
       const s = parseOrThrow(HetznerProviderSettings, input, "provider");
-      if (!given) throw new HangarError("invalid_spec", "a provider needs credentials (auth)", { path: "auth" });
+      if (!given) throw new IsletError("invalid_spec", "a provider needs credentials (auth)", { path: "auth" });
       const auth = parseOrThrow(HetznerAuth, { method: "token", ...given }, "auth");
       const outside = s.locations.filter((l) => !(ZONE_LOCATIONS[s.networkZone] as readonly string[]).includes(l));
-      if (outside.length) throw new HangarError("invalid_spec", `${outside.join(", ")} is not in the ${s.networkZone} region`, { path: "locations" });
+      if (outside.length) throw new IsletError("invalid_spec", `${outside.join(", ")} is not in the ${s.networkZone} region`, { path: "locations" });
       // The broker dials a server's address over SSH, outside the outbound guard: for a provider a person adds, only
       // the public addresses Hetzner gives (IPv4 or IPv6), never a private Network's.
-      if (s.address === "private") throw new HangarError("invalid_spec", "private addresses are for a shared provider the operator runs; choose public IPv4 or IPv6 only", { path: "address" });
-      if (s.createBucket && !s.snapshotBucket) throw new HangarError("invalid_spec", "name the bucket to make", { path: "snapshotBucket" });
-      if (s.snapshotBucket && !(auth.s3AccessKeyId && auth.s3SecretAccessKey)) throw new HangarError("invalid_spec", "a snapshot bucket needs the store's S3 keys", { path: "auth.s3AccessKeyId" });
+      if (s.address === "private") throw new IsletError("invalid_spec", "private addresses are for a shared provider the operator runs; choose public IPv4 or IPv6 only", { path: "address" });
+      if (s.createBucket && !s.snapshotBucket) throw new IsletError("invalid_spec", "name the bucket to make", { path: "snapshotBucket" });
+      if (s.snapshotBucket && !(auth.s3AccessKeyId && auth.s3SecretAccessKey)) throw new IsletError("invalid_spec", "a snapshot bucket needs the store's S3 keys", { path: "auth.s3AccessKeyId" });
       const settings: ProviderSettingsRow = Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined));
       return { settings, auth: auth as unknown as ProviderAuthRow };
     },

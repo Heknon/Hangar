@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { HangarError } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
 import { redactSecrets, type Logger } from "@islet/telemetry";
 import { otlpRecordSink } from "@islet/telemetry/otlp-logs";
 import type { BrokerConfig } from "../config.ts";
@@ -168,7 +168,7 @@ export function auditSinks(
         try {
           write(clean);
         } catch (error) {
-          options.logger.error("Writing the audit trail failed; check audit.sinks", { error: HangarError.wrap(error) });
+          options.logger.error("Writing the audit trail failed; check audit.sinks", { error: IsletError.wrap(error) });
         }
       }
     },
@@ -194,7 +194,7 @@ export function auditor(log: AuditLog, now: () => number): Audited {
       entry("ok");
       return out;
     } catch (error) {
-      entry(HangarError.wrap(error).code);
+      entry(IsletError.wrap(error).code);
       throw error;
     }
   };

@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { ComponentName, type ComponentStatus, type HangarCustomizations } from "@islet/protocol";
+import { ComponentName, type ComponentStatus, type IsletCustomizations } from "@islet/protocol";
 import { COMPONENT_COMMANDS } from "@islet/core";
 import type { Identity } from "./proc.ts";
 import { satisfies } from "./runtimes/semver.ts";
@@ -75,7 +75,7 @@ export function selectComponents(options: {
   needed: readonly ComponentName[];
   bundle: readonly BundleComponent[];
   image: Map<string, Found>;
-  tools?: HangarCustomizations["tools"];
+  tools?: IsletCustomizations["tools"];
   ranges?: Partial<Record<ComponentName, string>>;
 }): Choice[] {
   return options.needed.map((name): Choice => {

@@ -1,6 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
-import { HangarError, ProviderInput, ProviderUpdate, type Capabilities, type ProbeResult, type ProviderKindView, type ProviderTestResult, type ProviderView } from "@islet/protocol";
+import { IsletError, ProviderInput, ProviderUpdate, type Capabilities, type ProbeResult, type ProviderKindView, type ProviderTestResult, type ProviderView } from "@islet/protocol";
 import { parseOrThrow } from "@islet/core";
 import { inProcessClient, type ProviderClient } from "@islet/provider-kit";
 import { addEnvironmentNames, addPersonal, addSecrets, type Logger, silentLogger, withContext } from "@islet/telemetry";
@@ -23,7 +23,7 @@ export { kubeIdentity } from "./provider-kinds.ts";
 function keepsItsCluster(current: Pick<ProviderRow, "settings" | "auth">, next: KindDefinition, typed: Record<string, unknown> | undefined): void {
   const before = current.settings.apiServer;
   if (current.auth.method !== "kubeconfig" || next.auth.method !== "kubeconfig" || !before || next.settings.apiServer === before || typed?.context !== undefined) return;
-  throw new HangarError("conflict", `this kubeconfig's context ${String(next.auth.context ?? "")} is ${String(next.settings.apiServer)}, not ${String(before)} as before: choose the context to use explicitly`, { path: "auth.context", retryable: false });
+  throw new IsletError("conflict", `this kubeconfig's context ${String(next.auth.context ?? "")} is ${String(next.settings.apiServer)}, not ${String(before)} as before: choose the context to use explicitly`, { path: "auth.context", retryable: false });
 }
 
 /** What the provider list needs of probing (next.md section 6): stored results to show, and a probe to run on save and test. */
@@ -91,7 +91,7 @@ export function labelledClient(client: ProviderClient, label: string, onCall?: O
           onCall?.(label, verb, (performance.now() - started) / 1000, "ok");
           return out;
         } catch (error) {
-          onCall?.(label, verb, (performance.now() - started) / 1000, HangarError.wrap(error).code);
+          onCall?.(label, verb, (performance.now() - started) / 1000, IsletError.wrap(error).code);
           throw error;
         }
       }),
@@ -165,7 +165,7 @@ export class Providers {
     this.#kubeClient = options.kubeClient ?? ((auth) => kubeClient(auth));
     for (const kind of [...BUILT_IN_KINDS, ...(options.kinds ?? [])]) this.#kinds.set(kind.view.kind, kind);
     this.#attachGateway = options.attachGateway ?? (async (_user, id) => {
-      throw new HangarError("invalid_spec", `no gateway ${id}`, { path: "gateway" });
+      throw new IsletError("invalid_spec", `no gateway ${id}`, { path: "gateway" });
     });
     const fallback = options.config.defaultProvider;
     if (fallback && !this.shared[fallback]) throw new Error(`defaultProvider ${fallback} is not configured`);
@@ -184,14 +184,14 @@ export class Providers {
   async resolve(user: Principal, name: string | undefined): Promise<ResolvedProvider> {
     if (name === undefined) {
       const fallback = this.defaultName;
-      if (!fallback) throw new HangarError("invalid_spec", "no provider given and this broker has no shared provider", { path: "provider" });
+      if (!fallback) throw new IsletError("invalid_spec", "no provider given and this broker has no shared provider", { path: "provider" });
       return { scope: "shared", owner: "", name: fallback, client: this.shared[fallback]! };
     }
     const own = this.#enabled ? await this.#store.getProvider(user.id, name) : undefined;
     if (own) return { scope: "user", owner: own.owner, name, client: this.#instance(own) };
     const shared = this.shared[name];
     if (shared) return { scope: "shared", owner: "", name, client: shared };
-    throw new HangarError("invalid_spec", `provider ${name} is not configured`, { path: "provider" });
+    throw new IsletError("invalid_spec", `provider ${name} is not configured`, { path: "provider" });
   }
 
   /** The provider an environment was created on, whoever is asking. */
@@ -217,11 +217,11 @@ export class Providers {
     this.scope([row]);
     if (row.providerScope === "shared") {
       const client = this.shared[row.provider];
-      if (!client) throw new HangarError("backend_unavailable", `provider ${row.provider} is no longer configured`);
+      if (!client) throw new IsletError("backend_unavailable", `provider ${row.provider} is no longer configured`);
       return this.#guarded(client);
     }
     const own = this.#enabled ? await this.#store.getProvider(row.providerOwner, row.provider) : undefined;
-    if (!own) throw new HangarError("backend_unavailable", `provider ${row.providerOwner}/${row.provider} no longer exists`);
+    if (!own) throw new IsletError("backend_unavailable", `provider ${row.providerOwner}/${row.provider} no longer exists`);
     // Its stored probe results may name its namespace and identity, before any call to it adds them.
     this.#identify(own);
     return this.#guarded(this.#instance(own));
@@ -231,13 +231,13 @@ export class Providers {
   async forKey(key: ProbeKey): Promise<ProviderClient> {
     if (key.providerScope === "shared") {
       const client = this.shared[key.provider];
-      if (!client) throw new HangarError("backend_unavailable", `provider ${key.provider} is no longer configured`);
+      if (!client) throw new IsletError("backend_unavailable", `provider ${key.provider} is no longer configured`);
       return this.#guarded(client);
     }
     addPersonal([key.providerOwner]);
     addPersonal([key.provider], { idShaped: true });
     const own = this.#enabled ? await this.#store.getProvider(key.providerOwner, key.provider) : undefined;
-    if (!own) throw new HangarError("backend_unavailable", `provider ${key.providerOwner}/${key.provider} no longer exists`);
+    if (!own) throw new IsletError("backend_unavailable", `provider ${key.providerOwner}/${key.provider} no longer exists`);
     this.#identify(own);
     return this.#guarded(this.#instance(own));
   }
@@ -333,7 +333,7 @@ export class Providers {
     const own = this.#enabled ? await this.#store.getProvider(user.id, name) : undefined;
     if (own) return this.#withProbes(this.#view(own, counts.get(`user/${own.owner}/${name}`) ?? 0), userKey(own));
     if (this.shared[name]) return this.#withProbes(this.#sharedView(name, counts.get(`shared//${name}`) ?? 0), sharedKey(name));
-    throw new HangarError("not_found", `provider ${name} not found`);
+    throw new IsletError("not_found", `provider ${name} not found`);
   }
 
   /**
@@ -345,8 +345,8 @@ export class Providers {
     const own = this.#enabled ? await this.#store.getProvider(user.id, name) : undefined;
     if (own) return this.#probes?.run(userKey(own), this.#instance(own));
     const shared = this.shared[name];
-    if (!shared) throw new HangarError("not_found", `provider ${name} not found`);
-    if (!user.admin) throw new HangarError("forbidden", `only an admin can check shared provider ${name}; it is checked on its own once a day`);
+    if (!shared) throw new IsletError("not_found", `provider ${name} not found`);
+    if (!user.admin) throw new IsletError("forbidden", `only an admin can check shared provider ${name}; it is checked on its own once a day`);
     return this.#probes?.run(sharedKey(name), shared);
   }
 
@@ -388,7 +388,7 @@ export class Providers {
       keepsItsCluster(current, definition, input.auth);
       if (input.gateway && input.gateway !== current.settings.gateway) await this.#attachGateway(user, input.gateway);
       const row = await this.#store.updateProvider({ owner: user.id, name, description: input.description, ...definition });
-      if (!row) throw new HangarError("not_found", `provider ${name} not found`);
+      if (!row) throw new IsletError("not_found", `provider ${name} not found`);
       // Its config or credentials changed: what was found before no longer holds, nor what it could not price.
       await this.#probes?.forget(userKey(row));
       await this.#store.forgetUnpriced("user", user.id, name);
@@ -401,7 +401,7 @@ export class Providers {
     await this.#audited(user.id, `providers.delete:${name}`, async () => {
       await this.#own(user, name);
       const live = await this.#store.liveEnvsOnUserProvider(user.id, name);
-      if (live > 0) throw new HangarError("conflict", `provider ${name} still has ${live} environment${live === 1 ? "" : "s"}; delete them first`, { retryable: false });
+      if (live > 0) throw new IsletError("conflict", `provider ${name} still has ${live} environment${live === 1 ? "" : "s"}; delete them first`, { retryable: false });
       await this.#beforeDelete?.(user.id, name);
       await this.#store.deleteProvider(user.id, name);
       await this.#probes?.forget({ providerScope: "user", providerOwner: user.id, provider: name });
@@ -448,12 +448,12 @@ export class Providers {
   }
 
   #requireEnabled(): void {
-    if (!this.#enabled) throw new HangarError("forbidden", "user-defined providers are disabled on this broker");
+    if (!this.#enabled) throw new IsletError("forbidden", "user-defined providers are disabled on this broker");
   }
 
   async #own(user: Principal, name: string): Promise<ProviderRow> {
     const row = this.#enabled ? await this.#store.getProvider(user.id, name) : undefined;
-    if (!row) throw new HangarError("not_found", `provider ${name} not found`);
+    if (!row) throw new IsletError("not_found", `provider ${name} not found`);
     return row;
   }
 
@@ -470,7 +470,7 @@ export class Providers {
       identity: {
         issuer: this.#identity?.issuer() ?? config.identityIssuer ?? config.publicUrl,
         token: (subject, audience) => {
-          if (!this.#identity) throw new HangarError("backend_unavailable", "this broker has no identity issuer");
+          if (!this.#identity) throw new IsletError("backend_unavailable", "this broker has no identity issuer");
           return this.#identity.token(subject, audience);
         },
       },
@@ -479,7 +479,7 @@ export class Providers {
 
   #kind(name: string): ProviderKindDefinition {
     const kind = this.#kinds.get(name);
-    if (!kind) throw new HangarError("invalid_spec", `this broker has no provider kind ${name}; it offers ${[...this.#kinds.keys()].join(", ")}`, { path: "kind" });
+    if (!kind) throw new IsletError("invalid_spec", `this broker has no provider kind ${name}; it offers ${[...this.#kinds.keys()].join(", ")}`, { path: "kind" });
     return kind;
   }
 

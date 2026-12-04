@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { CONTROL_RUNTIME, HangarError, OS_ECOSYSTEMS, Policy, type ResolvedVolume, type ArtifactoryEcosystems, type Ecosystem, type OperatorEnvironment, type PackageOverrides, type ResolvedSpec, type RuntimeRequest } from "@islet/protocol";
+import { CONTROL_RUNTIME, IsletError, OS_ECOSYSTEMS, Policy, type ResolvedVolume, type ArtifactoryEcosystems, type Ecosystem, type OperatorEnvironment, type PackageOverrides, type ResolvedSpec, type RuntimeRequest } from "@islet/protocol";
 import { joinInstructions, operatorInstructions } from "./instructions.ts";
 import { parseOrThrow } from "./parse.ts";
 
@@ -50,7 +50,7 @@ export function permissivePolicy(): Policy {
 }
 
 const deny = (path: string, message: string): never => {
-  throw new HangarError("policy_denied", message, { path });
+  throw new IsletError("policy_denied", message, { path });
 };
 
 export function defaultNetworkProfile(policy: Policy): string | undefined {
@@ -63,13 +63,13 @@ export function stdioIdentity(command: string, args: readonly string[] = []): st
   if (command.startsWith("/")) return command;
   if (command === "uvx" || command === "npx") {
     const pkg = args.find((arg) => !arg.startsWith("-"));
-    if (!pkg) throw new HangarError("invalid_spec", `${command} needs a package argument`);
+    if (!pkg) throw new IsletError("invalid_spec", `${command} needs a package argument`);
     const pinned = command === "uvx" ? /^[^=<>@]+==[\w.]+$/.test(pkg) || /^[^@]+@[\w.]+$/.test(pkg) : /^(@[^/]+\/)?[^@]+@\d[\w.-]*$/.test(pkg);
-    if (!pinned) throw new HangarError("policy_denied", `${command} package ${pkg} is not pinned to a version`);
+    if (!pinned) throw new IsletError("policy_denied", `${command} package ${pkg} is not pinned to a version`);
     const name = command === "uvx" ? pkg.split(/==|@/)[0]! : pkg.replace(/@[^@]+$/, "");
     return `${command}:${name}`;
   }
-  throw new HangarError("policy_denied", `stdio command ${command} must be an absolute path or a pinned uvx/npx package`);
+  throw new IsletError("policy_denied", `stdio command ${command} must be an absolute path or a pinned uvx/npx package`);
 }
 
 /** Skill refs must be pinned: an OCI tag or digest, or a git tag-like ref. Branch names are refused. */
@@ -232,7 +232,7 @@ function lifecycleWithin(requested: Lifecycle, policy: Policy): Lifecycle {
   if (out.pause && out.idleTimeout !== out.pause[0]!.idle) out.pause = [{ ...out.pause[0]!, idle: out.idleTimeout }, ...out.pause.slice(1)];
   if (maxTtl && (!out.ttl || parseDuration(out.ttl) > parseDuration(maxTtl))) out.ttl = maxTtl;
   if (out.idleTimeout && out.ttl && parseDuration(out.ttl) <= parseDuration(out.idleTimeout)) {
-    throw new HangarError("invalid_spec", `lifecycle.ttl (${out.ttl}) must be longer than lifecycle.idleTimeout (${out.idleTimeout})`, {
+    throw new IsletError("invalid_spec", `lifecycle.ttl (${out.ttl}) must be longer than lifecycle.idleTimeout (${out.idleTimeout})`, {
       path: "customizations.hangar.lifecycle.ttl",
     });
   }

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { ChosenName, HangarError, ImageInput, TemplateInput, type ImageView, type Spec, type TemplateView } from "@islet/protocol";
+import { ChosenName, IsletError, ImageInput, TemplateInput, type ImageView, type Spec, type TemplateView } from "@islet/protocol";
 import { parseOrThrow, parseSpecText, sha256 } from "@islet/core";
 import type { BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
@@ -73,7 +73,7 @@ export class Templates {
     if (own) return this.#view(own, user);
     const shared = this.shared.get(name);
     if (shared) return sharedView(shared);
-    throw new HangarError("not_found", `template ${name} not found`);
+    throw new IsletError("not_found", `template ${name} not found`);
   }
 
   async create(user: Principal, body: unknown): Promise<TemplateItem> {
@@ -88,17 +88,17 @@ export class Templates {
   async update(user: Principal, name: string, body: unknown): Promise<TemplateItem> {
     return this.#audited(user.id, `templates.update:${name}`, async () => {
       const input = parseOrThrow(TemplateUpdate, body, "template");
-      if (input.name !== undefined && input.name !== name) throw new HangarError("invalid_spec", "templates cannot be renamed; copy it instead", { path: "name" });
+      if (input.name !== undefined && input.name !== name) throw new IsletError("invalid_spec", "templates cannot be renamed; copy it instead", { path: "name" });
       checkSource(input.source);
       const row = await this.#store.updateTemplate({ ...input, owner: user.id, name, description: input.description });
-      if (!row) throw new HangarError("not_found", `template ${name} not found`);
+      if (!row) throw new IsletError("not_found", `template ${name} not found`);
       return this.#view(row, user);
     });
   }
 
   async delete(user: Principal, name: string): Promise<void> {
     await this.#audited(user.id, `templates.delete:${name}`, async () => {
-      if (!(await this.#store.deleteTemplate(user.id, name))) throw new HangarError("not_found", `template ${name} not found`);
+      if (!(await this.#store.deleteTemplate(user.id, name))) throw new IsletError("not_found", `template ${name} not found`);
     });
   }
 
@@ -150,10 +150,10 @@ export class Templates {
         counted: { owner: row.owner, name: row.name },
       };
     }
-    if (parts) throw new HangarError("invalid_spec", `template ${name} does not exist`, { path: "template" });
+    if (parts) throw new IsletError("invalid_spec", `template ${name} does not exist`, { path: "template" });
     if (name === this.#defaultName) return { defaults: {}, template: fallback && { name: fallback.name, spec: fallback.spec } };
     const shared = this.shared.get(name);
-    if (!shared) throw new HangarError("invalid_spec", `template ${name} does not exist`, { path: "template" });
+    if (!shared) throw new IsletError("invalid_spec", `template ${name} does not exist`, { path: "template" });
     return { defaults: fallback?.spec ?? {}, template: { name: shared.name, spec: shared.spec } };
   }
 
@@ -168,7 +168,7 @@ export class Templates {
 
   async #visible(user: Principal, author: string, name: string): Promise<TemplateRow> {
     const row = await this.#find(user, author, name);
-    if (!row) throw new HangarError("not_found", `template ${author}/${name} not found`);
+    if (!row) throw new IsletError("not_found", `template ${author}/${name} not found`);
     return row;
   }
 
@@ -193,7 +193,7 @@ function checkSource(source: string): void {
   try {
     parseSpecText(source, "source");
   } catch (error) {
-    if (error instanceof HangarError) throw new HangarError(error.code, error.message, { path: error.path ? `source.${error.path}` : "source" });
+    if (error instanceof IsletError) throw new IsletError(error.code, error.message, { path: error.path ? `source.${error.path}` : "source" });
     throw error;
   }
 }
@@ -248,8 +248,8 @@ export class Images {
 
   async delete(user: Principal, id: string): Promise<void> {
     await this.#audited(user.id, `images.delete:${id}`, async () => {
-      if (this.#shared.some((image) => image.id === id)) throw new HangarError("forbidden", "shared images are managed in the broker's config");
-      if (!(await this.#store.deleteImage(user.id, id))) throw new HangarError("not_found", `image ${id} not found`);
+      if (this.#shared.some((image) => image.id === id)) throw new IsletError("forbidden", "shared images are managed in the broker's config");
+      if (!(await this.#store.deleteImage(user.id, id))) throw new IsletError("not_found", `image ${id} not found`);
     });
   }
 }

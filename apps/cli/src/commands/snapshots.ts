@@ -1,4 +1,4 @@
-import { capabilityLabel, HangarError, SnapshotName, type ForkPlan, type Snapshot } from "@islet/protocol";
+import { capabilityLabel, IsletError, SnapshotName, type ForkPlan, type Snapshot } from "@islet/protocol";
 import { clientFor, environments, type Environments } from "../api.ts";
 import { parse, parseSeconds, positionals } from "../args.ts";
 import { age, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
@@ -19,7 +19,7 @@ function checkSnapshotName(name: string, usage: string): void {
 /** One of an environment's snapshots, by name or id. */
 async function findSnapshot(api: Environments, ref: string, wanted: string): Promise<Snapshot> {
   const found = (await api.snapshots(ref)).find((s) => s.name === wanted || s.id === wanted);
-  if (!found) throw new HangarError("not_found", `${ref} has no snapshot ${wanted}; hangar snapshot list ${ref} shows its snapshots`);
+  if (!found) throw new IsletError("not_found", `${ref} has no snapshot ${wanted}; hangar snapshot list ${ref} shows its snapshots`);
   return found;
 }
 
@@ -146,7 +146,7 @@ async function snapshotDelete(argv: string[], ctx: Ctx): Promise<number> {
   await confirmByName(ctx, label, values.yes, snapshotDeleteUsage, `hangar snapshot delete ${ref} ${label}${values.forget ? " --forget" : ""}`);
   const done = await api.deleteSnapshot(snapshot.id, { forget: values.forget }).catch((error: unknown) => {
     // Its store refused or could not be reached: the broker keeps it, marked; say what can be done.
-    if (!values.forget && error instanceof HangarError && (error.code === "forbidden" || error.code === "backend_unavailable"))
+    if (!values.forget && error instanceof IsletError && (error.code === "forbidden" || error.code === "backend_unavailable"))
       ctx.err(`snapshot ${label} is kept: its store could not delete it\n${next(`fix the bucket's keys (hangar bucket update <bucket>) and delete it again, or forget it: hangar snapshot delete ${ref} ${label} --forget`)}`);
     throw error;
   });

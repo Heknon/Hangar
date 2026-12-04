@@ -1,4 +1,4 @@
-import { CONTROL_PORT, HangarError, type AssertionConfig, type EnvironmentTelemetry, type GitCredential, type HangarAccess, type ResolvedSpec, type RuntimeRequest } from "@islet/protocol";
+import { CONTROL_PORT, IsletError, type AssertionConfig, type EnvironmentTelemetry, type GitCredential, type IsletAccess, type ResolvedSpec, type RuntimeRequest } from "@islet/protocol";
 import { COMPONENT_COMMANDS, canonicalJson, componentsScript, neededComponents, parseSize, sha256 } from "@islet/core";
 import type { KubernetesConfig } from "./config.ts";
 import type { KubeObject } from "./kube.ts";
@@ -101,14 +101,14 @@ const quantity = (size: string) => `${Math.ceil(parseSize(size) / 1e6)}M`;
 
 /** Fields the pod is built from; anything else in the spec is handled by bootstrap. */
 export function podInputs(spec: ResolvedSpec, config: KubernetesConfig) {
-  if (!spec.image) throw new HangarError("unsupported_field", "the kubernetes provider runs prebuilt images; build an image and set `image`", { path: "build" });
+  if (!spec.image) throw new IsletError("unsupported_field", "the kubernetes provider runs prebuilt images; build an image and set `image`", { path: "build" });
   if (spec.features && Object.keys(spec.features).length > 0) {
-    throw new HangarError("unsupported_field", "the kubernetes provider cannot install features at start; bake them into the image", { path: "features" });
+    throw new IsletError("unsupported_field", "the kubernetes provider cannot install features at start; bake them into the image", { path: "features" });
   }
   const hangar = spec.customizations.hangar;
   const profileName = hangar.network ?? config.defaultNetworkProfile;
   if (profileName !== undefined && !config.networkProfiles[profileName]) {
-    throw new HangarError("unsupported_field", `network profile ${profileName} is not configured on this provider`, { path: "customizations.hangar.network" });
+    throw new IsletError("unsupported_field", `network profile ${profileName} is not configured on this provider`, { path: "customizations.hangar.network" });
   }
   return {
     image: spec.image,
@@ -153,7 +153,7 @@ export const envPrefix = (envId: string) => `envs/${envId}/`;
 export function diskPlan(spec: ResolvedSpec, podName: string, envId: string): { claim: string; prefix?: string; shared: boolean; exclusive: boolean } | undefined {
   const hangar = spec.customizations.hangar;
   if (hangar.lifecycle?.persistent === false && hangar.volume) {
-    throw new HangarError("invalid_spec", "a storage volume keeps the workspace across stops; it cannot be combined with lifecycle.persistent: false", { path: "customizations.hangar.storage" });
+    throw new IsletError("invalid_spec", "a storage volume keeps the workspace across stops; it cannot be combined with lifecycle.persistent: false", { path: "customizations.hangar.storage" });
   }
   const volume = hangar.volume;
   if (volume && volume.scope !== "environment") {
@@ -424,7 +424,7 @@ export interface InputsFile {
   secrets: Record<string, string>;
   assertion?: AssertionConfig;
   git?: GitCredential;
-  hangar?: HangarAccess;
+  hangar?: IsletAccess;
   telemetry?: EnvironmentTelemetry;
   context?: { name?: string; url?: string; region?: string };
 }
