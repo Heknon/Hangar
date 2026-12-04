@@ -69,7 +69,7 @@ Both make:
   Parameter Store parameter;
 - optionally, the snapshot bucket;
 - optionally, EC2 Spot's service-linked role (`create_spot_role`, `CreateSpotRole`), which spot launches need
-  once per account (step 6 of the connection test below);
+  once per account (step 7 of the connection test below);
 - optionally, a VPC with one public subnet per zone and a security group that lets the broker reach the
   published ports (32768 to 60999).
 
@@ -149,7 +149,12 @@ The test runs these steps in order and stops at the first one that fails:
    warning, and the test says which feature goes without it.
 5. **what cannot be scoped**: a note that Describe, Pricing and Cost Explorer calls cannot be limited by tag,
    so the role can read every instance's and volume's description in the region.
-6. **spot role**, when the provider's capacity is `spot` or `spot-with-fallback`: iam:GetRole for EC2 Spot's
+6. **network**: the subnets and security groups a launch uses, or with none set the region's default
+   subnets and their VPC's default group, are described. Each one not tagged `hangar-managed=true` is asked of
+   the policy simulator on its own ARN; when the role may not launch into it (not listed in the setup), the
+   test fails, since every launch would. A region without a default VPC fails the same way until Subnets
+   and Security groups are set.
+7. **spot role**, when the provider's capacity is `spot` or `spot-with-fallback`: iam:GetRole for EC2 Spot's
    service-linked role, `AWSServiceRoleForEC2Spot`. Without it, every spot launch fails, because AWS makes it
    on the first spot request only for a caller that may create service-linked roles, and Hangar's role may
    not. A missing role is a warning with the fix: set `create_spot_role = true` (`CreateSpotRole=true`) in
@@ -157,7 +162,7 @@ The test runs these steps in order and stops at the first one that fails:
    `aws iam create-service-linked-role --aws-service-name spot.amazonaws.com`. An account has one; making
    it a second time fails, so leave the setting off when it exists. A spec can ask for spot on an on-demand
    provider; the test does not check then.
-7. **snapshot bucket**, when the provider names one: put, get and delete a test object through the role. With
+8. **snapshot bucket**, when the provider names one: put, get and delete a test object through the role. With
    "Make the bucket" checked, the test creates the bucket first and tags it `hangar-managed=true`. When the
    account already owns a bucket by that name, the test configures it only if it carries that tag (the
    setup's bucket does). Otherwise it changes nothing and fails: configuring replaces the bucket's policy,

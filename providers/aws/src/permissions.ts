@@ -56,7 +56,7 @@ export const AWS_PERMISSIONS: AwsPermission[] = [
     name: "describe EC2",
     need: "required",
     scope: "account",
-    actions: ["ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeSnapshots", "ec2:DescribeSubnets", "ec2:DescribeAvailabilityZones", "ec2:DescribeInstanceTypes", "ec2:DescribeInstanceTypeOfferings"],
+    actions: ["ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeSnapshots", "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups", "ec2:DescribeAvailabilityZones", "ec2:DescribeInstanceTypes", "ec2:DescribeInstanceTypeOfferings"],
     why: "Status, placement and the probe. Describe calls cannot be limited to tagged resources: the role can read every instance's and volume's description in the region.",
   },
   {

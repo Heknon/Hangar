@@ -195,6 +195,7 @@ resource "aws_iam_role_policy" "hangar" {
           "ec2:DescribeVolumes",
           "ec2:DescribeSnapshots",
           "ec2:DescribeSubnets",
+          "ec2:DescribeSecurityGroups",
           "ec2:DescribeAvailabilityZones",
           "ec2:DescribeInstanceTypes",
           "ec2:DescribeInstanceTypeOfferings"

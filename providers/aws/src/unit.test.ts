@@ -274,7 +274,7 @@ describe("the connection test", () => {
   it("signs in, assumes the role, finds every permission and checks the bucket", async () => {
     const checks = await run({ snapshotBucket: "hangar-test-snaps", createBucket: true });
     expect(checks.filter((c) => !c.ok)).toEqual([]);
-    expect(checks.map((c) => c.name)).toEqual(["signs in", "assumes the role", "permissions", "what cannot be scoped", "snapshot bucket"]);
+    expect(checks.map((c) => c.name)).toEqual(["signs in", "assumes the role", "permissions", "what cannot be scoped", "network", "snapshot bucket"]);
     expect(checks.find((c) => c.name === "what cannot be scoped")!.message).toContain("Describe, Pricing and Cost Explorer");
   });
 
@@ -287,6 +287,36 @@ describe("the connection test", () => {
       expect(checks.find((c) => c.name === "optional permissions")).toMatchObject({ ok: false, warning: true, message: expect.stringContaining("billed cost (ce:GetCostAndUsage)") });
     } finally {
       fake.denied.clear();
+    }
+  });
+
+  it("fails when the role may not launch into the subnets and security groups it would use, the default VPC's included", async () => {
+    const network = async (extra: Partial<Parameters<typeof testConnection>[0]> = {}) => (await run(extra)).find((c) => c.name === "network")!;
+    try {
+      // Untagged but allowed (listed in the setup): fine.
+      expect(await network()).toMatchObject({ ok: true, message: expect.stringContaining("the default VPC's") });
+      // The default VPC's subnets, untagged and not listed: every launch would be refused, so the test fails.
+      fake.deniedResources.add(":subnet/");
+      const refused = await network();
+      expect(refused).toMatchObject({ ok: false });
+      expect(refused.warning).toBeUndefined();
+      expect(refused.message).toContain("subnet-0fake000000000000");
+      expect(refused.message).toContain("the default VPC's");
+      expect(refused.message).toContain("SubnetIds");
+      // Tagged hangar-managed=true: not asked of the simulator at all.
+      for (const id of ["subnet-0fake000000000000", "subnet-0fake000000000001", "subnet-0fake000000000002"]) fake.networkTags.set(id, { "hangar-managed": "true" });
+      expect(await network()).toMatchObject({ ok: true });
+      // Named ones that are not refused, and a group that is.
+      fake.deniedResources.clear();
+      fake.deniedResources.add(":security-group/sg-0theirs");
+      const named = await network({ subnetIds: ["subnet-0fake000000000001"], securityGroupIds: ["sg-0theirs000000000"] });
+      expect(named.ok).toBe(false);
+      expect(named.message).toContain("sg-0theirs000000000");
+      expect(named.message).not.toContain("default VPC");
+      expect(await network({ subnetIds: ["subnet-0nosuch0000000000"] })).toMatchObject({ ok: false, message: "none of the subnets set was found in this region" });
+    } finally {
+      fake.deniedResources.clear();
+      fake.networkTags.clear();
     }
   });
 

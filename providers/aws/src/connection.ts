@@ -2,7 +2,7 @@ import { awsClient, isAwsError, type AwsClientOptions } from "@hangar/aws";
 import { isIP } from "node:net";
 import { awsApi, roleCredentials, type CredentialSource, WEB_IDENTITY_AUDIENCE, webIdentityCredentials, webIdentitySubject } from "./api.ts";
 import { checkBucket, createBucket, partitionOf } from "./bucket.ts";
-import { simulationPlan, SPOT_ROLE, UNSCOPED_NOTE } from "./permissions.ts";
+import { MANAGED_TAG, simulationPlan, SPOT_ROLE, UNSCOPED_NOTE } from "./permissions.ts";
 
 export interface ConnectionCheck {
   name: string;
@@ -23,6 +23,9 @@ export interface ConnectionOptions {
   client?: Pick<AwsClientOptions, "transport" | "endpoints">;
   snapshotBucket?: string | undefined;
   createBucket?: boolean;
+  /** The provider's subnets and security groups; empty, the region's default subnets and their VPC's default group. */
+  subnetIds?: readonly string[];
+  securityGroupIds?: readonly string[];
   /** The provider's capacity uses spot: the test checks the account has EC2 Spot's service-linked role. */
   spot?: boolean;
   now?: () => number;
@@ -95,6 +98,7 @@ export async function testConnection(options: ConnectionOptions): Promise<Connec
     checks.push({ name: "permissions", ok: false, warning: true, message: isAwsError(error, "AccessDenied") ? "the role may not run IAM's policy simulator (iam:SimulatePrincipalPolicy), so its permissions were not checked" : `IAM's policy simulator did not answer (${code(error)})` });
   }
   checks.push({ name: "what cannot be scoped", ok: true, message: UNSCOPED_NOTE });
+  checks.push(await networkCheck(role, options, account));
 
   if (options.spot) {
     const make = `set create_spot_role = true (CreateSpotRole=true) in the setup, or run once: aws iam create-service-linked-role --aws-service-name ${SPOT_ROLE.service}`;
@@ -111,6 +115,39 @@ export async function testConnection(options: ConnectionOptions): Promise<Connec
     checks.push(result.ok ? { name: "snapshot bucket", ok: true, message: options.createBucket ? "Made the bucket (public access blocked, encrypted, TLS only) and wrote, read and deleted a test object" : "Wrote, read and deleted a test object" } : { name: "snapshot bucket", ok: false, message: `the bucket failed at ${result.step}: ${result.reason}` });
   }
   return checks;
+}
+
+/**
+ * The subnets and security groups a launch uses (the default VPC's when none are set): the role launches only into
+ * ones tagged hangar-managed=true or listed in the setup (permissions.ts, LaunchInto*). An untagged one is asked of
+ * the policy simulator on its own ARN; one the role may not use fails the test, since every launch would.
+ */
+async function networkCheck(role: ReturnType<typeof awsApi>, options: ConnectionOptions, account: string): Promise<ConnectionCheck> {
+  const named = !!(options.subnetIds?.length || options.securityGroupIds?.length);
+  const whose = named ? "" : " (the default VPC's, since no subnets or security groups are set)";
+  const fix = `List them in the setup (subnet_ids and security_group_ids in Terraform, SubnetIds and SecurityGroupIds in CloudFormation), or tag them ${MANAGED_TAG}=true`;
+  let network: Awaited<ReturnType<typeof role.network>>;
+  try {
+    network = await role.network(options.subnetIds ?? [], options.securityGroupIds ?? []);
+  } catch (error) {
+    return { name: "network", ok: false, warning: true, message: `the subnets and security groups could not be read (${code(error)}), so whether the role may launch into them was not checked` };
+  }
+  if (!network.subnets.length) return { name: "network", ok: false, message: named ? "none of the subnets set was found in this region" : "this region has no default VPC: set the provider's Subnets and Security groups" };
+  const all = [...network.subnets.map((s) => ({ kind: "subnet", id: s.id, tags: s.tags })), ...network.groups.map((g) => ({ kind: "security-group", id: g.id, tags: g.tags }))];
+  const untagged = all.filter((r) => r.tags[MANAGED_TAG] !== "true");
+  const refused: string[] = [];
+  const unchecked: string[] = [];
+  for (const r of untagged) {
+    try {
+      const decision = (await role.simulate(options.roleArn, ["ec2:RunInstances"], {}, `arn:${partitionOf(options.region)}:ec2:${options.region}:${account}:${r.kind}/${r.id}`)).get("ec2:RunInstances");
+      if (decision !== "allowed") refused.push(r.id);
+    } catch {
+      unchecked.push(r.id);
+    }
+  }
+  if (refused.length) return { name: "network", ok: false, message: `the role may not launch into ${refused.join(", ")}${whose}: not tagged ${MANAGED_TAG}=true and not listed in the setup, so every launch would be refused. ${fix}` };
+  if (unchecked.length) return { name: "network", ok: false, warning: true, message: `${unchecked.join(", ")}${whose} are not tagged ${MANAGED_TAG}=true; unless the setup lists them, every launch will be refused. ${fix}` };
+  return { name: "network", ok: true, message: `Launches go into ${network.subnets.length} subnet(s) and ${network.groups.length} security group(s)${whose}, each tagged ${MANAGED_TAG}=true or listed in the setup` };
 }
 
 /** Why AWS could not fetch the issuer's keys, or undefined when it is public https. */

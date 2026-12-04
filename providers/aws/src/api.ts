@@ -326,6 +326,19 @@ export function awsApi(client: AwsClient) {
       const answer = await ec2("DescribeSubnets", numbered("SubnetId", subnetIds));
       return items(answer, "subnetSet").map((item) => ({ subnetId: text(item, "subnetId") ?? "", az: text(item, "availabilityZone") ?? "" }));
     },
+    /**
+     * The subnets and security groups a launch uses, with their tags: the ones named, or with none named the
+     * region's default subnets (one per zone) and their VPC's default group, which a launch without them takes.
+     */
+    async network(subnetIds: readonly string[], groupIds: readonly string[]): Promise<{ subnets: { id: string; vpcId: string; tags: Record<string, string> }[]; groups: { id: string; tags: Record<string, string> }[] }> {
+      const subnetAnswer = await ec2("DescribeSubnets", subnetIds.length ? numbered("SubnetId", subnetIds) : filters({ "default-for-az": ["true"] }));
+      const subnets = items(subnetAnswer, "subnetSet").map((item) => ({ id: text(item, "subnetId") ?? "", vpcId: text(item, "vpcId") ?? "", tags: tags(item) }));
+      const vpcs = [...new Set(subnets.map((s) => s.vpcId).filter(Boolean))];
+      if (!groupIds.length && !vpcs.length) return { subnets, groups: [] };
+      const groupAnswer = await ec2("DescribeSecurityGroups", groupIds.length ? numbered("GroupId", groupIds) : filters({ "group-name": ["default"], "vpc-id": vpcs }));
+      const groups = items(groupAnswer, "securityGroupInfo").map((item) => ({ id: text(item, "groupId") ?? "", tags: tags(item) }));
+      return { subnets, groups };
+    },
     async zones(): Promise<string[]> {
       const answer = await ec2("DescribeAvailabilityZones", filters({ state: ["available"] }));
       return items(answer, "availabilityZoneInfo").map((item) => text(item, "zoneName") ?? "").filter(Boolean);

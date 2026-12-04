@@ -202,6 +202,8 @@ export function awsKind(options: AwsKindOptions = {}): ProviderKindDefinition {
         snapshotBucket: s.snapshotBucket,
         createBucket: s.createBucket,
         spot: s.capacity === "spot" || s.capacity === "spot-with-fallback",
+        subnetIds: s.subnetIds ?? [],
+        securityGroupIds: s.securityGroupIds ?? [],
         now: ctx.now,
       });
       return { ok: checks.every((check) => check.ok || check.warning), testedAt: new Date(ctx.now()).toISOString(), checks };

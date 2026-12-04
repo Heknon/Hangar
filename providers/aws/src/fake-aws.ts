@@ -115,6 +115,10 @@ export interface FakeAws {
   spotCapacity: boolean;
   /** Off: the account has no EC2 Spot service-linked role (iam:GetRole answers NoSuchEntity). */
   spotRole: boolean;
+  /** Tags on the fake's subnets and security groups (the default VPC's: untagged unless set here). */
+  networkTags: Map<string, Record<string, string>>;
+  /** Resource ARNs (substrings) the policy simulator answers implicitDeny for, whatever the action. */
+  deniedResources: Set<string>;
   /** Zones where every launch fails with InsufficientInstanceCapacity. */
   noCapacityIn: Set<string>;
   /** Set: the instance's helper refuses every sealed command, answering this text (the leak test's echo of a secret). */
@@ -167,6 +171,9 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
   const denied = new Set<string>();
   const zones = ["a", "b", "c"].map((z) => `${region}${z}`);
   const subnets = new Map(zones.map((az, i) => [`subnet-0fake00000000000${i}`, az]));
+  const DEFAULT_GROUP = "sg-0fakedefault0000";
+  const networkTags = new Map<string, Record<string, string>>();
+  const deniedResources = new Set<string>();
   let ips = 10;
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const later = (fn: () => void, ms = stepMs) => {
@@ -415,8 +422,16 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
         return wrap(`<instanceTypeSet>${types.map((t) => `<item><instanceType>${t}</instanceType><hibernationSupported>${/^(t3|c7i|m7i|c6i|r7i)\./.test(t)}</hibernationSupported></item>`).join("")}</instanceTypeSet>`);
       }
       case "DescribeSubnets": {
-        const ids = indexed(p, "SubnetId");
-        return wrap(`<subnetSet>${ids.filter((s) => subnets.has(s)).map((s) => `<item><subnetId>${s}</subnetId><availabilityZone>${subnets.get(s)}</availabilityZone><vpcId>vpc-0fake</vpcId></item>`).join("")}</subnetSet>`);
+        // Named, or the default ones (every fake subnet is its zone's default).
+        const named = indexed(p, "SubnetId");
+        const ids = named.length ? named : tagFilters(p).some((f) => f.name === "default-for-az" && f.values.includes("true")) ? [...subnets.keys()] : [];
+        return wrap(`<subnetSet>${ids.filter((s) => subnets.has(s)).map((s) => `<item><subnetId>${s}</subnetId><availabilityZone>${subnets.get(s)}</availabilityZone><vpcId>vpc-0fake</vpcId><defaultForAz>true</defaultForAz>${tagSet(networkTags.get(s) ?? {})}</item>`).join("")}</subnetSet>`);
+      }
+      case "DescribeSecurityGroups": {
+        const named = indexed(p, "GroupId");
+        const byFilter = tagFilters(p);
+        const ids = named.length ? named : byFilter.some((f) => f.name === "group-name" && f.values.includes("default")) && byFilter.some((f) => f.name === "vpc-id" && f.values.includes("vpc-0fake")) ? [DEFAULT_GROUP] : [];
+        return wrap(`<securityGroupInfo>${ids.map((g) => `<item><groupId>${g}</groupId><groupName>${g === DEFAULT_GROUP ? "default" : g}</groupName><vpcId>vpc-0fake</vpcId>${tagSet(networkTags.get(g) ?? {})}</item>`).join("")}</securityGroupInfo>`);
       }
       case "DescribeAvailabilityZones":
         return wrap(`<availabilityZoneInfo>${zones.map((z) => `<item><zoneName>${z}</zoneName><zoneState>available</zoneState></item>`).join("")}</availabilityZoneInfo>`);
@@ -454,7 +469,9 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
     if (action !== "SimulatePrincipalPolicy") throw new AwsFault("InvalidAction");
     if (p.get("PolicySourceArn") !== roleArn) throw new AwsFault("NoSuchEntity", 404);
     const actions = indexed(p, "ActionNames.member");
-    const results = actions.map((a) => `<member><EvalActionName>${a}</EvalActionName><EvalDecision>${denied.has(a) ? "implicitDeny" : "allowed"}</EvalDecision></member>`).join("");
+    const resource = p.get("ResourceArns.member.1") ?? "*";
+    const refused = (a: string) => denied.has(a) || [...deniedResources].some((r) => resource.includes(r));
+    const results = actions.map((a) => `<member><EvalActionName>${a}</EvalActionName><EvalDecision>${refused(a) ? "implicitDeny" : "allowed"}</EvalDecision></member>`).join("");
     return `<SimulatePrincipalPolicyResponse><SimulatePrincipalPolicyResult><IsTruncated>false</IsTruncated><EvaluationResults>${results}</EvaluationResults></SimulatePrincipalPolicyResult></SimulatePrincipalPolicyResponse>`;
   };
 
@@ -669,6 +686,8 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
     denied,
     spotCapacity: true,
     spotRole: true,
+    networkTags,
+    deniedResources,
     noCapacityIn: new Set(),
     interrupt(instanceId) {
       const instance = instances.get(instanceId);
