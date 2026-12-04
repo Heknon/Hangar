@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -60,6 +60,13 @@ describe("the docs and the public site beside the console", () => {
     writeFileSync(join(dir, "docs/404.html"), "<title>no such page</title>");
     writeFileSync(join(dir, "site/index.html"), "<title>landing</title>");
     writeFileSync(join(dir, "_site/site.css"), "body{}");
+    // Links: one to a file outside the root, one (a directory) leading out of it, one that stays inside.
+    const outside = tempDir();
+    writeFileSync(join(outside, "secret.txt"), "not served");
+    writeFileSync(join(outside, "page.html"), "<title>outside</title>");
+    symlinkSync(join(outside, "secret.txt"), join(dir, "secret.txt"));
+    symlinkSync(outside, join(dir, "docs/elsewhere"));
+    symlinkSync(join(dir, "docs/getting-started.html"), join(dir, "docs/start.html"));
     const listen = async (handler: StaticHandler) => {
       const s = createServer((req, res) => {
         if (!handler(req, res)) res.writeHead(404).end("api 404");
@@ -83,7 +90,18 @@ describe("the docs and the public site beside the console", () => {
     }
     const missing = await rawRequest(`${url}/docs/no-such-page`);
     expect([missing.status, missing.body]).toEqual([404, "<title>no such page</title>"]);
+    // The 404 page itself, asked for by name, still says 404.
+    for (const path of ["/docs/404", "/docs/404.html"]) expect([path, (await rawRequest(`${url}${path}`)).status]).toEqual([path, 404]);
     expect((await rawRequest(`${url}/_site/site.css`)).headers["content-type"]).toBe("text/css; charset=utf-8");
+  });
+
+  it("follows no link out of the root", async () => {
+    expect((await rawRequest(`${url}/secret.txt`)).body).not.toContain("not served");
+    const out = await rawRequest(`${url}/docs/elsewhere/page`);
+    expect([out.status, out.body]).toEqual([404, "<title>no such page</title>"]);
+    expect((await rawRequest(`${url}/docs/elsewhere/secret.txt`)).body).toBe("api 404");
+    // A link that stays inside is served.
+    expect((await rawRequest(`${url}/docs/start`)).body).toBe("<title>getting started</title>");
   });
 
   it("self-hosted: / is the console, and the landing page is not served at all", async () => {

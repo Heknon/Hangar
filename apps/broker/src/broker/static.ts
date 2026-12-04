@@ -1,4 +1,4 @@
-import { createReadStream, existsSync, statSync } from "node:fs";
+import { createReadStream, existsSync, realpathSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,8 +50,9 @@ const hasCookie = (req: IncomingMessage, names: readonly string[]) =>
  * Serves the built console (a single-page app) and, beside it, the docs and the public site that apps/site builds
  * into the same directory: files by path; for an extension-less path, `<path>.html` or `<path>/index.html` (the
  * docs' pages), a 404 page for anything else under `/docs`, and the console's `index.html` for the rest.
- * `/site/` is only ever served as the landing page. Vite's content-hashed `/assets/*` are cached for a year;
- * everything else revalidates.
+ * `/site/` is only ever served as the landing page, and the docs' 404 page always with status 404. A file is
+ * served only where it really is under `root`: a symbolic link that leads out of it is not followed. Vite's
+ * content-hashed `/assets/*` are cached for a year; everything else revalidates.
  */
 export function staticHandler(root: string, options: StaticOptions = {}): StaticHandler {
   const base = resolve(root);
@@ -69,10 +70,14 @@ export function staticHandler(root: string, options: StaticOptions = {}): Static
     if (req.method === "HEAD") res.end();
     else createReadStream(file).pipe(res);
   };
+  let realBase: string | undefined;
+  /** The size of the file at `path`, if it is one and it is under the root once links are resolved. */
   const fileAt = (path: string) => {
     try {
       const stat = statSync(path);
-      return stat.isFile() ? stat.size : undefined;
+      if (!stat.isFile()) return undefined;
+      realBase ??= realpathSync(base);
+      return realpathSync(path).startsWith(`${realBase}${sep}`) ? stat.size : undefined;
     } catch {
       return undefined;
     }
@@ -89,10 +94,12 @@ export function staticHandler(root: string, options: StaticOptions = {}): Static
     if (path.includes("\0")) return false;
     const file = normalize(join(base, path));
     if (file !== base && !file.startsWith(`${base}${sep}`)) return false;
+    const notFoundPage = join(base, "docs", "404.html");
     const serve = (candidate: string, status = 200, vary?: string) => {
       const size = fileAt(candidate);
       if (size === undefined) return false;
-      send(req, res, candidate, size, status, vary);
+      // However it is asked for (/docs/404, /docs/404.html), the 404 page says 404.
+      send(req, res, candidate, size, candidate === notFoundPage ? 404 : status, vary);
       return true;
     };
     const site = join(base, "site");
@@ -107,7 +114,7 @@ export function staticHandler(root: string, options: StaticOptions = {}): Static
     const inDocs = file === docs || file.startsWith(`${docs}${sep}`);
     if (inDocs) {
       if (serve(`${file.replace(/[\\/]+$/, "")}.html`) || serve(join(file, "index.html"))) return true;
-      return serve(join(docs, "404.html"), 404);
+      return serve(notFoundPage, 404);
     }
     return serve(join(base, "index.html"));
   };
