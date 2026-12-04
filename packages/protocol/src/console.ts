@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ProbeResult } from "./fork.ts";
-import { PlacementCapabilities, UnmetField } from "./placement.ts";
+import { Capacity, PlacementCapabilities, UnmetField } from "./placement.ts";
 import { EnvIdForms } from "./provider.ts";
 
 /**
@@ -79,7 +79,7 @@ export const CreateApiTokenResponse = ApiToken.extend({ token: z.string() });
 
 /**
  * A kind of user provider. The broker serves each kind's settings as data (GET /v1/provider-kinds), so this is
- * any name it offers: `kubernetes` and `openshift` today.
+ * any name it offers: `kubernetes`, `openshift` and `aws` today.
  */
 export const ProviderKind = z.string().regex(/^[a-z][a-z0-9-]{0,30}$/, "a provider kind, like kubernetes");
 
@@ -105,6 +105,52 @@ export const KubernetesProviderSettings = z.object({
   runtimeClassName: z.string().optional(),
   imagePullSecrets: z.array(z.string()).default([]),
 });
+
+/**
+ * How the broker signs in to AWS before it assumes the provider's role (next.md section 9, "AWS"):
+ *
+ * - `identity` (keyless, recommended): a token from the broker's own workload identity issuer, exchanged with
+ *   AssumeRoleWithWebIdentity. The role trusts the issuer as an IAM OIDC provider and pins the token's audience and
+ *   subject; no AWS secret is stored anywhere.
+ * - `accessKey`: the user's own access key (stored encrypted, write-only), with the provider's ExternalId.
+ * - `broker`: the broker's own AWS identity, when the operator gave it one, with the provider's ExternalId.
+ */
+export const AwsAuth = z.discriminatedUnion("method", [
+  z.object({ method: z.literal("identity") }),
+  z.object({
+    method: z.literal("accessKey"),
+    accessKeyId: z.string().regex(/^[A-Z0-9]{16,128}$/, "an access key id, like AKIA..."),
+    secretAccessKey: z.string().min(16).max(256),
+  }),
+  z.object({ method: z.literal("broker") }),
+]);
+export type AwsAuth = z.infer<typeof AwsAuth>;
+
+/** The settings of the `aws` kind: the role to assume, where environments run, and how they are reached. */
+export const AwsProviderSettings = z.object({
+  /** arn:aws:iam::123456789012:role/hangar, made by the hangar-aws Terraform module or CloudFormation stack. */
+  roleArn: z.string().regex(/^arn:aws[a-z-]*:iam::\d{12}:role\/[\w+=,.@/-]{1,512}$/, "a role ARN, like arn:aws:iam::123456789012:role/hangar"),
+  /** The ExternalId the role's trust policy requires: minted by the broker for this user, never chosen. */
+  externalId: z.string().regex(/^[A-Za-z0-9+=,.@:/-]{16,128}$/, "the ExternalId the broker gave"),
+  /** An AWS region, like eu-central-1. */
+  region: z.string().regex(/^[a-z]{2}(-gov|-iso[a-z]?)?-[a-z]+-\d$/, "an AWS region, like eu-central-1"),
+  /** The instance profile (name) that lets the instance's SSM agent register: the setup makes one. */
+  instanceProfile: z.string().regex(/^[\w+=,.@-]{1,128}$/, "an instance profile name"),
+  /** Where instances go; omitted: the region's default VPC, in the zone the instance type is offered in. */
+  subnetIds: z.array(z.string().regex(/^subnet-[0-9a-f]{8,17}$/, "a subnet id, like subnet-0abc...")).max(16).default([]),
+  /** Omitted: the VPC's default security group. */
+  securityGroupIds: z.array(z.string().regex(/^sg-[0-9a-f]{8,17}$/, "a security group id, like sg-0abc...")).max(5).default([]),
+  /** What a spec that names no capacity gets. */
+  capacity: Capacity.default("on-demand"),
+  /** Which of the instance's addresses the broker and gateway dial: its public one, or its private one (a VPN or peering). */
+  address: z.enum(["public", "private"]).default("public"),
+  /** An S3 bucket for this provider's environments' snapshots (next.md section 9); `createBucket` makes it on the connection test. */
+  snapshotBucket: z.string().regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/, "an S3 bucket name").optional(),
+  createBucket: z.boolean().default(false),
+  /** An AMI id instead of the current Ubuntu 24.04 one (it must have the SSM agent, podman, sh and openssl). */
+  imageId: z.string().regex(/^ami-[0-9a-f]{8,17}$/, "an AMI id, like ami-0abc...").optional(),
+});
+export type AwsProviderSettings = z.infer<typeof AwsProviderSettings>;
 
 /** POST /v1/providers; PUT /v1/providers/{name} (auth optional on PUT: omitted keeps the stored credential). */
 /**

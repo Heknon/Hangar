@@ -18,6 +18,7 @@
     "@hangar/bundle": "workspace:*",
     "@hangar/core": "workspace:*",
     "@hangar/protocol": "workspace:*",
+    "@hangar/provider-aws": "workspace:*",
     "@hangar/provider-devpod": "workspace:*",
     "@hangar/provider-docker": "workspace:*",
     "@hangar/provider-kit": "workspace:*",

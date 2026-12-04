@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -148,6 +148,8 @@ import { Zones } from "./zones.ts";
 import { checkForwardPorts, notExposed, Ports } from "./ports.ts";
 import { Networks, type NetworkRow } from "./networks.ts";
 import { IdentityIssuer } from "./identity.ts";
+import { awsCredentialChain, guardedTransport, KmsSigner, kmsRegion } from "./identity-kms.ts";
+import { awsClient } from "@hangar/aws";
 import { freeName } from "./names.ts";
 import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
@@ -238,6 +240,8 @@ export interface BrokerOptions {
   config: BrokerConfig;
   /** Set by createBroker: the deployment's telemetry key, which the operator's own gateways may ask for. */
   telemetryKey?: Buffer;
+  /** The key provider kinds derive their own secrets from (createBroker derives it from the encryption key). */
+  kindKey?: Buffer;
   /** Defaults to a pool on `config.database.url`. */
   db?: Db;
   /** Shared provider clients by name; defaults to clients built from `config.providers`. */
@@ -368,7 +372,10 @@ export async function createBroker(options: BrokerOptions): Promise<Broker> {
   }
   try {
     const store = await Store.open(tracedDb(db), box);
-    const broker = new Broker({ ...options, telemetryKey }, store, await loadSigner(store, config.publicUrl));
+    // Kinds' own keys (an AWS user's ExternalId) come from a secret of their own, kept in the database: every
+    // replica agrees, and they do not change with the encryption key.
+    const kindKey = await store.stableSecret("provider_kinds_key");
+    const broker = new Broker({ ...options, telemetryKey, kindKey }, store, await loadSigner(store, config.publicUrl));
     await broker.accounts.init();
     // Billing exists only in cloud mode (billing.md): a self-hosted broker never evaluates the module.
     if (config.mode === "cloud") {
@@ -412,6 +419,10 @@ function registerConfiguredSecrets(config: BrokerConfig, env: NodeJS.ProcessEnv)
   for (const forge of config.forges) registerSecret(forge.oauth?.clientSecret ?? fromEnv(forge.oauth?.clientSecretEnv));
   const store = config.snapshots.store;
   if (store.kind === "s3") for (const name of [store.secretAccessKeyEnv, store.sessionTokenEnv]) registerSecret(fromEnv(name));
+  const aws = config.userProviders.aws;
+  for (const name of [aws.accessKeyIdEnv, aws.secretAccessKeyEnv, aws.sessionTokenEnv]) registerSecret(fromEnv(name));
+  const kms = config.identitySigning?.kms;
+  if (kms) for (const name of [kms.accessKeyIdEnv, kms.secretAccessKeyEnv, kms.sessionTokenEnv]) registerSecret(fromEnv(name));
   registerSecret(fromEnv(config.telemetry.metrics.tokenEnv));
   registerSecret(fromEnv(config.background.cronSecretEnv));
   for (const sink of config.audit.sinks) if (sink.kind === "http") registerSecret(fromEnv(sink.tokenEnv));
@@ -603,6 +614,18 @@ export class Broker {
       attachGateway: (user, id) => this.gateways.attachable(user, id),
       ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}),
       ...(options.providerKinds ? { kinds: options.providerKinds } : {}),
+      ...(options.kindKey ? { kindKey: options.kindKey } : {}),
+      logger: this.logger,
+      // Keyless sign-in to a user's cloud: a token from the workload identity issuer (made below; read when used).
+      identity: {
+        issuer: () => this.identity.issuer,
+        token: async (subject, audience) => {
+          const { token } = await this.identity.mint({ sub: subject }, audience);
+          // Like an environment's token: never in a log line, an error or a trace.
+          addSecrets([token]);
+          return token;
+        },
+      },
       probes: {
         list: (key) => this.probes.list(key),
         run: (key, client) => (key ? this.probe(key, client) : this.#probeUnsaved(client)),
@@ -697,7 +720,7 @@ export class Broker {
     });
     this.ports = new Ports({ db: store.db, policy: this.policy, now: this.#now, gatewayUrl: (envId, runtime) => this.#servedAt(envId, runtime), hostRouting: !!config.gatewayHostSuffix });
     this.networks = new Networks({ db: store.db, now: this.#now });
-    this.identity = new IdentityIssuer({ store, issuer: config.identityIssuer ?? config.publicUrl, now: this.#now });
+    this.identity = new IdentityIssuer({ store, issuer: config.identityIssuer ?? config.publicUrl, now: this.#now, ...(config.identitySigning?.kms ? this.#kmsSigners(config.identitySigning.kms) : {}) });
     this.#networkLimiter = new EnvRateLimiter(NETWORK_CALLS_PER_MINUTE, 60_000, this.#now);
     this.zones = new Zones({
       store,
@@ -2450,6 +2473,29 @@ export class Broker {
   }
 
   // ---- Workload identity (next.md section 19; docs/architecture.md, "Workload identity") ----
+
+  /**
+   * The issuer's key in AWS KMS, and the keys it replaced (published, never signing). The broker's credentials for
+   * KMS: the variables broker.yaml names when they are set, otherwise AWS's default chain (environment, a web
+   * identity such as EKS IRSA, the instance role), refreshed before they expire. Every call goes through the
+   * outbound guard; the metadata service's one address is the only private one its guard allows.
+   */
+  #kmsSigners(kms: NonNullable<NonNullable<BrokerConfig["identitySigning"]>["kms"]>): { kms: KmsSigner; kmsPrevious: KmsSigner[] } {
+    const transport = guardedTransport(kms.allowPrivate);
+    const signer = (keyArn: string) => {
+      const region = kmsRegion(keyArn);
+      const chain = awsCredentialChain({ env: this.#env, region, transport, imdsTransport: guardedTransport(["169.254.169.254/32"]), now: this.#now });
+      const credentials = () => {
+        const accessKeyId = this.#env[kms.accessKeyIdEnv];
+        const secretAccessKey = this.#env[kms.secretAccessKeyEnv];
+        const sessionToken = this.#env[kms.sessionTokenEnv];
+        if (accessKeyId && secretAccessKey) return { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) };
+        return chain();
+      };
+      return new KmsSigner(keyArn, awsClient({ region, credentials, transport, ...(kms.endpoint ? { endpoints: { kms: kms.endpoint } } : {}), backoffMs: [300, 1000] }));
+    };
+    return { kms: signer(kms.keyArn), kmsPrevious: kms.previousKeyArns.map(signer) };
+  }
 
   /**
    * POST /v1/environment/identity-token: a token for the environment, for `audience`, from the broker's OIDC

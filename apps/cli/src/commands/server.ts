@@ -389,13 +389,14 @@ async function gatewayStart(argv: string[], ctx: Ctx): Promise<number> {
   return untilSignal([gateway], () => tracing.shutdown());
 }
 
-const KINDS = ["docker", "kubernetes", "ssh", "devpod", "memory"] as const;
+const KINDS = ["docker", "kubernetes", "ssh", "devpod", "aws", "memory"] as const;
 type Kind = (typeof KINDS)[number];
 const MAINS: Record<Kind, () => Promise<{ main(argv: string[], options?: { self?: string[] }): Promise<void> }>> = {
   docker: () => import("@hangar/provider-docker/main"),
   kubernetes: () => import("@hangar/provider-kubernetes/main"),
   ssh: () => import("@hangar/provider-ssh/main"),
   devpod: () => import("@hangar/provider-devpod/main"),
+  aws: () => import("@hangar/provider-aws/main"),
   memory: () => import("@hangar/provider-memory/main"),
 };
 
@@ -406,9 +407,10 @@ Run one of Hangar's providers on its own: as a CLI provider, one verb per
 call with the request on stdin, or with --serve as an HTTP provider. In
 broker.yaml, a provider's cli is this command, so it needs no install.
 
-Kinds: ${KINDS.join(", ")} (memory is for tests). Each takes
-its own options; see docs/architecture.md. A third-party provider is any
-program that speaks the provider protocol.
+Kinds: ${KINDS.join(", ")} (memory is for
+tests). Each takes its own options; see docs/architecture.md and
+docs/aws.md. A third-party provider is any program that speaks the
+provider protocol.
 `;
 
 async function providerServe(argv: string[], ctx: Ctx): Promise<number> {

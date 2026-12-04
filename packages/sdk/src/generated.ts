@@ -1445,7 +1445,7 @@ export type ProviderPermission = {
   name: string;
   need: "required" | "diagnostics" | "disks" | "reads";
   resource?: string;
-  scope: "namespace" | "cluster";
+  scope: "namespace" | "cluster" | "tagged" | "account";
   subresource?: string;
   verbs?: string[];
   why: string;

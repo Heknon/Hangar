@@ -80,6 +80,11 @@ export const CAPABILITY_LABELS: Record<string, string> = {
   "snapshots.disk": "Disk snapshots",
   "snapshots.light": "Light snapshots",
   snapshotStore: "Snapshot store",
+  "pause.suspend": "Pause by hibernating",
+  "capacity.spot": "Spot capacity",
+  "instance-types": "Machine sizes offered here",
+  "quota.on-demand": "Room in the on-demand quota",
+  "quota.spot": "Room in the spot quota",
 };
 
 /** The label for a capability name, or the name itself for one this table does not know yet. */

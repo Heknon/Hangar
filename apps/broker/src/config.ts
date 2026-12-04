@@ -137,6 +137,26 @@ const UserProviders = z.strictObject({
   networkProfiles: KubernetesConfig.shape.networkProfiles,
   /** Egress to the broker (forge tokens) on user clusters; an IP-literal environmentBrokerUrl is added automatically. */
   brokerEgress: KubernetesConfig.shape.brokerEgress,
+  /** The `aws` kind (next.md section 9, "AWS"). */
+  aws: z
+    .strictObject({
+      /**
+       * The broker's own AWS identity, which users may let assume their role instead of giving an access key
+       * (`auth.method: broker`): the variables holding its keys. Unset variables: that method is refused.
+       */
+      accessKeyIdEnv: z.string().default("HANGAR_AWS_ACCESS_KEY_ID"),
+      secretAccessKeyEnv: z.string().default("HANGAR_AWS_SECRET_ACCESS_KEY"),
+      sessionTokenEnv: z.string().default("HANGAR_AWS_SESSION_TOKEN"),
+      /** That identity's ARN, shown in the setup steps as the principal the role trusts. */
+      principalArn: z.string().optional(),
+      /** The CloudFormation template (deploy/cloudformation/hangar-aws) published to S3, for the setup's Quick-Create link. */
+      templateUrl: z.url().optional(),
+      /** Non-public addresses AWS calls may reach (VPC endpoints), as CIDRs; every other private address is refused. */
+      allowPrivate: z.array(z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8")).default([]),
+      /** Service endpoints instead of AWS's public ones (VPC endpoints): `{ ec2: "https://vpce-...ec2.eu-central-1.vpce.amazonaws.com" }`. */
+      endpoints: z.record(z.string(), z.url()).default({}),
+    })
+    .default({ accessKeyIdEnv: "HANGAR_AWS_ACCESS_KEY_ID", secretAccessKeyEnv: "HANGAR_AWS_SECRET_ACCESS_KEY", sessionTokenEnv: "HANGAR_AWS_SESSION_TOKEN", allowPrivate: [], endpoints: {} }),
 });
 
 const ForgeOAuth = z
@@ -482,6 +502,7 @@ export const BrokerConfig = z.strictObject({
     allowInsecureTls: false,
     networkProfiles: {},
     brokerEgress: [],
+    aws: { accessKeyIdEnv: "HANGAR_AWS_ACCESS_KEY_ID", secretAccessKeyEnv: "HANGAR_AWS_SECRET_ACCESS_KEY", sessionTokenEnv: "HANGAR_AWS_SESSION_TOKEN", allowPrivate: [], endpoints: {} },
   }),
   /**
    * Where environment snapshots are stored when policy enables them (policy `snapshots`). The default is
@@ -548,6 +569,30 @@ export const BrokerConfig = z.strictObject({
   environmentGatewayUrl: z.url().optional(),
   /** The workload identity issuer URL (tokens' `iss`; clouds fetch its discovery document); defaults to publicUrl. */
   identityIssuer: z.url().optional(),
+  /**
+   * Where the workload identity issuer's signing key lives. Default: the broker's store (RS256, rotated). `kms`: an
+   * asymmetric ECC_NIST_P256 SIGN_VERIFY key in AWS KMS, by ARN (ES256, signed by KMS; the private key never
+   * leaves it). The broker's credentials for KMS come from the variables named here when they are set, and
+   * otherwise from AWS's default chain (AWS_ACCESS_KEY_ID..., a web identity such as EKS IRSA, the instance
+   * role); its calls go through the outbound guard, so a VPC endpoint's private address must be in `allowPrivate`.
+   */
+  identitySigning: z
+    .strictObject({
+      kms: z
+        .strictObject({
+          keyArn: z.string().regex(/^arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:key\/[\w-]+$/, "expected a KMS key ARN like arn:aws:kms:eu-central-1:123456789012:key/<id>"),
+          /** Keys that signed before keyArn (a rotation): their public halves stay in the JWKS so tokens they signed verify. */
+          previousKeyArns: z.array(z.string().regex(/^arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:key\/[\w-]+$/, "expected a KMS key ARN")).default([]),
+          accessKeyIdEnv: z.string().default("HANGAR_KMS_ACCESS_KEY_ID"),
+          secretAccessKeyEnv: z.string().default("HANGAR_KMS_SECRET_ACCESS_KEY"),
+          sessionTokenEnv: z.string().default("HANGAR_KMS_SESSION_TOKEN"),
+          /** KMS's URL instead of the region's public one (a VPC endpoint). */
+          endpoint: z.url().optional(),
+          allowPrivate: z.array(z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8")).default([]),
+        })
+        .optional(),
+    })
+    .optional(),
   /** Base images the console's builder offers to everyone. */
   images: z.array(z.strictObject({ ref: z.string().min(1), label: z.string().min(1), description: z.string().optional(), defaultUser: z.string().optional() })).default([]),
   /**

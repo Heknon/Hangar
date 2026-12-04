@@ -39,6 +39,12 @@ export const DockerConfig = z.strictObject({
    * relayed. Name it per daemon (`docker-host-1`): containers on two daemons cannot reach each other's addresses.
    */
   directNetwork: z.string().regex(/^[a-z0-9][a-z0-9.-]{0,63}$/).optional(),
+  /**
+   * Where each environment's disk is on the docker host, instead of named volumes: `<volumeRoot>/<envId>/workspace`
+   * and `.../home` are bind-mounted, and must exist. The caller owns that disk (a cloud provider's data volume), so
+   * delete never removes it. Unset: named volumes, removed on delete unless keepDisk.
+   */
+  volumeRoot: z.string().regex(/^\/[A-Za-z0-9_./-]*$/).optional(),
 });
 export type DockerConfig = z.output<typeof DockerConfig>;
 export type DockerConfigInput = z.input<typeof DockerConfig>;

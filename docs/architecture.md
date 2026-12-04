@@ -1129,10 +1129,17 @@ name is another subject. A trust policy names one environment by its whole `sub`
 never part of what it matches. The control runtime keeps one for the audience
 `hangar` at `HANGAR_IDENTITY_TOKEN_FILE` (`/run/hangar/identity/token`), refreshed when 5 minutes of it remain;
 `hangar identity token` prints it while it has a minute left, else asks the broker, and `--audience
-sts.amazonaws.com` asks the broker for another audience. `policy.identity.enabled` turns it off. `apps/broker/src/fake-aws-sts.ts` is AWS
-STS's `AssumeRoleWithWebIdentity`, written from its documentation (OIDC provider URL and client IDs, discovery,
-JWKS, trust conditions on `:sub` and `:aud`), which the tests use. `hangar_identity_tokens` counts issued tokens,
+sts.amazonaws.com` asks the broker for another audience. `policy.identity.enabled` turns it off. The fake STS
+(`@hangar/aws/testing`, re-exported by `apps/broker/src/fake-aws-sts.ts`) is AWS STS's
+`AssumeRoleWithWebIdentity`, written from its documentation (OIDC provider URL and client IDs, discovery, JWKS,
+trust conditions on `:sub` and `:aud`), which the tests use. `hangar_identity_tokens` counts issued tokens,
 without labels.
+
+The same issuer signs the broker's own keyless sign-in to a user's AWS account (`aws-kind.ts`, through
+`KindContext.identity`): subject `provider:<ExternalId>`, audience `sts.amazonaws.com`, only `sub` among Hangar's
+claims, and never through `policy.identity` (it is the provider's credential, not an environment's). With
+broker.yaml `identitySigning.kms` the key lives in AWS KMS (`identity-kms.ts`): ES256 by KMS Sign, the JWKS from
+GetPublicKey, the `kid` the SHA-256 of the key ARN, no rotation by the broker (docs/aws.md).
 
 ## Move and cross-provider fork
 
@@ -1595,12 +1602,17 @@ typed into a kind's form is personal, and every `auth.` value secret (`formValue
 of telemetry without code of its own. Every value given is checked against its field's type, size, pattern and
 choices, shown or not, and values for fields a condition hides are dropped before the kind sees them. An edit
 leaves out empty text and empty lists, so the stored values stay. The built-in kinds are
-`kubernetes` and `openshift`; `BrokerOptions.providerKinds` adds more.
+`kubernetes`, `openshift` and `aws` ([aws.md](aws.md)); `BrokerOptions.providerKinds` adds more.
+
+A kind's `define` is given the owner's user id, and its `viewFor(owner)` serves that user's view when it holds
+something of theirs (the AWS kind's ExternalId). The `KindContext` gives a kind its own secrets
+(`secret(purpose)`), derived from the broker's encryption key so every replica agrees, and the broker's logger,
+so what its providers log in the background passes the broker's redaction.
 
 ## User-defined providers
 
-Users may register their own Kubernetes or OpenShift clusters (`userProviders.enabled`). The broker
-runs the kubernetes provider in-process for each one, with the user's credentials. An environment
+Users may register their own Kubernetes or OpenShift clusters, or AWS accounts (`userProviders.enabled`). The
+broker runs the kind's provider in-process for each one, with the user's credentials. An environment
 records the provider's scope, owner and name, and every later verb routes by that record, so someone
 an environment is shared with reaches the owner's cluster. A provider cannot be deleted while it still
 has environments.

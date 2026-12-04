@@ -933,7 +933,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const image = IMAGE_ROUTE.exec(path);
       if (image && method === "DELETE") return (await images.delete(user, decodeSegment(image[1]!)), sendJson(res, 200, {}));
 
-      if (method === "GET" && path === "/v1/provider-kinds") return sendJson(res, 200, { items: providers.kinds() });
+      if (method === "GET" && path === "/v1/provider-kinds") return sendJson(res, 200, { items: providers.kinds(user) });
       // Snapshot stores and what snapshots take (stores.ts).
       if (path === "/v1/stores") {
         if (method === "GET") return sendJson(res, 200, { items: await broker.stores.list(user) });

@@ -794,6 +794,17 @@ export class Store {
     await probe(this.db, "select 1", timeoutMs);
   }
 
+  /**
+   * A random 32-byte secret the broker makes the first time it is asked for and keeps (encrypted) from then on,
+   * the same for every replica. The provider kinds' keys (an AWS user's ExternalId, the owner-tag key) derive
+   * from it rather than from the encryption key, so they stay the same whatever happens to that key.
+   */
+  async stableSecret(key: string): Promise<Buffer> {
+    await this.db.query("insert into meta (key, value) values ($1, $2) on conflict do nothing", [key, this.#box.encrypt(randomBytes(32).toString("base64"))]);
+    const { rows } = await this.db.query<{ value: string }>("select value from meta where key = $1", [key]);
+    return Buffer.from(this.#box.decrypt(rows[0]!.value), "base64");
+  }
+
   async checkKey(timeoutMs = 5000): Promise<void> {
     const { rows } = await probe<{ value: string }>(this.db, "select value from meta where key = 'key_check'", timeoutMs);
     let ok = false;
