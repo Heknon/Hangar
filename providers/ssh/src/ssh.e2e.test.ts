@@ -138,7 +138,7 @@ describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", () => {
     }
     expect(status).toMatchObject({ state: "ready", running: [{ name: "control", kind: "ws", healthy: true }] });
     expect((await client.call("connect", { envId })).endpoints.map((e) => e.runtime)).toEqual(["control"]);
-    const uid = await exec(envId, ["sh", "-c", 'for p in /proc/[0-9]*; do case "$(tr "\\0" " " < $p/cmdline 2>/dev/null)" in *"$1$2"*) awk "/^Uid:/ {print \\$2}" $p/status;; esac; done | sort -u', "sh", "linux-x64/ha", "ngar environment control"]);
+    const uid = await exec(envId, ["sh", "-c", 'for p in /proc/[0-9]*; do case "$(tr "\\0" " " < $p/cmdline 2>/dev/null)" in *"$1$2"*) awk "/^Uid:/ {print \\$2}" $p/status;; esac; done | sort -u', "sh", "linux-x64/is", "let environment control"]);
     expect(uid.stdout.trim()).toBe((await exec(envId, ["id", "-u", "dev"])).stdout.trim());
     await client.call("delete", { envId });
     rmSync(out, { recursive: true, force: true });

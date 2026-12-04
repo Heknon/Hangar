@@ -241,7 +241,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     const dev = spawnSync("docker", ["exec", `${PREFIX}-${env.envId}`, "id", "-u", "dev"], { encoding: "utf8" }).stdout.trim();
     const ran = islet("run", "e2e-bare", "--", "id", "-u");
     expect([ran.code, ran.out.trim()]).toEqual([0, dev]);
-    const uid = spawnSync("docker", ["exec", `${PREFIX}-${env.envId}`, "sh", "-c", 'for p in /proc/[0-9]*; do case "$(tr "\\0" " " < $p/cmdline 2>/dev/null)" in *"$1$2"*) awk "/^Uid:/ {print \\$2}" $p/status;; esac; done | sort -u', "sh", "linux-x64/ha", "ngar environment control"], { encoding: "utf8" }).stdout.trim();
+    const uid = spawnSync("docker", ["exec", `${PREFIX}-${env.envId}`, "sh", "-c", 'for p in /proc/[0-9]*; do case "$(tr "\\0" " " < $p/cmdline 2>/dev/null)" in *"$1$2"*) awk "/^Uid:/ {print \\$2}" $p/status;; esac; done | sort -u', "sh", "linux-x64/is", "let environment control"], { encoding: "utf8" }).stdout.trim();
     expect(uid).toBe(dev);
     expectOk(islet("delete", "e2e-bare", "--yes"));
   }, 5 * 60_000);
