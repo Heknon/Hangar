@@ -1,68 +1,68 @@
 {
-  "note": "Recorded from the hangar CLI against a broker and gateway on one machine. Both providers are Hangar's in-memory test provider, one priced from the bundled AWS price sheet (eu-central-1), one from the bundled Hetzner sheet (fsn1), each running the bundle's control server and snapshot code. Euro prices are converted at a rate fixed for the recording (0.92 EUR per US dollar). Before the pause, the cost ledger was moved back two hours; the amounts are the broker's own arithmetic over it.",
+  "note": "Recorded from the islet CLI against a broker and gateway on one machine. Both providers are Islet's in-memory test provider, one priced from the bundled AWS price sheet (eu-central-1), one from the bundled Hetzner sheet (fsn1), each running the bundle's control server and snapshot code. Euro prices are converted at a rate fixed for the recording (0.92 EUR per US dollar). Before the pause, the cost ledger was moved back two hours; the amounts are the broker's own arithmetic over it.",
   "demos": {
     "hero": [
       {
-        "command": "hangar new api --provider aws --repo https://github.com/acme/api --cpus 2 --memory 4gb",
-        "output": "estimate: $0.0491/hr on aws (sample prices as of 2026-11-01)\ncreating api on aws: ready\napi is ready on aws (2 CPUs, 4gb memory; eu-central-1)\ncost: $0.0491/hr (estimate, sample prices as of 2026-11-01)\nnext: hangar shell api\n",
+        "command": "islet new api --provider aws --repo https://github.com/acme/api --cpus 2 --memory 4gb",
+        "output": "estimate: $0.0491/hr on aws (sample prices as of 2026-11-01)\ncreating api on aws: ready\napi is ready on aws (2 CPUs, 4gb memory; eu-central-1)\ncost: $0.0491/hr (estimate, sample prices as of 2026-11-01)\nnext: islet shell api\n",
         "code": 0
       },
       {
-        "command": "hangar move api --provider hetzner --yes",
-        "output": "would move api from aws to hetzner: it carries the repository's files, uncommitted work included, and agent history\n  A move carries the repository's files, uncommitted work included, and the paths the runtimes and agents keep; anything else on the disk (build output, installed packages) is rebuilt by the template's commands.\n  It is paused first, and moves from the snapshot it takes as it pauses.\n  Memory and running processes do not move: its runtimes start fresh on the new provider.\n  Its envId, name, shares, ports, networks and identity token subject stay the same.\napi is ready on hetzner (it was on aws), with the same envId env-7f3k2q\nnext: hangar shell api\n",
+        "command": "islet move api --provider hetzner --yes",
+        "output": "would move api from aws to hetzner: it carries the repository's files, uncommitted work included, and agent history\n  A move carries the repository's files, uncommitted work included, and the paths the runtimes and agents keep; anything else on the disk (build output, installed packages) is rebuilt by the template's commands.\n  It is paused first, and moves from the snapshot it takes as it pauses.\n  Memory and running processes do not move: its runtimes start fresh on the new provider.\n  Its envId, name, shares, ports, networks and identity token subject stay the same.\napi is ready on hetzner (it was on aws), with the same envId env-7f3k2q\nnext: islet shell api\n",
         "code": 0
       },
       {
-        "command": "hangar status api",
-        "output": "name       api\nenvId      env-7f3k2q\nstate      ready\nowner      alice\nprovider   hetzner\nsize       2 CPUs, 4gb memory\ncost       $0.0072/hr (estimate, sample prices as of 2026-11-01)\nspent      $0.00 so far, $0.00 this month (estimate)\nruns on    fsn1\ntemplate   default\nrepo       https://github.com/acme/api\nruntimes   control, agents\ncreated    2026-12-01T10:00:00Z (1m ago)\nactive     2026-12-01T10:00:00Z (1m ago)\nlifecycle  pauses in 1h if idle\nnext: hangar shell api\n",
+        "command": "islet status api",
+        "output": "name       api\nenvId      env-7f3k2q\nstate      ready\nowner      alice\nprovider   hetzner\nsize       2 CPUs, 4gb memory\ncost       $0.0072/hr (estimate, sample prices as of 2026-11-01)\nspent      $0.00 so far, $0.00 this month (estimate)\nruns on    fsn1\ntemplate   default\nrepo       https://github.com/acme/api\nruntimes   control, agents\ncreated    2026-12-01T10:00:00Z (1m ago)\nactive     2026-12-01T10:00:00Z (1m ago)\nlifecycle  pauses in 1h if idle\nnext: islet shell api\n",
         "code": 0
       }
     ],
     "carried": [
       {
-        "command": "hangar run api -- sh -c \"echo draft > NOTES.md\"",
+        "command": "islet run api -- sh -c \"echo draft > NOTES.md\"",
         "output": "",
         "code": 0
       },
       {
-        "command": "hangar move api --provider hetzner --yes",
-        "output": "would move api from aws to hetzner: it carries the repository's files, uncommitted work included, and agent history\n  A move carries the repository's files, uncommitted work included, and the paths the runtimes and agents keep; anything else on the disk (build output, installed packages) is rebuilt by the template's commands.\n  It is paused first, and moves from the snapshot it takes as it pauses.\n  Memory and running processes do not move: its runtimes start fresh on the new provider.\n  Its envId, name, shares, ports, networks and identity token subject stay the same.\napi is ready on hetzner (it was on aws), with the same envId env-7f3k2q\nnext: hangar shell api\n",
+        "command": "islet move api --provider hetzner --yes",
+        "output": "would move api from aws to hetzner: it carries the repository's files, uncommitted work included, and agent history\n  A move carries the repository's files, uncommitted work included, and the paths the runtimes and agents keep; anything else on the disk (build output, installed packages) is rebuilt by the template's commands.\n  It is paused first, and moves from the snapshot it takes as it pauses.\n  Memory and running processes do not move: its runtimes start fresh on the new provider.\n  Its envId, name, shares, ports, networks and identity token subject stay the same.\napi is ready on hetzner (it was on aws), with the same envId env-7f3k2q\nnext: islet shell api\n",
         "code": 0
       },
       {
-        "command": "hangar run api -- ls",
+        "command": "islet run api -- ls",
         "output": "NOTES.md\nREADME.md\npackage.json\nsrc\n",
         "code": 0
       }
     ],
     "pause": [
       {
-        "command": "hangar pause api-try",
-        "output": "pausing api-try: paused\napi-try paused (Stop) · disk kept · billed for storage · $0.0007/hr\nso far $0.01 (estimate)\nnext: hangar resume api-try\n",
+        "command": "islet pause api-try",
+        "output": "pausing api-try: paused\napi-try paused (Stop) · disk kept · billed for storage · $0.0007/hr\nso far $0.01 (estimate)\nnext: islet resume api-try\n",
         "code": 0
       },
       {
-        "command": "hangar cost api-try",
+        "command": "islet cost api-try",
         "output": "environment  api-try\nnow          $0.0007/hr (estimate, sample prices as of 2026-11-01)\nso far       $0.01 (estimate)\nthis month   $0.01\nas of        2026-12-01T10:00:00Z\n\nFROM (UTC)        TO     STATE          RATE        AMOUNT\n2026-12-01 10:00  now    paused (stop)  $0.0007/hr  $0.0000\n2026-12-01 08:00  10:00  ready          $0.0072/hr  $0.0144\n",
         "code": 0
       }
     ],
     "fork": [
       {
-        "command": "hangar fork api api-try",
-        "output": "forking api into api-try: ready\napi-try is ready, forked from api with the whole disk\nnext: hangar shell api-try\n",
+        "command": "islet fork api api-try",
+        "output": "forking api into api-try: ready\napi-try is ready, forked from api with the whole disk\nnext: islet shell api-try\n",
         "code": 0
       },
       {
-        "command": "hangar port preview api-try 3000",
-        "output": "Preview of port 3000 of api-try, for people who may connect to it:\nhttps://gateway.hangar.example.com/e/env-9m4x8d/p3000/\nnext: open the URL in a browser, or share it with --link 1h\n",
+        "command": "islet port preview api-try 3000",
+        "output": "Preview of port 3000 of api-try, for people who may connect to it:\nhttps://gateway.islet.example.com/e/env-9m4x8d/p3000/\nnext: open the URL in a browser, or share it with --link 1h\n",
         "code": 0
       }
     ],
     "status": [
       {
-        "command": "hangar status api",
-        "output": "name       api\nenvId      env-7f3k2q\nstate      ready\nowner      alice\nprovider   hetzner\nsize       2 CPUs, 4gb memory\ncost       $0.0072/hr (estimate, sample prices as of 2026-11-01)\nspent      $0.00 so far, $0.00 this month (estimate)\nruns on    fsn1\ntemplate   default\nrepo       https://github.com/acme/api\nruntimes   control, agents\ncreated    2026-12-01T10:00:00Z (1m ago)\nactive     2026-12-01T10:00:00Z (1m ago)\nlifecycle  pauses in 1h if idle\nnext: hangar shell api\n",
+        "command": "islet status api",
+        "output": "name       api\nenvId      env-7f3k2q\nstate      ready\nowner      alice\nprovider   hetzner\nsize       2 CPUs, 4gb memory\ncost       $0.0072/hr (estimate, sample prices as of 2026-11-01)\nspent      $0.00 so far, $0.00 this month (estimate)\nruns on    fsn1\ntemplate   default\nrepo       https://github.com/acme/api\nruntimes   control, agents\ncreated    2026-12-01T10:00:00Z (1m ago)\nactive     2026-12-01T10:00:00Z (1m ago)\nlifecycle  pauses in 1h if idle\nnext: islet shell api\n",
         "code": 0
       }
     ]

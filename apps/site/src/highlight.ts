@@ -10,7 +10,7 @@ const STRINGS: Rule[] = [["str", /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/y]];
 const NUMBERS: Rule = ["num", /\b\d+(?:\.\d+)?\b/y];
 
 const RULES: Record<string, Rule[]> = {
-  sh: [["com", /(?<=^|\s)#[^\n]*/y], ...STRINGS, ["cmd", /(?<=^|\n|&& |\| )(?:hangar|bun|curl|docker|git|kubectl|helm|terraform|ssh|export|cd|pip|npm|go)\b/y], ["lit", /(?<=\s)--?[a-z][\w-]*/y]],
+  sh: [["com", /(?<=^|\s)#[^\n]*/y], ...STRINGS, ["cmd", /(?<=^|\n|&& |\| )(?:islet|bun|curl|docker|git|kubectl|helm|terraform|ssh|export|cd|pip|npm|go)\b/y], ["lit", /(?<=\s)--?[a-z][\w-]*/y]],
   json: [["key", /"(?:[^"\\\n]|\\.)*"(?=\s*:)/y], ...STRINGS, NUMBERS, ["lit", /\b(?:true|false|null)\b/y]],
   yaml: [["com", /(?<=^|\s)#[^\n]*/y], ["key", /(?<=^|\n)\s*-?\s*[\w.-]+(?=:)/y], ...STRINGS, NUMBERS, ["lit", /\b(?:true|false|null)\b/y]],
   ts: [["com", /\/\/[^\n]*|\/\*[\s\S]*?\*\//y], ...STRINGS, ["str", /`(?:[^`\\]|\\.)*`/y], NUMBERS, ["key", /\b(?:import|from|export|const|let|await|async|function|return|new|if|else|for|of|throw|type|interface)\b/y], ["lit", /\b(?:true|false|null|undefined)\b/y]],

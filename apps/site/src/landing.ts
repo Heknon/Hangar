@@ -12,7 +12,7 @@ import { BRAND, CLI, FIRST_RUN_COMMAND, INSTALL_COMMAND, INSTALL_NEEDS, LOCAL_CL
 /**
  * The landing page at `/` in cloud mode (next.md section 15). Every claim on it is read from the code or the docs
  * it links to: each terminal from fixtures/demo.json (recorded from the CLI, demo.ts; only the playback timing is
- * the page's own), the calculator from the bundled price sheets, Hangar's prices from the broker's billing defaults,
+ * the page's own), the calculator from the bundled price sheets, Islet's prices from the broker's billing defaults,
  * and the console screenshot from the console (scripts/console-shot.ts). The install command is site-config.ts's.
  */
 
@@ -37,22 +37,22 @@ const CHATTER = /^(next: |creating |forking |pausing |resuming |estimate: |would
 /** What each terminal on the page shows, in order. */
 export const CUTS: Record<"hero" | "carried" | "pause" | "fork", Cut[]> = {
   hero: [
-    { demo: "hero", command: "hangar new", drop: CHATTER },
-    { demo: "hero", command: "hangar move", drop: CHATTER },
-    { demo: "status", command: "hangar status", keep: /^(envId|provider|cost) / },
+    { demo: "hero", command: "islet new", drop: CHATTER },
+    { demo: "hero", command: "islet move", drop: CHATTER },
+    { demo: "status", command: "islet status", keep: /^(envId|provider|cost) / },
   ],
   carried: [
-    { demo: "carried", command: "hangar run api -- sh" },
-    { demo: "carried", command: "hangar move", drop: CHATTER },
-    { demo: "carried", command: "hangar run api -- ls" },
+    { demo: "carried", command: "islet run api -- sh" },
+    { demo: "carried", command: "islet move", drop: CHATTER },
+    { demo: "carried", command: "islet run api -- ls" },
   ],
   pause: [
-    { demo: "pause", command: "hangar pause", drop: /^(next: |pausing )/ },
-    { demo: "pause", command: "hangar cost" },
+    { demo: "pause", command: "islet pause", drop: /^(next: |pausing )/ },
+    { demo: "pause", command: "islet cost" },
   ],
   fork: [
-    { demo: "fork", command: "hangar fork", drop: /^(next: |forking )/ },
-    { demo: "fork", command: "hangar port preview" },
+    { demo: "fork", command: "islet fork", drop: /^(next: |forking )/ },
+    { demo: "fork", command: "islet port preview" },
   ],
 };
 
@@ -151,7 +151,7 @@ ${numberField("disk", "Disk (GB)", 1, 16384, 1, DEFAULTS.diskGb)}
 </form>`;
 }
 
-/** Hangar's own price, in one sentence, from the broker's billing defaults; the full table is the docs' Plans. */
+/** Islet's own price, in one sentence, from the broker's billing defaults; the full table is the docs' Plans. */
 export function priceLine(): string {
   const team = BILLING_DEFAULTS.plans.team;
   const usd = (amount: string) => `$${Number(amount).toFixed(0)}`;
@@ -194,7 +194,7 @@ export const DEVCONTAINER = `{
   "forwardPorts": [3000],
   "postCreateCommand": "npm ci",
   "customizations": {
-    "hangar": { "agents": ["claude-code"] }
+    "islet": { "agents": ["claude-code"] }
   }
 }`;
 
@@ -214,7 +214,7 @@ function screenshot(): Raw {
     "See every environment in one place",
     html`The console shows the same environments as the CLI, with their state, template, provider and last activity, at the same address as the API. Its Costs page has the month by environment and provider.`,
     html`<figure class="frame browser">
-<div class="frame-bar"><span class="frame-url">hangar.example.com/environments</span></div>
+<div class="frame-bar"><span class="frame-url">islet.example.com/environments</span></div>
 <picture>
 <source srcset="${ASSETS}/console-dark.png" media="(prefers-color-scheme: dark)">
 <img src="${ASSETS}/console-light.png" width="1280" height="800" alt="The ${BRAND} console's Environments page, with demo data: environments with their state, template, provider and when each was last active." loading="lazy" decoding="async">
@@ -259,7 +259,7 @@ ${installLine()}
 ${terminal(transcript(demo, CUTS.hero), {
   hero: true,
   title: "~/api",
-  label: "Terminal recording: hangar new on AWS, hangar move to Hetzner, hangar status",
+  label: "Terminal recording: islet new on AWS, islet move to Hetzner, islet status",
   caption: `Recorded from the ${CLI} CLI with two test providers priced from the bundled AWS and Hetzner sheets; some lines left out. Its hourly figures are compute and disk together.`,
 })}
 </section>
@@ -270,33 +270,33 @@ ${keep()}
 ${problem(
   "move",
   "Change clouds without rebuilding anything",
-  html`<code>hangar move</code> starts the environment on the other provider under the same envId, name, shares and ports. The repository's files, uncommitted work and agent history come along; programs start fresh, and the template's commands rebuild packages. <a href="/docs/concepts#forks-and-moves">Forks and moves</a>`,
+  html`<code>islet move</code> starts the environment on the other provider under the same envId, name, shares and ports. The repository's files, uncommitted work and agent history come along; programs start fresh, and the template's commands rebuild packages. <a href="/docs/concepts#forks-and-moves">Forks and moves</a>`,
   terminal(transcript(demo, CUTS.carried), { title: "~/api", label: "Terminal recording: a file written on AWS is there after the move to Hetzner" }),
 )}
 ${problem(
   "pause",
   "Stop paying for machines nobody is using",
   html`A paused environment keeps its disk and bills only for storage. Idle ones pause on their own, and the ledger shows what each state cost. <a href="/docs/pricing#cost-estimates">Cost estimates</a>`,
-  terminal(transcript(demo, CUTS.pause), { title: "~/api", label: "Terminal recording: hangar pause, then hangar cost with the ledger" }),
+  terminal(transcript(demo, CUTS.pause), { title: "~/api", label: "Terminal recording: islet pause, then islet cost with the ledger" }),
 )}
 ${problem(
   "fork",
   "Try the risky change on a copy",
-  html`<code>hangar fork</code> copies an environment: the whole disk where the provider can clone volumes, the files and history elsewhere. <code>hangar port preview</code> gives the copy a URL to share. <a href="/docs/concepts#ports-and-previews">Ports and previews</a>`,
-  terminal(transcript(demo, CUTS.fork), { title: "~/api", label: "Terminal recording: hangar fork, then a port preview of the copy" }),
+  html`<code>islet fork</code> copies an environment: the whole disk where the provider can clone volumes, the files and history elsewhere. <code>islet port preview</code> gives the copy a URL to share. <a href="/docs/concepts#ports-and-previews">Ports and previews</a>`,
+  terminal(transcript(demo, CUTS.fork), { title: "~/api", label: "Terminal recording: islet fork, then a port preview of the copy" }),
 )}
 ${problem(
   "editor",
   "Bring your devcontainer.json and your editor",
-  html`${BRAND} reads the repository's <code>.devcontainer/devcontainer.json</code>, with its own settings under <code>customizations.hangar</code>. <code>hangar ssh setup</code> adds the environment to <code>~/.ssh/config</code> for VS Code and Cursor. <a href="/docs/concepts#specs-and-templates">Specs and templates</a>`,
+  html`${BRAND} reads the repository's <code>.devcontainer/devcontainer.json</code>, with its own settings under <code>customizations.islet</code>. <code>islet ssh setup</code> adds the environment to <code>~/.ssh/config</code> for VS Code and Cursor. <a href="/docs/concepts#specs-and-templates">Specs and templates</a>`,
   codeFrame(".devcontainer/devcontainer.json", DEVCONTAINER, `An example devcontainer.json with ${BRAND} settings`),
 )}
 ${screenshot()}
 ${problem(
   "self-host",
   "Run all of it yourself, even offline",
-  html`One binary holds the broker, the gateway, the console and these docs. A self-hosted server runs with no connection outside your network, and <code>hangar airgap</code> carries a release across an air gap, every artifact checked by digest. <a href="/docs/air-gap">Air-gapped installs</a>`,
-  codeFrame("Commands", "$ hangar server start --local\n$ hangar airgap mirror islet-release.yaml --out hangar.tar", "Two commands: start a local server, and mirror a release for an air gap"),
+  html`One binary holds the broker, the gateway, the console and these docs. A self-hosted server runs with no connection outside your network, and <code>islet airgap</code> carries a release across an air gap, every artifact checked by digest. <a href="/docs/air-gap">Air-gapped installs</a>`,
+  codeFrame("Commands", "$ islet server start --local\n$ islet airgap mirror islet-release.yaml --out islet.tar", "Two commands: start a local server, and mirror a release for an air gap"),
 )}
 </div>
 

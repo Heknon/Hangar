@@ -30,8 +30,8 @@ export interface ProviderRow {
 
 /** Docker and SSH are set up by the operator (no kind in the wizard), so their one line lives with them here. */
 const OPERATOR_PROVIDERS: Record<string, { label: string; description: string }> = {
-  docker: { label: "Docker", description: "Containers on one Docker host: the machine the broker runs on (hangar server start --local), or any host whose Docker socket it can reach." },
-  ssh: { label: "SSH hosts", description: "Your own Linux machines over SSH, each running Docker or Podman. Hangar picks a host with room and runs environments as containers there." },
+  docker: { label: "Docker", description: "Containers on one Docker host: the machine the broker runs on (islet server start --local), or any host whose Docker socket it can reach." },
+  ssh: { label: "SSH hosts", description: "Your own Linux machines over SSH, each running Docker or Podman. Islet picks a host with room and runs environments as containers there." },
 };
 
 const silent = { debug() {}, info() {}, warn() {}, error() {}, child() { return silent; } } as never;
@@ -45,11 +45,11 @@ async function capabilitiesOf(name: string): Promise<Capabilities> {
       // A host that does not answer leaves the architecture unknown; the rest does not depend on it.
       return (await dockerProvider({}, { logger: silent }).capabilities(REQUEST)) as Capabilities;
     case "ssh":
-      return (await sshProvider({ hosts: [{ name: "a", address: "a.example", user: "hangar", publishHost: "a.example" }], knownHostsFile: "/dev/null", bundleImage: "islet-bundle" }, { logger: silent } as never).capabilities(REQUEST)) as Capabilities;
+      return (await sshProvider({ hosts: [{ name: "a", address: "a.example", user: "islet", publishHost: "a.example" }], knownHostsFile: "/dev/null", bundleImage: "islet-bundle" }, { logger: silent } as never).capabilities(REQUEST)) as Capabilities;
     case "kubernetes":
-      return (await kubernetesProvider({ config: { kubeconfig: "/dev/null", namespace: "hangar", bundleImage: "islet-bundle" } } as never).capabilities(REQUEST)) as Capabilities;
+      return (await kubernetesProvider({ config: { kubeconfig: "/dev/null", namespace: "islet", bundleImage: "islet-bundle" } } as never).capabilities(REQUEST)) as Capabilities;
     case "aws":
-      return (await awsProvider({ region: "eu-central-1", instanceProfile: "hangar", bundleImage: "islet-bundle" }, { tagKey: "the-site-build-only-reads-caps", logger: silent }).capabilities(REQUEST)) as Capabilities;
+      return (await awsProvider({ region: "eu-central-1", instanceProfile: "islet", bundleImage: "islet-bundle" }, { tagKey: "the-site-build-only-reads-caps", logger: silent }).capabilities(REQUEST)) as Capabilities;
     case "hetzner":
       return (await hetznerProvider({ allowFrom: ["192.0.2.1/32"], bundleImage: "islet-bundle" }, { token: "site", key: "the-site-build-only-reads-caps", logger: silent }).capabilities(REQUEST)) as Capabilities;
     default:

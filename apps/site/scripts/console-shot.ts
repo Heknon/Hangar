@@ -36,7 +36,7 @@ try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, colorScheme: scheme, reducedMotion: "reduce" });
     await page.goto(`${url}/`, { waitUntil: "load" });
     await page.fill('input[autocomplete="username"]', "alice");
-    await page.fill('input[autocomplete="current-password"]', "hangar");
+    await page.fill('input[autocomplete="current-password"]', "islet");
     await page.press('input[autocomplete="current-password"]', "Enter");
     await page.waitForTimeout(1500);
     await page.goto(`${url}/environments`, { waitUntil: "load" });

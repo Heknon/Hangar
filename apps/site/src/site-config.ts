@@ -4,12 +4,12 @@
  */
 
 /** The product's name, wherever the site's own copy says it (the docs' Markdown says it in its own words). */
-export const BRAND = "Hangar";
+export const BRAND = "Islet";
 /** The CLI's name, as typed. The terminals show what the recording captured (fixtures/demo.json). */
-export const CLI = "hangar";
+export const CLI = "islet";
 
 /** The repository the site links to, and the directory a clone of it makes. */
-export const REPO_URL = "https://github.com/Heknon/Hangar";
+export const REPO_URL = "https://github.com/Heknon/Islet";
 const REPO_DIR = REPO_URL.split("/").at(-1)!;
 
 /**
@@ -21,7 +21,7 @@ export const INSTALL_COMMAND = `git clone ${REPO_URL} && cd ${REPO_DIR} && bun i
 
 /**
  * What to run once the install command has finished, from the checkout, shown under it in the closing section:
- * `build:local` also writes this machine's CLI as apps/cli/dist/hangar, on any platform.
+ * `build:local` also writes this machine's CLI as apps/cli/dist/islet, on any platform.
  */
 export const LOCAL_CLI = `apps/cli/dist/${CLI}`;
 export const FIRST_RUN_COMMAND = `${LOCAL_CLI} server start --local`;
