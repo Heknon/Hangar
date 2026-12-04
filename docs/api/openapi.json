@@ -2390,6 +2390,14 @@
         ],
         "type": "object"
       },
+      "ExchangeRatesResponse": {
+        "properties": {
+          "rates": {
+            "$ref": "#/components/schemas/ExchangeRatesView"
+          }
+        },
+        "type": "object"
+      },
       "ExchangeRatesView": {
         "properties": {
           "asOf": {
@@ -14071,6 +14079,38 @@
           "Environments"
         ],
         "x-hangar-scope": "envs:read"
+      }
+    },
+    "/v1/exchange-rates": {
+      "get": {
+        "operationId": "exchangeRates",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExchangeRatesResponse"
+                }
+              }
+            },
+            "description": "The exchange rates amounts are converted with, for anyone (none when no rates are at hand)"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [],
+        "summary": "The exchange rates amounts are converted with, for anyone (none when no rates are at hand)",
+        "tags": [
+          "Cost"
+        ]
       }
     },
     "/v1/forges": {

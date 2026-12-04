@@ -236,7 +236,7 @@ const STATIC_PATHS = new Set([
   "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials", "/v1/me/retention", "/v1/me/currency", "/v1/currency",
   "/v1/orgs", "/v1/costs", "/v1/budgets", "/v1/networks", "/v1/environment/network", "/v1/environment/network/paths", "/v1/environment/identity-token",
   "/.well-known/openid-configuration", "/.well-known/identity-jwks.json", "/v1/gateways", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
-  BILLING_WEBHOOK_PATH, BILLING_PAY_PATH, BILLING_CONFLICTS_PATH, "/v1/webhooks", "/v1/openapi.json",
+  BILLING_WEBHOOK_PATH, BILLING_PAY_PATH, BILLING_CONFLICTS_PATH, "/v1/webhooks", "/v1/openapi.json", "/v1/exchange-rates",
 ]);
 /** Every route with variable parts, and its template. */
 const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
@@ -298,6 +298,8 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "GET /healthz",
   "GET /readyz",
   "GET /v1/openapi.json",
+  // The exchange rates in force, for the public site's cost calculator (no one is signed in there).
+  "GET /v1/exchange-rates",
   "GET /internal/tick/{id}",
   "POST /internal/tick/{id}",
   "POST /v1/internal/activity",
@@ -599,6 +601,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     if (method === "GET" && path === "/healthz") return sendJson(res, 200, { ok: true });
     // The API's own description, generated from these routes (openapi/spec.ts); public, like the docs it feeds.
     if (method === "GET" && path === "/v1/openapi.json") return sendJson(res, 200, (openApi ??= openApiDocument(API_ROUTES)));
+    if (method === "GET" && path === "/v1/exchange-rates") {
+      const rates = await broker.currencies.rates();
+      return sendJson(res, 200, rates ? { rates } : {}, { "cache-control": "public, max-age=3600" });
+    }
     if (method === "GET" && path === "/readyz") {
       // Details (which check, why) only for whoever holds the metrics token; everyone else gets ok or failed.
       const token = broker.metricsToken;

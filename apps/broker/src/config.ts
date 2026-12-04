@@ -305,7 +305,7 @@ const PaddleConfig = z.strictObject({
   allowPrivate: z.array(Cidr).default([]),
 });
 
-const BILLING_DEFAULTS = {
+export const BILLING_DEFAULTS = {
   payments: { provider: "none" as const },
   noticeDays: 30,
   graceDays: 7,

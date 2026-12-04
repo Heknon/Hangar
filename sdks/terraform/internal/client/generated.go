@@ -79,6 +79,7 @@ const (
 	OpEnvironmentZoneCredentials = "GET /v1/environment/zones/{zone}/credentials"
 	OpEnvironmentZoneKinds       = "GET /v1/environment/zones:kinds"
 	OpEnvironmentZones           = "GET /v1/environment/zones"
+	OpExchangeRates              = "GET /v1/exchange-rates"
 	OpExposePort                 = "POST /v1/environments/{env}/ports"
 	OpExtendZone                 = "POST /v1/environments/{env}/zones/{zone}:extend"
 	OpForgeOAuthCallback         = "GET /v1/oauth/callback"

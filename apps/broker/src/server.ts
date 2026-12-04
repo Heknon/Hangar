@@ -4,6 +4,7 @@ import { isIP, type AddressInfo } from "node:net";
 import type { BrokerConfig, GatewayFileConfig } from "./config.ts";
 import { createBroker, metricsToken, type Broker, type BrokerOptions } from "./broker/broker.ts";
 import { createBrokerServer, listen } from "./broker/http.ts";
+import { SESSION_COOKIES } from "./broker/accounts.ts";
 import { defaultUiDir, staticHandler } from "./broker/static.ts";
 import { createGateway, type Gateway } from "./gateway/gateway.ts";
 import { createLogger, registerSecret, setTelemetryKey, telemetryKeyConfigured, type Logger } from "@hangar/telemetry";
@@ -127,7 +128,9 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
   if (parent) logger.warn("On plain http, the preview hosts share a parent domain with the console, allowed by allowSharedHost: an environment's page could set cookies the console takes as its own", { host: parent });
   if (shared) logger.warn("The gateway shares a host name with the console (publicUrl), allowed by allowSharedHost: an environment's app could be sent the console's session cookie", { host: shared });
   const uiDir = config.ui.dir ?? defaultUiDir();
-  const httpOptions = { eventPollMs, ui: uiDir ? staticHandler(uiDir) : undefined };
+  // Cloud mode shows the public landing page at / to a browser that is not signed in; self-hosted, / is the console.
+  const landing = config.mode === "cloud" ? { sessionCookies: SESSION_COOKIES } : undefined;
+  const httpOptions = { eventPollMs, ui: uiDir ? staticHandler(uiDir, landing ? { landing } : {}) : undefined };
   const server = createBrokerServer(broker, httpOptions);
   try {
     await listen(server, config.listen.port, config.listen.host);

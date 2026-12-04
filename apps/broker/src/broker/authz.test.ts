@@ -251,6 +251,7 @@ const ELSEWHERE: Record<string, Who> = {
   "GET /healthz": "public",
   "GET /readyz": "public",
   "GET /v1/openapi.json": "public",
+  "GET /v1/exchange-rates": "public",
   "GET /v1/auth/providers": "public",
   "POST /v1/auth/login": "public",
   "POST /v1/auth/session": "public",
