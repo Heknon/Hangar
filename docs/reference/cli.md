@@ -2,24 +2,24 @@
 
 <!-- Generated from the CLI's command definitions (apps/cli/src/registry.ts) by `bun run generate`. Do not edit: change the command instead. -->
 
-Every command of the `hangar` binary (version 0.1.0), in the order `hangar help` lists them. Each
-block is what `hangar <command> --help` prints. Every command takes `--json`, which prints the API's own
+Every command of the `islet` binary (version 0.1.0), in the order `islet help` lists them. Each
+block is what `islet <command> --help` prints. Every command takes `--json`, which prints the API's own
 object and nothing else on stdout.
 
 Exit codes: 0 success, 1 failure, 2 usage error, 3 not found, 4 not allowed (permission, policy or plan), 5
-the broker or a provider cannot be reached. `hangar run` exits with its command's own code.
+the broker or a provider cannot be reached. `islet run` exits with its command's own code.
 
 ## Environments
 
-### hangar new
+### islet new
 
 ```text
-usage: hangar new [<name>] [options]
+usage: islet new [<name>] [options]
 
-Create an environment and wait until it is ready. Without a name, Hangar picks
+Create an environment and wait until it is ready. Without a name, Islet picks
 one (brisk-otter). Names are lower case letters, digits and hyphens.
 
-  --template <name>       the template to start from (hangar template list)
+  --template <name>       the template to start from (islet template list)
   --repo <url>            a repository to clone into the workspace
   --ref <ref>             the branch, tag or commit of --repo
   --no-repo-config        ignore the repository's own devcontainer.json
@@ -31,25 +31,25 @@ one (brisk-otter). Names are lower case letters, digits and hyphens.
   --arch <arch>           amd64 or arm64
   --region <region>       a region: eu, us, asia, or narrower (eu-de)
   --capacity <kind>       on-demand, spot or spot-with-fallback
-  --provider <name>       where it runs (hangar provider list)
+  --provider <name>       where it runs (islet provider list)
   --runtime <name@range>  a runtime to start, e.g. t3-server (repeatable);
                           without one, the template's or the agent CLIs;
-                          --runtime control: nothing but hangar shell and run
+                          --runtime control: nothing but islet shell and run
   --label <key=value>     a label (repeatable)
-  --no-wait               return once Hangar has accepted it
+  --no-wait               return once Islet has accepted it
   --timeout <seconds>     how long to wait until it is ready (default 600)
   --json                  print the environment as JSON
 
 Before it creates, it prints what it is estimated to cost an hour there;
-hangar spec shows that for each provider without creating anything.
+islet spec shows that for each provider without creating anything.
 ```
 
-### hangar list
+### islet list
 
 Your environments (--all: also deleted ones).
 
 ```text
-usage: hangar list [--all] [options]
+usage: islet list [--all] [options]
 
 Your environments and your orgs', newest first.
 
@@ -61,17 +61,17 @@ Your environments and your orgs', newest first.
   --label <key=value>   only those with this label (repeatable)
   --search <text>       a part of the name, the envId, a label or template
   --everyone            everyone's environments (admins)
-  --sort storage        largest snapshot storage first (hangar storage)
+  --sort storage        largest snapshot storage first (islet storage)
   --json                print the API's { items }; with --all, also its
                         { resumable } entries (environment, latest snapshot)
 ```
 
-### hangar status
+### islet status
 
 State, pause level, problem and events.
 
 ```text
-usage: hangar status [<env>] [--watch] [--json]
+usage: islet status [<env>] [--watch] [--json]
 
 Show an environment: its state, pause level, size, problem and recent events.
 
@@ -79,15 +79,15 @@ Show an environment: its state, pause level, size, problem and recent events.
   --json        print the environment as JSON (with --watch, one per line)
 ```
 
-### hangar pause
+### islet pause
 
-Pause it; hangar resume brings it back.
+Pause it; islet resume brings it back.
 
 ```text
-usage: hangar pause [<env>] [--level <level>] [options]
+usage: islet pause [<env>] [--level <level>] [options]
 
 Pause an environment. Each level keeps a different amount, and costs a
-different amount while paused; hangar status shows the levels it has. Archive
+different amount while paused; islet status shows the levels it has. Archive
 is charged on its snapshot's real size, which can be less than the disk the
 estimate prices.
 
@@ -98,55 +98,55 @@ estimate prices.
   --json                print the environment as JSON
 ```
 
-### hangar resume
+### islet resume
 
 Resume a paused or deleted environment.
 
 ```text
-usage: hangar resume [<env>] [options]
+usage: islet resume [<env>] [options]
 
 Bring back a paused environment, at any pause level, or a deleted one from its
-latest snapshot (hangar list --all shows those).
+latest snapshot (islet list --all shows those).
 
   --no-wait             return once the resume has started
   --timeout <seconds>   how long to wait until it is ready (default 600)
   --json                print the environment as JSON
 ```
 
-### hangar rename
+### islet rename
 
 Rename it; links keep working.
 
 ```text
-usage: hangar rename <env> <new-name> [--json]
+usage: islet rename <env> <new-name> [--json]
 
 Rename an environment. Its envId stays the same, so links keep working.
 ```
 
-### hangar delete
+### islet delete
 
 Delete it, after showing what goes.
 
 ```text
-usage: hangar delete [<env>] [options]
+usage: islet delete [<env>] [options]
 
 Delete an environment. It shows what goes and asks you to type the name.
 Its named snapshots go with it unless you keep them; automatic snapshots
-stay for a while either way, so hangar resume can bring it back.
+stay for a while either way, so islet resume can bring it back.
 
   --keep-disk        keep its disk on the provider
-  --keep-snapshots   keep its named snapshots (hangar snapshot list)
+  --keep-snapshots   keep its named snapshots (islet snapshot list)
   -y, --yes          do not ask (needed without a terminal)
   --json             print the deleted environment as JSON
 ```
 
-### hangar fork
+### islet fork
 
 ```text
-usage: hangar fork [<env>] <new-name> [options]
+usage: islet fork [<env>] <new-name> [options]
 
 A new environment with the same files and agent history as <env>, to try
-something without touching it. Hangar copies the whole disk where the
+something without touching it. Islet copies the whole disk where the
 provider can; elsewhere it copies the repository's files, uncommitted work
 included, and agent history, and says so before it starts. Running programs
 are not copied: the new environment starts its own.
@@ -165,15 +165,15 @@ instead, which needs the org's admin role.
   --json                print the result as JSON
 ```
 
-### hangar move
+### islet move
 
 Move to another provider, keeping its envId.
 
 ```text
-usage: hangar move [<env>] --provider <name> [--region <region>] [options]
+usage: islet move [<env>] --provider <name> [--region <region>] [options]
 
 Move an environment to another provider: it keeps its envId,
-name, shares, exposed ports, networks and identity subject. Hangar takes a
+name, shares, exposed ports, networks and identity subject. Islet takes a
 light snapshot (the repository's files, uncommitted work included, and agent
 history), starts the environment from it on the target, and deletes it from
 the source once the target is ready. If the target fails, it stays where it
@@ -190,12 +190,12 @@ declared state paths are not carried; --dry-run says what will be.
 
 ## Work inside
 
-### hangar open
+### islet open
 
 Open T3 Code or another web runtime.
 
 ```text
-usage: hangar open [<env>] [<runtime>] [--print] [--json]
+usage: islet open [<env>] [<runtime>] [--print] [--json]
 
 Open a runtime of the environment in your browser: T3 Code, code-server or
 another web runtime. Without <runtime>, the first one it has.
@@ -204,27 +204,27 @@ another web runtime. Without <runtime>, the first one it has.
   --json    print the endpoint as JSON (with its token)
 ```
 
-### hangar shell
+### islet shell
 
 A login shell in the environment; reconnects on its own.
 
 ```text
-usage: hangar shell [<env>]
+usage: islet shell [<env>]
 
 Open a login shell in the environment, as its user, in the workspace. Job
 control and Ctrl-C work as in a local terminal. If the connection drops (a
 laptop sleeps, a network changes), it reconnects to the same shell on its own
 and shows what you missed, for up to 10 minutes. Leave with exit or Ctrl-D.
 
-To run one command without a terminal: hangar run <env> -- <command…>
+To run one command without a terminal: islet run <env> -- <command…>
 ```
 
-### hangar run
+### islet run
 
 Run one command and exit with its code.
 
 ```text
-usage: hangar run [<env>] [options] -- <command…>
+usage: islet run [<env>] [options] -- <command…>
 
 Run one command in the environment, as its user, and exit with the command's
 own exit code. Output streams as it comes, stdout and stderr apart. Input
@@ -236,18 +236,18 @@ piped in reaches the command; Ctrl-C sends it SIGINT (twice: hang up, leave).
   --json             each output chunk and the exit as JSON lines, as the
                      API's POST :run gives them
 
-Example: hangar run my-app -- npm test
+Example: islet run my-app -- npm test
 ```
 
-### hangar ssh
+### islet ssh
 
 SSH through the gateway; ssh setup <env> for VS Code and Cursor.
 
 ```text
-usage: hangar ssh [<env>] [--port <n>] [-- <ssh arguments…>]
-       hangar ssh setup [<env>] [--key <public key>] [--config <file>] [--json]
+usage: islet ssh [<env>] [--port <n>] [-- <ssh arguments…>]
+       islet ssh setup [<env>] [--key <public key>] [--config <file>] [--json]
 
-SSH into the environment's sshd through Hangar's gateway, so nothing else
+SSH into the environment's sshd through Islet's gateway, so nothing else
 needs to be reachable. A provider's own ssh address is used directly when this
 machine can reach it.
 
@@ -264,15 +264,15 @@ The environment needs an sshd: the sshd runtime, or one of its own on --port.
 
 ## Ports
 
-### hangar port preview
+### islet port preview
 
-A preview URL; --link shares it for a while. Part of `hangar port`: preview URLs and forwarded ports.
+A preview URL; --link shares it for a while. Part of `islet port`: preview URLs and forwarded ports.
 
 ```text
-usage: hangar port preview [<env>] <port> [--link <time> | --private] [--json]
+usage: islet port preview [<env>] <port> [--link <time> | --private] [--json]
 
 Expose a port of the environment and print its preview URL, served through
-Hangar's gateway. Only people who may connect to the environment can open it;
+Islet's gateway. Only people who may connect to the environment can open it;
 a browser without access is sent to sign in first.
 
   --link <time>  also make a share link that lets anyone with it in, for
@@ -283,15 +283,15 @@ a browser without access is sent to sign in first.
 Without either, a port already exposed stays as it is. The app must listen
 on 127.0.0.1 or 0.0.0.0 inside.
 
-Example: hangar port preview my-app 3000
+Example: islet port preview my-app 3000
 ```
 
-### hangar port forward
+### islet port forward
 
-Tunnel a port to localhost, nothing public. Part of `hangar port`: preview URLs and forwarded ports.
+Tunnel a port to localhost, nothing public. Part of `islet port`: preview URLs and forwarded ports.
 
 ```text
-usage: hangar port forward [<env>] <port> [--local-port <n>]
+usage: islet port forward [<env>] <port> [--local-port <n>]
 
 Listen on localhost on this machine and carry each connection to <port>
 inside the environment, through the gateway. Nothing is made public. Runs
@@ -299,26 +299,26 @@ until Ctrl-C.
 
   --local-port <n>  the port to listen on here (default: the same number)
 
-Example: hangar port forward my-app 5432 --local-port 15432
+Example: islet port forward my-app 5432 --local-port 15432
 ```
 
-### hangar port list
+### islet port list
 
-The environment's exposed ports and their URLs. Part of `hangar port`: preview URLs and forwarded ports.
+The environment's exposed ports and their URLs. Part of `islet port`: preview URLs and forwarded ports.
 
 ```text
-usage: hangar port list [<env>] [--json]
+usage: islet port list [<env>] [--json]
 
 The environment's exposed ports: who may open each preview, its share links
 and its URL.
 ```
 
-### hangar port close
+### islet port close
 
-Stop exposing a port and revoke its links. Part of `hangar port`: preview URLs and forwarded ports.
+Stop exposing a port and revoke its links. Part of `islet port`: preview URLs and forwarded ports.
 
 ```text
-usage: hangar port close [<env>] <port> [--json]
+usage: islet port close [<env>] <port> [--json]
 
 Stop exposing a port: its preview stops answering and its share links are
 revoked. What runs on the port inside the environment keeps running.
@@ -326,36 +326,36 @@ revoked. What runs on the port inside the environment keeps running.
 
 ## Networks
 
-### hangar network create
+### islet network create
 
-Part of `hangar network`: environment networks across providers.
+Part of `islet network`: environment networks across providers.
 
 ```text
-usage: hangar network create <name> [--org <slug>] [--json]
+usage: islet network create <name> [--org <slug>] [--json]
 
 Make an environment network: its members, on any providers, reach each other
-by name (<env>.<network>.hangar), only on the ports each one exposes.
+by name (<env>.<network>.islet), only on the ports each one exposes.
 
   --org <slug>   make it the org's (needs the org's admin role); only the
                  org's environments may join it
 ```
 
-### hangar network list
+### islet network list
 
-Part of `hangar network`: environment networks across providers.
+Part of `islet network`: environment networks across providers.
 
 ```text
-usage: hangar network list [--json]
+usage: islet network list [--json]
 
 The networks you can see: yours, your orgs', and those your environments are in.
 ```
 
-### hangar network delete
+### islet network delete
 
-Part of `hangar network`: environment networks across providers.
+Part of `islet network`: environment networks across providers.
 
 ```text
-usage: hangar network delete <network> [-y] [--json]
+usage: islet network delete <network> [-y] [--json]
 
 Delete a network. Its members stop reaching each other by name; the
 environments themselves are not touched.
@@ -363,24 +363,24 @@ environments themselves are not touched.
   -y, --yes   do not ask (needed without a terminal)
 ```
 
-### hangar network add
+### islet network add
 
-Part of `hangar network`: environment networks across providers.
+Part of `islet network`: environment networks across providers.
 
 ```text
-usage: hangar network add <network> <env> [--json]
+usage: islet network add <network> <env> [--json]
 
 Put an environment in a network. It needs the admin role on the environment
 (owner/name for someone else's). Its peers can reach it by name within a few
-seconds, on the ports it exposes (hangar network expose).
+seconds, on the ports it exposes (islet network expose).
 ```
 
-### hangar network remove
+### islet network remove
 
-Part of `hangar network`: environment networks across providers.
+Part of `islet network`: environment networks across providers.
 
 ```text
-usage: hangar network remove <network> <env> [-y] [--json]
+usage: islet network remove <network> <env> [-y] [--json]
 
 Take an environment out of a network. Relayed connections to and from it end
 at once; its peers forget its name within a few seconds.
@@ -388,12 +388,12 @@ at once; its peers forget its name within a few seconds.
   -y, --yes   do not ask (needed without a terminal)
 ```
 
-### hangar network expose
+### islet network expose
 
-Let its network peers reach a port. Part of `hangar network`: environment networks across providers.
+Let its network peers reach a port. Part of `islet network`: environment networks across providers.
 
 ```text
-usage: hangar network expose [<env>] <port> [--network <network>] [--json]
+usage: islet network expose [<env>] <port> [--network <network>] [--json]
 
 Let the other members of one of the environment's networks reach <port> on
 it, by its name. Members of its other networks cannot: a port is exposed to
@@ -402,43 +402,43 @@ one network only. Nothing is made public: only members can reach it, and
 only exposed ports.
 ```
 
-### hangar network unexpose
+### islet network unexpose
 
-Stop letting peers reach a port. Part of `hangar network`: environment networks across providers.
+Stop letting peers reach a port. Part of `islet network`: environment networks across providers.
 
 ```text
-usage: hangar network unexpose [<env>] <port> [--network <network>] [--json]
+usage: islet network unexpose [<env>] <port> [--network <network>] [--json]
 
 Stop letting the members of <network> (without --network: of every network)
 reach <port>. New connections are refused, and open ones are cut.
 ```
 
-### hangar network status
+### islet network status
 
-Members, names, and each pair's path. Part of `hangar network`: environment networks across providers.
+Members, names, and each pair's path. Part of `islet network`: environment networks across providers.
 
 ```text
-usage: hangar network status <network> [--json]
+usage: islet network status <network> [--json]
 
 A network's members (their names inside it, exposed ports, provider, and
 whether each has joined), and each pair that has talked: its path, direct
-over a private network both providers share or relayed through Hangar's
+over a private network both providers share or relayed through Islet's
 gateway, and the round trip it measured.
 ```
 
 ## Snapshots
 
-### hangar snapshot save
+### islet snapshot save
 
-Save a named snapshot, kept until you delete it. Part of `hangar snapshot`: named snapshots of an environment.
+Save a named snapshot, kept until you delete it. Part of `islet snapshot`: named snapshots of an environment.
 
 ```text
-usage: hangar snapshot save [<env>] <name> [--disk] [--json]
+usage: islet snapshot save [<env>] <name> [--disk] [--json]
 
 Save a named snapshot of an environment, kept until you delete it. A light
 snapshot (the default) keeps the repository's files, uncommitted work
 included, and agent history; it works on every provider. --disk keeps the
-whole disk, where the provider can (hangar provider list says which can).
+whole disk, where the provider can (islet provider list says which can).
 A disk snapshot of a running environment is taken as the disk is, like
 pulling the plug: what programs had not written yet is not in it. Pause
 the environment first for a clean one.
@@ -447,27 +447,27 @@ the environment first for a clean one.
   --json   print the snapshot as JSON
 ```
 
-### hangar snapshot list
+### islet snapshot list
 
-An environment's snapshots. Part of `hangar snapshot`: named snapshots of an environment.
+An environment's snapshots. Part of `islet snapshot`: named snapshots of an environment.
 
 ```text
-usage: hangar snapshot list [<env>] [--json]
+usage: islet snapshot list [<env>] [--json]
 
 The snapshots of an environment, newest first: the ones you saved by name,
 and the automatic ones taken when it pauses and, when policy sets it, on a
 schedule. Named ones are kept until you delete them.
 ```
 
-### hangar snapshot restore
+### islet snapshot restore
 
-Put it back to one of its snapshots. Part of `hangar snapshot`: named snapshots of an environment.
+Put it back to one of its snapshots. Part of `islet snapshot`: named snapshots of an environment.
 
 ```text
-usage: hangar snapshot restore [<env>] <snapshot> [options]
+usage: islet snapshot restore [<env>] <snapshot> [options]
 
 Put an environment back the way it was in one of its snapshots (a name or an
-id from hangar snapshot list). What it has now is replaced: it asks you to
+id from islet snapshot list). What it has now is replaced: it asks you to
 type the environment's name first.
 
   --no-wait             return once the restore has started
@@ -476,12 +476,12 @@ type the environment's name first.
   --json                print the environment as JSON
 ```
 
-### hangar snapshot delete
+### islet snapshot delete
 
-Delete one of its snapshots. Part of `hangar snapshot`: named snapshots of an environment.
+Delete one of its snapshots. Part of `islet snapshot`: named snapshots of an environment.
 
 ```text
-usage: hangar snapshot delete [<env>] <snapshot> [--forget] [-y] [--json]
+usage: islet snapshot delete [<env>] <snapshot> [--forget] [-y] [--json]
 
 Delete one of an environment's snapshots, by name or id. It asks you to type
 the snapshot's name first.
@@ -495,12 +495,12 @@ the snapshot's name first.
 
 ## Sharing
 
-### hangar share add
+### islet share add
 
-Share an environment at a role. Part of `hangar share`: who else may use an environment.
+Share an environment at a role. Part of `islet share`: who else may use an environment.
 
 ```text
-usage: hangar share add <env> <user> --role viewer|user|admin [--json]
+usage: islet share add <env> <user> --role viewer|user|admin [--json]
 
 Share an environment with someone who has signed in here, or with every
 member of an org (org:<slug>). Sharing again changes the role.
@@ -512,22 +512,22 @@ member of an org (org:<slug>). Sharing again changes the role.
 The broker's notes, printed after sharing, say what the role lets them do.
 ```
 
-### hangar share list
+### islet share list
 
-Part of `hangar share`: who else may use an environment.
+Part of `islet share`: who else may use an environment.
 
 ```text
-usage: hangar share list [<env>] [--json]
+usage: islet share list [<env>] [--json]
 
 Who an environment is shared with, at which role, and since when.
 ```
 
-### hangar share remove
+### islet share remove
 
-Part of `hangar share`: who else may use an environment.
+Part of `islet share`: who else may use an environment.
 
 ```text
-usage: hangar share remove <env> <user> [-y] [--json]
+usage: islet share remove <env> <user> [-y] [--json]
 
 Stop sharing an environment with someone (or org:<slug>). Their connections
 end when their tokens expire, within minutes.
@@ -537,12 +537,12 @@ end when their tokens expire, within minutes.
 
 ## Cost and storage
 
-### hangar cost
+### islet cost
 
 Accrued and forecast cost, by environment and provider.
 
 ```text
-usage: hangar cost [<env>] [--month 2026-11] [--org <slug>] [options]
+usage: islet cost [<env>] [--month 2026-11] [--org <slug>] [options]
 
 What your environments cost this month: accrued so far and the month's
 forecast at today's rates, by environment, provider and template. Amounts are
@@ -557,19 +557,19 @@ each came to.
   --org <slug>        an org's month, by person too (its admins)
   --owner <user>      someone else's month (operator admins)
   --currency <code>   show amounts in this currency (EUR); your display currency
-                      (hangar currency) by default. Amounts are kept in US
+                      (islet currency) by default. Amounts are kept in US
                       dollars; converted ones are marked ≈
   --json              print the API's report (in US dollars)
 ```
 
-### hangar currency
+### islet currency
 
 The currency amounts are shown in.
 
 ```text
-usage: hangar currency [set <code>|unset] [--org <slug>] [--json]
+usage: islet currency [set <code>|unset] [--org <slug>] [--json]
 
-The currency you see amounts in, in the console and in hangar cost. Amounts
+The currency you see amounts in, in the console and in islet cost. Amounts
 are kept in US dollars; they are converted only to show them, at the ECB's
 daily reference rates or your operator's.
 
@@ -579,24 +579,24 @@ daily reference rates or your operator's.
   --json         print the API's answer
 ```
 
-### hangar budget list
+### islet budget list
 
-Monthly budgets and how this month stands. Part of `hangar budget`: monthly budgets.
+Monthly budgets and how this month stands. Part of `islet budget`: monthly budgets.
 
 ```text
-usage: hangar budget list [--json]
+usage: islet budget list [--json]
 
 Your monthly budget, your orgs' (as their admin), and for an operator admin
 every one: how much is spent this month, the forecast, and whether its hard
 cap is refusing new environments.
 ```
 
-### hangar budget set
+### islet budget set
 
-Part of `hangar budget`: monthly budgets.
+Part of `islet budget`: monthly budgets.
 
 ```text
-usage: hangar budget set <scope> <amount> [options]
+usage: islet budget set <scope> <amount> [options]
 
 Set a monthly budget, in the deployment's currency. Each threshold warns once a
 month (a console banner and the deployment's alert webhook); with --hard-cap,
@@ -618,12 +618,12 @@ Changing a budget keeps what you do not give: raising the amount keeps its
 hard cap and thresholds.
 ```
 
-### hangar budget remove
+### islet budget remove
 
-Part of `hangar budget`: monthly budgets.
+Part of `islet budget`: monthly budgets.
 
 ```text
-usage: hangar budget remove <scope> [-y] [--json]
+usage: islet budget remove <scope> [-y] [--json]
 
 Remove a monthly budget: its warnings and its hard cap stop.
 
@@ -631,12 +631,12 @@ Remove a monthly budget: its warnings and its hard cap stop.
   -y, --yes    do not ask (needed without a terminal)
 ```
 
-### hangar storage
+### islet storage
 
 What your snapshots take, largest first.
 
 ```text
-usage: hangar storage [--sort size|name|snapshots|last] [--json]
+usage: islet storage [--sort size|name|snapshots|last] [--json]
 
 What snapshots take, per environment you own or administer (live, paused,
 archived, or deleted with snapshots kept): largest first, against your hosted
@@ -646,15 +646,15 @@ quota when the hosted store holds them.
   --json        print the API's answer
 ```
 
-### hangar bucket update
+### islet bucket update
 
 Change a snapshot bucket's keys or settings.
 
 ```text
-usage: hangar bucket update <name> [options]
+usage: islet bucket update <name> [options]
 
 Change one of your snapshot buckets: new keys (rotated at the bucket), or a
-new endpoint or region. Hangar tries a put, a get and a delete with what you
+new endpoint or region. Islet tries a put, a get and a delete with what you
 give before it saves anything; a value you leave out stays as it is. The
 bucket and folder of one that holds snapshots cannot change.
 
@@ -672,14 +672,14 @@ bucket and folder of one that holds snapshots cannot change.
 
 ## Account
 
-### hangar login
+### islet login
 
 Sign in; with a URL, add that instance.
 
 ```text
-usage: hangar login [<url>] [options]
+usage: islet login [<url>] [options]
 
-Sign in. With a URL, Hangar adds that instance and makes it the current one;
+Sign in. With a URL, Islet adds that instance and makes it the current one;
 without one, it signs in to the current instance again.
 
 An instance that signs in through your company's identity provider prints a
@@ -689,71 +689,71 @@ code to enter in your browser. Others take a token or a password:
   --username <user>  sign in with a password, asked for on the terminal
   --password-stdin   read the password from stdin
   --provider <id>    which sign-in provider checks the password (an LDAP
-                     directory or Hangar's own accounts; default: the first)
+                     directory or Islet's own accounts; default: the first)
   --name <name>      what to call the instance here (default: its host)
   --json             print the instance and user as JSON
 ```
 
-### hangar logout
+### islet logout
 
 Forget your sign-in to this instance.
 
 ```text
-usage: hangar logout [<instance>]
+usage: islet logout [<instance>]
 
 Forget your sign-in to an instance (default: the current one). The instance
-stays known: hangar login signs in again, hangar instance remove forgets it.
+stays known: islet login signs in again, islet instance remove forgets it.
 ```
 
-### hangar whoami
+### islet whoami
 
 Who you are here, and your quotas.
 
 ```text
-usage: hangar whoami [--json]
+usage: islet whoami [--json]
 
 Who you are on the current instance, and how many environments you may run.
 ```
 
-### hangar instance list
+### islet instance list
 
-The instances this CLI knows. Part of `hangar instance`: the instances this CLI knows.
+The instances this CLI knows. Part of `islet instance`: the instances this CLI knows.
 
 ```text
-usage: hangar instance list [--json]
+usage: islet instance list [--json]
 
-The Hangar instances this CLI knows, and which one commands use.
+The Islet instances this CLI knows, and which one commands use.
 ```
 
-### hangar instance use
+### islet instance use
 
-Make one the current instance. Part of `hangar instance`: the instances this CLI knows.
+Make one the current instance. Part of `islet instance`: the instances this CLI knows.
 
 ```text
-usage: hangar instance use <name>
+usage: islet instance use <name>
 
 Make <name> the instance commands use. --instance <name> picks one for a
 single command.
 ```
 
-### hangar instance remove
+### islet instance remove
 
-Part of `hangar instance`: the instances this CLI knows.
+Part of `islet instance`: the instances this CLI knows.
 
 ```text
-usage: hangar instance remove <name> [-y]
+usage: islet instance remove <name> [-y]
 
 Forget an instance and your sign-in to it. Nothing on the instance changes.
 
   -y, --yes   do not ask (needed without a terminal)
 ```
 
-### hangar token create
+### islet token create
 
-Create a scoped API token. Part of `hangar token`: API tokens for scripts and CI.
+Create a scoped API token. Part of `islet token`: API tokens for scripts and CI.
 
 ```text
-usage: hangar token create [<name>] [--scope <s,...>] [options] [--json]
+usage: islet token create [<name>] [--scope <s,...>] [options] [--json]
 
 Create an API token for scripts and CI. It is printed once; store it then.
 
@@ -768,60 +768,60 @@ Create an API token for scripts and CI. It is printed once; store it then.
   --json               print the token and its details as JSON
 
 A token for CI jobs that create, run in and delete ci-* environments:
-  hangar token create ci --scope envs:create,envs:run,envs:delete --names 'ci-*'
+  islet token create ci --scope envs:create,envs:run,envs:delete --names 'ci-*'
 ```
 
-### hangar token list
+### islet token list
 
-Part of `hangar token`: API tokens for scripts and CI.
+Part of `islet token`: API tokens for scripts and CI.
 
 ```text
-usage: hangar token list [--json]
+usage: islet token list [--json]
 
 Your API tokens. Their values are never shown again.
 ```
 
-### hangar token revoke
+### islet token revoke
 
-Part of `hangar token`: API tokens for scripts and CI.
+Part of `islet token`: API tokens for scripts and CI.
 
 ```text
-usage: hangar token revoke <id> [-y] [--json]
+usage: islet token revoke <id> [-y] [--json]
 
 Revoke an API token: it stops working at once, for every script using it.
 
   -y, --yes   do not ask (needed without a terminal)
 ```
 
-### hangar credential list
+### islet credential list
 
-Part of `hangar credential`: secrets your environments get.
+Part of `islet credential`: secrets your environments get.
 
 ```text
-usage: hangar credential list [--json]
+usage: islet credential list [--json]
 
 Your credentials: secrets your environments get when policy names them
 (from: user:<name>). Their values are never shown.
 ```
 
-### hangar credential set
+### islet credential set
 
-Part of `hangar credential`: secrets your environments get.
+Part of `islet credential`: secrets your environments get.
 
 ```text
-usage: hangar credential set <name> [--value-stdin]
+usage: islet credential set <name> [--value-stdin]
 
 Save a credential. The value is asked for on the terminal, or read from stdin.
 
   --value-stdin   read the value from stdin
 ```
 
-### hangar credential delete
+### islet credential delete
 
-Part of `hangar credential`: secrets your environments get.
+Part of `islet credential`: secrets your environments get.
 
 ```text
-usage: hangar credential delete <name> [-y] [--json]
+usage: islet credential delete <name> [-y] [--json]
 
 Delete a credential. Running environments keep the value they have; new ones
 that need it fail to start until it is set again.
@@ -829,34 +829,34 @@ that need it fail to start until it is set again.
   -y, --yes   do not ask (needed without a terminal)
 ```
 
-### hangar override show
+### islet override show
 
-Part of `hangar override`: your additions to every spec.
+Part of `islet override`: your additions to every spec.
 
 ```text
-usage: hangar override show
+usage: islet override show
 
 Your overrides: a devcontainer partial applied over every environment you
-create, after the repository's. It may set customizations.hangar.mcp,
-customizations.hangar.skills and remoteEnv. Printed as JSON.
+create, after the repository's. It may set customizations.islet.mcp,
+customizations.islet.skills and remoteEnv. Printed as JSON.
 ```
 
-### hangar override set
+### islet override set
 
-Replace your overrides from a file. Part of `hangar override`: your additions to every spec.
+Replace your overrides from a file. Part of `islet override`: your additions to every spec.
 
 ```text
-usage: hangar override set --file <path> [--json]
+usage: islet override set --file <path> [--json]
 
 Replace your overrides with a devcontainer partial (JSONC).
 ```
 
-### hangar override clear
+### islet override clear
 
-Part of `hangar override`: your additions to every spec.
+Part of `islet override`: your additions to every spec.
 
 ```text
-usage: hangar override clear [-y] [--json]
+usage: islet override clear [-y] [--json]
 
 Remove your overrides. Environments that exist keep what they got.
 
@@ -865,15 +865,15 @@ Remove your overrides. Environments that exist keep what they got.
 
 ## Project
 
-### hangar init
+### islet init
 
 Write .islet/devcontainer.json for this repository.
 
 ```text
-usage: hangar init [--image <image>] [--user <name>] [-y]
+usage: islet init [--image <image>] [--user <name>] [-y]
 
 Write .islet/devcontainer.json for the repository you are in, asking a few
-questions. hangar new --repo then uses it, as does every environment made
+questions. islet new --repo then uses it, as does every environment made
 for this repository once you commit it.
 
   --image <image>   the image (asked for on a terminal)
@@ -881,17 +881,17 @@ for this repository once you commit it.
   -y, --yes         take the defaults without asking
 ```
 
-### hangar spec
+### islet spec
 
 Resolve a spec; which providers can run it.
 
 ```text
-usage: hangar spec [options]
+usage: islet spec [options]
 
-Resolve a spec as hangar new would (template, repository, your file), check it
+Resolve a spec as islet new would (template, repository, your file), check it
 against policy, and show which providers can run it and why others cannot.
 
-  --template <name>       the template (hangar template list)
+  --template <name>       the template (islet template list)
   --repo <url>            a repository whose devcontainer.json is read
   --ref <ref>             the branch, tag or commit of --repo
   --file <path>           a devcontainer.json (JSONC) layered over those
@@ -911,32 +911,32 @@ Offline, with no instance, it runs the resolver here instead:
   --user <name>           the user for policy's secret checks
 ```
 
-### hangar template list
+### islet template list
 
-The templates you can use. Part of `hangar template`: what environments start from.
+The templates you can use. Part of `islet template`: what environments start from.
 
 ```text
-usage: hangar template list [--json]
+usage: islet template list [--json]
 
 The templates you can create from: the instance's and your own.
 ```
 
-### hangar template show
+### islet template show
 
-Part of `hangar template`: what environments start from.
+Part of `islet template`: what environments start from.
 
 ```text
-usage: hangar template show <name> [--json]
+usage: islet template show <name> [--json]
 
 Print a template's devcontainer.json as it is stored, comments and all.
 ```
 
-### hangar template publish
+### islet template publish
 
-Save a file as your template. Part of `hangar template`: what environments start from.
+Save a file as your template. Part of `islet template`: what environments start from.
 
 ```text
-usage: hangar template publish <file> [options]
+usage: islet template publish <file> [options]
 
 Save a devcontainer.json (JSONC) as one of your templates, or update it.
 
@@ -948,16 +948,16 @@ Save a devcontainer.json (JSONC) as one of your templates, or update it.
 
 ## Administration
 
-### hangar provider add
+### islet provider add
 
-Part of `hangar provider`: where environments run.
+Part of `islet provider`: where environments run.
 
 ```text
-usage: hangar provider add <kind> [<name>] [options]
+usage: islet provider add <kind> [<name>] [options]
 
 Add a provider of your own: a cluster, or another kind this instance offers.
-The fields come from the instance (hangar provider add lists the kinds; --setup
-shows how to prepare one). Hangar tests the connection, then saves it.
+The fields come from the instance (islet provider add lists the kinds; --setup
+shows how to prepare one). Islet tests the connection, then saves it.
 
   --set <key>=<value>   a field's value, e.g. --set namespace=dev or
                         --set auth.token=@token.txt (@ reads a file);
@@ -970,51 +970,51 @@ shows how to prepare one). Hangar tests the connection, then saves it.
   --json                print the saved provider
 ```
 
-### hangar provider list
+### islet provider list
 
-The providers you can use. Part of `hangar provider`: where environments run.
+The providers you can use. Part of `islet provider`: where environments run.
 
 ```text
-usage: hangar provider list [--json]
+usage: islet provider list [--json]
 
 The providers you can create environments on: the instance's, and your own
 clusters.
 ```
 
-### hangar provider check
+### islet provider check
 
-Check one of your providers again. Part of `hangar provider`: where environments run.
+Check one of your providers again. Part of `islet provider`: where environments run.
 
 ```text
-usage: hangar provider check <name> [--json]
+usage: islet provider check <name> [--json]
 
-Check a provider again. For one of your own: Hangar reaches it, signs in and
+Check a provider again. For one of your own: Islet reaches it, signs in and
 checks what it may do there; exits 1 when a check fails. For any provider:
 what works there for disk snapshots and fork, and why anything does not.
 ```
 
-### hangar provider remove
+### islet provider remove
 
-Remove one of your providers. Part of `hangar provider`: where environments run.
+Remove one of your providers. Part of `islet provider`: where environments run.
 
 ```text
-usage: hangar provider remove <name> [-y]
+usage: islet provider remove <name> [-y]
 
 Remove one of your own providers. Its environments must be deleted first.
 
   -y, --yes   do not ask (needed without a terminal)
 ```
 
-### hangar provider test
+### islet provider test
 
-Run the conformance suite on a provider. Part of `hangar provider`: where environments run.
+Run the conformance suite on a provider. Part of `islet provider`: where environments run.
 
 ```text
-usage: hangar provider test [options] -- <provider command...>
+usage: islet provider test [options] -- <provider command...>
 
 Run the conformance suite against any CLI provider: create, ready, connect,
 pause, resume and delete, idempotency and the error cases. Exits 1 if a step
-fails. For one of Hangar's own: -- hangar provider serve docker
+fails. For one of Islet's own: -- islet provider serve docker
 
   --image <image>       the test environment's image (default alpine:3.20)
   --runtime <name>      a runtime to request, e.g. echo (repeatable)
@@ -1022,12 +1022,12 @@ fails. For one of Hangar's own: -- hangar provider serve docker
   --json                print the results as JSON
 ```
 
-### hangar airgap mirror
+### islet airgap mirror
 
-Fetch a release into one bundle file. Part of `hangar airgap`: carry a release across an air gap.
+Fetch a release into one bundle file. Part of `islet airgap`: carry a release across an air gap.
 
 ```text
-usage: hangar airgap mirror <islet-release.yaml> --out <bundle.tar> [options]
+usage: islet airgap mirror <islet-release.yaml> --out <bundle.tar> [options]
 
 On the connected side of an air gap: fetch every artifact the release
 manifest lists, by digest, check each one, and write one tar with the
@@ -1046,14 +1046,14 @@ manifest, an index of sha256 digests, and the artifacts.
   --json         print the bundle's index as JSON
 ```
 
-### hangar airgap import
+### islet airgap import
 
-Verify a bundle and publish it inside. Part of `hangar airgap`: carry a release across an air gap.
+Verify a bundle and publish it inside. Part of `islet airgap`: carry a release across an air gap.
 
 ```text
-usage: hangar airgap import <bundle.tar> [options]
+usage: islet airgap import <bundle.tar> [options]
 
-Inside the air gap: check every artifact in a bundle from hangar airgap mirror
+Inside the air gap: check every artifact in a bundle from islet airgap mirror
 against the digests in its manifest and, only when all of them match,
 publish them. Any mismatch exits 1 with nothing imported.
 
@@ -1074,34 +1074,34 @@ publish them. Any mismatch exits 1 with nothing imported.
   --json                      print what was imported as JSON
 ```
 
-### hangar admin billing
+### islet admin billing
 
-Subscriptions the payment provider has that Hangar refused. Part of `hangar admin`: the operator's own tasks.
+Subscriptions the payment provider has that Islet refused. Part of `islet admin`: the operator's own tasks.
 
 ```text
-usage: hangar admin billing conflicts [--all] [--json]
-       hangar admin billing bind <subscription> <org> [--json]
-       hangar admin billing resolve <conflict> [--json]
+usage: islet admin billing conflicts [--all] [--json]
+       islet admin billing bind <subscription> <org> [--json]
+       islet admin billing resolve <conflict> [--json]
 
-For this Hangar's operator admins, on the hosted service with payments on:
-what the payment provider said that Hangar's records refused. That is a
-subscription no checkout of Hangar's made (support made it in Paddle's
+For this Islet's operator admins, on the hosted service with payments on:
+what the payment provider said that Islet's records refused. That is a
+subscription no checkout of Islet's made (support made it in Paddle's
 dashboard, say), a second one for an org, one for an org deleted since (it
 is canceled and refunded), or one at a price that is not Team's.
 
   conflicts   list them, newest first; open ones unless --all
-  bind        bind a subscription to an org, once Hangar has checked it at
+  bind        bind a subscription to an org, once Islet has checked it at
               the payment provider: live, at a Team price, no other org's,
               and the org has no live one; its conflicts are resolved
   resolve     mark a conflict looked into
 ```
 
-### hangar webhook add
+### islet webhook add
 
-Part of `hangar webhook`: events sent to your URLs.
+Part of `islet webhook`: events sent to your URLs.
 
 ```text
-usage: hangar webhook add <url> --events <event,...> [options]
+usage: islet webhook add <url> --events <event,...> [options]
 
 Send events to a URL. Each delivery is signed with the webhook's secret
 (printed once, now) and retried with backoff for about a day.
@@ -1120,67 +1120,67 @@ Events:
   storage.warning
 ```
 
-### hangar webhook list
+### islet webhook list
 
-Your webhooks and how they are doing. Part of `hangar webhook`: events sent to your URLs.
+Your webhooks and how they are doing. Part of `islet webhook`: events sent to your URLs.
 
 ```text
-usage: hangar webhook list [--json]
+usage: islet webhook list [--json]
 
 Your webhooks, and those of the orgs you administer, with how each one's
 latest delivery went.
 ```
 
-### hangar webhook test
+### islet webhook test
 
-Send a test event now. Part of `hangar webhook`: events sent to your URLs.
+Send a test event now. Part of `islet webhook`: events sent to your URLs.
 
 ```text
-usage: hangar webhook test <id> [--json]
+usage: islet webhook test <id> [--json]
 
 Send a webhook.test event now, once, and print what the receiver answered.
 Exits 1 when it was not delivered.
 ```
 
-### hangar webhook deliveries
+### islet webhook deliveries
 
-Part of `hangar webhook`: events sent to your URLs.
+Part of `islet webhook`: events sent to your URLs.
 
 ```text
-usage: hangar webhook deliveries <id> [--json]
+usage: islet webhook deliveries <id> [--json]
 
 A webhook's recent deliveries, newest first: each event, its attempts, and
 how the last one went. Kept for 30 days.
 ```
 
-### hangar webhook redeliver
+### islet webhook redeliver
 
-Send a delivery again now. Part of `hangar webhook`: events sent to your URLs.
+Send a delivery again now. Part of `islet webhook`: events sent to your URLs.
 
 ```text
-usage: hangar webhook redeliver <id> <delivery> [--json]
+usage: islet webhook redeliver <id> <delivery> [--json]
 
 Send a failed or waiting delivery again now. Exits 1 when it was not
 delivered (a waiting one keeps retrying).
 ```
 
-### hangar webhook rotate
+### islet webhook rotate
 
-Replace a webhook's secret. Part of `hangar webhook`: events sent to your URLs.
+Replace a webhook's secret. Part of `islet webhook`: events sent to your URLs.
 
 ```text
-usage: hangar webhook rotate <id> [--json]
+usage: islet webhook rotate <id> [--json]
 
 Replace the webhook's signing secret. Deliveries from now on are signed with
 the new one, printed once; give it to your receiver first.
 ```
 
-### hangar webhook remove
+### islet webhook remove
 
-Part of `hangar webhook`: events sent to your URLs.
+Part of `islet webhook`: events sent to your URLs.
 
 ```text
-usage: hangar webhook remove <id> [-y] [--json]
+usage: islet webhook remove <id> [-y] [--json]
 
 Delete a webhook and its delivery log. Deliveries waiting to be retried are
 dropped.
@@ -1188,23 +1188,23 @@ dropped.
   -y, --yes   do not ask (needed without a terminal)
 ```
 
-### hangar server start
+### islet server start
 
-Run the broker and gateway (--local: here). Part of `hangar server`: run Hangar: the broker, with its gateway.
+Run the broker and gateway (--local: here). Part of `islet server`: run Islet: the broker, with its gateway.
 
 ```text
-usage: hangar server start --config <broker.yaml> [--no-gateway]
-       hangar server start --local [--port <n>] [--data <dir>] [--bundle <b>]
+usage: islet server start --config <broker.yaml> [--no-gateway]
+       islet server start --local [--port <n>] [--data <dir>] [--bundle <b>]
 
 Run the broker (the API, the console and background work) with the gateway
 in the same process when broker.yaml has a gateway section.
 
---local runs Hangar on this machine for one person: the broker and gateway on
+--local runs Islet on this machine for one person: the broker and gateway on
 localhost, the Docker provider, and an embedded Postgres (PGlite) in the data
-directory. It signs this CLI in as you, so hangar new works at once.
+directory. It signs this CLI in as you, so islet new works at once.
 
   --config <file>   broker.yaml
-  --no-gateway      run the broker alone; run hangar gateway start elsewhere
+  --no-gateway      run the broker alone; run islet gateway start elsewhere
   --local           the quickstart on this machine (needs Docker)
   --port <n>        --local: the API's port (default 7080; the gateway's is
                     the next one)
@@ -1215,13 +1215,13 @@ directory. It signs this CLI in as you, so hangar new works at once.
                     published bundle image)
 ```
 
-### hangar gateway start
+### islet gateway start
 
-Part of `hangar gateway`: run a gateway on its own.
+Part of `islet gateway`: run a gateway on its own.
 
 ```text
-usage: hangar gateway start --config <gateway.yaml>
-       hangar gateway start --broker <url> [--listen <host:port>]
+usage: islet gateway start --config <gateway.yaml>
+       islet gateway start --broker <url> [--listen <host:port>]
 
 Run a gateway on its own: it checks the broker's tokens and carries traffic
 to environments. With --config it is the operator's: the file needs
@@ -1234,15 +1234,15 @@ Options:
   --listen <host:port>   where a registered one listens (default 0.0.0.0:8081)
 ```
 
-### hangar provider serve
+### islet provider serve
 
-Run a built-in provider on its own. Part of `hangar provider`: where environments run.
+Run a built-in provider on its own. Part of `islet provider`: where environments run.
 
 ```text
-usage: hangar provider serve <kind> [options] <verb> < request.json
-       hangar provider serve <kind> [options] --serve ...
+usage: islet provider serve <kind> [options] <verb> < request.json
+       islet provider serve <kind> [options] --serve ...
 
-Run one of Hangar's providers on its own: as a CLI provider, one verb per
+Run one of Islet's providers on its own: as a CLI provider, one verb per
 call with the request on stdin, or with --serve as an HTTP provider. In
 broker.yaml, a provider's cli is this command, so it needs no install.
 
@@ -1254,34 +1254,34 @@ any program that speaks the provider protocol.
 
 ## Inside an environment
 
-These are listed by `hangar help` only inside an environment, and run anywhere.
+These are listed by `islet help` only inside an environment, and run anywhere.
 
-### hangar zone kinds
+### islet zone kinds
 
-The kinds of zone you may ask for. Part of `hangar zone`: places to deploy into and test against.
+The kinds of zone you may ask for. Part of `islet zone`: places to deploy into and test against.
 
 ```text
-usage: hangar zone kinds
+usage: islet zone kinds
 
 The kinds of zone this environment may ask for, their units and options.
 
 Prints JSON. Zones are extra places to deploy into, test against or spread
-across; Hangar removes what you deployed when the app or the zone goes.
+across; Islet removes what you deployed when the app or the zone goes.
 ```
 
-### hangar zone request
+### islet zone request
 
-Part of `hangar zone`: places to deploy into and test against.
+Part of `islet zone`: places to deploy into and test against.
 
 ```text
-usage: hangar zone request --reason <text> [options]
+usage: islet zone request --reason <text> [options]
 
-Ask for a zone: a namespace, a compose network, VMs or devices (see hangar
+Ask for a zone: a namespace, a compose network, VMs or devices (see islet
 zone kinds). Within policy's limits it is granted at once; beyond them it
 waits for an approver, who reads --reason.
 
   --reason <text>         why, for an approver (required)
-  --kind <kind>           the kind of zone (hangar zone kinds lists them)
+  --kind <kind>           the kind of zone (islet zone kinds lists them)
   --cpus <n>              CPUs
   --memory <size>         memory, e.g. 8gb
   --pods <n>              pods (namespace zones)
@@ -1291,108 +1291,108 @@ waits for an approver, who reads --reason.
   --duration <time>       how long it is needed, e.g. 30h: approved up front
 
 Prints JSON. Zones are extra places to deploy into, test against or spread
-across; Hangar removes what you deployed when the app or the zone goes.
+across; Islet removes what you deployed when the app or the zone goes.
 ```
 
-### hangar zone list
+### islet zone list
 
-Part of `hangar zone`: places to deploy into and test against.
+Part of `islet zone`: places to deploy into and test against.
 
 ```text
-usage: hangar zone list
+usage: islet zone list
 
 This environment's zones, as a JSON array (kinds and apps print one too).
 
 Prints JSON. Zones are extra places to deploy into, test against or spread
-across; Hangar removes what you deployed when the app or the zone goes.
+across; Islet removes what you deployed when the app or the zone goes.
 ```
 
-### hangar zone get
+### islet zone get
 
-One zone: state, checkpoint, approvals. Part of `hangar zone`: places to deploy into and test against.
+One zone: state, checkpoint, approvals. Part of `islet zone`: places to deploy into and test against.
 
 ```text
-usage: hangar zone get <zone>
+usage: islet zone get <zone>
 
 One zone: its state, checkpoint and pending approvals.
 
 Prints JSON. Zones are extra places to deploy into, test against or spread
-across; Hangar removes what you deployed when the app or the zone goes.
+across; Islet removes what you deployed when the app or the zone goes.
 ```
 
-### hangar zone wait
+### islet zone wait
 
-Wait until it is ready or denied. Part of `hangar zone`: places to deploy into and test against.
+Wait until it is ready or denied. Part of `islet zone`: places to deploy into and test against.
 
 ```text
-usage: hangar zone wait <zone> [--timeout 15m]
+usage: islet zone wait <zone> [--timeout 15m]
 
 Wait until the zone is ready, denied or released. Exits 0 when ready, 1 when
 denied, released or failed, 3 when the timeout passes.
 
 Prints JSON. Zones are extra places to deploy into, test against or spread
-across; Hangar removes what you deployed when the app or the zone goes.
+across; Islet removes what you deployed when the app or the zone goes.
 ```
 
-### hangar zone deploy
+### islet zone deploy
 
-Deploy an app into a zone. Part of `hangar zone`: places to deploy into and test against.
+Deploy an app into a zone. Part of `islet zone`: places to deploy into and test against.
 
 ```text
-usage: hangar zone deploy <zone> <app> --file <file>
+usage: islet zone deploy <zone> <app> --file <file>
 
 Deploy (create or update) an app: Kubernetes manifests for a namespace zone,
 a compose file for a compose zone. --file - reads stdin, so
-helm template ./chart | hangar zone deploy <zone> <app> --file - works.
+helm template ./chart | islet zone deploy <zone> <app> --file - works.
 Objects a redeploy no longer lists are removed.
 
 Prints JSON. Zones are extra places to deploy into, test against or spread
-across; Hangar removes what you deployed when the app or the zone goes.
+across; Islet removes what you deployed when the app or the zone goes.
 ```
 
-### hangar zone apps
+### islet zone apps
 
-The zone's apps and their objects. Part of `hangar zone`: places to deploy into and test against.
+The zone's apps and their objects. Part of `islet zone`: places to deploy into and test against.
 
 ```text
-usage: hangar zone apps <zone>
+usage: islet zone apps <zone>
 
 The zone's apps, and the state of each object.
 
 Prints JSON. Zones are extra places to deploy into, test against or spread
-across; Hangar removes what you deployed when the app or the zone goes.
+across; Islet removes what you deployed when the app or the zone goes.
 ```
 
-### hangar zone logs
+### islet zone logs
 
-Part of `hangar zone`: places to deploy into and test against.
+Part of `islet zone`: places to deploy into and test against.
 
 ```text
-usage: hangar zone logs <zone> <app> [--tail 200]
+usage: islet zone logs <zone> <app> [--tail 200]
 
 An app's logs, the last --tail lines of each source. --json prints the
 API's { sources: [{ source, lines }] }.
 ```
 
-### hangar zone remove
+### islet zone remove
 
-Remove an app: exactly what was deployed. Part of `hangar zone`: places to deploy into and test against.
+Remove an app: exactly what was deployed. Part of `islet zone`: places to deploy into and test against.
 
 ```text
-usage: hangar zone remove <zone> <app>
+usage: islet zone remove <zone> <app>
 
-Remove an app: exactly the objects Hangar deployed for it.
+Remove an app: exactly the objects Islet deployed for it.
 
 Prints JSON. Zones are extra places to deploy into, test against or spread
-across; Hangar removes what you deployed when the app or the zone goes.
+across; Islet removes what you deployed when the app or the zone goes.
 ```
 
-### hangar zone connect
+### islet zone connect
 
-Credentials and variables to reach a zone. Part of `hangar zone`: places to deploy into and test against.
+Credentials and variables to reach a zone. Part of `islet zone`: places to deploy into and test against.
 
 ```text
-usage: hangar zone connect <zone> [--out <dir>]
+usage: islet zone connect <zone> [--out <dir>]
 
 How to reach the zone: writes its kubeconfig, keys or other files under
 --out (default ~/.islet/zones/<zone>) and prints the variables to export.
@@ -1400,68 +1400,68 @@ They can read, follow logs, exec and port-forward, not write. They expire:
 run it again for fresh ones.
 
 Prints JSON. Zones are extra places to deploy into, test against or spread
-across; Hangar removes what you deployed when the app or the zone goes.
+across; Islet removes what you deployed when the app or the zone goes.
 ```
 
-### hangar zone resize
+### islet zone resize
 
-Part of `hangar zone`: places to deploy into and test against.
+Part of `islet zone`: places to deploy into and test against.
 
 ```text
-usage: hangar zone resize <zone> --cpus <n> --memory <size> --reason <text>
+usage: islet zone resize <zone> --cpus <n> --memory <size> --reason <text>
 
 Ask for a different size, with a reason for an approver.
 
 Prints JSON. Zones are extra places to deploy into, test against or spread
-across; Hangar removes what you deployed when the app or the zone goes.
+across; Islet removes what you deployed when the app or the zone goes.
 ```
 
-### hangar zone extend
+### islet zone extend
 
-Answer the lifetime checkpoint. Part of `hangar zone`: places to deploy into and test against.
+Answer the lifetime checkpoint. Part of `islet zone`: places to deploy into and test against.
 
 ```text
-usage: hangar zone extend <zone> --by <time> --reason <text>
+usage: islet zone extend <zone> --by <time> --reason <text>
 
 Answer the zone's lifetime checkpoint, or move it ahead (--by 4h). A zone in
 state checkpoint is released unless it is extended by checkpoint.respondBy.
 
 Prints JSON. Zones are extra places to deploy into, test against or spread
-across; Hangar removes what you deployed when the app or the zone goes.
+across; Islet removes what you deployed when the app or the zone goes.
 ```
 
-### hangar zone touch
+### islet zone touch
 
-Keep it after this environment goes idle. Part of `hangar zone`: places to deploy into and test against.
+Keep it after this environment goes idle. Part of `islet zone`: places to deploy into and test against.
 
 ```text
-usage: hangar zone touch <zone> [--for 2h]
+usage: islet zone touch <zone> [--for 2h]
 
 Keep the zone after this environment goes idle, for unattended jobs.
 
 Prints JSON. Zones are extra places to deploy into, test against or spread
-across; Hangar removes what you deployed when the app or the zone goes.
+across; Islet removes what you deployed when the app or the zone goes.
 ```
 
-### hangar zone release
+### islet zone release
 
-Part of `hangar zone`: places to deploy into and test against.
+Part of `islet zone`: places to deploy into and test against.
 
 ```text
-usage: hangar zone release <zone>
+usage: islet zone release <zone>
 
 Give the zone back: every app in it is removed first.
 
 Prints JSON. Zones are extra places to deploy into, test against or spread
-across; Hangar removes what you deployed when the app or the zone goes.
+across; Islet removes what you deployed when the app or the zone goes.
 ```
 
-### hangar package find
+### islet package find
 
-Find a package in every repository. Part of `hangar package`: packages from Artifactory.
+Find a package in every repository. Part of `islet package`: packages from Artifactory.
 
 ```text
-usage: hangar package find <ecosystem> <name> [<version>]
+usage: islet package find <ecosystem> <name> [<version>]
 
 Find a package: in the default repository first, then in every repository of
 that type, with the command that installs it from where it is.
@@ -1470,12 +1470,12 @@ Packages come from Artifactory, the only package source in this environment.
 Add --json for JSON.
 ```
 
-### hangar package setup
+### islet package setup
 
-Write or repair the tools' configs. Part of `hangar package`: packages from Artifactory.
+Write or repair the tools' configs. Part of `islet package`: packages from Artifactory.
 
 ```text
-usage: hangar package setup <ecosystem|all>
+usage: islet package setup <ecosystem|all>
 
 Write or repair the package tools' configs (npm, pip, uv, maven, go, apt, ...)
 for Artifactory. Run it when a tool can't reach an index, or after you
@@ -1485,12 +1485,12 @@ Packages come from Artifactory, the only package source in this environment.
 Add --json for JSON.
 ```
 
-### hangar package doctor
+### islet package doctor
 
-What is set up, and how to fix the rest. Part of `hangar package`: packages from Artifactory.
+What is set up, and how to fix the rest. Part of `islet package`: packages from Artifactory.
 
 ```text
-usage: hangar package doctor
+usage: islet package doctor
 
 What is set up, and how to fix what isn't; and where each tool came from.
 
@@ -1498,26 +1498,26 @@ Packages come from Artifactory, the only package source in this environment.
 Add --json for JSON.
 ```
 
-### hangar package install
+### islet package install
 
-An OS package from another repository. Part of `hangar package`: packages from Artifactory.
+An OS package from another repository. Part of `islet package`: packages from Artifactory.
 
 ```text
-usage: hangar package install <apt|rpm> <package>... --repo <repository>
+usage: islet package install <apt|rpm> <package>... --repo <repository>
 
 Install an OS package from a repository that isn't this environment's source,
-for this one install. Needs sudo: sudo hangar package install apt jq --repo r
+for this one install. Needs sudo: sudo islet package install apt jq --repo r
 
 Packages come from Artifactory, the only package source in this environment.
 Add --json for JSON.
 ```
 
-### hangar package search
+### islet package search
 
-Package names across repositories. Part of `hangar package`: packages from Artifactory.
+Package names across repositories. Part of `islet package`: packages from Artifactory.
 
 ```text
-usage: hangar package search <ecosystem> <query>
+usage: islet package search <ecosystem> <query>
 
 Package names matching <query> in every repository of that type.
 
@@ -1525,12 +1525,12 @@ Packages come from Artifactory, the only package source in this environment.
 Add --json for JSON.
 ```
 
-### hangar package tags
+### islet package tags
 
-Part of `hangar package`: packages from Artifactory.
+Part of `islet package`: packages from Artifactory.
 
 ```text
-usage: hangar package tags <image>
+usage: islet package tags <image>
 
 An image's tags in every docker repository.
 
@@ -1538,12 +1538,12 @@ Packages come from Artifactory, the only package source in this environment.
 Add --json for JSON.
 ```
 
-### hangar package repos
+### islet package repos
 
-Repositories, and each ecosystem's default. Part of `hangar package`: packages from Artifactory.
+Repositories, and each ecosystem's default. Part of `islet package`: packages from Artifactory.
 
 ```text
-usage: hangar package repos [<ecosystem>]
+usage: islet package repos [<ecosystem>]
 
 The repositories, with each ecosystem's default.
 
@@ -1551,44 +1551,44 @@ Packages come from Artifactory, the only package source in this environment.
 Add --json for JSON.
 ```
 
-### hangar package mcp
+### islet package mcp
 
-The same, as MCP tools over stdio. Part of `hangar package`: packages from Artifactory.
+The same, as MCP tools over stdio. Part of `islet package`: packages from Artifactory.
 
 ```text
-usage: hangar package mcp
+usage: islet package mcp
 
 Serve find, search, tags, repos, setup and doctor as MCP tools over stdio.
 Agents in this environment have it already.
 ```
 
-### hangar network hosts
+### islet network hosts
 
-Peer names and addresses in this environment's networks. Part of `hangar network`: environment networks across providers.
+Peer names and addresses in this environment's networks. Part of `islet network`: environment networks across providers.
 
 ```text
-usage: hangar network hosts [--json]
+usage: islet network hosts [--json]
 
 The names and addresses of this environment's network peers, as /etc/hosts
 lines (also in the file ISLET_PEERS names). Where the environment cannot
 write /etc/hosts (a restricted platform), resolve names from here.
 ```
 
-### hangar identity token
+### islet identity token
 
-Part of `hangar identity`: workload identity for this environment.
+Part of `islet identity`: workload identity for this environment.
 
 ```text
-usage: hangar identity token [--audience <aud>] [--json]
+usage: islet identity token [--audience <aud>] [--json]
 
 Print a workload identity token for this environment: an OIDC token from
-Hangar's issuer that a cloud trusts to assume a role, with no stored keys.
+Islet's issuer that a cloud trusts to assume a role, with no stored keys.
 Its subject is env:<owner>/<envId>, the same on any provider and after a
 rename; its env_name claim is the environment's name now.
 
   --audience <aud>   the audience the cloud expects (sts.amazonaws.com, a GCP
                      workload identity provider, api://AzureADTokenExchange);
-                     default hangar, whose token is also kept fresh in the
+                     default islet, whose token is also kept fresh in the
                      file ISLET_IDENTITY_TOKEN_FILE names
   --json             the token, its audience and when it expires
 ```
@@ -1599,4 +1599,4 @@ Typing one of these says it is not available yet and exits 1.
 
 | Command | What it will do |
 | --- | --- |
-| `hangar logs` | bootstrap and runtime logs (phase 2b) |
+| `islet logs` | bootstrap and runtime logs (phase 2b) |

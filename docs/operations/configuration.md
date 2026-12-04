@@ -3,7 +3,7 @@
 A team instance reads its settings from one YAML file, `broker.yaml`, and its rules from `policy.yaml`. This page walks through the sections of `broker.yaml` you set first. The repository's `examples/local` has a complete broker config, policy and templates to start from.
 
 ```sh
-hangar server start --config /etc/islet/broker.yaml
+islet server start --config /etc/islet/broker.yaml
 ```
 
 Paths in the file are relative to the file. The broker refuses a file with an unknown key, so a typo fails at startup instead of being ignored.
@@ -31,7 +31,7 @@ listen: { host: 0.0.0.0, port: 8080 }
 # broker.yaml
 dataDir: /var/lib/islet
 database:
-  url: postgres://hangar@db.acme.internal:5432/hangar
+  url: postgres://islet@db.acme.internal:5432/islet
 ```
 
 Postgres holds all of the broker's state. Secrets at rest (credentials, cluster logins, provider tokens and the gateway's signing key) are encrypted with AES-256-GCM under the encryption key. Generate one and set it in the broker's environment, never in a file next to the config:
@@ -61,20 +61,20 @@ auth:
       id: company
       label: Company SSO
       issuer: https://login.acme.example
-      clientId: hangar
+      clientId: islet
       clientSecretEnv: ISLET_OIDC_SECRET
       cliClientId: islet-cli
     - kind: ldap
       id: directory
       url: ldaps://ldap.acme.internal
-      bindDN: cn=hangar,ou=services,dc=acme,dc=internal
+      bindDN: cn=islet,ou=services,dc=acme,dc=internal
       bindPasswordEnv: ISLET_LDAP_PASSWORD
       userSearchBase: ou=people,dc=acme,dc=internal
       adminGroup: cn=islet-admins,ou=groups,dc=acme,dc=internal
     - kind: password
 ```
 
-You can combine OIDC, LDAP and Hangar's own password accounts; the sign-in page offers them in this order. `cliClientId` names a public client for `hangar login`'s device flow. `auth.tokens` adds static bearer tokens, for a bootstrap admin or CI, at least 16 characters each. `auth.admins` names operator admins; a person from an identity provider is named `provider:subject`.
+You can combine OIDC, LDAP and Islet's own password accounts; the sign-in page offers them in this order. `cliClientId` names a public client for `islet login`'s device flow. `auth.tokens` adds static bearer tokens, for a bootstrap admin or CI, at least 16 characters each. `auth.admins` names operator admins; a person from an identity provider is named `provider:subject`.
 
 ## Providers
 
@@ -82,7 +82,7 @@ You can combine OIDC, LDAP and Hangar's own password accounts; the sign-in page 
 # broker.yaml
 providers:
   cluster:
-    cli: ["hangar", "provider", "serve", "kubernetes", "--config", "kubernetes.yaml"]
+    cli: ["islet", "provider", "serve", "kubernetes", "--config", "kubernetes.yaml"]
 defaultProvider: cluster
 userProviders:
   enabled: true
@@ -113,14 +113,14 @@ gateway:
   listen: { host: 0.0.0.0, port: 8081 }
 ```
 
-With a `gateway` section, `hangar server start` runs the gateway in the same process. To run it apart, leave the section out, start the broker with `--no-gateway`, and run `hangar gateway start --config gateway.yaml` elsewhere with the same `gatewaySecret`.
+With a `gateway` section, `islet server start` runs the gateway in the same process. To run it apart, leave the section out, start the broker with `--no-gateway`, and run `islet gateway start --config gateway.yaml` elsewhere with the same `gatewaySecret`.
 
 ## Snapshots
 
 ```yaml
 # broker.yaml
 snapshots:
-  store: { kind: s3, endpoint: https://minio.acme.internal:9000, bucket: hangar }
+  store: { kind: s3, endpoint: https://minio.acme.internal:9000, bucket: islet }
 ```
 
 Without `snapshots`, they go to `<dataDir>/snapshots`. Policy turns snapshots on and sets their interval and retention.

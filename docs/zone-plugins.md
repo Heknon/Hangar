@@ -1,7 +1,7 @@
 # Writing a zone plugin
 
 A zone is something an agent is given for a while to deploy into, test against or debug on, and gives
-back. Hangar has two kinds built in: a Kubernetes namespace and a Docker network for compose apps. A zone
+back. Islet has two kinds built in: a Kubernetes namespace and a Docker network for compose apps. A zone
 plugin adds more: VMs, Android devices, a database from a pool, a GPU box, a slot on a hardware rig.
 
 A plugin builds zones for any environment, whatever runs it. An environment on SSH, Docker or Kubernetes
@@ -11,25 +11,25 @@ its template and policy allow.
 This guide walks through one for a lab that leases VMs and Android devices. The last section maps it onto
 Sahara.
 
-## What Hangar does, and what the plugin does
+## What Islet does, and what the plugin does
 
-| Hangar | The plugin |
+| Islet | The plugin |
 | --- | --- |
 | Decides: the template's ceiling, policy's quota and budget, approvals | Builds what was decided |
 | Keeps the record of every zone, its owner, reason and lifetime | Keeps nothing; the backend is the record |
 | Releases zones when their environment goes, goes idle, or misses its checkpoint | Gives a zone back when asked, every time |
-| Hands credentials to the agent (`hangar zone connect`) | Says what reaches the zone |
+| Hands credentials to the agent (`islet zone connect`) | Says what reaches the zone |
 | Follows a zone that is still provisioning | Says how it is doing |
 
-So the plugin is small. It answers four verbs, all keyed by Hangar's zone id:
+So the plugin is small. It answers four verbs, all keyed by Islet's zone id:
 
 - `zoneCreate`: build it. Idempotent: called again with the same zone id, return the same zone. Answer
-  `provisioning` when it takes a while; Hangar follows it with `zoneStatus`.
+  `provisioning` when it takes a while; Islet follows it with `zoneStatus`.
 - `zoneStatus`: `provisioning`, `ready`, `failed` (with a message) or `deleted`.
 - `zoneCredentials`: what reaches it, as environment variables and files.
 - `zoneDelete`: give it back. Deleting a zone that is already gone succeeds.
 
-Kinds whose zones hold apps deployed through Hangar (as namespaces and compose networks do) also answer
+Kinds whose zones hold apps deployed through Islet (as namespaces and compose networks do) also answer
 `zoneDeploy`, `zoneApps`, `zoneRemoveApp` and `zoneLogs`. Most plugins do not: for a VM or a device,
 releasing the zone is the whole promise.
 
@@ -57,20 +57,20 @@ export const plugin = defineZoneProvider({
 ```
 
 - **Kind names** are lowercase letters, digits and dashes. Agents ask for them by name
-  (`hangar zone request --kind android-device`), templates and policy rules list them.
+  (`islet zone request --kind android-device`), templates and policy rules list them.
 - **Units** are what a size counts besides CPU and memory. An agent asks for
   `--unit devices=2`; templates cap units (`max: { units: { devices: 3 } }`), policy targets grant some
-  without asking (`quota: { units: { devices: 1 } }`) and rules budget them across their zones. Hangar
+  without asking (`quota: { units: { devices: 1 } }`) and rules budget them across their zones. Islet
   does the arithmetic; the plugin reads `size.units` to know how many to build.
 - **Options** are free-form strings the agent passes as they are (`--option android=14`). The plugin
-  lists the ones it takes; Hangar refuses others before anyone approves the request.
+  lists the ones it takes; Islet refuses others before anyone approves the request.
 
 `defineZoneProvider` answers `capabilities` from this, refuses kinds, units and options it does not list,
 and refuses the environment verbs (it builds zones, not environments).
 
 ## Credentials
 
-Return `{ kind: "env", env, files, message }`. In the environment, `hangar zone connect <zone>` writes each
+Return `{ kind: "env", env, files, message }`. In the environment, `islet zone connect <zone>` writes each
 file under the zone's directory (`~/.islet/zones/<zone>/` by default, owner-only), writes `env.sh` with the
 variables, and prints how to use them. `${dir}` in a file or a value is that directory, so a file can
 point at another:
@@ -89,12 +89,12 @@ return {
 ```
 
 Make credentials the agent's own and short-lived where the backend allows: a key made for the lease, a
-token that expires. `hangar zone connect` again fetches fresh ones.
+token that expires. `islet zone connect` again fetches fresh ones.
 
 ## Keep no state
 
 Run as a CLI, a plugin starts once per call, so it cannot remember anything between calls. Run over HTTP
-it may restart at any time. Either way, key everything on Hangar's zone id and ask the backend: lease the
+it may restart at any time. Either way, key everything on Islet's zone id and ask the backend: lease the
 machines under the zone id as their name or tag, look them up by it, release by it. If the backend has no
 such field, keep a small table (zone id to lease id) in a store that outlives the plugin, not in memory.
 
@@ -136,7 +136,7 @@ Then let a template have the kinds, and policy grant them:
 
 ```jsonc
 // templates/mobile.jsonc
-{ "customizations": { "hangar": { "zones": {
+{ "customizations": { "islet": { "zones": {
   "kinds": ["android-device", "vm"],
   "max": { "units": { "devices": 2, "vms": 2 }, "count": 2 }
 } } } }
@@ -157,7 +157,7 @@ zones:
 
 `provider` on a target picks who builds those kinds when more than one provider could; without it, the
 environment's own provider is asked first, then the zone providers in order. An agent sees what it may
-ask for with `hangar zone kinds`.
+ask for with `islet zone kinds`.
 
 A target without `kinds` covers every kind, so a rule written before plugins (a `dynamic` target with a
 CPU quota) also covers device zones. List `kinds` on each target once several are offered.
@@ -165,14 +165,14 @@ CPU quota) also covers device zones. List `kinds` on each target once several ar
 ## From the agent's side
 
 ```sh
-hangar zone kinds
-hangar zone request --kind android-device --unit devices=2 --option android=14 \
+islet zone kinds
+islet zone request --kind android-device --unit devices=2 --option android=14 \
   --reason "run the checkout UI tests on two phones"
-hangar zone wait z-1a2b3c                 # provisioning → ready
-. "$(hangar zone connect z-1a2b3c | jq -r .dir)/env.sh"
+islet zone wait z-1a2b3c                 # provisioning → ready
+. "$(islet zone connect z-1a2b3c | jq -r .dir)/env.sh"
 for d in $ADB_DEVICES; do adb connect "$d"; done
 ./gradlew connectedAndroidTest
-hangar zone release z-1a2b3c              # the devices go back to the lab
+islet zone release z-1a2b3c              # the devices go back to the lab
 ```
 
 The console shows the zone on its environment with what it is, its units and options, and where it came
@@ -183,7 +183,7 @@ time.
 ## Sahara
 
 Sahara provisions temporary VMs and Android devices on the air-gapped network, which is the shape of the
-plugin above. Each verb is a Sahara call, keyed by Hangar's zone id:
+plugin above. Each verb is a Sahara call, keyed by Islet's zone id:
 
 ```ts
 export const plugin = defineZoneProvider({
@@ -227,10 +227,10 @@ described above.
 
 Questions to settle with Sahara before writing it:
 
-- **A tag or name per reservation.** Hangar's zone id must find the reservation again after a restart.
+- **A tag or name per reservation.** Islet's zone id must find the reservation again after a restart.
   Without one, keep a zone id to reservation id table in a database the plugin can reach.
 - **Its own expiry.** If Sahara reclaims machines after a fixed time, return it as `expiresAt`: agents
-  see it, and Hangar's `maxLifetime` should be shorter so the checkpoint comes first.
+  see it, and Islet's `maxLifetime` should be shorter so the checkpoint comes first.
 - **Credentials per reservation.** Prefer a key or token Sahara makes for the reservation and revokes on
   release, over a shared lab key.
 - **Reaching the machines.** The environment must reach the VMs' SSH and the devices' ADB ports. On

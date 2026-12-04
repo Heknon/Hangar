@@ -1,6 +1,6 @@
 # Backups
 
-A Hangar broker keeps its state in three places. Back up all three, and keep the encryption key apart from the database dump.
+An Islet broker keeps its state in three places. Back up all three, and keep the encryption key apart from the database dump.
 
 | What | Where | Why it matters |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ Environments themselves live on their providers. A broker restored from backup f
 Use your usual Postgres backups: `pg_dump`, a managed service's snapshots, or continuous archiving. A dump with `pg_dump`:
 
 ```sh
-pg_dump --format=custom --file=hangar-$(date +%F).dump "$ISLET_DATABASE_URL"
+pg_dump --format=custom --file=islet-$(date +%F).dump "$ISLET_DATABASE_URL"
 ```
 
 Secrets in the dump are encrypted, so the dump alone does not expose them. That is also why the key must be stored somewhere else: a stolen backup with its key next to it gives everything away.
@@ -30,7 +30,7 @@ With an S3 snapshot store, the bucket is the backup: turn on versioning or repli
 
 ## The local quickstart
 
-`hangar server start --local` keeps everything, the embedded database included, in `~/.local/share/islet/local`. Stop it and copy that directory.
+`islet server start --local` keeps everything, the embedded database included, in `~/.local/share/islet/local`. Stop it and copy that directory.
 
 ## Restore
 

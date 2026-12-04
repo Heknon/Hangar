@@ -23,8 +23,8 @@ Write the provider's settings to a YAML file:
 ```yaml
 # /etc/islet/ssh-provider.yaml
 hosts:
-  - { name: b1, address: build-1.internal, user: hangar, publishHost: 10.0.4.11, maxEnvs: 8 }
-  - { name: b2, address: build-2.internal, user: hangar, publishHost: 10.0.4.12, bin: docker }
+  - { name: b1, address: build-1.internal, user: islet, publishHost: 10.0.4.11, maxEnvs: 8 }
+  - { name: b2, address: build-2.internal, user: islet, publishHost: 10.0.4.12, bin: docker }
 knownHostsFile: /etc/islet/ssh_known_hosts
 bundleImage: registry.internal/islet-bundle:0.1.0
 region: eu-de
@@ -50,7 +50,7 @@ Then add it to `broker.yaml`:
 # broker.yaml
 providers:
   build-hosts:
-    cli: ["hangar", "provider", "serve", "ssh", "--config", "/etc/islet/ssh-provider.yaml"]
+    cli: ["islet", "provider", "serve", "ssh", "--config", "/etc/islet/ssh-provider.yaml"]
 ```
 
 Flags and environment variables override the file: `--hosts` (`ISLET_SSH_HOSTS`, as JSON), `--bundle-dir`, `--bundle-image`, `--known-hosts`, `--ca-key`, `--control-dir` and `--name-prefix`.
@@ -58,10 +58,10 @@ Flags and environment variables override the file: `--hosts` (`ISLET_SSH_HOSTS`,
 ## Run it over HTTP
 
 ```sh
-hangar provider serve ssh --config /etc/islet/ssh-provider.yaml --serve 7401 --token "$PROVIDER_TOKEN"
+islet provider serve ssh --config /etc/islet/ssh-provider.yaml --serve 7401 --token "$PROVIDER_TOKEN"
 ```
 
 ## Limits
 
-- Pausing stops the container and keeps its volume on the host. Disk snapshots and disk forks are not available; light snapshots and forks work, and so does `hangar move` to another provider.
+- Pausing stops the container and keeps its volume on the host. Disk snapshots and disk forks are not available; light snapshots and forks work, and so does `islet move` to another provider.
 - An environment stays on the host it started on.

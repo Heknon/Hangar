@@ -1,13 +1,13 @@
 # @islet/provider-docker
 
-Runs Hangar environments as local Docker or rootless Podman containers, for laptop testing and CI.
+Runs Islet environments as local Docker or rootless Podman containers, for laptop testing and CI.
 All state lives in Docker (container labels, named volumes and `/run/islet/bootstrap.json`), so the
 provider process is stateless. Every docker invocation goes through an injectable `Runner`. The ssh
 provider reuses this backend with a runner that runs `ssh host docker ...`.
 
 ```sh
-ISLET_DOCKER_BUNDLE_DIR=/opt/islet-bundle hangar provider serve docker status < request.json
-hangar provider serve docker --bundle-image ghcr.io/acme/islet-bundle:1 --serve 7400 --token "$TOKEN"
+ISLET_DOCKER_BUNDLE_DIR=/opt/islet-bundle islet provider serve docker status < request.json
+islet provider serve docker --bundle-image ghcr.io/acme/islet-bundle:1 --serve 7400 --token "$TOKEN"
 ```
 
 | Flag | Env | Default | |
@@ -20,7 +20,7 @@ hangar provider serve docker --bundle-image ghcr.io/acme/islet-bundle:1 --serve 
 | `--pull-policy` | `ISLET_DOCKER_PULL_POLICY` | `missing` | `missing`, `always` or `never` |
 | `--build-root` | `ISLET_DOCKER_BUILD_ROOT` | | directory on the docker host that `build.dockerfile`/`build.context` resolve against |
 | `--allow-run-args` | `ISLET_DOCKER_ALLOW_RUN_ARGS` | | comma list or JSON array of `runArgs` flags a spec may use (`--flag=value` form only) |
-| `--name-prefix` | `ISLET_DOCKER_NAME_PREFIX` | `hangar` | prefix for containers, volumes and built images |
+| `--name-prefix` | `ISLET_DOCKER_NAME_PREFIX` | `islet` | prefix for containers, volumes and built images |
 | `--token` | `ISLET_DOCKER_TOKEN` | | bearer token for `--serve` |
 
 Limits:

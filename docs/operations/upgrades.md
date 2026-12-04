@@ -1,20 +1,20 @@
 # Upgrades
 
-Upgrading Hangar means replacing the `hangar` binary (or image) the broker, the gateway and the providers run, and rebuilding the bundle environments mount. The database schema migrates itself when the new broker starts.
+Upgrading Islet means replacing the `islet` binary (or image) the broker, the gateway and the providers run, and rebuilding the bundle environments mount. The database schema migrates itself when the new broker starts.
 
-Hangar is pre-alpha. Read the release notes before each upgrade, since the `islet/1` protocol may still change before 1.0.
+Islet is pre-alpha. Read the release notes before each upgrade, since the `islet/1` protocol may still change before 1.0.
 
 ## Before you start
 
 1. [Back up](backups.md) the database and check you have the encryption key.
-2. Build the new release, or carry it across the air gap with `hangar airgap mirror` and `hangar airgap import`.
+2. Build the new release, or carry it across the air gap with `islet airgap mirror` and `islet airgap import`.
 
 ## Upgrade the broker
 
 Stop the broker, replace the binary, and start it again with the same configuration:
 
 ```sh
-hangar server start --config /etc/islet/broker.yaml
+islet server start --config /etc/islet/broker.yaml
 ```
 
 At startup the broker applies any new schema migrations, each once, in its own transaction, under a Postgres advisory lock. Several replicas can start together: one applies the migrations and the others wait. Migrations only add; a released one is never edited.
@@ -33,14 +33,14 @@ Give the new bundle a new directory or tag instead of overwriting the old one, s
 
 ## Providers and the gateway
 
-Built-in providers run as `hangar provider serve <kind>`, so they upgrade with the binary. A provider you serve over HTTP, or a gateway you run on its own, needs the new binary too; restart them after the broker.
+Built-in providers run as `islet provider serve <kind>`, so they upgrade with the binary. A provider you serve over HTTP, or a gateway you run on its own, needs the new binary too; restart them after the broker.
 
 ## Check the upgrade
 
 ```sh
-hangar --version
-hangar whoami
-hangar provider list
+islet --version
+islet whoami
+islet provider list
 ```
 
 `GET /readyz` on the broker should report every check as `ok`.

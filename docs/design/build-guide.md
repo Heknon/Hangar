@@ -24,7 +24,7 @@ page of docs, spend time on research:
    Note anything new that isn't in section 3 below, and add it to this file in the same change.
 2. **Study two or three products that do the same job well,** for the task at hand: a terminal
    product's onboarding, a cloud console's resource table, a docs site's API reference. Write down
-   what makes each one clear. Copy the clarity, not the look. Hangar's design is its own.
+   what makes each one clear. Copy the clarity, not the look. Islet's design is its own.
 3. **Check the existing console first.** It already went through two slop passes (commits `e81ac76`
    and `5eaf2d1`). Its rules, in section 3, are the baseline. Reuse its components instead of making
    near-copies.
@@ -103,10 +103,10 @@ UI work is not done until it has been looked at.
   message, as the existing slop-pass commits do.
 - Check keyboard navigation and focus order. Check contrast (WCAG AA) on every text and state colour.
 - Review every new command and flag against next.md section 2: whole words, a noun group plus a
-  verb, one obvious command per intent, a next step in every result. Read `hangar help` and the
+  verb, one obvious command per intent, a next step in every result. Read `islet help` and the
   command's own help as a first-time user would, and fix anything that needs the docs to understand.
 - Do the same for the CLI. Record real terminal output at 80 columns, with and without colour, for
-  the success, slow and failure paths. Check that `--json` output parses. `hangar server start --local`
+  the success, slow and failure paths. Check that `--json` output parses. `islet server start --local`
   is a real broker with the Docker provider to drive (`--data <dir>` and `ISLET_CONFIG` keep it apart
   from your own); `script -qc "<command>" /dev/null` shows what a terminal sees. A new command is one
   entry in the registry (`apps/cli/src/registry.ts`), whose test fails any help or usage line over 80
