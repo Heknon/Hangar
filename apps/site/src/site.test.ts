@@ -224,19 +224,26 @@ describe("the built site", () => {
 });
 
 describe("the copy", () => {
-  /** The anti-slop rules' word list (scratchpad anti-slop.md, "Writing tells to avoid"), plus em dashes. */
+  /**
+   * The anti-slop rules' word list (scratchpad anti-slop.md, "Writing tells to avoid"), plus "modern", "core" and em
+   * dashes. A stem ends in `\w*`, so its other forms count too: "seamless" catches "seamlessly", "leverag" catches
+   * "leveraging" and "leveraged".
+   */
   const BANNED = [
-    "supercharge", "unlock", "seamless", "revolutioni[sz]e", "next-gen", "empower", "effortless", "elevate", "streamline your workflow", "at scale", "blazing fast",
-    "game-changer", "fast-paced world", "delve", "tapestry", "landscape", "leverage", "robust", "harness", "realm", "journey", "testament", "navigate the complexities",
-    "ever-evolving", "cutting-edge", "holistic", "synergy", "pivotal", "crucial", "vibrant", "simply", "just", "easily", "it's worth noting", "in order to", "whether you're",
-    "powerful", "stands as", "serves as",
+    "supercharg\\w*", "unlock\\w*", "seamless\\w*", "revolutioni[sz]\\w*", "next-gen", "empower\\w*", "effortless\\w*", "elevat\\w*", "streamlin\\w*", "at scale",
+    "blazing(?:ly)? fast", "game-changer\\w*", "fast-paced world", "delv\\w*", "tapestr\\w*", "landscape\\w*", "leverag\\w*", "robust\\w*", "harness\\w*", "realms?",
+    "journey\\w*", "testament\\w*", "navigat\\w* the complexities", "ever-evolving", "cutting-edge", "holistic\\w*", "synerg\\w*", "pivotal\\w*", "crucial\\w*",
+    "vibrant\\w*", "simply", "just", "easily", "it's worth noting", "in order to", "whether you're", "powerful\\w*", "stands as", "serves as", "modern\\w*", "core",
   ];
-  const pattern = new RegExp(`\\b(${BANNED.join("|")})\\b|—`, "gi");
-  /** Uses the rules allow: `<file>: <phrase>` per line, for a word that is a name or a quote, not filler. */
-  const allowed = readFileSync(join(import.meta.dirname, "..", "slop-allow.txt"), "utf8")
+  const pattern = new RegExp(`\\b(?:${BANNED.join("|")})\\b|—`, "gi");
+  /**
+   * Uses the rules allow, one per line: `<file>: <word as found>  # why it is not filler`, for a name, a quote or a
+   * technical term. An entry without a reason is refused.
+   */
+  const allowLines = readFileSync(join(import.meta.dirname, "..", "slop-allow.txt"), "utf8")
     .split("\n")
-    .filter((l) => l.trim() && !l.startsWith("#"))
-    .map((l) => l.trim());
+    .filter((l) => l.trim() && !l.startsWith("#"));
+  const allowed = allowLines.map((l) => l.split(" # ")[0]!.trim());
 
   const prose = (markdown: string) =>
     markdown
@@ -244,23 +251,47 @@ describe("the copy", () => {
       .replace(/`[^`\n]*`/g, "")
       .replace(/<!--[\s\S]*?-->/g, "");
 
-  it("keeps the banned words out of the docs and the landing page", () => {
+  /** The banned words in `text`, as `<file>: <word> (<line>)`, less the allowed ones. */
+  const slop = (file: string, text: string): string[] => {
     const hits: string[] = [];
-    const check = (file: string, text: string) => {
-      for (const line of text.split("\n")) {
-        for (const m of line.matchAll(pattern)) {
-          const entry = `${file}: ${m[0].toLowerCase()}`;
-          if (!allowed.includes(entry)) hits.push(`${entry} (${line.trim().slice(0, 100)})`);
-        }
+    for (const line of text.split("\n")) {
+      for (const m of line.matchAll(pattern)) {
+        const entry = `${file}: ${m[0].toLowerCase()}`;
+        if (!allowed.includes(entry)) hits.push(`${entry} (${line.trim().slice(0, 100)})`);
       }
-    };
-    for (const page of publishedSources()) if (page !== "reference/cli.md") check(`docs/${page}`, prose(readFileSync(join(DOCS_DIR, page), "utf8")));
-    const landing = readFileSync(join(out, "site", "index.html"), "utf8")
+    }
+    return hits;
+  };
+
+  const landingText = () =>
+    readFileSync(join(out, "site", "index.html"), "utf8")
       .replace(/<pre[\s\S]*?<\/pre>/g, "")
       .replace(/<code>[\s\S]*?<\/code>/g, "")
       .replace(/<[^>]+>/g, " ");
-    check("landing", landing);
+
+  it("keeps the banned words out of the docs and the landing page", () => {
+    const hits: string[] = [];
+    for (const page of publishedSources()) if (page !== "reference/cli.md") hits.push(...slop(`docs/${page}`, prose(readFileSync(join(DOCS_DIR, page), "utf8"))));
+    hits.push(...slop("landing", landingText()));
     expect(hits).toEqual([]);
+  });
+
+  it("gives every allowed use a reason", () => {
+    expect(allowLines.filter((l) => !/ # \S/.test(l))).toEqual([]);
+  });
+
+  it("catches a banned word in any of its forms, in the landing copy and in a page", () => {
+    // Mutations of the real copy: each must be caught.
+    const landing = landingText();
+    expect(slop("landing", `${landing}\nIt moves seamlessly between clouds.`)).toEqual(["landing: seamlessly (It moves seamlessly between clouds.)"]);
+    expect(slop("landing", `${landing}\nLeveraging your own accounts.`)).toEqual(["landing: leveraging (Leveraging your own accounts.)"]);
+    const page = prose(readFileSync(join(DOCS_DIR, "concepts.md"), "utf8"));
+    expect(slop("docs/concepts.md", `${page}\nA modern way to work, at the core of your team.`)).toEqual([
+      "docs/concepts.md: modern (A modern way to work, at the core of your team.)",
+      "docs/concepts.md: core (A modern way to work, at the core of your team.)",
+    ]);
+    // Not inside another word.
+    expect(slop("landing", "corepack, scored, unjust")).toEqual([]);
   });
 
   it("keeps the hero short: a headline of at most 8 words over a subhead of about 25", () => {
