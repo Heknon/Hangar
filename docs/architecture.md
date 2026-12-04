@@ -1602,7 +1602,8 @@ typed into a kind's form is personal, and every `auth.` value secret (`formValue
 of telemetry without code of its own. Every value given is checked against its field's type, size, pattern and
 choices, shown or not, and values for fields a condition hides are dropped before the kind sees them. An edit
 leaves out empty text and empty lists, so the stored values stay. The built-in kinds are
-`kubernetes`, `openshift` and `aws` ([aws.md](aws.md)); `BrokerOptions.providerKinds` adds more.
+`kubernetes`, `openshift`, `aws` ([aws.md](aws.md)) and `hetzner` ([hetzner.md](hetzner.md));
+`BrokerOptions.providerKinds` adds more.
 
 A kind's `define` is given the owner's user id, and its `viewFor(owner)` serves that user's view when it holds
 something of theirs (the AWS kind's ExternalId). The `KindContext` gives a kind its own secrets
@@ -1611,7 +1612,8 @@ so what its providers log in the background passes the broker's redaction.
 
 ## User-defined providers
 
-Users may register their own Kubernetes or OpenShift clusters, or AWS accounts (`userProviders.enabled`). The
+Users may register their own Kubernetes or OpenShift clusters, AWS accounts or Hetzner Cloud projects
+(`userProviders.enabled`). The
 broker runs the kind's provider in-process for each one, with the user's credentials. An environment
 records the provider's scope, owner and name, and every later verb routes by that record, so someone
 an environment is shared with reaches the owner's cluster. A provider cannot be deleted while it still
@@ -2012,6 +2014,19 @@ that change with nothing Hangar can see, an operator raises `policy.cost.reprice
 about every environment nothing priced. A provider that cannot answer is not asked; a transient failure is
 asked again. An environment priced in another currency than policy's is priced again, and when nothing
 prices it in policy's currency its prices stop (the ledger's interval ends).
+
+**Currencies.** US dollars are the base. When policy's currency is USD, an estimate a provider gives in
+another currency (Hetzner's euros) is converted when it is read (`estimateInBase` in `@hangar/pricing`), with
+the original amounts, the rate and its date kept in the estimate's `original` and a note. Rates come from
+`cost.exchangeRates` in broker.yaml (`currency.ts`): `ecb` (the default, the ECB's daily reference rates,
+fetched through the outbound guard at most once a day), `fixed` (the operator's own, for an air-gapped broker)
+or `none` (such estimates stay unpriced). The rates' date is part of the pricing settings, so new rates ask
+again; when a rates source is set but cannot be reached, the price is asked again later rather than recorded
+as unpriced. Each user, and each org (by its admins), may choose a display currency (migration 44,
+`display_currency` on `users` and `orgs`; `GET /v1/currency`, `PUT /v1/me/currency`,
+`PUT /v1/orgs/{id}/currency`, audited `currency.set`). The console and the CLI convert amounts for display
+only, marked `≈`, the org's choice first when an org's amounts are shown; budgets, the ledger, reports and
+`--json` stay in the stored currency.
 
 **Billed cost.** `BilledSource` reads what a cloud charged: `costExplorer` calls AWS Cost Explorer's
 `GetCostAndUsage` (daily, grouped by the `hangar-env` tag, filtered to `hangar-managed`, every page), signed

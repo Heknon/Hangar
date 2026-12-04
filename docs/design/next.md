@@ -516,10 +516,10 @@ so the wizard ends with a table of what works with these credentials, and why an
 console provider form is one generic wizard driven by a form schema the provider returns, so a new
 kind needs no console code. Probing applies to the existing `kubernetes` and `openshift` kinds too.
 
-**Scope for now: AWS is the only cloud built.** Phase 6b builds `aws` fully. GCP, Azure, Hetzner,
-DigitalOcean, Fly.io and Boat stay designed below so the interfaces keep room for them, but they are
-deferred: no code, fakes or modules until they are scheduled again. `ProviderKind` gains only `aws`
-for now.
+**Scope for now: AWS and Hetzner are the clouds built.** Phase 6b builds `aws` fully and phase 6c
+builds `hetzner` (docs/hetzner.md). GCP, Azure, DigitalOcean, Fly.io and Boat stay designed below so
+the interfaces keep room for them, but they are deferred: no code, fakes or modules until they are
+scheduled again. `ProviderKind` gains only `aws` and `hetzner` for now.
 
 Every provider below is first-class once built. Each one:
 
@@ -614,15 +614,21 @@ environment networks; everything else uses the relay (section 19).
 
 ### Hetzner Cloud
 
-- An API token, tested and encrypted. `cx`, `cpx` and `cax` types by cpus, memory and arch, across
-  locations.
+Built in phase 6c (docs/hetzner.md).
+
+- An API token, tested and encrypted. `cx`, `cpx`, `cax` and `ccx` types by cpus, memory and arch,
+  across locations (fsn1, nbg1, hel1, ash, hil, sin), with what each location sells read from the API.
 - A Hetzner Volume per persistent environment for `$HOME` and the workspace.
+- Commands over SSH with a key per environment forced to Hangar's helpers, the host key pinned at
+  create; a firewall admitting the gateway and broker alone; environments cut off from the metadata
+  service. IPv4, or IPv6-only or private with a NAT server.
 - Hetzner bills powered-off servers at the full rate, so the provider describes `park` as its
   default level (delete the server, keep the Volume, `billing: storage`). It also describes `stop`
   (power off, `billing: compute`) with a warning note for users who want the faster resume. The
   console needs no Hetzner-specific code to show any of this.
 - Snapshots go to Hetzner Object Storage, created for you in one click, or any S3-compatible bucket.
-- Pricing: `live` from `/v1/pricing`.
+- Pricing: `live` from `/v1/pricing`, billed by the hour up to a monthly cap, in euros converted to
+  US dollars (section 10, "Currencies").
 
 ### DigitalOcean (Droplets + Volumes)
 
@@ -738,6 +744,15 @@ keys.
   are never stopped by a cap unless policy says so.
 - **UI:** live estimates in New Environment and the Template Builder, and a Costs page broken down by
   provider, user, template and zones.
+- **Currencies (phase 6c):** every amount is stored and computed in US dollars: the ledger, budgets and
+  reports. A source pricing in another currency (Hetzner's euros) is converted when its prices are read,
+  keeping the original amounts, currency and rate beside them (`Estimate.original`). Rates are the
+  ECB's daily reference rates, fetched at most once a day through the outbound guard and kept a week
+  while it cannot be reached, or rates the operator sets for an air gap (broker.yaml
+  `cost.exchangeRates`). A person, and an org for its amounts, chooses a display currency (any ISO
+  4217 code); the console and CLI convert to it only to show amounts, marked `≈` (`GET /v1/currency`,
+  `PUT /v1/me/currency`, `PUT /v1/orgs/{slug}/currency`). A policy in another currency than dollars
+  converts nothing, as before.
 
 ## 11. Deployment modes and background work
 
@@ -1058,7 +1073,8 @@ never grant less (or more) than the provider uses.
 | AWS | `hangar-aws`: the IAM role with `ExternalId`, optional snapshot bucket, optional VPC and security group | CloudFormation template and Quick-Create link (section 9) |
 | GCP (deferred) | `hangar-gcp`: service account, custom role, Workload Identity Federation binding, optional GCS bucket | `gcloud` setup script |
 | Azure (deferred) | `hangar-azure`: resource group, service principal with federated credential, role assignment, optional storage account | "Deploy to Azure" template |
-| Hetzner, DigitalOcean, Fly.io, Boat (deferred) | none needed beyond a token; modules for the optional bucket where the cloud has one | |
+| Hetzner | none needed beyond a token in a project of Hangar's own; the bucket is made on the connection test when asked | |
+| DigitalOcean, Fly.io, Boat (deferred) | none needed beyond a token; modules for the optional bucket where the cloud has one | |
 
 Every module outputs exactly what the matching `hangar_provider` resource needs, so the two chain
 together in one plan.
@@ -1304,12 +1320,13 @@ protections against AI slop, verification).
 | 5 | OpenAPI generation, TS and Python SDKs, the `hangar/hangar` Terraform provider (the resources whose APIs exist, section 18), webhooks (API, `hangar webhook`, the console's Webhooks page) | SDK e2e tests against the docker provider; the Terraform provider's acceptance tests create, import and drift-check every resource; signature verification examples tested |
 | 6a | Generalized user providers (schema-driven wizard), the permission lists as data, the generated Kubernetes Terraform module and Helm chart, snapshot store routing (the S3-compatible adapter only), hosted store and storage usage | the wizard adds a provider kind with no console change; the module and chart applied to k3s give exactly the access the probe requires, and CI fails on drift; the Storage page lists and sorts real snapshots |
 | 6b | `aws` in full: EC2 + EBS, every verb and pause level, snapshots and fork, spot with fallback, placement, the probe, live pricing, the IAM permission list, its Terraform module and CloudFormation template | conformance green on the fake, including the cross-provider part paired with docker; opt-in real e2e passes when credentials are given; the module and CloudFormation template are generated from the same list. Built (docs/aws.md); what the build machine could not run is under Known follow-ups |
+| 6c | `hetzner` in full: servers and Volumes over SSH, park and stop, IPv4, IPv6-only and private addresses with a NAT server, light snapshots and fork to Object Storage, the probe, live pricing; amounts kept in US dollars with ECB or operator rates and a display currency per person and org | conformance green on the fake, including the cross-provider part paired with docker; the SSH lock-down checked on a real container; opt-in real e2e passes when a token is given. Built (docs/hetzner.md); what the build machine could not run is under Known follow-ups |
 | 7 | `estimate`, pricing sources, ledger, budgets, Costs UI, Cost Explorer (AWS) | `so far` matches the ledger; the offline suite shows `bundled` prices |
 | 8 | Entitlements, the free beta, the `PaymentProvider` interface and the Paddle adapter (billing.md) | the self-hosted offline suite passes; the beta tests pass in `cloud` mode; the Paddle adapter passes against its fake; the opt-in Paddle sandbox e2e passes when credentials are given |
 | 9 | Landing page and `/docs` | `/docs` serves with network blocked; link and drift checks run in CI |
 
-Deferred, not scheduled: the `gcp` and `azure` providers with their modules, `hetzner`,
-`digitalocean`, `fly` and `boat`, and the GCS and Azure Blob snapshot adapters. Their designs above
+Deferred, not scheduled: the `gcp` and `azure` providers with their modules, `digitalocean`, `fly`
+and `boat`, and the GCS and Azure Blob snapshot adapters. Their designs above
 stay, so nothing built now closes them off.
 
 ## Known follow-ups
@@ -1386,6 +1403,28 @@ Found in review, not blocking, each owned by the phase named:
   - The Quick-Create link needs the operator to publish the template to S3 (`userProviders.aws.templateUrl`).
   - The `hangar-*` tags must be activated as cost allocation tags in Billing before Cost Explorer splits by them.
   - One provider is one region, and GPU types are not in the size table.
+
+- Phase 6c (docs/hetzner.md) built `hetzner`:
+  - as a provider (providers/hetzner) and as a built-in kind given as data (apps/broker/src/broker/hetzner-kind.ts);
+  - commands over SSH with the host key pinned at create, a per-environment key forced to Hangar's helpers, and
+    the engine's output never relayed (the docker engine's `quietOutput`);
+  - park and stop, location fallback, IPv6-only and private addresses with a NAT server, light snapshots to
+    Object Storage or any S3-compatible bucket, the probe, live pricing;
+  - currencies: US dollars as the base, ECB or operator rates, a display currency per person and org in the
+    console and CLI (migration 44).
+
+  Not built, or not verified here:
+  - The real-project e2e has never run, because there was no account. Everything was built from Hetzner's API
+    docs; the assumptions are listed in docs/hetzner.md, "What the build assumed".
+  - Disk snapshots (Hetzner's server images) are not used: forks and archive are light snapshots only.
+  - The broker reaches servers with its own `ssh` client, which does not go through the outbound guard; the
+    addresses come from Hetzner's API, never from a person. A broker image needs `ssh` installed.
+  - Hetzner's API does not say a project's limits, so the connection test reports what the project holds and a
+    create that hits a limit says so (`quota_exceeded`).
+  - The ECB is fetched only when a price or GET /v1/currency needs rates; the leak test runs with no rates.
+  - Budgets are entered in US dollars in the console and CLI even when amounts are shown converted.
+  - The docker engine's `quietOutput` is on for Hetzner only; AWS's instance still relays the engine's output
+    for failures other than its helper's own refusals.
 
 - Phase 2d: the sshd runtime needs root, so a restricted environment has no sshd for `hangar ssh`
   (phase 2b tests it against an sshd the user starts); sshd also refuses an assigned uid without a
