@@ -117,6 +117,7 @@ days. An operator can keep the key in AWS KMS instead, so it never leaves KMS:
 identitySigning:
   kms:
     keyArn: arn:aws:kms:eu-central-1:111122223333:key/0f1e2d3c-...
+    # previousKeyArns: [arn:aws:kms:eu-central-1:111122223333:key/9a8b7c6d-...]   # after a rotation
     # accessKeyIdEnv: HANGAR_KMS_ACCESS_KEY_ID          # the broker's credentials for KMS (defaults shown)
     # secretAccessKeyEnv: HANGAR_KMS_SECRET_ACCESS_KEY
     # sessionTokenEnv: HANGAR_KMS_SESSION_TOKEN
@@ -128,9 +129,18 @@ The key must be asymmetric, `ECC_NIST_P256`, usage `SIGN_VERIFY`; the broker nee
 `kms:GetPublicKey` on it. Tokens are then ES256, signed by KMS Sign (a message over KMS's 4096-byte limit is
 hashed first and signed as a digest). The JWKS is the key's public half from GetPublicKey, and the `kid` is the
 SHA-256 of the key ARN, so every replica publishes the same one. KMS does not rotate asymmetric keys, and the
-broker does not either: to rotate, make a new key and point `keyArn` at it. Tokens signed by the old key stop
-verifying at once, which for 15-minute tokens means signing in again. KMS calls go through the outbound guard
-like every AWS call.
+broker does not either: to rotate, make a new key, point `keyArn` at it and move the old ARN to
+`previousKeyArns`. The broker then signs only with the new key and publishes both public halves, so tokens the
+old key signed keep verifying until they expire. Remove the old ARN (and schedule the key's deletion) after the
+longest token lifetime has passed; a previous key KMS no longer answers for simply drops out of the JWKS, while
+the signing key must answer.
+
+The broker's credentials for KMS come from the three variables above when they are set. Otherwise it uses AWS's
+default chain, each refreshed before it expires: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
+`AWS_SESSION_TOKEN`; then a web identity (`AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`, as EKS IRSA sets
+them; the token file is read again on each refresh); then the instance role over IMDSv2. KMS and STS calls go
+through the outbound guard like every AWS call, and the metadata service's one address is the only private one
+the instance-role lookup may reach.
 
 ### 3. The connection test
 

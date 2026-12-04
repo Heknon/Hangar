@@ -46,6 +46,8 @@ export interface IdentityIssuerOptions {
   keepRetiredMs?: number;
   /** The signing key in AWS KMS instead of the store's. */
   kms?: KmsSigner;
+  /** Keys that signed before it (a rotation): published so their tokens verify until they expire, never signing. */
+  kmsPrevious?: KmsSigner[];
 }
 
 /** What a token says besides the registered claims: an environment's claims, or a provider's subject alone. */
@@ -59,6 +61,7 @@ export class IdentityIssuer {
   readonly #publishAheadMs: number;
   readonly #keepRetiredMs: number;
   readonly #kms: KmsSigner | undefined;
+  readonly #kmsPrevious: KmsSigner[];
   #keys: { at: number; keys: Promise<Key[]> } | undefined;
 
   constructor(options: IdentityIssuerOptions) {
@@ -69,6 +72,7 @@ export class IdentityIssuer {
     this.#publishAheadMs = options.publishAheadMs ?? IDENTITY_PUBLISH_AHEAD_MS;
     this.#keepRetiredMs = options.keepRetiredMs ?? IDENTITY_KEEP_RETIRED_MS;
     this.#kms = options.kms;
+    this.#kmsPrevious = options.kmsPrevious ?? [];
   }
 
   /** The algorithm tokens are signed with: RS256 with the store's keys, ES256 with KMS's. */
@@ -94,7 +98,11 @@ export class IdentityIssuer {
 
   /** Every key that verifies: the one signing, the next one (published ahead), and retired ones still kept. */
   async jwks(): Promise<{ keys: JWK[] }> {
-    if (this.#kms) return { keys: [await this.#kms.publicJwk()] };
+    if (this.#kms) {
+      // A previous key KMS no longer answers for (deleted, or its access removed) drops out; the signing key must answer.
+      const previous = await Promise.allSettled(this.#kmsPrevious.map((key) => key.publicJwk()));
+      return { keys: [await this.#kms.publicJwk(), ...previous.flatMap((p) => (p.status === "fulfilled" ? [p.value] : []))] };
+    }
     return { keys: (await this.#current()).map((key) => key.publicJwk) };
   }
 

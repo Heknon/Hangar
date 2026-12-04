@@ -1,6 +1,8 @@
 import { createHash, createPublicKey } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { exportJWK, type JWK } from "jose";
-import { type AwsClient, type Transport } from "@hangar/aws";
+import { type AwsClient, type AwsCredentials, type Transport } from "@hangar/aws";
+import { webIdentityCredentials } from "@hangar/provider-aws";
 import { allowList, checkedRequest } from "./outbound.ts";
 
 /**
@@ -8,7 +10,8 @@ import { allowList, checkedRequest } from "./outbound.ts";
  * SIGN_VERIFY key whose private half never leaves KMS. Tokens are ES256, signed by KMS Sign; the JWKS is the key's
  * public half from GetPublicKey; the `kid` is the SHA-256 of the key ARN (base64url), so it is stable across
  * replicas and restarts and names no account. KMS rotates nothing for asymmetric keys, so neither does the
- * issuer: rotating is pointing broker.yaml at a new key (docs/aws.md says how to do it without a gap).
+ * issuer: rotating is pointing broker.yaml at a new key and keeping the old one in `previousKeyArns`, whose public
+ * halves stay in the JWKS so tokens it signed still verify until they expire (docs/aws.md says how).
  */
 
 /** KMS signs a RAW message of at most this many bytes; a longer one is hashed here and signed as a DIGEST. */
@@ -28,6 +31,66 @@ export function guardedTransport(allowPrivate: readonly string[]): Transport {
   const allow = allowList(allowPrivate);
   return async (url, request) =>
     checkedRequest(url, { method: request.method, headers: request.headers, ...(request.body !== undefined ? { body: request.body } : {}), allow, timeoutMs: request.timeoutMs, deadlineMs: request.timeoutMs * 2, maxBytes: 8 * 1024 * 1024 });
+}
+
+export interface CredentialChainOptions {
+  env: NodeJS.ProcessEnv;
+  region: string;
+  /** For STS (through the outbound guard). */
+  transport: Transport;
+  /** For the instance metadata service: a guard that allows its one link-local address. */
+  imdsTransport: Transport;
+  /** The metadata service's base URL (a fake's in tests). */
+  imdsUrl?: string;
+  endpoints?: Record<string, string>;
+  now?: () => number;
+}
+
+/**
+ * The default AWS credential chain, as AWS's SDKs read it, each refreshed before it expires:
+ * 1. AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN, read again on every call;
+ * 2. a web identity (EKS IRSA, or any OIDC): AWS_WEB_IDENTITY_TOKEN_FILE and AWS_ROLE_ARN, the token file read
+ *    again for each AssumeRoleWithWebIdentity (the kubelet rotates it);
+ * 3. the instance role, from the instance metadata service (IMDSv2: a session token, then the role's credentials).
+ */
+export function awsCredentialChain(options: CredentialChainOptions): () => Promise<AwsCredentials> {
+  const now = options.now ?? Date.now;
+  const { env } = options;
+  const webIdentity =
+    env.AWS_WEB_IDENTITY_TOKEN_FILE && env.AWS_ROLE_ARN
+      ? webIdentityCredentials({
+          token: async () => readFileSync(env.AWS_WEB_IDENTITY_TOKEN_FILE!, "utf8").trim(),
+          region: options.region,
+          roleArn: env.AWS_ROLE_ARN,
+          sessionName: env.AWS_ROLE_SESSION_NAME || "hangar-broker",
+          client: { transport: options.transport, ...(options.endpoints ? { endpoints: options.endpoints } : {}) },
+          now,
+        })
+      : undefined;
+  const imds = (options.imdsUrl ?? "http://169.254.169.254").replace(/\/$/, "");
+  let held: { credentials: AwsCredentials; until: number } | undefined;
+  const instanceRole = async (): Promise<AwsCredentials> => {
+    if (held && now() < held.until) return held.credentials;
+    const ask = async (method: string, path: string, headers: Record<string, string>) => {
+      const answer = await options.imdsTransport(new URL(`${imds}${path}`), { method, headers, timeoutMs: 2000 });
+      if (answer.status !== 200) throw new Error(`the instance metadata service answered ${answer.status} for ${path}`);
+      return answer.body;
+    };
+    const session = await ask("PUT", "/latest/api/token", { "x-aws-ec2-metadata-token-ttl-seconds": "21600" });
+    const auth = { "x-aws-ec2-metadata-token": session };
+    const role = (await ask("GET", "/latest/meta-data/iam/security-credentials/", auth)).split("\n")[0]?.trim();
+    if (!role) throw new Error("the instance has no role");
+    const c = JSON.parse(await ask("GET", `/latest/meta-data/iam/security-credentials/${encodeURIComponent(role)}`, auth)) as { AccessKeyId?: string; SecretAccessKey?: string; Token?: string; Expiration?: string };
+    if (!c.AccessKeyId || !c.SecretAccessKey) throw new Error("the instance metadata service answered no credentials");
+    const credentials = { accessKeyId: c.AccessKeyId, secretAccessKey: c.SecretAccessKey, ...(c.Token ? { sessionToken: c.Token } : {}) };
+    held = { credentials, until: (Date.parse(c.Expiration ?? "") || now() + 3600_000) - 5 * 60_000 };
+    return credentials;
+  };
+  return async () => {
+    if (env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY) return { accessKeyId: env.AWS_ACCESS_KEY_ID, secretAccessKey: env.AWS_SECRET_ACCESS_KEY, ...(env.AWS_SESSION_TOKEN ? { sessionToken: env.AWS_SESSION_TOKEN } : {}) };
+    if (webIdentity) return webIdentity();
+    return instanceRole();
+  };
 }
 
 /** A DER ECDSA signature (KMS's answer) as JWS wants it: r and s, 32 bytes each. */

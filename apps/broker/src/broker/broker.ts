@@ -148,7 +148,7 @@ import { Zones } from "./zones.ts";
 import { checkForwardPorts, notExposed, Ports } from "./ports.ts";
 import { Networks, type NetworkRow } from "./networks.ts";
 import { IdentityIssuer } from "./identity.ts";
-import { guardedTransport, KmsSigner, kmsRegion } from "./identity-kms.ts";
+import { awsCredentialChain, guardedTransport, KmsSigner, kmsRegion } from "./identity-kms.ts";
 import { awsClient } from "@hangar/aws";
 import { freeName } from "./names.ts";
 import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
@@ -619,7 +619,12 @@ export class Broker {
       // Keyless sign-in to a user's cloud: a token from the workload identity issuer (made below; read when used).
       identity: {
         issuer: () => this.identity.issuer,
-        token: async (subject, audience) => (await this.identity.mint({ sub: subject }, audience)).token,
+        token: async (subject, audience) => {
+          const { token } = await this.identity.mint({ sub: subject }, audience);
+          // Like an environment's token: never in a log line, an error or a trace.
+          addSecrets([token]);
+          return token;
+        },
       },
       probes: {
         list: (key) => this.probes.list(key),
@@ -715,7 +720,7 @@ export class Broker {
     });
     this.ports = new Ports({ db: store.db, policy: this.policy, now: this.#now, gatewayUrl: (envId, runtime) => this.#servedAt(envId, runtime), hostRouting: !!config.gatewayHostSuffix });
     this.networks = new Networks({ db: store.db, now: this.#now });
-    this.identity = new IdentityIssuer({ store, issuer: config.identityIssuer ?? config.publicUrl, now: this.#now, ...(config.identitySigning?.kms ? { kms: this.#kmsSigner(config.identitySigning.kms) } : {}) });
+    this.identity = new IdentityIssuer({ store, issuer: config.identityIssuer ?? config.publicUrl, now: this.#now, ...(config.identitySigning?.kms ? this.#kmsSigners(config.identitySigning.kms) : {}) });
     this.#networkLimiter = new EnvRateLimiter(NETWORK_CALLS_PER_MINUTE, 60_000, this.#now);
     this.zones = new Zones({
       store,
@@ -2469,17 +2474,27 @@ export class Broker {
 
   // ---- Workload identity (next.md section 19; docs/architecture.md, "Workload identity") ----
 
-  /** The issuer's key in AWS KMS: the broker's credentials for it from the variables broker.yaml names, every call through the outbound guard. */
-  #kmsSigner(kms: NonNullable<NonNullable<BrokerConfig["identitySigning"]>["kms"]>): KmsSigner {
-    const region = kmsRegion(kms.keyArn);
-    const credentials = () => {
-      const accessKeyId = this.#env[kms.accessKeyIdEnv];
-      const secretAccessKey = this.#env[kms.secretAccessKeyEnv];
-      const sessionToken = this.#env[kms.sessionTokenEnv];
-      if (!accessKeyId || !secretAccessKey) throw new HangarError("backend_unavailable", `the identity issuer's KMS key needs AWS credentials in ${kms.accessKeyIdEnv} and ${kms.secretAccessKeyEnv}`);
-      return { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) };
+  /**
+   * The issuer's key in AWS KMS, and the keys it replaced (published, never signing). The broker's credentials for
+   * KMS: the variables broker.yaml names when they are set, otherwise AWS's default chain (environment, a web
+   * identity such as EKS IRSA, the instance role), refreshed before they expire. Every call goes through the
+   * outbound guard; the metadata service's one address is the only private one its guard allows.
+   */
+  #kmsSigners(kms: NonNullable<NonNullable<BrokerConfig["identitySigning"]>["kms"]>): { kms: KmsSigner; kmsPrevious: KmsSigner[] } {
+    const transport = guardedTransport(kms.allowPrivate);
+    const signer = (keyArn: string) => {
+      const region = kmsRegion(keyArn);
+      const chain = awsCredentialChain({ env: this.#env, region, transport, imdsTransport: guardedTransport(["169.254.169.254/32"]), now: this.#now });
+      const credentials = () => {
+        const accessKeyId = this.#env[kms.accessKeyIdEnv];
+        const secretAccessKey = this.#env[kms.secretAccessKeyEnv];
+        const sessionToken = this.#env[kms.sessionTokenEnv];
+        if (accessKeyId && secretAccessKey) return { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) };
+        return chain();
+      };
+      return new KmsSigner(keyArn, awsClient({ region, credentials, transport, ...(kms.endpoint ? { endpoints: { kms: kms.endpoint } } : {}), backoffMs: [300, 1000] }));
     };
-    return new KmsSigner(kms.keyArn, awsClient({ region, credentials, transport: guardedTransport(kms.allowPrivate), ...(kms.endpoint ? { endpoints: { kms: kms.endpoint } } : {}), backoffMs: [300, 1000] }));
+    return { kms: signer(kms.keyArn), kmsPrevious: kms.previousKeyArns.map(signer) };
   }
 
   /**
