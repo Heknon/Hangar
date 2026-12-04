@@ -107,11 +107,16 @@ export const KubernetesProviderSettings = z.object({
 });
 
 /**
- * How the broker signs in to AWS before it assumes the provider's role (next.md section 9, "AWS"): the user's own
- * access key (stored encrypted, write-only), or the broker's own identity when the operator gave it one. Either
- * way every call is made as the role, with the provider's ExternalId.
+ * How the broker signs in to AWS before it assumes the provider's role (next.md section 9, "AWS"):
+ *
+ * - `identity` (keyless, recommended): a token from the broker's own workload identity issuer, exchanged with
+ *   AssumeRoleWithWebIdentity. The role trusts the issuer as an IAM OIDC provider and pins the token's audience and
+ *   subject; no AWS secret is stored anywhere.
+ * - `accessKey`: the user's own access key (stored encrypted, write-only), with the provider's ExternalId.
+ * - `broker`: the broker's own AWS identity, when the operator gave it one, with the provider's ExternalId.
  */
 export const AwsAuth = z.discriminatedUnion("method", [
+  z.object({ method: z.literal("identity") }),
   z.object({
     method: z.literal("accessKey"),
     accessKeyId: z.string().regex(/^[A-Z0-9]{16,128}$/, "an access key id, like AKIA..."),
