@@ -141,6 +141,10 @@ reports stay in dollars.
   never a shell). sshd takes keys only, no passwords.
 - **The host key is pinned at create.** The server proves itself at first contact with a nonce the broker put
   in its user data (and the server scrubs), then its ed25519 host key is pinned; a changed key is refused.
+- **Local state.** The environments' SSH keys (derived, so any process of the provider makes the same) and pinned
+  host keys are written to `$XDG_STATE_HOME/hangar/hz-<hash>` (else `~/.local/state/hangar/…`), or the
+  `stateDir` given. The provider uses the directory only if it is a real directory the user running it owns with
+  mode 0700, and writes each file as a new 0600 file renamed into place, never through a link.
 - **The firewall** admits SSH from `allowFrom` alone. Environments cannot reach the metadata service
   (169.254.169.254), which holds the user data.
 - **One Volume per environment**, in the server's location, attached without Hetzner's automount and mounted

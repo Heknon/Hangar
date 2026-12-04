@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { HangarError } from "@hangar/protocol";
 import { localRunner, type RunResult, type Runner } from "@hangar/provider-docker";
 import { SSH_FAILURE, type SshConfig, type SshHost, sshArgv } from "@hangar/provider-ssh";
+import { writePrivateFile } from "@hangar/vm";
 import { proofMatches } from "./keys.ts";
 
 /**
@@ -78,7 +79,7 @@ export function sshRunners(options: SshRunnerOptions) {
   const pin = (target: ServerTarget) => {
     if (!target.hostKey || !/^ssh-ed25519 [A-Za-z0-9+/=]{60,100}$/.test(target.hostKey)) throw new HangarError("backend_unavailable", `server ${target.name} has no pinned host key yet`, { retryable: true });
     const file = knownHosts(target);
-    writeFileSync(file, `${hostPattern(target)} ${target.hostKey}\n`, { mode: 0o600 });
+    writePrivateFile(file, `${hostPattern(target)} ${target.hostKey}\n`);
     return file;
   };
 

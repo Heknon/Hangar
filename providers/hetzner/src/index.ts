@@ -1,6 +1,4 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Transport } from "@hangar/aws";
 import { parseSize, placementFor } from "@hangar/core";
@@ -24,6 +22,7 @@ import {
 import { defineProvider, pauseLevel, type Provider, refuseSharedVolume, refuseUnmet } from "@hangar/provider-kit";
 import { dockerProvider } from "@hangar/provider-docker";
 import { createLogger, type Logger } from "@hangar/telemetry";
+import { privateDir, stateDirPath, writePrivateFile } from "@hangar/vm";
 import { type HcloudApi, hcloudApi, hcloudClient, type HcloudServer, type HcloudSshKey, type HcloudVolume, type FirewallRule, isHcloudError } from "./api.ts";
 import { type HetznerConfig, type HetznerConfigInput, locationsFor, locationsOf, offeredRegions, parseConfig, PORTABLE_LOCATIONS, ZONE_LOCATIONS } from "./config.ts";
 import { decodeDoc, encodeDoc, enrollNonce, envSshKey, LABEL_VALUE, natSshKey, opaque } from "./keys.ts";
@@ -200,8 +199,9 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const api = hcloudApi(hcloudClient({ token: options.token, endpoint: config.endpoint, now, sleep, ...(options.transport ? { transport: options.transport } : {}) }));
   const live = options.livePricing === false ? undefined : (options.livePricing ?? hetznerLivePricing({ api, now }));
-  const stateDir = config.stateDir ?? join(tmpdir(), `hz-${createHash("sha256").update(`${prefix}\0${config.endpoint}`).digest("hex").slice(0, 8)}-${process.getuid?.() ?? "u"}`);
-  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  // Derived private keys and pinned host keys live here: this user's own state directory by default, never a shared
+  // temp dir, and only one this user owns and no one else can enter (privateDir).
+  const stateDir = privateDir(config.stateDir ?? stateDirPath(process.env, `hz-${createHash("sha256").update(`${prefix}\0${config.endpoint}`).digest("hex").slice(0, 8)}`));
   const ssh = sshRunners({ stateDir, sshBin: config.sshBin, timeoutMs: config.commandTimeoutMs });
   const locations = locationsOf(config);
   const pending = new Map<string, Pending>();
@@ -230,7 +230,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
   const deadOf = (key: Pick<HcloudSshKey, "name">): Def["dead"] => (key.name.endsWith("-deleted") ? "deleted" : key.name.endsWith("-kept") ? "kept" : undefined);
   const keyFile = (meta: Pick<EnvMeta, "envId" | "requestId">) => {
     const file = join(stateDir, `${madeFor(meta)}.key`);
-    writeFileSync(file, envSshKey(secret, prefix, meta.envId, meta.requestId).privateKey, { mode: 0o600 });
+    writePrivateFile(file, envSshKey(secret, prefix, meta.envId, meta.requestId).privateKey);
     return file;
   };
 

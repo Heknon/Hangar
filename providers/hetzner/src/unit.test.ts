@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { describe, expect, it } from "bun:test";
 import { bundledSheet } from "@hangar/pricing";
+import { privateDir, writePrivateFile } from "@hangar/vm";
 import { locationsFor, offeredRegions, parseConfig } from "./config.ts";
 import { decodeDoc, encodeDoc, enrollNonce, enrollProof, envSshKey, LABEL_VALUE, opaque, proofMatches } from "./keys.ts";
 import { configFromArgs, main } from "./main.ts";
@@ -12,6 +13,7 @@ import { sheetFrom } from "./pricing.ts";
 import { HELPERS_MARK, natUserData, userData } from "./scripts.ts";
 import { sshFailure, sshRunners } from "./ssh-runner.ts";
 import { HcloudError, isHcloudError, type HcloudPricing, type HcloudServerType } from "./api.ts";
+import { hetznerProvider } from "./index.ts";
 
 const KEY = "unit-key-0123456789abcdef";
 
@@ -111,6 +113,61 @@ describe("hetzner user data", () => {
     expect(nat).toContain("PermitRootLogin no");
     // The shell parses both.
     for (const s of [script, nat]) expect(spawnSync("sh", ["-n", "-c", s]).status).toBe(0);
+  });
+});
+
+describe("hetzner state directory", () => {
+  const base = { allowFrom: ["127.0.0.1/32"], bundleImage: "b", endpoint: "http://127.0.0.1:9/v1" };
+  const make = (stateDir: string | undefined) => hetznerProvider({ ...base, ...(stateDir ? { stateDir } : {}) }, { token: "t", key: KEY, livePricing: false });
+
+  it("defaults to the user's own state directory, made 0700", () => {
+    const home = mkdtempSync(join(tmpdir(), "hz-state-"));
+    const saved = process.env.XDG_STATE_HOME;
+    process.env.XDG_STATE_HOME = home;
+    try {
+      make(undefined);
+      const [dir] = readdirSync(join(home, "hangar"));
+      expect(dir).toMatch(/^hz-[0-9a-f]{8}$/);
+      expect(statSync(join(home, "hangar", dir!)).mode & 0o777).toBe(0o700);
+    } finally {
+      if (saved === undefined) delete process.env.XDG_STATE_HOME;
+      else process.env.XDG_STATE_HOME = saved;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a directory others can enter, one another user owns, or a link; writes keys over a planted link, never through it", () => {
+    const root = mkdtempSync(join(tmpdir(), "hz-state-"));
+    try {
+      const open = join(root, "open");
+      mkdirSync(open, { mode: 0o777 });
+      chmodSync(open, 0o777);
+      expect(() => make(open)).toThrow(/open to other users/);
+      const link = join(root, "link");
+      mkdirSync(join(root, "real"), { mode: 0o700 });
+      symlinkSync(join(root, "real"), link);
+      expect(() => make(link)).toThrow(/not this user's own directory/);
+      if (process.getuid?.() === 0) {
+        // Root runs the tests here: a directory another user made first (as /tmp allows) is refused.
+        const nobody = Number(spawnSync("id", ["-u", "nobody"], { encoding: "utf8" }).stdout.trim());
+        const theirs = join(root, "theirs");
+        mkdirSync(theirs, { mode: 0o700 });
+        chownSync(theirs, nobody, nobody);
+        expect(() => make(theirs)).toThrow(/not this user's own directory/);
+      }
+      // A key file swapped for a link to someone else's file: the write replaces the link, the other file is untouched.
+      const own = privateDir(join(root, "own"));
+      const loot = join(root, "loot");
+      writeFileSync(loot, "");
+      symlinkSync(loot, join(own, "x.key"));
+      writePrivateFile(join(own, "x.key"), "-----BEGIN OPENSSH PRIVATE KEY-----\n");
+      expect(readFileSync(loot, "utf8")).toBe("");
+      expect(lstatSync(join(own, "x.key")).isSymbolicLink()).toBe(false);
+      expect(statSync(join(own, "x.key")).mode & 0o777).toBe(0o600);
+      expect(readdirSync(own)).toEqual(["x.key"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

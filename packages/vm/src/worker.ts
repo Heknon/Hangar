@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -34,6 +35,43 @@ export function openWorkerLog(path: string): number {
   }
   return fd;
 }
+
+/**
+ * A directory for this user's secrets (derived keys, known hosts, control sockets): made 0700 if missing, and used
+ * only if it is a real directory (not a link) this user owns that no one else can enter. One someone else made
+ * first, or left open, is refused, never used.
+ */
+export function privateDir(dir: string): string {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const uid = process.getuid?.();
+  const at = lstatSync(dir);
+  if (!at.isDirectory() || (uid !== undefined && at.uid !== uid)) throw new Error(`${dir} is not this user's own directory; refusing to keep keys there`);
+  if ((at.mode & 0o077) !== 0) throw new Error(`${dir} is open to other users (mode ${(at.mode & 0o777).toString(8)}); make it 0700 or choose another state directory`);
+  return dir;
+}
+
+/**
+ * Writes a file of a private directory (privateDir) without following a link: a new file opened O_EXCL|O_NOFOLLOW,
+ * 0600, beside it, then renamed over it (a rename replaces a link, never writes through it).
+ */
+export function writePrivateFile(path: string, content: string): void {
+  const temp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    writeSync(fd, content);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    renameSync(temp, path);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
+/** The default private state directory of a provider: under the user's own state directory ($XDG_STATE_HOME/hangar). */
+export const stateDirPath = (env: NodeJS.ProcessEnv, name: string): string => workerLogPath(env, name);
 
 /**
  * Runs `command` detached with `input` on its stdin and answers the first line it writes: the CLI transport's
