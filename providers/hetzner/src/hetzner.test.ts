@@ -18,6 +18,7 @@ import { hcloudApi, hcloudClient } from "./api.ts";
 import { testHetznerConnection } from "./connection.ts";
 import { hetznerProvider, LABEL, type HetznerProviderOptions } from "./index.ts";
 import { decodeDoc } from "./keys.ts";
+import { configFromArgs } from "./main.ts";
 
 const { spec } = resolveSpec({ defaults: { image: "alpine:3.20" } });
 const runtimes = [{ name: "echo" }];
@@ -305,6 +306,21 @@ describe("a delete is final, and races with it leave nothing", () => {
     expect(serversOf(fake, theirs.envId)).toHaveLength(1);
     await otherClient.call("delete", { envId: theirs.envId });
     expect(await leftovers(fake, other)).toEqual(clean);
+  }, 120_000);
+
+  it("a shared provider's new API token (a rotation) still finds, lists and deletes what the old one made", async () => {
+    const base = { HANGAR_HETZNER_ALLOW_FROM: "127.0.0.1/32", HANGAR_HETZNER_BUNDLE_IMAGE: "b", HANGAR_HETZNER_KEY: KEY };
+    const before = configFromArgs(["status"], { ...base, HANGAR_HETZNER_API_TOKEN: "a".repeat(64) }).config.namePrefix!;
+    const after = configFromArgs(["status"], { ...base, HANGAR_HETZNER_API_TOKEN: "b".repeat(64) }).config.namePrefix!;
+    expect(after).toBe(before);
+    const old = providerFor(fake, { namePrefix: before, stateDir: join(fake.root, "rotate-a") });
+    const rotated = providerFor(fake, { namePrefix: after, stateDir: join(fake.root, "rotate-b") });
+    const { envId } = await inProcessClient(old).call("create", createRequest());
+    await wait(inProcessClient(old), envId, "ready");
+    expect((await inProcessClient(rotated).call("status", { envId })).state).toBe("ready");
+    expect((await inProcessClient(rotated).call("list", {})).items.map((s) => s.envId)).toContain(envId);
+    await inProcessClient(rotated).call("delete", { envId });
+    expect(await leftovers(fake, rotated)).toEqual(clean);
   }, 120_000);
 
   it("tries the next location when one has no capacity; a create that fails everywhere leaves nothing running or empty", async () => {

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { parseArgs } from "node:util";
 import { runCli, serveProvider } from "@hangar/provider-kit";
 import { createLogger } from "@hangar/telemetry";
@@ -47,10 +47,11 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
     endpoint: pick(values.endpoint, "HANGAR_HETZNER_ENDPOINT"),
   };
   const serve = values.serve === undefined ? undefined : Number(values.serve);
-  const apiToken = env.HANGAR_HETZNER_API_TOKEN || env.HCLOUD_TOKEN || "";
-  // Each provider its own prefix (docs/hetzner.md), so two in one project never reap each other's resources:
-  // unset, it is derived from the token (one project, one prefix), never the token itself.
-  config.namePrefix ??= `h${createHash("sha256").update(`hetzner\0${apiToken}`).digest("hex").slice(0, 12)}`;
+  // Each provider its own prefix (docs/hetzner.md), so two in one project never reap each other's resources.
+  // Unset, it is keyed by HANGAR_HETZNER_KEY, which stays the same for the provider's life: never by the API
+  // token, so a new token (a rotation) finds every environment the old one made. Without a key main refuses.
+  const key = env.HANGAR_HETZNER_KEY;
+  if (key) config.namePrefix ??= `h${createHmac("sha256", key).update("hetzner-provider-prefix").digest("hex").slice(0, 12)}`;
   return {
     config: Object.fromEntries(Object.entries(config).filter(([, v]) => v !== undefined)) as unknown as HetznerConfigInput,
     positionals,

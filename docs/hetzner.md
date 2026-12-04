@@ -26,7 +26,7 @@ connection test says how many servers, Volumes and firewalls the project already
 empty.
 
 Hangar never touches a resource without its `hangar-managed=true` and `hangar-provider=<prefix>` labels, and
-each provider has a prefix of its own (from the broker's key for a provider you add, from the token for a shared
+each provider has a prefix of its own (from the broker's key for a provider you add, from `HANGAR_HETZNER_KEY` for a shared
 one), so two providers in one project never reap each other's servers. The project is still the boundary that
 holds: a label is not a permission.
 
@@ -34,7 +34,8 @@ holds: a label is not a permission.
 
 In the project: Security, API tokens, Generate API token, with **Read & Write** permission. Paste it into the
 form (or give it to `hangar provider add`). It is stored encrypted, like every provider credential, and never
-written to a server's user data, a label or a log.
+written to a server's user data, a label or a log. To rotate it, make a new one, edit the provider with it,
+then delete the old one: the environments stay the provider's, since its prefix does not depend on the token.
 
 ### 3. What to admit, and where
 
@@ -87,8 +88,11 @@ providers:
       HANGAR_HETZNER_BUNDLE_IMAGE: ghcr.io/heknon/hangar-bundle:0.1.0
 ```
 
-`HANGAR_HETZNER_KEY` keys the owner labels (`hangar-owner` is a keyed hash, never a name) and the provider
-refuses to start without it. Every flag has a `HANGAR_HETZNER_*` variable (`--locations`,
+`HANGAR_HETZNER_KEY` keys the owner labels (`hangar-owner` is a keyed hash, never a name), seals each
+environment's definition and, unless `--name-prefix` is set, names the provider's prefix; the provider refuses
+to start without it. Keep it the same for the provider's life: a new key is a new provider, which does not see
+the environments the old one made. The API token can be rotated at any time (make a new one, update the
+variable, then delete the old one in the console): the prefix does not depend on it. Every flag has a `HANGAR_HETZNER_*` variable (`--locations`,
 `--address`, `--image`, `--disk-gb`, `--name-prefix`); the token is a variable only, never a flag. Long verbs
 (create, pause, resume, delete) run in a detached worker, so the CLI call returns at once.
 

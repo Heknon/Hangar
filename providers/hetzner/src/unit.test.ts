@@ -190,13 +190,17 @@ describe("hetzner config, placement and prices", () => {
 });
 
 describe("hetzner CLI", () => {
-  it("takes options from flags then variables, derives a prefix from the token without showing it, and needs a key", async () => {
+  it("takes options from flags then variables, keys the prefix by the provider's key (not the token), and needs a key", async () => {
     const env = { HANGAR_HETZNER_API_TOKEN: "tok-123", HANGAR_HETZNER_ALLOW_FROM: "203.0.113.7/32, 198.51.100.0/24", HANGAR_HETZNER_BUNDLE_IMAGE: "b" };
-    const { config } = configFromArgs(["--locations", "fsn1,hel1", "status"], env);
+    const { config } = configFromArgs(["--locations", "fsn1,hel1", "status"], { ...env, HANGAR_HETZNER_KEY: KEY });
     expect(config).toMatchObject({ locations: ["fsn1", "hel1"], allowFrom: ["203.0.113.7/32", "198.51.100.0/24"], bundleImage: "b" });
     expect(config.namePrefix).toMatch(/^h[0-9a-f]{12}$/);
     expect(JSON.stringify(config)).not.toContain("tok-123");
-    expect(configFromArgs([], { ...env, HANGAR_HETZNER_API_TOKEN: "tok-456" }).config.namePrefix).not.toBe(config.namePrefix);
+    expect(JSON.stringify(config)).not.toContain(KEY);
+    // A new API token (a rotation) keeps the prefix; another key is another provider.
+    expect(configFromArgs([], { ...env, HANGAR_HETZNER_KEY: KEY, HANGAR_HETZNER_API_TOKEN: "tok-456" }).config.namePrefix).toBe(config.namePrefix);
+    expect(configFromArgs([], { ...env, HANGAR_HETZNER_KEY: "another-key-0123456789" }).config.namePrefix).not.toBe(config.namePrefix);
+    expect(configFromArgs(["--name-prefix", "mine"], { ...env, HANGAR_HETZNER_KEY: KEY }).config.namePrefix).toBe("mine");
     await expect(main(["status"], { env: { ...env } })).rejects.toThrow(/HANGAR_HETZNER_KEY/);
     await expect(main(["status"], { env: { ...env, HANGAR_HETZNER_KEY: "short" } })).rejects.toThrow(/too short/);
     await expect(main(["status"], { env: { HANGAR_HETZNER_KEY: KEY } })).rejects.toThrow(/HANGAR_HETZNER_API_TOKEN/);
