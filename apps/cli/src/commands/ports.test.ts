@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { connect, createServer, type AddressInfo, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import { assertionVerifier, startControl, type ControlServer } from "../../../..
 import { GatewayFileConfig } from "../../../broker/src/config.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../../../broker/src/server.ts";
 import { GATEWAY_SECRET, principal, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../../../broker/src/testkit.ts";
+import { unusedPort } from "@islet/core/test-ports";
 
 /**
  * islet port as a person runs it: the CLI as its own process against a real broker and gateway (previews at a
@@ -48,41 +49,6 @@ const provider = {
   },
 };
 
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const probe = createServer();
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as AddressInfo;
-      probe.close(() => resolve(port));
-    });
-  });
-
-/**
- * A port nothing listens on, for the "nothing listens" case. A port freed after listen(0) can be handed straight to
- * the next listen(0), and in a full parallel run the control runtime (started later, on port 0) took it. So the port
- * is picked below the kernel's ephemeral range, which no listen(0) hands out, and must refuse a connection.
- */
-async function findClosedPort() {
-  let low = 32768; // Linux's default; macOS's range starts at 49152.
-  try {
-    low = Number(readFileSync("/proc/sys/net/ipv4/ip_local_port_range", "utf8").trim().split(/\s+/)[0]) || low;
-  } catch {}
-  const refused = (port: number) =>
-    new Promise<boolean>((resolve) => {
-      const socket = connect(port, "127.0.0.1");
-      socket.once("connect", () => {
-        socket.destroy();
-        resolve(false);
-      });
-      socket.once("error", (error: NodeJS.ErrnoException) => resolve(error.code === "ECONNREFUSED"));
-    });
-  for (let tries = 0; tries < 50; tries++) {
-    const port = 20000 + Math.floor(Math.random() * Math.max(1, low - 20000));
-    if (await refused(port)) return port;
-  }
-  throw new Error(`no closed port found below the ephemeral range (from ${low})`);
-}
-
 beforeAll(async () => {
   // The app: upper-cases what it is sent, and answers `bye` to a half-close.
   app = createServer({ allowHalfOpen: true }, (socket) => {
@@ -92,8 +58,8 @@ beforeAll(async () => {
   });
   await new Promise<void>((resolve) => app.listen(0, "127.0.0.1", resolve));
   appPort = (app.address() as AddressInfo).port;
-  closedPort = await findClosedPort();
-  const gatewayPort = await freePort();
+  closedPort = await unusedPort();
+  const gatewayPort = await unusedPort();
   broker = await startBroker(testConfig(tempDir(), { gatewayUrl: `http://127.0.0.1:${gatewayPort}` }), {
     db: testDb(),
     providers: { local: inProcessClient(provider) },
@@ -228,7 +194,7 @@ describe("islet new", () => {
 
 describe("islet port forward", () => {
   it("carries bytes both ways, for several connections at once, until Ctrl-C", async () => {
-    const local = await freePort();
+    const local = await unusedPort();
     const f = forwarding([envName, String(appPort), "--local-port", String(local)]);
     await f.until(/Forwarding localhost:\d+ to port \d+ in ports-env\. Nothing is public\. Ctrl-C stops\.\n/, "the listener");
     expect(f.err()).toBe(`Forwarding localhost:${local} to port ${appPort} in ${envName}. Nothing is public. Ctrl-C stops.\n`);
@@ -249,7 +215,7 @@ describe("islet port forward", () => {
   }, 30_000);
 
   it("says, per connection, that nothing listens on the port, and keeps forwarding", async () => {
-    const local = await freePort();
+    const local = await unusedPort();
     const f = forwarding([envName, String(closedPort), "--local-port", String(local)]);
     await f.until(/Forwarding/, "the listener");
     expect(await exchange(local, "anyone?")).toBe("");

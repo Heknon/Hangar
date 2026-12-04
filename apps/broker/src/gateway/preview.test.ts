@@ -1,5 +1,5 @@
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type Server } from "node:http";
-import { createServer as createNetServer, type AddressInfo } from "node:net";
+import type { AddressInfo } from "node:net";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,6 +15,7 @@ import { GatewayFileConfig } from "../config.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../server.ts";
 import { linkRedeemer } from "./preview.ts";
 import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+import { unusedPort } from "@islet/core/test-ports";
 
 /**
  * Previews end to end without a container: the broker with host routing, a real gateway, the bundle's control
@@ -82,15 +83,6 @@ async function findChromium(): Promise<Chromium | undefined> {
 const chromium = await findChromium();
 if (!chromium) console.warn("preview.test: no playwright Chromium here; the browser tests are skipped");
 
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const probe = createNetServer();
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as AddressInfo;
-      probe.close(() => resolve(port));
-    });
-  });
-
 beforeAll(async () => {
   app = createServer((req, res) => {
     lastHeaders = req.headers;
@@ -116,7 +108,7 @@ beforeAll(async () => {
   appPort = (app.address() as AddressInfo).port;
   // A port nothing listens on, and nothing in this run can take (a free port found now could be any server's later).
   closedPort = 1;
-  gatewayPort = await freePort();
+  gatewayPort = await unusedPort();
   broker = await startBroker(testConfig(tempDir(), { gatewayUrl: `http://127.0.0.1:${gatewayPort}`, gatewayHostSuffix: SUFFIX }), {
     db: testDb(),
     providers: { local: inProcessClient(provider) },
@@ -420,7 +412,7 @@ describe("what a preview's app may not do", () => {
  */
 const PUBLIC_SUFFIX = "envs.example.test";
 async function publicGateway() {
-  const port = await freePort();
+  const port = await unusedPort();
   const publicHost = `gw.example.test:${port}`;
   const gw = await startGateway(
     GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewayUrl: `http://${publicHost}`, gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url, hostSuffix: PUBLIC_SUFFIX } }),

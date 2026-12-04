@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { spawnSync, type ChildProcess, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { connect, createServer } from "node:net";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inProcessClient } from "../../packages/provider-kit/src/index.ts";
@@ -9,6 +9,7 @@ import { memoryProvider } from "../../providers/memory/src/index.ts";
 import { webhookSignature } from "../../apps/broker/src/broker/webhooks.ts";
 import { testBroker, TOKENS } from "../../apps/broker/src/testkit.ts";
 import type { WebhookCreated, WebhookDelivery } from "../../packages/protocol/src/index.ts";
+import { unusedPort } from "../../packages/core/src/test-ports.ts";
 
 /**
  * The verification examples (verify.ts, verify.py, verify.go), each run as the receiver it is, behind a real broker:
@@ -73,14 +74,6 @@ const listening = (port: number) =>
     socket.once("error", () => done(false));
   });
 
-const freePort = () =>
-  new Promise<number>((done) => {
-    const probe = createServer().listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as { port: number };
-      probe.close(() => done(port));
-    });
-  });
-
 /** Starts a receiver and answers what it printed so far, once it listens. */
 async function start(argv: string[], secret: string, port: number): Promise<{ output: () => string; child: ChildProcess }> {
   const child = spawn(argv[0]!, argv.slice(1), {
@@ -114,7 +107,7 @@ describe("the webhook verification examples", () => {
   for (const receiver of RECEIVERS) {
     it.skipIf(!receiver.argv)(`${receiver.name}: accepts the broker's deliveries (through a rotation), and refuses a wrong secret, a replay and a malformed signature`, async () => {
       const alice = broker.as(TOKENS.alice);
-      const port = await freePort();
+      const port = await unusedPort();
       const url = `http://127.0.0.1:${port}/islet`;
       const { body: hook } = await alice<WebhookCreated>("POST", "/v1/webhooks", { url, events: ["env.ready"] });
       const running = await start(receiver.argv!, hook.secret, port);

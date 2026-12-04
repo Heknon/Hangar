@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
+import { unusedPort } from "@islet/core/test-ports";
 import { inProcessClient } from "@islet/provider-kit";
 import { memoryProvider } from "@islet/provider-memory";
 import { tempDir, testBroker, testConfig, testDb, TOKENS } from "../testkit.ts";
@@ -86,12 +87,7 @@ describe("GET /metrics", () => {
     const taken = createServer();
     await new Promise<void>((resolve) => taken.listen(0, "127.0.0.1", resolve));
     const port = (taken.address() as { port: number }).port;
-    const apiPort = await new Promise<number>((resolve) => {
-      const probe = createServer().listen(0, "127.0.0.1", () => {
-        const { port: free } = probe.address() as { port: number };
-        probe.close(() => resolve(free));
-      });
-    });
+    const apiPort = await unusedPort();
     try {
       const config = testConfig(tempDir(), { listen: { host: "127.0.0.1", port: apiPort }, telemetry: { metrics: { listen: { host: "127.0.0.1", port } } } });
       await expect(startBroker(config, { db: testDb(), reaper: false })).rejects.toMatchObject({ code: "EADDRINUSE" });

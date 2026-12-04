@@ -1,9 +1,9 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { unusedPort } from "../packages/core/src/test-ports.ts";
 
 /**
  * docs/getting-started.md as a reader runs it: `islet server start --local` on Docker, then every `islet` command
@@ -28,14 +28,6 @@ function pageCommands(page: string, from: string, to: string): string[] {
   const section = page.slice(page.indexOf(`## ${from}`), page.indexOf(`## ${to}`));
   return [...section.matchAll(/```sh\n([\s\S]*?)```/g)].flatMap((block) => block[1]!.split("\n").filter((line) => line.startsWith("islet ")));
 }
-
-const freePort = () =>
-  new Promise<number>((done) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as { port: number };
-      server.close(() => done(port));
-    });
-  });
 
 let dir = "";
 let server: ChildProcess | undefined;
@@ -75,13 +67,13 @@ describe.skipIf(!dockerOk || !BUNDLE || !bridge)("getting started, as the page s
       git(join(dir, "src"), "commit", "-qm", `commit ${n}`);
     }
     git(dir, "clone", "-q", "--bare", "src", "Islet.git");
-    const gitPort = await freePort();
+    const gitPort = await unusedPort();
     // On Docker's bridge, where environments reach the host; git's own protocol, unauthenticated, read-only.
     gitDaemon = spawn("git", ["daemon", "--reuseaddr", "--export-all", `--base-path=${dir}`, `--listen=${bridge}`, `--port=${gitPort}`, dir], { stdio: "ignore" });
     for (let i = 0; i < 50 && spawnSync("git", ["ls-remote", `git://${bridge}:${gitPort}/Islet.git`], { stdio: "ignore" }).status !== 0; i++) await Bun.sleep(100);
     repoUrl = `git://${bridge}:${gitPort}/Islet.git`;
 
-    const port = await freePort();
+    const port = await unusedPort();
     server = spawn(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), "server", "start", "--local", "--data", join(dir, "data"), "--port", String(port), "--bundle", BUNDLE!], {
       cwd: ROOT,
       stdio: "ignore",

@@ -1,13 +1,14 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
-import { createServer, type AddressInfo } from "node:net";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { WebSocket } from "ws";
 import { startPostgresContainer } from "../apps/broker/src/testkit.ts";
 import { assertFreshBundle } from "../packages/bundle/src/source.ts";
+import { unusedPort } from "../packages/core/src/test-ports.ts";
 
 /**
  * The whole system as a user runs it: the `islet` CLI talks to `islet server start`, which drives the
@@ -49,14 +50,6 @@ let brokerUrl = "";
 let forgeApi: Server | undefined;
 /** Environments reach the broker on Docker's bridge gateway, for their forge tokens. */
 const bridgeGateway = dockerOk ? spawnSync("docker", ["network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"], { encoding: "utf8" }).stdout.trim() : "";
-
-const freePort = () =>
-  new Promise<number>((done) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as { port: number };
-      server.close(() => done(port));
-    });
-  });
 
 async function waitHealthy(url: string) {
   for (let i = 0; i < 100; i++) {
@@ -100,11 +93,11 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     dir = mkdtempSync(join(tmpdir(), "islet-e2e-"));
     const databaseUrl = await startPostgresContainer(POSTGRES);
     // The URLs clients and environments use; with several brokers, the proxies' ports.
-    const [brokerPort, gatewayPort] = [await freePort(), await freePort()];
+    const [brokerPort, gatewayPort] = [await unusedPort(), await unusedPort()];
     brokerUrl = `http://127.0.0.1:${brokerPort}`;
     const backends: { broker: number; gateway: number }[] = [];
     gatewayUrl = `ws://127.0.0.1:${gatewayPort}`;
-    for (let i = 0; i < BROKERS; i++) backends.push(BALANCED ? { broker: await freePort(), gateway: await freePort() } : { broker: brokerPort, gateway: gatewayPort });
+    for (let i = 0; i < BROKERS; i++) backends.push(BALANCED ? { broker: await unusedPort(), gateway: await unusedPort() } : { broker: brokerPort, gateway: gatewayPort });
     // GitHub's user API, so the broker can check a personal access token.
     forgeApi = createHttpServer((req, res) => {
       const ok = req.url === "/api/user" && req.headers.authorization === "Bearer pat-e2e";

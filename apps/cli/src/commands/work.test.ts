@@ -13,6 +13,7 @@ import { startBroker, startGateway, type RunningBroker, type RunningGateway } fr
 import { GATEWAY_SECRET, principal, shareEnv, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../../../broker/src/testkit.ts";
 import { hostBlock, loginUser, writeHostBlock } from "./ssh.ts";
 import { coalesce } from "./shell.ts";
+import { unusedPort } from "@islet/core/test-ports";
 
 /**
  * islet run, shell and ssh as a person runs them: the CLI as its own process (in a real PTY for shell),
@@ -55,20 +56,11 @@ const provider = {
   },
 };
 
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const probe = createServer();
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as AddressInfo;
-      probe.close(() => resolve(port));
-    });
-  });
-
 const startTheGateway = async () =>
   startGateway(GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }), { logger: silentLogger });
 
 beforeAll(async () => {
-  gatewayPort = await freePort();
+  gatewayPort = await unusedPort();
   broker = await startBroker(testConfig(tempDir(), { gatewayUrl: `http://127.0.0.1:${gatewayPort}` }), {
     db: testDb(),
     providers: { local: inProcessClient(provider) },
@@ -308,7 +300,7 @@ describe("islet ssh", () => {
   });
 
   it("--stdio says when no sshd listens, and what to do", async () => {
-    const closed = await freePort();
+    const closed = await unusedPort();
     const result = await islet(["ssh", envName, "--stdio", "--port", String(closed)], { stdin: "" });
     expect(result.code).toBe(3);
     expect(result.err).toContain(`nothing listens on port ${closed} inside the environment: the environment has no sshd there; add the sshd runtime`);

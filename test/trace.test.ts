@@ -1,12 +1,12 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { otlpCollector, type CollectedSpan } from "../packages/telemetry/src/testing.ts";
 import { buildBundle } from "../packages/bundle/src/build.ts";
 import { startPostgresContainer } from "../apps/broker/src/testkit.ts";
+import { unusedPort } from "../packages/core/src/test-ports.ts";
 
 /**
  * One trace from a broker API request through to the environment's bootstrap steps, with the real
@@ -41,14 +41,6 @@ const reachable =
     probe.on("close", (code) => done(code === 0));
   }));
 
-const freePort = () =>
-  new Promise<number>((done) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as { port: number };
-      server.close(() => done(port));
-    });
-  });
-
 async function until<T>(what: string, fn: () => Promise<T | undefined> | T | undefined, timeoutMs: number): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -69,7 +61,7 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
     if (!reachable || !collector) return;
     dir = mkdtempSync(join(tmpdir(), "islet-trace-"));
     const [databaseUrl] = await Promise.all([startPostgresContainer(POSTGRES), buildBundle({ agents: [], t3: false, python: false, forgeClis: false, outDir: join(dir, "bundle") })]);
-    const [port, providerPort] = [await freePort(), await freePort()];
+    const [port, providerPort] = [await unusedPort(), await unusedPort()];
     brokerUrl = `http://127.0.0.1:${port}`;
     const dockerEnv = { ISLET_DOCKER_BUNDLE_DIR: join(dir, "bundle", "opt", "islet"), ISLET_DOCKER_NAME_PREFIX: PREFIX, ISLET_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }), PATH: process.env.PATH ?? "" };
     writeFileSync(

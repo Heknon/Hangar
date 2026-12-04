@@ -11,6 +11,7 @@ import { serveSnapshotRequests } from "../snapshot-requests.ts";
 import { Ring } from "./ring.ts";
 import { assertionVerifier, parseStat, startControl, sttyKeys, type ControlServer } from "./server.ts";
 import { loginShell } from "./shell.ts";
+import { unusedPort } from "@islet/core/test-ports";
 
 const ISSUER = "https://islet.test";
 const ENV_ID = "env-control1";
@@ -514,13 +515,7 @@ describe("tcp", () => {
   });
 
   it("says when nothing listens on the port, and never tunnels to itself", async () => {
-    const closedPort = await new Promise<number>((resolve) => {
-      const probe = createServer();
-      probe.listen(0, "127.0.0.1", () => {
-        const { port } = probe.address() as { port: number };
-        probe.close(() => resolve(port));
-      });
-    });
+    const closedPort = await unusedPort();
     const seen = await open({ type: "tcp", port: closedPort });
     await seen.closed;
     expect(seen.error).toBe(`nothing listens on port ${closedPort} inside the environment`);

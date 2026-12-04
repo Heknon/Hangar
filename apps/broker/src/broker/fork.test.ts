@@ -1,5 +1,4 @@
 import { mkdtempSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
@@ -12,6 +11,7 @@ import { assertionVerifier, startControl, type ControlServer } from "../../../..
 import { serveSnapshotRequests } from "../../../../packages/bundle/src/snapshot-requests.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../server.ts";
 import { api, GATEWAY_SECRET, readAudit, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+import { unusedPort } from "@islet/core/test-ports";
 
 /**
  * Named snapshots and fork end to end without a container: the broker, a real gateway, and for each
@@ -23,15 +23,6 @@ type Items<T> = { items: T[] };
 const DAY = 86_400_000;
 const CAROL = "carol-token-0123456789a";
 const DAVE = "dave-token-0123456789ab";
-
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const probe = createServer();
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as AddressInfo;
-      probe.close(() => resolve(port));
-    });
-  });
 
 let cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -103,7 +94,7 @@ async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-sna
       return out;
     },
   } as typeof provider;
-  const gatewayPort = await freePort();
+  const gatewayPort = await unusedPort();
   // The real clock (the gateway checks token expiry against it), moved on by `advance`.
   let offset = 0;
   const policy = Policy.parse({

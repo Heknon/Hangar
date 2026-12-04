@@ -15,6 +15,7 @@ import { GatewayFileConfig } from "../config.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../server.ts";
 import { GATEWAY_SECRET, principal, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS, shareEnv } from "../testkit.ts";
 import type { Db } from "./db.ts";
+import { unusedPort } from "@islet/core/test-ports";
 
 /**
  * The control runtime end to end without a container: the broker, a real gateway, and for each environment
@@ -73,17 +74,8 @@ const withControl = {
   },
 };
 
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const probe = createServer();
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as AddressInfo;
-      probe.close(() => resolve(port));
-    });
-  });
-
 beforeAll(async () => {
-  const gatewayPort = await freePort();
+  const gatewayPort = await unusedPort();
   db = testDb();
   broker = await startBroker(testConfig(tempDir(), { gatewayUrl: `http://127.0.0.1:${gatewayPort}` }), {
     db,
@@ -193,8 +185,8 @@ describe("POST /v1/environments/{id}:run", () => {
 
 describe("a broker that cannot reach the public gateway name (host routing)", () => {
   it("dials gatewayInternalUrl, and without it says what to set", async () => {
-    const port = await freePort();
-    const closed = await freePort();
+    const port = await unusedPort();
+    const closed = await unusedPort();
     const start = (internal: boolean) =>
       startBroker(testConfig(tempDir(), { gatewayUrl: `http://127.0.0.1:${closed}`, gatewayHostSuffix: "envs.invalid", ...(internal ? { gatewayInternalUrl: `http://127.0.0.1:${port}` } : {}) }), {
         db: testDb(),
@@ -232,7 +224,7 @@ describe("a broker that cannot reach the public gateway name (host routing)", ()
     await new Promise<void>((resolve) => ingress.listen(0, "127.0.0.1", resolve));
     const ingressPort = (ingress.address() as AddressInfo).port;
     // A gateway that checks tokens against another broker's keys than the one that signs them.
-    const gwPort = await freePort();
+    const gwPort = await unusedPort();
     const mismatched = await startGateway(
       GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gatewayHostSuffix: "envs.invalid", gateway: { listen: { host: "127.0.0.1", port: gwPort }, brokerUrl: broker.url } }),
       { logger: silentLogger },

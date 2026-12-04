@@ -1,7 +1,6 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -16,6 +15,7 @@ import { sshProvider } from "../providers/ssh/src/index.ts";
 import { GatewayFileConfig } from "../apps/broker/src/config.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../apps/broker/src/server.ts";
 import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../apps/broker/src/testkit.ts";
+import { unusedPort } from "../packages/core/src/test-ports.ts";
 
 /**
  * islet run, shell, ssh and port on real providers, with the real bundle, as a person runs them: the CLI as its
@@ -82,15 +82,6 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const probe = createServer();
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as AddressInfo;
-      probe.close(() => resolve(port));
-    });
-  });
-
 async function until<T>(what: string, fn: () => Promise<T | undefined> | T | undefined, timeoutMs = 240_000): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -113,7 +104,7 @@ interface System {
 
 /** A broker, a gateway on a port the broker knows, and one environment, ready. */
 async function system(client: ProviderClient, spec: object, runtimes: string[]): Promise<System> {
-  const port = await freePort();
+  const port = await unusedPort();
   const broker = await startBroker(testConfig(tempDir(), { gatewayUrl: `http://127.0.0.1:${port}` }), {
     db: testDb(),
     providers: { local: client },
@@ -322,7 +313,7 @@ function checks(label: string, setup: () => Promise<System>, expected: Checks) {
     it("port: forward and a preview carry bytes both ways, HTTP and a WebSocket, and refuse what they should", async () => {
       const alice = api(s.broker.url, TOKENS.alice);
       // forward: the echo runtime on 8080, through a local listener.
-      const local = await freePort();
+      const local = await unusedPort();
       const forward = spawn(process.execPath, [CLI, "port", "forward", name(), "8080", "--local-port", String(local)], { env: s.cliEnv as NodeJS.ProcessEnv, stdio: ["ignore", "pipe", "pipe"] });
       let forwardErr = "";
       forward.stderr!.on("data", (chunk) => (forwardErr += chunk));

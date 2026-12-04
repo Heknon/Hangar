@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./require-bun": "./src/require-bun.ts"
+    "./require-bun": "./src/require-bun.ts",
+    "./test-ports": "./src/test-ports.ts"
   },
   "dependencies": {
     "@islet/protocol": "workspace:*",

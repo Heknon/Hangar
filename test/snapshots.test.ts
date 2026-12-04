@@ -1,7 +1,6 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -15,6 +14,7 @@ import { buildBundle } from "../packages/bundle/src/build.ts";
 import { GatewayFileConfig } from "../apps/broker/src/config.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../apps/broker/src/server.ts";
 import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../apps/broker/src/testkit.ts";
+import { unusedPort } from "../packages/core/src/test-ports.ts";
 
 /**
  * Named snapshots and fork on real providers, with the real bundle, as a person runs them: the CLI as its own
@@ -79,15 +79,6 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const probe = createServer();
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as AddressInfo;
-      probe.close(() => resolve(port));
-    });
-  });
-
 async function until<T>(what: string, fn: () => Promise<T | undefined> | T | undefined, timeoutMs = 300_000): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -107,7 +98,7 @@ interface System {
 
 /** A broker that environments reach on the host's address, with snapshots on, and a gateway on a port the broker knows. */
 async function system(client: ProviderClient): Promise<System> {
-  const [port, brokerPort] = [await freePort(), await freePort()];
+  const [port, brokerPort] = [await unusedPort(), await unusedPort()];
   const broker = await startBroker(
     testConfig(tempDir(), { gatewayUrl: `http://127.0.0.1:${port}`, listen: { host: "0.0.0.0", port: brokerPort }, environmentBrokerUrl: `http://${hostIp}:${brokerPort}` }),
     {

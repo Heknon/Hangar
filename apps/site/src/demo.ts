@@ -1,5 +1,4 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Policy, type IsletAccess } from "@islet/protocol";
@@ -11,6 +10,7 @@ import { applySnapshot, downloadSnapshot, takeSnapshot, uploadSnapshot } from ".
 import { GatewayFileConfig } from "../../broker/src/config.ts";
 import { startBroker, startGateway } from "../../broker/src/server.ts";
 import { GATEWAY_SECRET, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../../broker/src/testkit.ts";
+import { unusedPort } from "../../../packages/core/src/test-ports.ts";
 
 /**
  * The landing page's terminal demos (next.md section 15), recorded from the real `islet` CLI: the CLI runs as its
@@ -51,15 +51,6 @@ export interface Demo {
   demos: Record<DemoId, DemoCommand[]>;
 }
 
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const probe = createServer();
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as AddressInfo;
-      probe.close(() => resolve(port));
-    });
-  });
-
 /**
  * What changes from one recording to the next: ports, ids, temporary paths, times. Times are folded to fixed ones:
  * timestamps to 2026-12-01T10:00:00Z, how long ago (`1s ago`, `12m ago`, the CLI's `age`) to `1m ago`, and how long
@@ -99,7 +90,7 @@ export async function recordDemo(): Promise<Demo> {
   const dir = mkdtempSync(join(tmpdir(), "islet-demo-"));
   const scratch = join(dir, "scratch");
   const controls: ControlServer[] = [];
-  const gatewayPort = await freePort();
+  const gatewayPort = await unusedPort();
   let brokerRef: Awaited<ReturnType<typeof startBroker>> | undefined;
   /** Each environment's latest credential, as its create or resume was given it. */
   const access = new Map<string, IsletAccess>();

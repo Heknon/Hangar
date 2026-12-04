@@ -1,6 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -8,6 +7,7 @@ import { WebSocket } from "ws";
 import { startPostgresContainer } from "../apps/broker/src/testkit.ts";
 import { buildBundle } from "../packages/bundle/src/build.ts";
 import { assertFreshBundle } from "../packages/bundle/src/source.ts";
+import { unusedPort } from "../packages/core/src/test-ports.ts";
 
 /**
  * T3 Code inside a real Islet environment, from an image that has no Node, T3 Code or agent CLIs:
@@ -35,14 +35,6 @@ const enabled = dockerOk && !!bridgeGateway && (!!ARCHIVE || (!!PREBUILT && exis
 const processes: ChildProcess[] = [];
 let dir = "";
 let brokerUrl = "";
-
-const freePort = () =>
-  new Promise<number>((done) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as { port: number };
-      server.close(() => done(port));
-    });
-  });
 
 async function waitFor<T>(what: string, probe: () => Promise<T | undefined>, timeoutMs: number): Promise<T> {
   const deadline = Date.now() + timeoutMs;
@@ -92,7 +84,7 @@ describe.skipIf(!enabled)("T3 Code in an Islet environment", () => {
     if (PREBUILT) await assertFreshBundle(PREBUILT, { runtimes: ["t3-server"] });
     bundle = PREBUILT ?? (await buildBundle({ t3: { archive: resolve(ARCHIVE!) }, outDir: join(dir, "bundle") })).root;
     const databaseUrl = await startPostgresContainer(POSTGRES);
-    const [brokerPort, gatewayPort] = [await freePort(), await freePort()];
+    const [brokerPort, gatewayPort] = [await unusedPort(), await unusedPort()];
     brokerUrl = `http://127.0.0.1:${brokerPort}`;
     mkdirSync(join(dir, "templates"));
     writeFileSync(join(dir, "templates/default.jsonc"), JSON.stringify({ image: IMAGE, remoteUser: "dev" }));

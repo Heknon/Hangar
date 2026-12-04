@@ -31,6 +31,7 @@ import { startFakeAws, type FakeAws } from "@islet/provider-aws/testing";
 import { webIdentityTrust } from "@islet/provider-aws/setup";
 import { startFakeKms, type FakeKms } from "@islet/aws/testing";
 import { GATEWAY_SECRET, sandboxKind, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "./testkit.ts";
+import { unusedPort } from "@islet/core/test-ports";
 
 /**
  * The phase 1 leak test. Known secrets and personal data go in through every path the broker, the
@@ -303,14 +304,6 @@ async function userCluster(): Promise<void> {
     return undefined;
   });
 }
-
-const freePort = () =>
-  new Promise<number>((done) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as { port: number };
-      server.close(() => done(port));
-    });
-  });
 
 /** One request from CLIENT_IP, with every header a client might send carrying personal data or a secret. Resolves to the JSON body, if any. */
 function call(name: string, method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Record<string, unknown>> {
@@ -1010,7 +1003,7 @@ async function phaseFour(): Promise<void> {
   remember("telemetryKey", (await call("telemetry-key", "GET", "/v1/internal/telemetry-key", undefined, { authorization: `Bearer ${GATEWAY_SECRET}` })).key);
 
   // A gateway the person runs: one registration at a path of theirs (its check fails), one where it listens.
-  const port = await freePort();
+  const port = await unusedPort();
   const misplaced = await call("gateway-create-path", "POST", "/v1/gateways", { url: `http://127.0.0.1:${port}/${username}`, hostSuffix: `${username}.gw.internal` });
   const mine = await call("gateway-create", "POST", "/v1/gateways", { url: `http://127.0.0.1:${port}`, hostSuffix: `${username}.gw.internal` });
   remember("gatewayTokenMisplaced", misplaced.token);
@@ -1188,7 +1181,7 @@ beforeAll(async () => {
   setTelemetryKey(Buffer.alloc(32, 9));
   tracing = memoryTracing("islet-broker");
   collector = await otlpCollector();
-  gatewayPort = await freePort();
+  gatewayPort = await unusedPort();
   await userCluster();
   awsFake = await startFakeAws({ accessKeyId: LEAK_SECRETS.awsAccessKeyId, secretAccessKey: LEAK_SECRETS.awsSecretAccessKey });
   kmsFake = await startFakeKms({ accessKeyId: LEAK_SECRETS.awsAccessKeyId, secretAccessKey: LEAK_SECRETS.awsSecretAccessKey });
@@ -1490,7 +1483,7 @@ beforeAll(async () => {
   // `islet server start --local`, as its own process: the person's user name is the instance's user, and
   // their home is in the data directory's path. It needs Docker (it refuses to start without).
   if (dockerOk) {
-    const localPort = await freePort();
+    const localPort = await unusedPort();
     const cliConfig = join(dir, "local-cli.json");
     local = spawn(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), "server", "start", "--local", "--port", String(localPort), "--data", join(dir, homePath), "--bundle", join(ROOT, "providers/docker/test/fixture-bundle")], {
       env: { ...process.env, USER: username, LOGNAME: username, ISLET_CONFIG: cliConfig, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url },
@@ -1539,7 +1532,7 @@ async function previews(envId: string): Promise<void> {
   previewWs.on("headers", (headers) => headers.push(`Set-Cookie: ${NAMES.previewCookie}=${email}; Domain=${PREVIEW_SUFFIX}`, `Set-Cookie: islet_token=${username}`, "X-Islet-Gateway: token-rejected"));
   await new Promise<void>((resolve) => previewApp!.listen(0, "127.0.0.1", resolve));
   previewPort = (previewApp.address() as { port: number }).port;
-  previewClosedPort = await freePort();
+  previewClosedPort = await unusedPort();
   const ports = (ref: string, suffix = "") => `/v1/environments/${encodeURIComponent(ref)}/ports${suffix}`;
   // By name: the path carries it.
   await call("port-expose", "POST", ports(NAMES.rvRenamed), { port: previewPort, visibility: "link" });

@@ -1,11 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { ConsoleSession } from "@islet/protocol";
 import { testBroker, TOKENS } from "../testkit.ts";
+import { unusedPort } from "@islet/core/test-ports";
 
 /**
  * A real OpenID Connect flow against Dex (a real identity provider, in a container, no internet): the
@@ -17,19 +17,11 @@ const docker = (...args: string[]) => spawnSync("docker", args, { encoding: "utf
 const dockerOk = docker("info").status === 0 && docker("image", "inspect", IMAGE).status === 0;
 if (!dockerOk) console.warn(`oidc.dex.test.ts: Docker or ${IMAGE} is unavailable (docker pull ${IMAGE}), skipping the real OIDC flow`);
 
-const freePort = () =>
-  new Promise<number>((done) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as { port: number };
-      server.close(() => done(port));
-    });
-  });
-
 let issuer = "";
 
 describe.skipIf(!dockerOk)("OIDC against a real Dex", () => {
   beforeAll(async () => {
-    const port = await freePort();
+    const port = await unusedPort();
     issuer = `http://127.0.0.1:${port}/dex`;
     const dir = mkdtempSync(join(tmpdir(), "islet-dex-"));
     const hash = await Bun.password.hash("grace-password", { algorithm: "bcrypt", cost: 10 });

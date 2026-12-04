@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
 import { compileCli, hostTarget, viteBin } from "./build.ts";
 import { tempDir } from "./test-helpers.ts";
+import { unusedPort } from "@islet/core/test-ports";
 
 const linuxX64 = process.platform === "linux" && process.arch === "x64";
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
@@ -12,17 +13,10 @@ const ROOT = join(import.meta.dirname, "..", "..", "..");
 const FAKE_DEVPOD = join(ROOT, "providers", "devpod", "test", "fake-devpod.mjs");
 const FIXTURE_BUNDLE = join(ROOT, "providers", "docker", "test", "fixture-bundle");
 
-const freePort = () =>
-  new Promise<number>((done) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as { port: number };
-      server.close(() => done(port));
-    });
-  });
 /** Two free ports in a row, for --local's API and gateway. */
 async function freePair(): Promise<number> {
   for (;;) {
-    const port = await freePort();
+    const port = await unusedPort();
     if (port < 65000 && (await new Promise<boolean>((done) => createServer().once("error", () => done(false)).listen(port + 1, "127.0.0.1", function (this: Server) { this.close(() => done(true)); })))) return port;
   }
 }

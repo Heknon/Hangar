@@ -1,7 +1,6 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -15,6 +14,7 @@ import { GatewayFileConfig } from "../apps/broker/src/config.ts";
 import { startFakeSts } from "../apps/broker/src/fake-aws-sts.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../apps/broker/src/server.ts";
 import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../apps/broker/src/testkit.ts";
+import { unusedPort } from "../packages/core/src/test-ports.ts";
 
 /**
  * Environment networks, workload identity and move (next.md section 19) on real providers, with the real bundle:
@@ -91,15 +91,6 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const probe = createServer();
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as AddressInfo;
-      probe.close(() => resolve(port));
-    });
-  });
-
 async function until<T>(what: string, fn: () => Promise<T | undefined> | T | undefined, timeoutMs = 300_000): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   let last: unknown;
@@ -137,7 +128,7 @@ interface System {
 
 /** A broker and a gateway both on addresses containers and pods reach; environments relay through the gateway. */
 async function system(providers: Record<string, ProviderClient>): Promise<System> {
-  const [gatewayPort, brokerPort] = [await freePort(), await freePort()];
+  const [gatewayPort, brokerPort] = [await unusedPort(), await unusedPort()];
   const broker = await startBroker(
     testConfig(tempDir(), {
       gatewayUrl: `http://127.0.0.1:${gatewayPort}`,

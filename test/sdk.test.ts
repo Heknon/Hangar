@@ -15,6 +15,7 @@ import { GatewayFileConfig } from "../apps/broker/src/config.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../apps/broker/src/server.ts";
 import { GATEWAY_SECRET, tempDir, testConfig, testDb, TOKENS } from "../apps/broker/src/testkit.ts";
 import { Islet, verifyWebhook, type WebhookEvent } from "../packages/sdk/src/index.ts";
+import { unusedPort } from "../packages/core/src/test-ports.ts";
 
 /**
  * Both SDKs end to end on the docker provider, with the real bundle: an environment made, waited for, a command run
@@ -45,16 +46,9 @@ beforeAll(async () => {
   });
   await new Promise<void>((done) => receiver.listen(0, "127.0.0.1", done));
   hookUrl = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/islet`;
-  const freePort = () =>
-    new Promise<number>((done) => {
-      const probe = createServer().listen(0, "127.0.0.1", () => {
-        const { port } = probe.address() as AddressInfo;
-        probe.close(() => done(port));
-      });
-    });
   // Commands run through the gateway, as they do in a deployment; the environment reaches the broker (to upload a
   // snapshot) on Docker's bridge.
-  const [gatewayPort, brokerPort] = [await freePort(), await freePort()];
+  const [gatewayPort, brokerPort] = [await unusedPort(), await unusedPort()];
   const bridge = spawnSync("docker", ["network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"], { encoding: "utf8" }).stdout.trim();
   broker = await startBroker(testConfig(tempDir(), {
     listen: { host: "0.0.0.0", port: brokerPort },
