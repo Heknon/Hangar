@@ -1595,12 +1595,17 @@ typed into a kind's form is personal, and every `auth.` value secret (`formValue
 of telemetry without code of its own. Every value given is checked against its field's type, size, pattern and
 choices, shown or not, and values for fields a condition hides are dropped before the kind sees them. An edit
 leaves out empty text and empty lists, so the stored values stay. The built-in kinds are
-`kubernetes` and `openshift`; `BrokerOptions.providerKinds` adds more.
+`kubernetes`, `openshift` and `aws` ([aws.md](aws.md)); `BrokerOptions.providerKinds` adds more.
+
+A kind's `define` is given the owner's user id, and its `viewFor(owner)` serves that user's view when it holds
+something of theirs (the AWS kind's ExternalId). The `KindContext` gives a kind its own secrets
+(`secret(purpose)`), derived from the broker's encryption key so every replica agrees, and the broker's logger,
+so what its providers log in the background passes the broker's redaction.
 
 ## User-defined providers
 
-Users may register their own Kubernetes or OpenShift clusters (`userProviders.enabled`). The broker
-runs the kubernetes provider in-process for each one, with the user's credentials. An environment
+Users may register their own Kubernetes or OpenShift clusters, or AWS accounts (`userProviders.enabled`). The
+broker runs the kind's provider in-process for each one, with the user's credentials. An environment
 records the provider's scope, owner and name, and every later verb routes by that record, so someone
 an environment is shared with reaches the owner's cluster. A provider cannot be deleted while it still
 has environments.

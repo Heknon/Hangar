@@ -453,9 +453,35 @@ export function quickCreateLink(options: { region: string; templateUrl: string; 
   return `https://${options.region}.console.aws.amazon.com/cloudformation/home?region=${options.region}#/stacks/quickcreate?${params.toString()}`;
 }
 
+export const PERMISSIONS_DOC_PATH = "docs/aws-permissions.md";
+
+/** The permission list as the docs show it: what each grant is for, its IAM actions, and how it is scoped. */
+export function permissionsDoc(): string {
+  const cell = (text: string) => text.replace(/\|/g, "\\|").replace(/\n/g, " ");
+  const rows = AWS_PERMISSIONS.map((p) => {
+    const scope = p.scope === "tagged" ? `resources tagged \`${MANAGED_TAG}=true\`${p.creates ? " (tagged when made)" : ""}` : `account-wide${p.resource ? ` (${p.resource})` : ""}`;
+    return `| ${cell(p.name)} | ${p.need} | ${p.actions.map((a) => `\`${a}\``).join(", ")} | ${scope} | ${cell(p.why)} |`;
+  });
+  return [
+    "# The AWS role's permissions",
+    "",
+    `<!-- ${NOTICE} -->`,
+    "",
+    "What the role Hangar assumes may do. The Terraform module and the CloudFormation template grant exactly this,",
+    "and the connection test asks IAM's policy simulator about every action. See [aws.md](aws.md).",
+    "",
+    "| Permission | Need | Actions | Scope | Why |",
+    "| --- | --- | --- | --- | --- |",
+    ...rows,
+    "",
+    UNSCOPED_NOTE,
+    "",
+  ].join("\n");
+}
+
 /** Every generated file, by its path from the repository root. */
 export function setupFiles(): Record<string, string> {
-  return { ...terraformModule(), [CLOUDFORMATION_PATH]: `${JSON.stringify(cloudFormationTemplate(), null, 2)}\n` };
+  return { ...terraformModule(), [CLOUDFORMATION_PATH]: `${JSON.stringify(cloudFormationTemplate(), null, 2)}\n`, [PERMISSIONS_DOC_PATH]: permissionsDoc() };
 }
 
 export const REPO_ROOT = join(import.meta.dirname, "..", "..", "..");
@@ -502,5 +528,5 @@ if (import.meta.main) {
     mkdirSync(dirname(join(REPO_ROOT, path)), { recursive: true });
     writeFileSync(join(REPO_ROOT, path), text);
   }
-  console.log(`wrote ${Object.keys(setupFiles()).length} files under deploy/`);
+  console.log(`wrote ${Object.keys(setupFiles()).length} files under deploy/ and docs/`);
 }

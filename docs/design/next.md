@@ -1303,7 +1303,7 @@ protections against AI slop, verification).
 | 4b | Environment networks, workload identity, `move` and cross-provider fork, the cross-provider conformance suite (section 19) | an environment on docker and one on kubernetes in one network reach each other by name, directly and through the relay, and an open connection survives a gateway restart; `move` from docker to kubernetes keeps the envId, shares and network; an identity token assumes a role on the fake AWS |
 | 5 | OpenAPI generation, TS and Python SDKs, the `hangar/hangar` Terraform provider (the resources whose APIs exist, section 18), webhooks (API, `hangar webhook`, the console's Webhooks page) | SDK e2e tests against the docker provider; the Terraform provider's acceptance tests create, import and drift-check every resource; signature verification examples tested |
 | 6a | Generalized user providers (schema-driven wizard), the permission lists as data, the generated Kubernetes Terraform module and Helm chart, snapshot store routing (the S3-compatible adapter only), hosted store and storage usage | the wizard adds a provider kind with no console change; the module and chart applied to k3s give exactly the access the probe requires, and CI fails on drift; the Storage page lists and sorts real snapshots |
-| 6b | `aws` in full: EC2 + EBS, every verb and pause level, snapshots and fork, spot with fallback, placement, the probe, live pricing, the IAM permission list, its Terraform module and CloudFormation template | conformance green on the fake, including the cross-provider part paired with docker; opt-in real e2e passes when credentials are given; the module and CloudFormation template are generated from the same list |
+| 6b | `aws` in full: EC2 + EBS, every verb and pause level, snapshots and fork, spot with fallback, placement, the probe, live pricing, the IAM permission list, its Terraform module and CloudFormation template | conformance green on the fake, including the cross-provider part paired with docker; opt-in real e2e passes when credentials are given; the module and CloudFormation template are generated from the same list. Built (docs/aws.md); what the build machine could not run is under Known follow-ups |
 | 7 | `estimate`, pricing sources, ledger, budgets, Costs UI, Cost Explorer (AWS) | `so far` matches the ledger; the offline suite shows `bundled` prices |
 | 8 | Entitlements, the free beta, the `PaymentProvider` interface and the Paddle adapter (billing.md) | the self-hosted offline suite passes; the beta tests pass in `cloud` mode; the Paddle adapter passes against its fake; the opt-in Paddle sandbox e2e passes when credentials are given |
 | 9 | Landing page and `/docs` | `/docs` serves with network blocked; link and drift checks run in CI |
@@ -1357,9 +1357,28 @@ Found in review, not blocking, each owned by the phase named:
   webhook (phase 5: the 80% level is in `GET /v1/storage` and on the Storage page, not a console-wide
   banner); snapshot sizes in an environment's detail view next to its cost (phase 7); the wizard's
   kubeconfig context is a text field, not a list read from the pasted kubeconfig. A bucket is per owner
-  (one for a person, one per org). A provider's own bucket comes from its kind's `snapshotBucket`, which no
-  built-in kind has yet (6b's cloud kinds will). The hosted quota is broker.yaml's until phase 8's
+  (one for a person, one per org). A provider's own bucket comes from its kind's `snapshotBucket` (the `aws`
+  kind has one since 6b). The hosted quota is broker.yaml's until phase 8's
   `limit(subject, "hosted_storage_bytes")` is passed as `hostedLimit`.
+- Phase 6b (docs/aws.md) built `aws`:
+  - as a provider (providers/aws) and as a built-in kind given as data (apps/broker/src/broker/aws-kind.ts);
+  - a shared @hangar/aws signer and client, used by the snapshot store, billed cost and the provider;
+  - the connection test (AssumeRole with a per-user ExternalId, then IAM's simulator for every action);
+  - the generated Terraform module, CloudFormation template and permissions page, with a drift check;
+  - live pricing, and `hangar provider serve aws`.
+
+  Not built, or not verified here:
+  - The tests that need Docker were skipped on the build machine: conformance and the contract inside real
+    containers, and the cross-provider part paired with docker. The fake's own engine passed conformance and
+    the cross-provider part paired with memory.
+  - The real-account e2e has never run, because there was no account. Everything was built from the AWS
+    docs, and the assumptions are in code comments.
+  - `terraform validate` and cfn-lint were not available offline, so the artifacts have a structural test only.
+  - Signing in through IAM Identity Center is design-only.
+  - A spot interruption is noticed on the next status poll, not from the two-minute warning (EventBridge).
+  - The Quick-Create link needs the operator to publish the template to S3 (`userProviders.aws.templateUrl`).
+  - The `hangar-*` tags must be activated as cost allocation tags in Billing before Cost Explorer splits by them.
+  - One provider is one region, and GPU types are not in the size table.
 
 - Phase 2d: the sshd runtime needs root, so a restricted environment has no sshd for `hangar ssh`
   (phase 2b tests it against an sshd the user starts); sshd also refuses an assigned uid without a

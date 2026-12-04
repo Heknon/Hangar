@@ -1,0 +1,194 @@
+# The AWS provider
+
+Environments on EC2 in your own AWS account. Each environment is one instance with an encrypted gp3 data
+volume of its own. The volume outlives pauses, spot interruptions and instance replacement, and is
+deleted with the environment. Hangar works in the account through a role it assumes, and that role may
+only change resources tagged `hangar-managed=true`.
+
+The code is in [`providers/aws`](../providers/aws). The design is next.md section 9, "AWS (EC2 + EBS)".
+
+## Setting it up
+
+There are two ways in:
+
+- **A provider you add yourself** (console: Providers, Add, AWS; or `hangar provider add --kind aws`). It
+  needs `userProviders.enabled` in broker.yaml.
+- **A shared provider in broker.yaml**, run with `hangar provider serve aws` as a CLI or HTTP provider (see
+  below).
+
+### 1. The role
+
+The role trusts one principal (the identity the broker signs in with) and requires an ExternalId. When you
+add a provider, the broker gives you an ExternalId of your own. The form and the setup steps show it. It is an
+HMAC of the broker's encryption key and your user id, so it is the same every time you look, it differs
+from everyone else's, and nobody chooses it. A provider whose ExternalId is not its owner's is refused. That
+keeps someone else's Hangar provider from using a role made for you (the confused deputy problem).
+
+Make the role with either generated artifact. Both come from the same permission list:
+
+- **CloudFormation**: [`deploy/cloudformation/hangar-aws/template.json`](../deploy/cloudformation/hangar-aws/template.json).
+  When the operator publishes the template to S3 and sets `userProviders.aws.templateUrl`, the setup steps
+  give a Quick-Create link with your ExternalId already filled in.
+- **Terraform**: the module [`deploy/terraform/hangar-aws`](../deploy/terraform/hangar-aws):
+
+  ```hcl
+  module "hangar_aws" {
+    source                = "github.com/heknon/hangar//deploy/terraform/hangar-aws"
+    trusted_principal_arn = "arn:aws:iam::111122223333:user/hangar-broker"
+    external_id           = "hangar-..."   # the one the form shows
+    # snapshot_bucket     = "my-hangar-snapshots"
+    # create_bucket       = true
+    # create_network      = true
+  }
+  ```
+
+Both make:
+
+- the role;
+- the `hangar-instance` instance profile, whose only policy is AmazonSSMManagedInstanceCore, so an instance's
+  SSM agent can register;
+- optionally, the snapshot bucket;
+- optionally, a VPC with one public subnet per zone and a security group that lets the broker reach the
+  published ports (32768 to 60999).
+
+The role's outputs are what the form asks for: `role_arn` and `instance_profile`.
+
+### 2. How the broker signs in
+
+- **An access key.** Make an IAM user whose only permission is `sts:AssumeRole` on the role, and paste its
+  key. It is stored encrypted, like every provider credential, and is only ever used to assume the role.
+- **The broker's own AWS identity.** This is offered where the operator gave the broker one: the variables
+  `userProviders.aws.accessKeyIdEnv`, `secretAccessKeyEnv` and `sessionTokenEnv` name, which default to
+  `HANGAR_AWS_ACCESS_KEY_ID`, `HANGAR_AWS_SECRET_ACCESS_KEY` and `HANGAR_AWS_SESSION_TOKEN`. Set
+  `userProviders.aws.principalArn` too, so the setup steps name the principal to trust.
+
+IAM Identity Center (a device sign-in) is not offered. Its credentials last hours, and a person would have to
+sign in again for the broker to keep working. If it is ever built, it would mean a refresh token the broker
+keeps and a console prompt when that token lapses.
+
+### 3. The connection test
+
+The test runs these steps in order and stops at the first one that fails:
+
+1. **signs in**: STS GetCallerIdentity with the base credentials.
+2. **assumes the role**: AssumeRole with your ExternalId.
+3. **permissions**: iam:SimulatePrincipalPolicy for every action in the list, each against a resource shaped
+   like the provider's (a tagged instance, the `/hangar/` parameters, the instance role). A missing required
+   action fails the test. A missing optional one (disk snapshots, hibernation, spot prices, billed cost) is a
+   warning, and the test says which feature goes without it.
+4. **what cannot be scoped**: a note that Describe, Pricing and Cost Explorer calls cannot be limited by tag,
+   so the role can read every instance's and volume's description in the region.
+5. **snapshot bucket**, when the provider names one: put, get and delete a test object through the role. With
+   "Make the bucket" checked, the test creates the bucket first.
+
+### The form
+
+| Field | Notes |
+| --- | --- |
+| Sign in with | An access key, or the broker's identity |
+| Role ARN | The setup's `role_arn` output |
+| External ID | Filled in. Leave it as it is |
+| Region | Where environments run. One provider is one region |
+| Capacity | `on-demand`, `spot`, or `spot-with-fallback` (spot, then on demand when there is no spot capacity). This is the default; a spec can ask for its own |
+| Snapshot bucket, Make the bucket | Optional. Snapshots of this provider's environments stay in your account |
+| Instance profile (advanced) | Default `hangar-instance` |
+| Subnets, Security groups (advanced) | Empty means the region's default VPC and its default security group |
+| Address (advanced) | `public`, or `private` when the broker reaches the VPC (a VPN or peering) |
+| AMI (advanced) | Empty means the current Ubuntu 24.04, read from AWS's public SSM parameter |
+
+## Permissions
+
+The full list, with each grant's IAM actions and scope, is generated: [aws-permissions.md](aws-permissions.md).
+The Terraform module, the CloudFormation template and the connection test's simulation all read the same list in
+[`providers/aws/src/permissions.ts`](../providers/aws/src/permissions.ts). `bun run generate` writes them, and
+`bun run check` fails when a generated file differs from the list (`providers/aws/src/setup.test.ts`). The
+artifacts are checked structurally there: `terraform validate` and cfn-lint were not available offline.
+
+Every change is scoped to resources tagged `hangar-managed=true`. Creates require the tag in the request
+(`aws:RequestTag`), and other changes require it on the resource (`aws:ResourceTag`). The exceptions are the
+actions AWS has no resource-level permissions for. Each one is listed with its reason.
+
+## How it works
+
+- **Instance type.** The spec's cpus, memory and arch pick the cheapest of Hangar's sizes that fits, as the
+  cost estimate prices it. The sizes are t3, t4g, c6i, c7i, c7g, m7i, m7g and r7i. The probe reports which
+  types are offered in each zone, the vCPU quotas (on demand and spot), and which types can hibernate.
+- **Boot.** User data installs Podman and Hangar's two helpers, and nothing else. The bundle comes from
+  `bundleImage`. Inputs and secrets never go in user data or instance metadata (IMDSv2 is required in any
+  case). They go over SSM Run Command, sealed to a key the instance generates at boot (X25519, then
+  AES-256-CTR with HMAC-SHA256), so SSM's command history holds neither the arguments nor the answers. The docker
+  provider then runs on the instance through that channel.
+- **Tags.** The instance, its volumes, its network interface and its snapshots are tagged when they are made:
+  `hangar-managed`, `hangar-env` (the envId), `hangar-owner` (an HMAC of the owner's id, never a name or an
+  email), `hangar-template` (likewise opaque for a user's template) and `hangar-provider` (the provider's
+  prefix). The broker's Cost Explorer import splits the bill by these tags.
+- **State.** Each environment's definition (owner id, labels, its volume and zone) is a SecureString
+  parameter under `/hangar/<prefix>/env/<envId>`, so status survives a broker restart. The instance's
+  `env.json` lives on the data volume.
+- **Pause levels.**
+  - `stop` (the default) stops the instance, and only the volume is billed. A spot instance is terminated
+    instead, because a one-time spot instance cannot be stopped; resume launches a new one on the same volume.
+  - `suspend` hibernates the instance, so memory comes back on resume. It is for on-demand environments on
+    types that support hibernation, and AWS allows at most 60 days.
+- **Spot interruption.** When AWS reclaims a spot instance (state reason `Server.SpotInstanceTermination`),
+  the environment reports `evicted`. A resume launches a new instance in the volume's zone and attaches the
+  same volume.
+- **Snapshots and fork.**
+  - A disk snapshot is an EBS snapshot of the data volume.
+  - A fork makes a new volume from a snapshot, then deletes the temporary snapshot.
+  - Light snapshots go to the snapshot bucket when the provider names one, otherwise to the broker's store.
+  - The bucket the setup or the test makes has Block Public Access, SSE-S3, a TLS-only bucket policy and a
+    lifecycle rule. The rule only aborts stale multipart uploads (1 day) and expires noncurrent versions
+    (7 days). It never expires current objects, because named and automatic snapshots share a key space;
+    the broker's `snapshots.retention` deletes automatic ones and spares named ones.
+- **Deletion never leaks.** Delete terminates the instance and deletes the volume and the parameter. Anything
+  a failed or interrupted delete leaves behind is found by a reaper pass. The pass lists the provider's
+  resources by `hangar-managed` and `hangar-provider` and removes those whose environment no longer exists.
+  Each provider has its own prefix, so two providers in one account never reap each other's resources.
+- **Live pricing.**
+  - On-demand EC2 and gp3 prices come from the Price List API (GetProducts, at us-east-1, then ap-south-1).
+  - Spot prices come from DescribeSpotPriceHistory.
+  - Both are cached for a day, and the bundled sheet is used when a call fails.
+- **Outbound calls.** In the broker, every AWS call goes through the outbound guard, which pins the dialled
+  address and refuses private addresses. VPC endpoints are allowed with `userProviders.aws.allowPrivate` and
+  `endpoints`.
+
+## Running it as a shared provider
+
+```yaml
+# broker.yaml
+providers:
+  aws-eu:
+    cli: ["hangar", "provider", "serve", "aws", "--region", "eu-central-1",
+          "--role-arn", "arn:aws:iam::111122223333:role/hangar", "--external-id", "...",
+          "--bundle-image", "ghcr.io/heknon/hangar-bundle:..."]
+```
+
+Each flag has a `HANGAR_AWS_*` variable as well: `HANGAR_AWS_REGION`, `HANGAR_AWS_ROLE_ARN`,
+`HANGAR_AWS_EXTERNAL_ID`, `HANGAR_AWS_SUBNETS`, `HANGAR_AWS_SECURITY_GROUPS`, `HANGAR_AWS_CAPACITY`,
+`HANGAR_AWS_ADDRESS`, `HANGAR_AWS_IMAGE_ID`, `HANGAR_AWS_NAME_PREFIX`, `HANGAR_AWS_BUNDLE_IMAGE`,
+`HANGAR_AWS_DISK_GB` and `HANGAR_AWS_TAG_KEY`.
+
+The base credentials come only from the standard `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
+`AWS_SESSION_TOKEN` variables, never from a flag, since a flag shows in `ps`. `--serve <port>` serves the
+provider over HTTP instead.
+
+## Tests
+
+- `providers/aws/src/fake-aws.ts` is a fake of EC2, STS, IAM's simulator, SSM, S3, Pricing and Service Quotas
+  on loopback. It checks SigV4 signatures, the ExternalId, encryption, IMDSv2 and the tag on every create. Its
+  instances run the helpers for real, with a fake container engine or, with `docker: "real"`, this machine's
+  Docker.
+- `aws.test.ts` runs on the fake:
+  - provider-kit conformance;
+  - the cross-provider part paired with memory;
+  - spot interruption, the fallback to on demand, forks, hibernation and the reaper.
+
+  With Docker, it also runs conformance and the environment contract from inside real containers, and the
+  cross-provider part paired with the docker provider. Those tests skip when no Docker daemon answers.
+- `apps/broker/src/broker/aws-kind.test.ts` runs the kind through the broker's API.
+- `real-aws.e2e.test.ts` runs against a real account. It is opt-in and never part of `bun run check`. It
+  needs `HANGAR_AWS_E2E=1` plus `HANGAR_AWS_E2E_REGION`, `HANGAR_AWS_E2E_ROLE_ARN`,
+  `HANGAR_AWS_E2E_EXTERNAL_ID`, `HANGAR_AWS_E2E_BUNDLE_IMAGE` and the standard AWS credential variables.
+  `HANGAR_AWS_E2E_INSTANCE_PROFILE`, `HANGAR_AWS_E2E_SUBNETS` and `HANGAR_AWS_E2E_SECURITY_GROUPS` are
+  optional. Without the required ones it is skipped and says why. It launches and deletes real instances, which costs money.

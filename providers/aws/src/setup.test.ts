@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
 import { allActions } from "./permissions.ts";
 import { CLOUDFORMATION_PATH, cloudFormationTemplate, quickCreateLink, setupFiles, staleSetupFiles } from "./setup.ts";
 
@@ -9,8 +9,13 @@ import { CLOUDFORMATION_PATH, cloudFormationTemplate, quickCreateLink, setupFile
  * Neither `terraform validate` nor cfn-lint is available offline here, so this checks the templates' structure
  * itself: every reference resolves, braces balance, and both grant exactly the listed actions.
  */
+const copies: string[] = [];
+afterAll(() => {
+  for (const copy of copies.splice(0)) rmSync(copy, { recursive: true, force: true });
+});
 const copyOf = (edit?: (path: string, text: string) => string) => {
   const copy = mkdtempSync(join(tmpdir(), "hangar-aws-setup-"));
+  copies.push(copy);
   for (const [name, text] of Object.entries(setupFiles())) {
     mkdirSync(dirname(join(copy, name)), { recursive: true });
     writeFileSync(join(copy, name), edit ? edit(name, text) : text);
