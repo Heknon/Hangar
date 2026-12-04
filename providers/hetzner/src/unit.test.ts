@@ -1,0 +1,176 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "bun:test";
+import { bundledSheet } from "@hangar/pricing";
+import { locationsFor, offeredRegions, parseConfig } from "./config.ts";
+import { decodeDoc, encodeDoc, enrollNonce, enrollProof, envSshKey, LABEL_VALUE, opaque, proofMatches } from "./keys.ts";
+import { configFromArgs, main } from "./main.ts";
+import { sheetFrom } from "./pricing.ts";
+import { HELPERS_MARK, natUserData, userData } from "./scripts.ts";
+import { sshFailure, sshRunners } from "./ssh-runner.ts";
+import type { HcloudPricing, HcloudServerType } from "./api.ts";
+
+const KEY = "unit-key-0123456789abcdef";
+
+describe("hetzner keys and labels", () => {
+  it("derives each request's SSH key the same way in every process, in OpenSSH's formats", () => {
+    const a = envSshKey(KEY, "hangar", "env-1", "req-1");
+    expect(envSshKey(KEY, "hangar", "env-1", "req-1")).toEqual(a);
+    expect(envSshKey(KEY, "hangar", "env-1", "req-2").publicKey).not.toBe(a.publicKey);
+    expect(envSshKey("another-key-0123456789", "hangar", "env-1", "req-1").publicKey).not.toBe(a.publicKey);
+    expect(a.publicKey).toMatch(/^ssh-ed25519 [A-Za-z0-9+/]+=* hangar-hangar$/);
+    const dir = mkdtempSync(join(tmpdir(), "hz-unit-"));
+    try {
+      writeFileSync(join(dir, "id"), a.privateKey, { mode: 0o600 });
+      const derived = spawnSync("ssh-keygen", ["-y", "-f", join(dir, "id")], { encoding: "utf8" });
+      if (derived.status === 0) expect(derived.stdout.trim().split(" ").slice(0, 2)).toEqual(a.publicKey.split(" ").slice(0, 2));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks a host key's proof against its nonce, in constant time", () => {
+    const nonce = enrollNonce(KEY, "hangar", "hangar-abc-1");
+    expect(nonce).toMatch(/^[0-9a-f]{64}$/);
+    const blob = "AAAAC3NzaC1lZDI1NTE5AAAAIOv0w5L6Y6S1e4kN6WxkW9y8yHq1i0rCqjvC6kZ9mR3p";
+    expect(proofMatches(nonce, blob, enrollProof(nonce, blob))).toBe(true);
+    expect(proofMatches(nonce, `${blob.slice(0, -1)}q`, enrollProof(nonce, blob))).toBe(false);
+    expect(proofMatches(enrollNonce(KEY, "hangar", "hangar-abc-2"), blob, enrollProof(nonce, blob))).toBe(false);
+    expect(proofMatches(nonce, blob, "not hex")).toBe(false);
+  });
+
+  it("keeps a definition in valid labels and reads it back", () => {
+    const doc = { envId: "env-1", labels: { team: "a", "a long label": "x".repeat(300) }, runtimes: [{ name: "echo" }] };
+    const labels = encodeDoc(doc);
+    for (const [key, value] of Object.entries(labels)) {
+      expect(key).toMatch(/^hangar-doc-\d{2}$/);
+      expect(value).toMatch(LABEL_VALUE);
+      expect(value.length).toBeLessThanOrEqual(63);
+    }
+    expect(decodeDoc(labels)).toEqual(doc);
+    expect(decodeDoc({ "hangar-doc-00": "a!!a" })).toBeUndefined();
+    expect(decodeDoc({})).toBeUndefined();
+  });
+
+  it("makes owner and template labels opaque and keyed", () => {
+    const owner = opaque(KEY, "o", "user-1");
+    expect(owner).toMatch(/^o-[0-9a-f]{20}$/);
+    expect(owner).toMatch(LABEL_VALUE);
+    expect(opaque("another-key-0123456789", "o", "user-1")).not.toBe(owner);
+  });
+});
+
+describe("hetzner user data", () => {
+  it("installs the helpers, locks SSH to the forced command, blocks the metadata service, and carries no secret", () => {
+    const nonce = enrollNonce(KEY, "hangar", "hangar-abc-1");
+    const script = userData({ nonce });
+    expect(script.startsWith("#!/bin/sh\n")).toBe(true);
+    expect(script).toContain(HELPERS_MARK);
+    expect(script).toContain("PermitRootLogin forced-commands-only");
+    expect(script).toContain('restrict,command=\\"$BIN/hangar-ssh-exec\\"');
+    expect(script).toContain("169.254.169.254");
+    expect(script).toContain("table inet hangar_imds");
+    // The nonce is scrubbed from cloud-init's copies once the proof is written.
+    expect(script).toContain(`sed -i 's/${nonce}/used/g'`);
+    expect(script).not.toContain(KEY);
+    expect(script).not.toContain("ip route replace default");
+    expect(userData({ nonce, gateway: "10.88.0.1" })).toContain("ip route replace default via 10.88.0.1");
+    expect(Buffer.byteLength(script)).toBeLessThan(32 * 1024);
+    const nat = natUserData("10.88.0.0/16");
+    expect(nat).toContain("ip saddr 10.88.0.0/16 ip daddr != 10.88.0.0/16 masquerade");
+    expect(nat).toContain("PermitRootLogin no");
+    // The shell parses both.
+    for (const s of [script, nat]) expect(spawnSync("sh", ["-n", "-c", s]).status).toBe(0);
+  });
+});
+
+describe("hetzner ssh", () => {
+  it("names why a connection failed in one word, never ssh's text", () => {
+    expect(sshFailure("Host key verification failed.")).toBe("host-key");
+    expect(sshFailure("root@1.2.3.4: Permission denied (publickey).")).toBe("denied");
+    expect(sshFailure("ssh: connect to host 1.2.3.4 port 22: Connection refused")).toBe("refused");
+    expect(sshFailure("ssh: connect to host 1.2.3.4 port 22: Connection timed out")).toBe("timeout");
+    expect(sshFailure("something else entirely")).toBe("unreachable");
+  });
+
+  it("pins the host key, offers only ed25519, and enrolls with accept-new into a file of its own", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hz-ssh-"));
+    const seen: string[][] = [];
+    try {
+      const runners = sshRunners({ stateDir: dir, sshBin: "ssh", timeoutMs: 5000, exec: async (argv) => (seen.push(argv), { code: 0, stdout: "ok", stderr: "" }) });
+      const target = { name: "hangar-abc-1", address: "203.0.113.7", port: 22, identityFile: join(dir, "id"), hostKey: `ssh-ed25519 ${"A".repeat(68)}` };
+      await runners.runner(target)(["ps"]);
+      const argv = seen[0]!;
+      expect(argv).toContain("StrictHostKeyChecking=yes");
+      expect(argv).toContain("HostKeyAlgorithms=ssh-ed25519");
+      expect(argv.slice(-2)).toEqual(["203.0.113.7", "hangar-docker ps"]);
+      await runners.runner(target)(["hangar-disk", "read-env", "env-1"]);
+      expect(seen[1]!.at(-1)).toBe("hangar-disk read-env env-1");
+      await expect(runners.runner({ ...target, hostKey: undefined })(["ps"])).rejects.toThrow(/no pinned host key/);
+      expect(await runners.enroll(target, "00")).toBeUndefined();
+      expect(seen.at(-1)).toContain("StrictHostKeyChecking=accept-new");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("hetzner config, placement and prices", () => {
+  const base = { allowFrom: ["203.0.113.7/32"], bundleImage: "b" };
+  it("parses, and refuses a location outside the zone or no allowFrom", () => {
+    expect(parseConfig(base)).toMatchObject({ networkZone: "eu-central", address: "ipv4", image: "ubuntu-24.04" });
+    expect(() => parseConfig({ ...base, locations: ["ash"] })).toThrow(/not in the eu-central zone/);
+    expect(() => parseConfig({ bundleImage: "b" })).toThrow(/allowFrom/);
+    expect(() => parseConfig({ allowFrom: ["203.0.113.7/32"] })).toThrow(/bundleImage/);
+  });
+
+  it("maps portable regions to locations", () => {
+    expect(offeredRegions(["fsn1", "nbg1", "hel1"])).toEqual(["eu-de", "eu-fi", "fsn1", "nbg1", "hel1"]);
+    expect(locationsFor("eu", ["fsn1", "nbg1", "hel1"])).toEqual(["fsn1", "nbg1", "hel1"]);
+    expect(locationsFor("eu-fi", ["fsn1", "nbg1", "hel1"])).toEqual(["hel1"]);
+    expect(locationsFor("nbg1", ["fsn1", "nbg1", "hel1"])).toEqual(["nbg1"]);
+    expect(locationsFor("us-east", ["ash"])).toEqual(["ash"]);
+  });
+
+  it("reads a location's sheet from Hetzner's pricing API, net of VAT, leaving out deprecated types", () => {
+    const types: HcloudServerType[] = [
+      { id: 1, name: "cx22", cores: 2, memory: 4, disk: 40, architecture: "x86", cpu_type: "shared", prices: [] },
+      { id: 2, name: "cax11", cores: 2, memory: 4, disk: 40, architecture: "arm", cpu_type: "shared", prices: [] },
+      { id: 3, name: "cx11", cores: 1, memory: 2, disk: 20, architecture: "x86", cpu_type: "shared", deprecated: true, prices: [] },
+    ];
+    const price = (h: string, m: string) => ({ location: "fsn1", price_hourly: { net: h }, price_monthly: { net: m } });
+    const pricing: HcloudPricing = {
+      currency: "EUR",
+      vat_rate: "19.00",
+      volume: { price_per_gb_month: { net: "0.044", gross: "0.05" } },
+      primary_ips: [{ type: "ipv4", prices: [price("0.0008", "0.50")] }],
+      server_types: [
+        { id: 1, name: "cx22", prices: [price("0.006", "3.79")] },
+        { id: 2, name: "cax11", prices: [price("0.006", "3.79")] },
+        { id: 3, name: "cx11", prices: [price("0.005", "3.29")] },
+      ],
+    };
+    const sheet = sheetFrom(pricing, types, "fsn1", "2026-12-01T00:00:00Z");
+    expect(sheet).toMatchObject({ cloud: "hetzner", currency: "EUR", diskGbMonthly: 0.044, addressHourly: 0.0008, addressMonthly: 0.5 });
+    expect(sheet.compute).toEqual({ cx22: { onDemand: 0.006, monthly: 3.79 }, cax11: { onDemand: 0.006, monthly: 3.79 } });
+    expect(sheet.skus?.cax11).toEqual({ cpus: 2, memoryGb: 4, arch: "arm64" });
+    expect(sheet.snapshotGbMonthly).toBe(bundledSheet("hetzner", "fsn1")!.snapshotGbMonthly);
+    expect(() => sheetFrom(pricing, types, "sin", "x")).toThrow(/no server prices/);
+  });
+});
+
+describe("hetzner CLI", () => {
+  it("takes options from flags then variables, derives a prefix from the token without showing it, and needs a key", async () => {
+    const env = { HANGAR_HETZNER_API_TOKEN: "tok-123", HANGAR_HETZNER_ALLOW_FROM: "203.0.113.7/32, 198.51.100.0/24", HANGAR_HETZNER_BUNDLE_IMAGE: "b" };
+    const { config } = configFromArgs(["--locations", "fsn1,hel1", "status"], env);
+    expect(config).toMatchObject({ locations: ["fsn1", "hel1"], allowFrom: ["203.0.113.7/32", "198.51.100.0/24"], bundleImage: "b" });
+    expect(config.namePrefix).toMatch(/^h[0-9a-f]{12}$/);
+    expect(JSON.stringify(config)).not.toContain("tok-123");
+    expect(configFromArgs([], { ...env, HANGAR_HETZNER_API_TOKEN: "tok-456" }).config.namePrefix).not.toBe(config.namePrefix);
+    await expect(main(["status"], { env: { ...env } })).rejects.toThrow(/HANGAR_HETZNER_KEY/);
+    await expect(main(["status"], { env: { ...env, HANGAR_HETZNER_KEY: "short" } })).rejects.toThrow(/too short/);
+    await expect(main(["status"], { env: { HANGAR_HETZNER_KEY: KEY } })).rejects.toThrow(/HANGAR_HETZNER_API_TOKEN/);
+  });
+});

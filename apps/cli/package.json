@@ -21,6 +21,7 @@
     "@hangar/provider-aws": "workspace:*",
     "@hangar/provider-devpod": "workspace:*",
     "@hangar/provider-docker": "workspace:*",
+    "@hangar/provider-hetzner": "workspace:*",
     "@hangar/provider-kit": "workspace:*",
     "@hangar/provider-kubernetes": "workspace:*",
     "@hangar/provider-memory": "workspace:*",

@@ -33,7 +33,7 @@ export function sshArgv(host: SshHost, config: SshConfig, remote: readonly strin
 }
 
 /** ssh's own failures (as opposed to the remote command's) exit 255 with one of these. */
-const SSH_FAILURE = /^ssh: |host key verification failed|permission denied \(|connection (closed|reset|refused|timed out)|kex_exchange_identification|banner exchange|no route to host|could not resolve hostname|operation timed out/im;
+export const SSH_FAILURE = /^ssh: |host key verification failed|permission denied \(|connection (closed|reset|refused|timed out)|kex_exchange_identification|banner exchange|no route to host|could not resolve hostname|operation timed out/im;
 
 /** A docker Runner that runs `<bin> <argv…>` on `host` over ssh, with stdin passed through. */
 export function sshRunner(host: SshHost, config: SshConfig, exec: Runner = localRunner(config.sshBin)): Runner {

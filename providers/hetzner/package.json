@@ -1,0 +1,28 @@
+{
+  "name": "@hangar/provider-hetzner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./main": "./src/main.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "dependencies": {
+    "@hangar/aws": "workspace:*",
+    "@hangar/core": "workspace:*",
+    "@hangar/pricing": "workspace:*",
+    "@hangar/protocol": "workspace:*",
+    "@hangar/provider-aws": "workspace:*",
+    "@hangar/provider-docker": "workspace:*",
+    "@hangar/provider-kit": "workspace:*",
+    "@hangar/provider-ssh": "workspace:*",
+    "@hangar/telemetry": "workspace:*",
+    "@hangar/vm": "workspace:*",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "@hangar/bundle": "workspace:*",
+    "@hangar/provider-memory": "workspace:*"
+  }
+}

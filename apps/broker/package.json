@@ -9,6 +9,7 @@
   "dependencies": {
     "@hangar/aws": "workspace:*",
     "@hangar/provider-aws": "workspace:*",
+    "@hangar/provider-hetzner": "workspace:*",
     "@hangar/core": "workspace:*",
     "@hangar/pricing": "workspace:*",
     "@hangar/protocol": "workspace:*",

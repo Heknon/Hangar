@@ -21,6 +21,7 @@
         "@hangar/pricing": "workspace:*",
         "@hangar/protocol": "workspace:*",
         "@hangar/provider-aws": "workspace:*",
+        "@hangar/provider-hetzner": "workspace:*",
         "@hangar/provider-kit": "workspace:*",
         "@hangar/provider-kubernetes": "workspace:*",
         "@hangar/telemetry": "workspace:*",
@@ -54,6 +55,7 @@
         "@hangar/provider-aws": "workspace:*",
         "@hangar/provider-devpod": "workspace:*",
         "@hangar/provider-docker": "workspace:*",
+        "@hangar/provider-hetzner": "workspace:*",
         "@hangar/provider-kit": "workspace:*",
         "@hangar/provider-kubernetes": "workspace:*",
         "@hangar/provider-memory": "workspace:*",
@@ -218,6 +220,27 @@
         "zod": "^4.1.12",
       },
     },
+    "providers/hetzner": {
+      "name": "@hangar/provider-hetzner",
+      "version": "0.1.0",
+      "dependencies": {
+        "@hangar/aws": "workspace:*",
+        "@hangar/core": "workspace:*",
+        "@hangar/pricing": "workspace:*",
+        "@hangar/protocol": "workspace:*",
+        "@hangar/provider-aws": "workspace:*",
+        "@hangar/provider-docker": "workspace:*",
+        "@hangar/provider-kit": "workspace:*",
+        "@hangar/provider-ssh": "workspace:*",
+        "@hangar/telemetry": "workspace:*",
+        "@hangar/vm": "workspace:*",
+        "zod": "^4.1.12",
+      },
+      "devDependencies": {
+        "@hangar/bundle": "workspace:*",
+        "@hangar/provider-memory": "workspace:*",
+      },
+    },
     "providers/kubernetes": {
       "name": "@hangar/provider-kubernetes",
       "version": "0.1.0",
@@ -330,6 +353,8 @@
     "@hangar/provider-devpod": ["@hangar/provider-devpod@workspace:providers/devpod"],
 
     "@hangar/provider-docker": ["@hangar/provider-docker@workspace:providers/docker"],
+
+    "@hangar/provider-hetzner": ["@hangar/provider-hetzner@workspace:providers/hetzner"],
 
     "@hangar/provider-kit": ["@hangar/provider-kit@workspace:packages/provider-kit"],
 
