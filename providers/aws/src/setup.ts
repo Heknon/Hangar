@@ -1,14 +1,17 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { BUCKET_LIFECYCLE_DAYS, bucketPolicy } from "./bucket.ts";
+import { WEB_IDENTITY_AUDIENCE, webIdentitySubject } from "./api.ts";
 import { AWS_PERMISSIONS, MANAGED_TAG, rolePolicy, UNSCOPED_NOTE } from "./permissions.ts";
 
 /**
  * The setup artifacts for an AWS account (next.md section 9, "AWS"), generated from AWS_PERMISSIONS: the Terraform
  * module `hangar-aws` and a CloudFormation template of the same resources, in deploy/. Both make:
  *
- * - the role Hangar assumes (trusting one principal, with the provider's ExternalId), with exactly the listed
- *   actions, every change scoped to resources tagged hangar-managed=true;
+ * - the role Hangar assumes, with exactly the listed actions, every change scoped to resources tagged
+ *   hangar-managed=true. Keyless (recommended): it trusts the broker's workload identity issuer as an IAM OIDC
+ *   provider (made here unless the account has one for that URL), pinning the audience and the subject
+ *   `provider:<ExternalId>`. Otherwise it trusts one principal and requires the ExternalId;
  * - the instance role and profile (SSM's managed policy only), so an instance's agent registers;
  * - optionally the snapshot bucket (Block Public Access, SSE-S3, TLS only, the lifecycle rule in bucket.ts);
  * - optionally a network: a VPC with one public subnet per listed zone and a security group open to the broker.
@@ -35,6 +38,25 @@ const policyFor = (partition: string, account: string, bucket?: string) => {
 /** JSON as HCL: an object constructor with quoted keys, which `jsonencode` turns back into the same JSON. */
 const hcl = (value: unknown, indent = "  ") => JSON.stringify(value, null, 2).replace(/\n/g, `\n${indent}`);
 
+/**
+ * The keyless trust policy: AssumeRoleWithWebIdentity for tokens of the broker's issuer (`host`, the issuer URL
+ * without https://) whose audience is AWS's and whose subject is this user's. The Terraform module, the
+ * CloudFormation template and the fake AWS's tests all use this one, with their own placeholders or values.
+ */
+export function webIdentityTrust(values: { federated: string; host: string; externalId: string }) {
+  return {
+    Version: "2012-10-17",
+    Statement: [
+      {
+        Effect: "Allow" as const,
+        Principal: { Federated: values.federated },
+        Action: "sts:AssumeRoleWithWebIdentity",
+        Condition: { StringEquals: { [`${values.host}:aud`]: WEB_IDENTITY_AUDIENCE, [`${values.host}:sub`]: webIdentitySubject(values.externalId) } },
+      },
+    ],
+  };
+}
+
 // ---- Terraform ----
 
 function terraformModule(): Record<string, string> {
@@ -46,20 +68,37 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = ">= 5.0"
+      version = ">= 5.81"
     }
   }
 }
 `;
   files["variables.tf"] = `# ${NOTICE}
 
-variable "trusted_principal_arn" {
-  description = "The IAM user or role whose keys the Hangar broker holds: the only principal that may assume the role."
+variable "oidc_issuer" {
+  description = "Keyless sign-in (recommended): Hangar's identity issuer URL (https, public). The role trusts it as an IAM OIDC provider, pinning the audience and the subject provider:<external_id>. Empty: trusted_principal_arn with the ExternalId instead."
   type        = string
+  default     = ""
+  validation {
+    condition     = var.oidc_issuer == "" || can(regex("^https://[^/]+(/[^/]+)*$", var.oidc_issuer))
+    error_message = "The issuer must be an https URL without a trailing slash."
+  }
+}
+
+variable "create_oidc_provider" {
+  description = "With oidc_issuer: make the account's IAM OIDC provider for it. False when the account already has one for that URL (an account holds one per URL); it must list the audience ${WEB_IDENTITY_AUDIENCE}."
+  type        = bool
+  default     = true
+}
+
+variable "trusted_principal_arn" {
+  description = "Without oidc_issuer: the IAM user or role whose keys the Hangar broker holds, the only principal that may assume the role."
+  type        = string
+  default     = ""
 }
 
 variable "external_id" {
-  description = "The ExternalId Hangar showed when you added the provider (unique to it): AssumeRole must carry it."
+  description = "The External ID Hangar showed you. Keyless, the token's subject is provider:<external_id>; with a key, AssumeRole must carry it."
   type        = string
   validation {
     condition     = length(var.external_id) >= 16
@@ -128,13 +167,26 @@ locals {
   partition = data.aws_partition.current.partition
   account   = data.aws_caller_identity.current.account_id
   bucket    = var.snapshot_bucket
+  keyless   = var.oidc_issuer != ""
+  oidc_host = trimprefix(var.oidc_issuer, "https://")
+  # The OIDC provider made here, or the account's own for that URL.
+  oidc_provider_arn = try(aws_iam_openid_connect_provider.hangar[0].arn, "arn:\${local.partition}:iam::\${local.account}:oidc-provider/\${local.oidc_host}")
+}
+
+# ---- Keyless sign-in: the broker's identity issuer as an IAM OIDC provider ----
+
+resource "aws_iam_openid_connect_provider" "hangar" {
+  count          = local.keyless && var.create_oidc_provider ? 1 : 0
+  url            = var.oidc_issuer
+  client_id_list = ["${WEB_IDENTITY_AUDIENCE}"]
+  tags           = { "${MANAGED_TAG}" = "true" }
 }
 
 # ---- The role Hangar assumes ----
 
 resource "aws_iam_role" "hangar" {
   name = var.role_name
-  assume_role_policy = jsonencode({
+  assume_role_policy = local.keyless ? jsonencode(${hcl(webIdentityTrust({ federated: "${local.oidc_provider_arn}", host: "${local.oidc_host}", externalId: "${var.external_id}" }), "    ")}) : jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
@@ -144,6 +196,12 @@ resource "aws_iam_role" "hangar" {
     }]
   })
   tags = { "${MANAGED_TAG}" = "true" }
+  lifecycle {
+    precondition {
+      condition     = local.keyless || var.trusted_principal_arn != ""
+      error_message = "Set oidc_issuer (keyless, recommended) or trusted_principal_arn."
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "hangar" {
@@ -309,8 +367,13 @@ output "role_arn" {
 }
 
 output "external_id" {
-  description = "The ExternalId the role requires (externalId)."
+  description = "The External ID the role is bound to (externalId)."
   value       = var.external_id
+}
+
+output "oidc_provider_arn" {
+  description = "Keyless: the IAM OIDC provider the role trusts, or empty."
+  value       = local.keyless ? local.oidc_provider_arn : ""
 }
 
 output "instance_profile" {
@@ -356,8 +419,10 @@ export function cloudFormationTemplate(): Record<string, unknown> {
     Description: `Hangar on AWS: the role Hangar assumes, the instance profile, and optionally the snapshot bucket and a network. ${NOTICE}`,
     Metadata: { Note: UNSCOPED_NOTE },
     Parameters: {
-      TrustedPrincipalArn: { Type: "String", Description: "The IAM user or role whose keys the Hangar broker holds: the only principal that may assume the role." },
-      ExternalId: { Type: "String", MinLength: 16, Description: "The ExternalId Hangar showed when you added the provider." },
+      OidcIssuer: { Type: "String", Default: "", AllowedPattern: "^(https://[^/]+(/[^/]+)*)?$", Description: "Keyless sign-in (recommended): Hangar's identity issuer URL (public https). The role trusts it as an IAM OIDC provider, pinning the audience and the subject provider:<ExternalId>. Empty: TrustedPrincipalArn with the ExternalId." },
+      CreateOidcProvider: { Type: "String", Default: "true", AllowedValues: ["true", "false"], Description: `With OidcIssuer: make the account's IAM OIDC provider for it; false when the account has one for that URL (it must list the audience ${WEB_IDENTITY_AUDIENCE}).` },
+      TrustedPrincipalArn: { Type: "String", Default: "", Description: "Without OidcIssuer: the IAM user or role whose keys the Hangar broker holds, the only principal that may assume the role." },
+      ExternalId: { Type: "String", MinLength: 16, Description: "The External ID Hangar showed you. Keyless, the token's subject is provider:<ExternalId>; with a key, AssumeRole must carry it." },
       RoleName: { Type: "String", Default: ROLE_NAME, AllowedPattern: "hangar[A-Za-z0-9+=,.@_-]*", Description: "The role Hangar assumes (must start with hangar)." },
       InstanceProfileName: { Type: "String", Default: INSTANCE_PROFILE, AllowedPattern: "hangar-instance[A-Za-z0-9+=,.@_-]*", Description: "The instances' role and profile (must start with hangar-instance)." },
       SnapshotBucket: { Type: "String", Default: "", Description: "A bucket for snapshots: empty for none." },
@@ -367,6 +432,8 @@ export function cloudFormationTemplate(): Record<string, unknown> {
       BrokerCidr: { Type: "String", Default: "0.0.0.0/32", Description: `With CreateNetwork: where the broker dials from (ports ${PUBLISHED_PORTS.from}-${PUBLISHED_PORTS.to}).` },
     },
     Conditions: {
+      Keyless: { "Fn::Not": [{ "Fn::Equals": [{ Ref: "OidcIssuer" }, ""] }] },
+      MakeOidcProvider: { "Fn::And": [{ Condition: "Keyless" }, { "Fn::Equals": [{ Ref: "CreateOidcProvider" }, "true"] }] },
       HasBucket: { "Fn::Not": [{ "Fn::Equals": [{ Ref: "SnapshotBucket" }, ""] }] },
       MakeBucket: { "Fn::And": [{ Condition: "HasBucket" }, { "Fn::Equals": [{ Ref: "CreateBucket" }, "true"] }] },
       MakeNetwork: { "Fn::Equals": [{ Ref: "CreateNetwork" }, "true"] },
@@ -377,11 +444,28 @@ export function cloudFormationTemplate(): Record<string, unknown> {
         Type: "AWS::IAM::Role",
         Properties: {
           RoleName: { Ref: "RoleName" },
-          AssumeRolePolicyDocument: { Version: "2012-10-17", Statement: [{ Effect: "Allow", Principal: { AWS: { Ref: "TrustedPrincipalArn" } }, Action: "sts:AssumeRole", Condition: { StringEquals: { "sts:ExternalId": { Ref: "ExternalId" } } } }] },
+          // Keyless: the policy is a string so the issuer's host can be its condition keys (a JSON key cannot be a
+          // function); CloudFormation takes a JSON-typed property as a JSON string too.
+          AssumeRolePolicyDocument: {
+            "Fn::If": [
+              "Keyless",
+              {
+                "Fn::Sub": [
+                  JSON.stringify(webIdentityTrust({ federated: "${Federated}", host: "${Host}", externalId: "${ExternalId}" })),
+                  {
+                    Host: { "Fn::Select": [1, { "Fn::Split": ["https://", { Ref: "OidcIssuer" }] }] },
+                    Federated: { "Fn::If": ["MakeOidcProvider", { Ref: "OidcProvider" }, { "Fn::Sub": ["arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${Host}", { Host: { "Fn::Select": [1, { "Fn::Split": ["https://", { Ref: "OidcIssuer" }] }] } }] }] },
+                  },
+                ],
+              },
+              { Version: "2012-10-17", Statement: [{ Effect: "Allow", Principal: { AWS: { Ref: "TrustedPrincipalArn" } }, Action: "sts:AssumeRole", Condition: { StringEquals: { "sts:ExternalId": { Ref: "ExternalId" } } } }] },
+            ],
+          },
           Policies: [{ PolicyName: "hangar", PolicyDocument: sub(cf.role) }],
           Tags: managedTags(),
         },
       },
+      OidcProvider: { Type: "AWS::IAM::OIDCProvider", Condition: "MakeOidcProvider", Properties: { Url: { Ref: "OidcIssuer" }, ClientIdList: [WEB_IDENTITY_AUDIENCE], Tags: managedTags() } },
       SnapshotBucketAccess: { Type: "AWS::IAM::RolePolicy", Condition: "HasBucket", Properties: { RoleName: { Ref: "HangarRole" }, PolicyName: "hangar-snapshot-bucket", PolicyDocument: sub(cf.bucket) } },
       InstanceRole: {
         Type: "AWS::IAM::Role",
@@ -432,7 +516,8 @@ export function cloudFormationTemplate(): Record<string, unknown> {
     },
     Outputs: {
       RoleArn: { Description: "The role Hangar assumes (roleArn).", Value: { "Fn::GetAtt": ["HangarRole", "Arn"] } },
-      ExternalId: { Description: "The ExternalId the role requires (externalId).", Value: { Ref: "ExternalId" } },
+      ExternalId: { Description: "The External ID the role is bound to (externalId).", Value: { Ref: "ExternalId" } },
+      OidcProvider: { Condition: "MakeOidcProvider", Description: "Keyless: the IAM OIDC provider made for the issuer.", Value: { Ref: "OidcProvider" } },
       InstanceProfile: { Description: "The instance profile (instanceProfile).", Value: { Ref: "InstanceProfile" } },
       SnapshotBucket: { Description: "The snapshot bucket (snapshotBucket), or empty.", Value: { Ref: "SnapshotBucket" } },
       ...Object.fromEntries(zones.map((i) => [`Subnet${i}`, { Condition: `MakeSubnet${i}`, Description: `A subnet (subnetIds).`, Value: { Ref: `Subnet${i}` } }])),
@@ -448,8 +533,14 @@ export const CLOUDFORMATION_PATH = "deploy/cloudformation/hangar-aws/template.js
  * reads `templateUrl` itself and takes only an S3 URL there (an assumption from its docs): the operator publishes
  * the generated template to a bucket and sets it as broker.yaml's `userProviders.aws.templateUrl`.
  */
-export function quickCreateLink(options: { region: string; templateUrl: string; externalId: string; trustedPrincipalArn?: string; stackName?: string }): string {
-  const params = new URLSearchParams({ templateURL: options.templateUrl, stackName: options.stackName ?? "hangar", param_ExternalId: options.externalId, ...(options.trustedPrincipalArn ? { param_TrustedPrincipalArn: options.trustedPrincipalArn } : {}) });
+export function quickCreateLink(options: { region: string; templateUrl: string; externalId: string; trustedPrincipalArn?: string; oidcIssuer?: string; stackName?: string }): string {
+  const params = new URLSearchParams({
+    templateURL: options.templateUrl,
+    stackName: options.stackName ?? "hangar",
+    param_ExternalId: options.externalId,
+    ...(options.oidcIssuer ? { param_OidcIssuer: options.oidcIssuer } : {}),
+    ...(options.trustedPrincipalArn ? { param_TrustedPrincipalArn: options.trustedPrincipalArn } : {}),
+  });
   return `https://${options.region}.console.aws.amazon.com/cloudformation/home?region=${options.region}#/stacks/quickcreate?${params.toString()}`;
 }
 

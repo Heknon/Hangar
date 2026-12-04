@@ -6,8 +6,13 @@ output "role_arn" {
 }
 
 output "external_id" {
-  description = "The ExternalId the role requires (externalId)."
+  description = "The External ID the role is bound to (externalId)."
   value       = var.external_id
+}
+
+output "oidc_provider_arn" {
+  description = "Keyless: the IAM OIDC provider the role trusts, or empty."
+  value       = local.keyless ? local.oidc_provider_arn : ""
 }
 
 output "instance_profile" {

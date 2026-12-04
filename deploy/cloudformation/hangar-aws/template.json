@@ -5,14 +5,30 @@
     "Note": "Describe, Pricing and Cost Explorer actions cannot be scoped by tag: the role can read every EC2 resource's description and every price in the account. Everything it changes is limited to resources tagged hangar-managed=true."
   },
   "Parameters": {
+    "OidcIssuer": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "^(https://[^/]+(/[^/]+)*)?$",
+      "Description": "Keyless sign-in (recommended): Hangar's identity issuer URL (public https). The role trusts it as an IAM OIDC provider, pinning the audience and the subject provider:<ExternalId>. Empty: TrustedPrincipalArn with the ExternalId."
+    },
+    "CreateOidcProvider": {
+      "Type": "String",
+      "Default": "true",
+      "AllowedValues": [
+        "true",
+        "false"
+      ],
+      "Description": "With OidcIssuer: make the account's IAM OIDC provider for it; false when the account has one for that URL (it must list the audience sts.amazonaws.com)."
+    },
     "TrustedPrincipalArn": {
       "Type": "String",
-      "Description": "The IAM user or role whose keys the Hangar broker holds: the only principal that may assume the role."
+      "Default": "",
+      "Description": "Without OidcIssuer: the IAM user or role whose keys the Hangar broker holds, the only principal that may assume the role."
     },
     "ExternalId": {
       "Type": "String",
       "MinLength": 16,
-      "Description": "The ExternalId Hangar showed when you added the provider."
+      "Description": "The External ID Hangar showed you. Keyless, the token's subject is provider:<ExternalId>; with a key, AssumeRole must carry it."
     },
     "RoleName": {
       "Type": "String",
@@ -61,6 +77,33 @@
     }
   },
   "Conditions": {
+    "Keyless": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "OidcIssuer"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "MakeOidcProvider": {
+      "Fn::And": [
+        {
+          "Condition": "Keyless"
+        },
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "CreateOidcProvider"
+            },
+            "true"
+          ]
+        }
+      ]
+    },
     "HasBucket": {
       "Fn::Not": [
         {
@@ -231,23 +274,76 @@
           "Ref": "RoleName"
         },
         "AssumeRolePolicyDocument": {
-          "Version": "2012-10-17",
-          "Statement": [
+          "Fn::If": [
+            "Keyless",
             {
-              "Effect": "Allow",
-              "Principal": {
-                "AWS": {
-                  "Ref": "TrustedPrincipalArn"
-                }
-              },
-              "Action": "sts:AssumeRole",
-              "Condition": {
-                "StringEquals": {
-                  "sts:ExternalId": {
-                    "Ref": "ExternalId"
+              "Fn::Sub": [
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Federated\":\"${Federated}\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Condition\":{\"StringEquals\":{\"${Host}:aud\":\"sts.amazonaws.com\",\"${Host}:sub\":\"provider:${ExternalId}\"}}}]}",
+                {
+                  "Host": {
+                    "Fn::Select": [
+                      1,
+                      {
+                        "Fn::Split": [
+                          "https://",
+                          {
+                            "Ref": "OidcIssuer"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "Federated": {
+                    "Fn::If": [
+                      "MakeOidcProvider",
+                      {
+                        "Ref": "OidcProvider"
+                      },
+                      {
+                        "Fn::Sub": [
+                          "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${Host}",
+                          {
+                            "Host": {
+                              "Fn::Select": [
+                                1,
+                                {
+                                  "Fn::Split": [
+                                    "https://",
+                                    {
+                                      "Ref": "OidcIssuer"
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    ]
                   }
                 }
-              }
+              ]
+            },
+            {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Principal": {
+                    "AWS": {
+                      "Ref": "TrustedPrincipalArn"
+                    }
+                  },
+                  "Action": "sts:AssumeRole",
+                  "Condition": {
+                    "StringEquals": {
+                      "sts:ExternalId": {
+                        "Ref": "ExternalId"
+                      }
+                    }
+                  }
+                }
+              ]
             }
           ]
         },
@@ -455,6 +551,24 @@
               ]
             }
           }
+        ],
+        "Tags": [
+          {
+            "Key": "hangar-managed",
+            "Value": "true"
+          }
+        ]
+      }
+    },
+    "OidcProvider": {
+      "Type": "AWS::IAM::OIDCProvider",
+      "Condition": "MakeOidcProvider",
+      "Properties": {
+        "Url": {
+          "Ref": "OidcIssuer"
+        },
+        "ClientIdList": [
+          "sts.amazonaws.com"
         ],
         "Tags": [
           {
@@ -923,9 +1037,16 @@
       }
     },
     "ExternalId": {
-      "Description": "The ExternalId the role requires (externalId).",
+      "Description": "The External ID the role is bound to (externalId).",
       "Value": {
         "Ref": "ExternalId"
+      }
+    },
+    "OidcProvider": {
+      "Condition": "MakeOidcProvider",
+      "Description": "Keyless: the IAM OIDC provider made for the issuer.",
+      "Value": {
+        "Ref": "OidcProvider"
       }
     },
     "InstanceProfile": {

@@ -97,6 +97,50 @@ export interface CommandResult {
 
 export type CredentialSource = () => AwsCredentials | Promise<AwsCredentials>;
 
+/** The audience Hangar's tokens carry for AWS: the client ID the role's IAM OIDC provider lists. */
+export const WEB_IDENTITY_AUDIENCE = "sts.amazonaws.com";
+
+/**
+ * The subject of a provider's token, which the role's trust policy pins: bound to the user by their ExternalId (an
+ * HMAC the broker derives), so one customer's token never assumes another's role. `provider:` keeps it apart from
+ * environments' `env:<owner>/<envId>` subjects.
+ */
+export const webIdentitySubject = (externalId: string) => `provider:${externalId}`;
+
+/**
+ * Keyless credentials for the role: AssumeRoleWithWebIdentity with a token from the broker's workload identity
+ * issuer (no AWS secret anywhere), kept until five minutes before they expire. The call is unsigned: the token
+ * is the proof, and AWS checks it against the issuer's published keys and the role's trust policy.
+ */
+export function webIdentityCredentials(options: { token: () => Promise<string>; region: string; roleArn: string; sessionName?: string; client?: Omit<AwsClientOptions, "region" | "credentials">; now?: () => number }): CredentialSource {
+  const now = options.now ?? Date.now;
+  const sts = awsClient({
+    ...options.client,
+    region: options.region,
+    credentials: () => {
+      throw new Error("AssumeRoleWithWebIdentity is unsigned");
+    },
+  });
+  let held: { credentials: AwsCredentials; until: number } | undefined;
+  let asking: Promise<AwsCredentials> | undefined;
+  return async () => {
+    if (held && now() < held.until) return held.credentials;
+    asking ??= (async () => {
+      try {
+        const answer = await sts.query("sts", "AssumeRoleWithWebIdentity", { RoleArn: options.roleArn, RoleSessionName: options.sessionName ?? "hangar", DurationSeconds: 3600, WebIdentityToken: await options.token() }, { unsigned: true });
+        const at = "AssumeRoleWithWebIdentityResult.Credentials";
+        const c = { accessKeyId: text(answer, `${at}.AccessKeyId`) ?? "", secretAccessKey: text(answer, `${at}.SecretAccessKey`) ?? "", sessionToken: text(answer, `${at}.SessionToken`) };
+        const expires = Date.parse(text(answer, `${at}.Expiration`) ?? "") || now() + 3600_000;
+        held = { credentials: c, until: expires - 5 * 60_000 };
+        return c;
+      } finally {
+        asking = undefined;
+      }
+    })();
+    return asking;
+  };
+}
+
 /**
  * Credentials for the role: AssumeRole with the provider's ExternalId, from the base credentials, kept until
  * five minutes before they expire. Without a role, the base credentials are used as they are.

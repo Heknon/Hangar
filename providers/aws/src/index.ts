@@ -22,7 +22,7 @@ import {
 import { defineProvider, pauseLevel, type Provider, refuseSharedVolume, refuseUnmet } from "@hangar/provider-kit";
 import { dockerProvider } from "@hangar/provider-docker";
 import { createLogger, type Logger } from "@hangar/telemetry";
-import { type AwsApi, awsApi, type CredentialSource, type Instance, roleCredentials, type Volume } from "./api.ts";
+import { type AwsApi, awsApi, type CredentialSource, type Instance, roleCredentials, type Volume, webIdentityCredentials } from "./api.ts";
 import { type AwsConfig, type AwsConfigInput, offeredRegions, parseConfig } from "./config.ts";
 import { awsLivePricing } from "./pricing.ts";
 import { userData } from "./scripts.ts";
@@ -160,7 +160,12 @@ export interface AwsProviderOptions {
   name?: string;
   logger?: Logger;
   /** The base credentials the role is assumed with (or used as they are when no role is set). */
-  credentials: CredentialSource;
+  credentials?: CredentialSource;
+  /**
+   * Keyless instead (the broker's workload identity): a token AssumeRoleWithWebIdentity exchanges for the role's
+   * credentials, with no base credentials at all. Needs the config's roleArn.
+   */
+  webIdentity?: () => Promise<string>;
   /** The transport for every AWS call: the broker's goes through its outbound guard. */
   transport?: Transport;
   /** Keys the opaque values of the owner and template tags; unset, a plain SHA-256 (still no name in a tag). */
@@ -173,6 +178,10 @@ export interface AwsProviderOptions {
 
 export const metaName = (prefix: string, envId: string) => `/hangar/${prefix}/env/${envId}`;
 
+const noCredentials: CredentialSource = () => {
+  throw new HangarError("invalid_spec", "the provider has no AWS credentials: give it base credentials or keyless sign-in");
+};
+
 export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOptions): Provider & { reap(): Promise<number>; settled(): Promise<void>; api: AwsApi } {
   const config: AwsConfig = parseConfig(configInput);
   const name = options.name ?? "aws";
@@ -180,7 +189,11 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const clientOptions = { ...(options.transport ? { transport: options.transport } : {}), endpoints: config.endpoints };
-  const credentials = roleCredentials({ base: options.credentials, region: config.region, roleArn: config.roleArn, externalId: config.externalId, sessionName: `hangar-${config.namePrefix}`, client: clientOptions, now });
+  const sessionName = `hangar-${config.namePrefix}`;
+  const credentials = options.webIdentity
+    ? webIdentityCredentials({ token: options.webIdentity, region: config.region, roleArn: config.roleArn ?? "", sessionName, client: clientOptions, now })
+    : roleCredentials({ base: options.credentials ?? noCredentials, region: config.region, roleArn: config.roleArn, externalId: config.externalId, sessionName, client: clientOptions, now });
+  if (options.webIdentity && !config.roleArn) throw new HangarError("invalid_spec", "keyless sign-in needs the role to assume (roleArn)", { path: "roleArn" });
   const client: AwsClient = awsClient({ ...clientOptions, region: config.region, credentials });
   const api = awsApi(client);
   const live = options.livePricing === false ? undefined : (options.livePricing ?? awsLivePricing({ credentials, ...(options.transport ? { transport: options.transport } : {}), endpoints: config.endpoints, now }));

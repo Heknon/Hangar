@@ -1,12 +1,29 @@
 # Generated from providers/aws/src/permissions.ts by `bun run generate`. Do not edit: change the permission list instead.
 
-variable "trusted_principal_arn" {
-  description = "The IAM user or role whose keys the Hangar broker holds: the only principal that may assume the role."
+variable "oidc_issuer" {
+  description = "Keyless sign-in (recommended): Hangar's identity issuer URL (https, public). The role trusts it as an IAM OIDC provider, pinning the audience and the subject provider:<external_id>. Empty: trusted_principal_arn with the ExternalId instead."
   type        = string
+  default     = ""
+  validation {
+    condition     = var.oidc_issuer == "" || can(regex("^https://[^/]+(/[^/]+)*$", var.oidc_issuer))
+    error_message = "The issuer must be an https URL without a trailing slash."
+  }
+}
+
+variable "create_oidc_provider" {
+  description = "With oidc_issuer: make the account's IAM OIDC provider for it. False when the account already has one for that URL (an account holds one per URL); it must list the audience sts.amazonaws.com."
+  type        = bool
+  default     = true
+}
+
+variable "trusted_principal_arn" {
+  description = "Without oidc_issuer: the IAM user or role whose keys the Hangar broker holds, the only principal that may assume the role."
+  type        = string
+  default     = ""
 }
 
 variable "external_id" {
-  description = "The ExternalId Hangar showed when you added the provider (unique to it): AssumeRole must carry it."
+  description = "The External ID Hangar showed you. Keyless, the token's subject is provider:<external_id>; with a key, AssumeRole must carry it."
   type        = string
   validation {
     condition     = length(var.external_id) >= 16

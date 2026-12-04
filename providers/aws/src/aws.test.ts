@@ -12,6 +12,9 @@ import { memoryProvider } from "@hangar/provider-memory";
 import { silentLogger } from "@hangar/telemetry";
 import { awsProvider, metaName, TAG, type AwsProviderOptions } from "./index.ts";
 import { startFakeAws, type FakeAws } from "./fake-aws.ts";
+import { startTestIssuer } from "@hangar/aws/testing";
+import { WEB_IDENTITY_AUDIENCE, webIdentitySubject } from "./api.ts";
+import { webIdentityTrust } from "./setup.ts";
 import type { AwsConfigInput } from "./config.ts";
 
 const { spec } = resolveSpec({ defaults: { image: "alpine:3.20" } });
@@ -238,6 +241,32 @@ describe("aws provider lifecycle on the fake AWS", () => {
     expect(readFileSync(join(fake.root, "volumes", volume!.volumeId, "workspace", "moved.txt"), "utf8")).toBe("moved");
     await client.call("delete", { envId });
     expect(await leftovers(fake, provider)).toEqual(clean);
+  }, 120_000);
+
+  it("keyless: creates, readies and deletes with only a token from the identity issuer, no AWS key", async () => {
+    const issuer = await startTestIssuer();
+    const keyless = await startFakeAws();
+    try {
+      keyless.webIdentity = {
+        providers: [{ url: issuer.host, clientIds: [WEB_IDENTITY_AUDIENCE] }],
+        trust: webIdentityTrust({ federated: `arn:aws:iam::123456789012:oidc-provider/${issuer.host}`, host: issuer.host, externalId: keyless.externalId }),
+        allowHttp: true,
+      };
+      const provider = providerFor(keyless, {}, { credentials: undefined, webIdentity: () => issuer.token({ sub: webIdentitySubject(keyless.externalId), aud: WEB_IDENTITY_AUDIENCE }) });
+      const client = inProcessClient(provider);
+      const { envId } = await client.call("create", createRequest());
+      await wait(client, envId, "ready");
+      expect(instanceOf(keyless, envId)).toHaveLength(1);
+      await client.call("delete", { envId });
+      expect(await leftovers(keyless, provider)).toEqual(clean);
+      // It signed in by token alone: no AssumeRole with keys, and every token was accepted.
+      expect(keyless.calls).not.toContain("sts:AssumeRole");
+      expect(keyless.webIdentityCalls.length).toBeGreaterThan(0);
+      expect(keyless.webIdentityCalls.every((c) => c.result === "ok")).toBe(true);
+    } finally {
+      await keyless.close();
+      await issuer.close();
+    }
   }, 120_000);
 
   it("the reaper removes what a broker that died mid-delete left, and leaves another provider's resources alone", async () => {

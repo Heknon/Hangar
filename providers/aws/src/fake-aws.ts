@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { escapeXml, parseAuthorization, verifySignature } from "@hangar/aws";
+import { stsErrorOf, type TrustPolicy, webIdentityAnswerXml, webIdentityAssumer } from "@hangar/aws/testing";
 import { AWS_SKUS, bundledSheet } from "@hangar/pricing";
 import { helpersScript } from "./scripts.ts";
 
@@ -32,6 +33,14 @@ export interface FakeAwsOptions {
   docker?: "fake" | "real";
   /** How long an instance takes to boot, stop and end. */
   stepMs?: number;
+}
+
+/** Keyless sign-in: the account's IAM OIDC providers and the role's trust policy, as AssumeRoleWithWebIdentity checks them. */
+export interface FakeWebIdentity {
+  providers: { url: string; clientIds: string[] }[];
+  trust: TrustPolicy;
+  /** Issuers on http (a test broker on loopback); AWS itself requires https. */
+  allowHttp?: boolean;
 }
 
 interface FakeInstance {
@@ -83,6 +92,10 @@ export interface FakeAws {
   roleArn: string;
   /** Settable: a broker test sets the one the broker minted for its user. */
   externalId: string;
+  /** Settable: keyless sign-in's OIDC providers and trust policy; unset, AssumeRoleWithWebIdentity is refused. */
+  webIdentity?: FakeWebIdentity;
+  /** Every web identity token presented, and STS's answer (`ok` or its error code). */
+  webIdentityCalls: { token: string; result: string }[];
   root: string;
   instances: Map<string, FakeInstance>;
   volumes: Map<string, FakeVolume>;
@@ -550,6 +563,26 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
     const body = Buffer.concat(chunks);
     const url = new URL(req.url!, `http://${req.headers.host}`);
     const by = parseAuthorization(req.headers.authorization);
+    if (!by && req.method === "POST") {
+      // STS's one unsigned action: the token is the proof (fake-sts.ts in @hangar/aws checks it as AWS does).
+      const params = new URLSearchParams(body.toString("utf8"));
+      if (params.get("Action") === "AssumeRoleWithWebIdentity") {
+        calls.push("sts:AssumeRoleWithWebIdentity");
+        const token = params.get("WebIdentityToken") ?? "";
+        const requestId = randomBytes(8).toString("hex");
+        try {
+          const config = fake.webIdentity ?? { providers: [], trust: { Statement: [] } };
+          const assumed = await webIdentityAssumer({ account, providers: config.providers, roles: [{ arn: roleArn, trust: config.trust }], ...(config.allowHttp ? { allowHttp: true } : {}) }).assume(params);
+          secrets.set(assumed.accessKeyId, assumed.secretAccessKey);
+          fake.webIdentityCalls.push({ token, result: "ok" });
+          return { status: 200, body: webIdentityAnswerXml(assumed, requestId), type: "text/xml" };
+        } catch (error) {
+          const answer = stsErrorOf(error, requestId);
+          fake.webIdentityCalls.push({ token, result: /<Code>([^<]+)<\/Code>/.exec(answer.body)?.[1] ?? "error" });
+          return { ...answer, type: "text/xml" };
+        }
+      }
+    }
     if (!by) return { status: 403, body: "<Error><Code>MissingAuthenticationToken</Code></Error>", type: "text/xml" };
     const secret = secrets.get(by.accessKeyId);
     if (!secret || !verifySignature({ method: req.method!, url, headers: req.headers as Record<string, string>, body }, secret)) {
@@ -601,6 +634,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
     credentials,
     roleArn,
     externalId,
+    webIdentityCalls: [],
     root,
     instances,
     volumes,

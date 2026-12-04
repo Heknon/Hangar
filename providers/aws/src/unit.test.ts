@@ -4,12 +4,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { awsClient, fetchTransport, type Transport } from "@hangar/aws";
+import { awsClient, fetchTransport, isAwsError, type Transport } from "@hangar/aws";
+import { startTestIssuer, type TestIssuer } from "@hangar/aws/testing";
+import { WEB_IDENTITY_AUDIENCE, webIdentityCredentials, webIdentitySubject } from "./api.ts";
+import { webIdentityTrust } from "./setup.ts";
 import { checkBucket, createBucket } from "./bucket.ts";
 import { bundledSheet } from "@hangar/pricing";
 import { configFromArgs, main } from "./main.ts";
 import { allActions, AWS_PERMISSIONS, MANAGED_TAG, rolePolicy, simulationPlan, UNSCOPED_NOTE } from "./permissions.ts";
-import { testConnection } from "./connection.ts";
+import { notPublic, testConnection } from "./connection.ts";
 import { awsLivePricing, onDemandPrice } from "./pricing.ts";
 import { helpersScript, userData } from "./scripts.ts";
 import { openAnswer, sealAnswer, sealRequest } from "./seal.ts";
@@ -234,6 +237,71 @@ describe("the connection test", () => {
     expect([...new Set(plan.flatMap((q) => q.actions))].sort()).toEqual(allActions());
     expect(plan.find((q) => q.actions.includes("iam:PassRole"))!.resource).toBe("arn:aws:iam::123456789012:role/hangar-instance");
     expect(simulationPlan({ partition: "aws", account: "1", region: "eu-central-1", roleArn: "r" }).some((q) => q.actions.some((a) => a.startsWith("s3:")))).toBe(false);
+  });
+});
+
+describe("keyless sign-in (AssumeRoleWithWebIdentity) on the fake AWS", () => {
+  let fake: FakeAws;
+  let issuer: TestIssuer;
+  let foreign: TestIssuer;
+  beforeAll(async () => {
+    fake = await startFakeAws({ region: "eu-central-1" });
+    issuer = await startTestIssuer();
+    foreign = await startTestIssuer();
+    // What the generated template makes: the issuer as an IAM OIDC provider, the role trusting it for this user's subject.
+    fake.webIdentity = {
+      providers: [{ url: issuer.host, clientIds: [WEB_IDENTITY_AUDIENCE] }],
+      trust: webIdentityTrust({ federated: `arn:aws:iam::123456789012:oidc-provider/${issuer.host}`, host: issuer.host, externalId: fake.externalId }),
+      allowHttp: true,
+    };
+  });
+  afterAll(async () => {
+    await Promise.all([fake.close(), issuer.close(), foreign.close()]);
+  });
+  const mine = () => ({ sub: webIdentitySubject(fake.externalId), aud: WEB_IDENTITY_AUDIENCE });
+  /** The role's account as the credentials from a token see it, or the STS error code. */
+  const signIn = async (token: () => Promise<string>) => {
+    const credentials = webIdentityCredentials({ token, region: fake.region, roleArn: fake.roleArn, client: { endpoints: fake.endpoints, backoffMs: [] } });
+    const client = awsClient({ region: fake.region, endpoints: fake.endpoints, credentials, backoffMs: [] });
+    try {
+      const answer = await client.query("sts", "GetCallerIdentity");
+      return JSON.stringify(answer).includes("123456789012") ? "ok" : "no account";
+    } catch (error) {
+      return isAwsError(error) ? error.code : String(error);
+    }
+  };
+
+  it("assumes the role with the user's token, and STS rejects a wrong audience, another user's subject, an expired token and a foreign issuer", async () => {
+    expect(await signIn(() => issuer.token(mine()))).toBe("ok");
+    expect(await signIn(() => issuer.token({ ...mine(), aud: "hangar" }))).toBe("InvalidIdentityToken");
+    expect(await signIn(() => issuer.token({ ...mine(), sub: webIdentitySubject("hangar-another-users-external") }))).toBe("AccessDenied");
+    expect(await signIn(() => issuer.token({ ...mine(), sub: `env:user-1/env-1` }))).toBe("AccessDenied");
+    expect(await signIn(() => issuer.token({ ...mine(), expiresInSeconds: -120 }))).toBe("ExpiredTokenException");
+    // An issuer the account has no OIDC provider for, and one claiming to be ours but signed with its own key.
+    expect(await signIn(() => foreign.token(mine()))).toBe("InvalidIdentityToken");
+    expect(await signIn(() => foreign.token({ ...mine(), iss: issuer.url }))).toBe("InvalidIdentityToken");
+    expect(fake.webIdentityCalls.map((c) => c.result)).toEqual(["ok", "InvalidIdentityToken", "AccessDenied", "AccessDenied", "ExpiredTokenException", "InvalidIdentityToken", "InvalidIdentityToken"]);
+  });
+
+  it("the connection test signs in keyless, says the issuer must be public https, and names the subject the trust policy must pin", async () => {
+    const run = (token: () => Promise<string>) => testConnection({ region: fake.region, roleArn: fake.roleArn, externalId: fake.externalId, webIdentity: { issuer: issuer.url, token }, client: { endpoints: fake.endpoints } });
+    const checks = await run(() => issuer.token(mine()));
+    expect(checks.filter((c) => !c.ok && !c.warning)).toEqual([]);
+    expect(checks.map((c) => c.name).slice(0, 3)).toEqual(["identity issuer", "signs in", "assumes the role"]);
+    expect(checks[0]).toMatchObject({ warning: true, message: expect.stringContaining("must be public https; it is served over http") });
+    const refused = await run(() => issuer.token({ ...mine(), sub: webIdentitySubject("hangar-another-users-external") }));
+    expect(refused.at(-1)).toMatchObject({ name: "assumes the role", ok: false, message: expect.stringContaining(`the subject ${webIdentitySubject(fake.externalId)}`) });
+    const unsigned = await run(() => Promise.reject(new Error("no key")));
+    expect(unsigned.at(-1)).toEqual({ name: "signs in", ok: false, message: "Hangar's identity issuer could not sign a token" });
+    // No check carries a token.
+    expect(JSON.stringify([...checks, ...refused, ...unsigned])).not.toContain("eyJ");
+  });
+
+  it("tells a public https issuer from one AWS cannot reach", () => {
+    expect(notPublic("https://hangar.example.com")).toBeUndefined();
+    expect(notPublic("https://hangar.example.com/identity")).toBeUndefined();
+    expect(notPublic("http://hangar.example.com")).toContain("http");
+    for (const url of ["https://localhost:8080", "https://broker", "https://hangar.internal", "https://10.0.0.4", "https://192.168.1.2", "https://172.20.0.1", "https://[::1]", "https://[fd00::1]"]) expect(notPublic(url)).toBeDefined();
   });
 });
 

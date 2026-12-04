@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
 import { allActions } from "./permissions.ts";
-import { CLOUDFORMATION_PATH, cloudFormationTemplate, quickCreateLink, setupFiles, staleSetupFiles } from "./setup.ts";
+import { CLOUDFORMATION_PATH, cloudFormationTemplate, quickCreateLink, setupFiles, staleSetupFiles, webIdentityTrust } from "./setup.ts";
 
 /**
  * Neither `terraform validate` nor cfn-lint is available offline here, so this checks the templates' structure
@@ -44,7 +44,7 @@ describe("AWS setup artifacts (deploy/terraform/hangar-aws and the CloudFormatio
     const module = granted(files["deploy/terraform/hangar-aws/main.tf"]!);
     const template = granted(files[CLOUDFORMATION_PATH]!);
     // The trust policy's sts:AssumeRole and the instance role's are the setup's own, not the role's grants.
-    for (const set of [module, template]) set.delete("sts:AssumeRole");
+    for (const set of [module, template]) for (const trust of ["sts:AssumeRole", "sts:AssumeRoleWithWebIdentity"]) set.delete(trust);
     expect([...module].filter((a) => !listed.has(a))).toEqual([]);
     expect([...listed].filter((a) => !module.has(a))).toEqual([]);
     expect([...template].filter((a) => !listed.has(a))).toEqual([]);
@@ -62,7 +62,10 @@ describe("AWS setup artifacts (deploy/terraform/hangar-aws and the CloudFormatio
         if (key === "Ref" && !names.has(inner as string)) problems.push(`${where}: Ref ${String(inner)}`);
         if (key === "Fn::GetAtt" && !(String((inner as string[])[0]) in template.Resources)) problems.push(`${where}: GetAtt ${String(inner)}`);
         if (key === "Condition" && typeof inner === "string" && !(inner in template.Conditions)) problems.push(`${where}: Condition ${inner}`);
-        if (key === "Fn::Sub") for (const [, name] of (inner as string).matchAll(/\$\{([^}!]+)\}/g)) if (!names.has(name!)) problems.push(`${where}: Sub \${${name}}`);
+        if (key === "Fn::Sub") {
+          const [text, vars] = Array.isArray(inner) ? (inner as [string, Record<string, unknown>]) : [inner as string, {}];
+          for (const [, name] of text.matchAll(/\$\{([^}!]+)\}/g)) if (!names.has(name!) && !(name! in vars)) problems.push(`${where}: Sub \${${name}}`);
+        }
         walk(inner, `${where}.${key}`);
       }
     };
@@ -93,6 +96,23 @@ describe("AWS setup artifacts (deploy/terraform/hangar-aws and the CloudFormatio
     for (const [, type, name] of all.matchAll(/\b(aws_[a-z0-9_]+)\.([a-z0-9_]+)\b/g)) expect(declared.has(`${type}.${name}`), `${type}.${name}`).toBe(true);
     for (const [, type, name] of all.matchAll(/\bdata\.([a-z0-9_]+)\.([a-z0-9_]+)\b/g)) expect(declared.has(`${type}.${name}`), `data.${type}.${name}`).toBe(true);
     for (const [, name] of all.matchAll(/\bvar\.([a-z0-9_]+)/g)) expect(variables.has(name!), `var.${name}`).toBe(true);
+  });
+
+  it("keyless: both trust the issuer as an OIDC provider, pinning the audience and the user's subject, and nothing else", () => {
+    const template = cloudFormationTemplate() as { Resources: { HangarRole: { Properties: { AssumeRolePolicyDocument: { "Fn::If": [string, { "Fn::Sub": [string, unknown] }, unknown] } } }; OidcProvider: { Properties: { ClientIdList: string[] } } } };
+    const [condition, keyless] = template.Resources.HangarRole.Properties.AssumeRolePolicyDocument["Fn::If"];
+    expect(condition).toBe("Keyless");
+    const filled = keyless["Fn::Sub"][0].replaceAll("${Federated}", "arn:aws:iam::1:oidc-provider/hangar.example.com").replaceAll("${Host}", "hangar.example.com").replaceAll("${ExternalId}", "hangar-0123456789abcdef");
+    const expected = webIdentityTrust({ federated: "arn:aws:iam::1:oidc-provider/hangar.example.com", host: "hangar.example.com", externalId: "hangar-0123456789abcdef" });
+    expect(JSON.parse(filled)).toEqual(expected);
+    expect(expected.Statement[0]!.Condition.StringEquals).toEqual({ "hangar.example.com:aud": "sts.amazonaws.com", "hangar.example.com:sub": "provider:hangar-0123456789abcdef" });
+    expect(template.Resources.OidcProvider.Properties.ClientIdList).toEqual(["sts.amazonaws.com"]);
+    const main = setupFiles()["deploy/terraform/hangar-aws/main.tf"]!;
+    expect(main).toContain('"${local.oidc_host}:sub": "provider:${var.external_id}"');
+    expect(main).toContain('"${local.oidc_host}:aud": "sts.amazonaws.com"');
+    expect(main).toContain('client_id_list = ["sts.amazonaws.com"]');
+    const link = new URL(quickCreateLink({ region: "eu-central-1", templateUrl: "https://bucket.s3.amazonaws.com/hangar-aws.json", externalId: "hangar-0123456789abcdef", oidcIssuer: "https://hangar.example.com" }));
+    expect(new URLSearchParams(link.hash.slice(link.hash.indexOf("?") + 1)).get("param_OidcIssuer")).toBe("https://hangar.example.com");
   });
 
   it("a Quick-Create link fills in the ExternalId and the trusted principal", () => {

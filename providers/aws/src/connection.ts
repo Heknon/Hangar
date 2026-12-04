@@ -1,5 +1,6 @@
 import { awsClient, isAwsError, type AwsClientOptions } from "@hangar/aws";
-import { awsApi, roleCredentials, type CredentialSource } from "./api.ts";
+import { isIP } from "node:net";
+import { awsApi, roleCredentials, type CredentialSource, WEB_IDENTITY_AUDIENCE, webIdentityCredentials, webIdentitySubject } from "./api.ts";
 import { checkBucket, createBucket, partitionOf } from "./bucket.ts";
 import { simulationPlan, UNSCOPED_NOTE } from "./permissions.ts";
 
@@ -15,7 +16,9 @@ export interface ConnectionOptions {
   roleArn: string;
   externalId: string;
   /** The base credentials the role is assumed with (the user's access key, or the broker's own identity). */
-  credentials: CredentialSource;
+  credentials?: CredentialSource;
+  /** Keyless instead: the broker's identity issuer and a token from it for AWS (AssumeRoleWithWebIdentity). */
+  webIdentity?: { issuer: string; token: () => Promise<string> };
   /** The transport (the broker's outbound guard) and endpoint overrides (a fake's). */
   client?: Pick<AwsClientOptions, "transport" | "endpoints">;
   snapshotBucket?: string | undefined;
@@ -33,24 +36,39 @@ const code = (error: unknown) => (isAwsError(error) ? error.code : "unreachable"
 export async function testConnection(options: ConnectionOptions): Promise<ConnectionCheck[]> {
   const checks: ConnectionCheck[] = [];
   const now = options.now ?? Date.now;
-  const base = awsClient({ ...options.client, region: options.region, credentials: options.credentials, backoffMs: [] });
-  try {
-    await awsApi(base).callerIdentity();
-    checks.push({ name: "signs in", ok: true, message: "AWS accepted the credentials" });
-  } catch (error) {
-    checks.push({ name: "signs in", ok: false, message: isAwsError(error) ? `AWS refused the credentials (${error.code})` : "AWS could not be reached" });
-    return checks;
+  let credentials: CredentialSource;
+  if (options.webIdentity) {
+    const { issuer, token } = options.webIdentity;
+    const unreachable = notPublic(issuer);
+    if (unreachable) checks.push({ name: "identity issuer", ok: false, warning: true, message: `AWS fetches ${issuer}/.well-known/openid-configuration and its keys itself, so the issuer must be public https; ${unreachable}. Set the broker's identityIssuer (or publicUrl) to a public https URL, or sign in with an access key.` });
+    try {
+      await token();
+      checks.push({ name: "signs in", ok: true, message: "Hangar's identity issuer gave a token for AWS: no AWS key is stored" });
+    } catch {
+      checks.push({ name: "signs in", ok: false, message: "Hangar's identity issuer could not sign a token" });
+      return checks;
+    }
+    credentials = webIdentityCredentials({ token, region: options.region, roleArn: options.roleArn, sessionName: "hangar-test", client: options.client ?? {}, now });
+  } else {
+    if (!options.credentials) return [{ name: "signs in", ok: false, message: "no credentials to sign in with" }];
+    const base = awsClient({ ...options.client, region: options.region, credentials: options.credentials, backoffMs: [] });
+    try {
+      await awsApi(base).callerIdentity();
+      checks.push({ name: "signs in", ok: true, message: "AWS accepted the credentials" });
+    } catch (error) {
+      checks.push({ name: "signs in", ok: false, message: isAwsError(error) ? `AWS refused the credentials (${error.code})` : "AWS could not be reached" });
+      return checks;
+    }
+    credentials = roleCredentials({ base: options.credentials, region: options.region, roleArn: options.roleArn, externalId: options.externalId, sessionName: "hangar-test", client: options.client ?? {}, now });
   }
 
-  const credentials = roleCredentials({ base: options.credentials, region: options.region, roleArn: options.roleArn, externalId: options.externalId, sessionName: "hangar-test", client: options.client ?? {}, now });
   const role = awsApi(awsClient({ ...options.client, region: options.region, credentials, backoffMs: [] }));
   let account: string;
   try {
     account = (await role.callerIdentity()).account;
-    checks.push({ name: "assumes the role", ok: true, message: "Assumed the role with this provider's ExternalId" });
+    checks.push({ name: "assumes the role", ok: true, message: options.webIdentity ? "Assumed the role with Hangar's identity token" : "Assumed the role with this provider's ExternalId" });
   } catch (error) {
-    const refused = isAwsError(error, "AccessDenied");
-    checks.push({ name: "assumes the role", ok: false, message: refused ? "AWS refused to let these credentials assume the role: its trust policy must name them and require this provider's ExternalId" : `the role could not be assumed (${code(error)})` });
+    checks.push({ name: "assumes the role", ok: false, message: options.webIdentity ? webIdentityRefusal(error, options.webIdentity.issuer, options.externalId) : isAwsError(error, "AccessDenied") ? "AWS refused to let these credentials assume the role: its trust policy must name them and require this provider's ExternalId" : `the role could not be assumed (${code(error)})` });
     return checks;
   }
 
@@ -82,4 +100,35 @@ export async function testConnection(options: ConnectionOptions): Promise<Connec
     checks.push(result.ok ? { name: "snapshot bucket", ok: true, message: options.createBucket ? "Made the bucket (public access blocked, encrypted, TLS only) and wrote, read and deleted a test object" : "Wrote, read and deleted a test object" } : { name: "snapshot bucket", ok: false, message: `the bucket failed at ${result.step}: ${result.reason}` });
   }
   return checks;
+}
+
+/** Why AWS could not fetch the issuer's keys, or undefined when it is public https. */
+export function notPublic(issuer: string): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(issuer);
+  } catch {
+    return "it is not a URL";
+  }
+  if (url.protocol !== "https:") return `it is served over ${url.protocol.replace(":", "")}`;
+  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || !host.includes(".")) return "its host is not a public name";
+  const v = isIP(host);
+  if (v === 4 && /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|0\.)/.test(host)) return "its address is private";
+  if (v === 6 && /^(::1$|f[cd]|fe[89ab])/.test(host)) return "its address is private";
+  return undefined;
+}
+
+/** AWS's refusal of a keyless sign-in, in words that say what to fix (never AWS's own text). */
+function webIdentityRefusal(error: unknown, issuer: string, externalId: string): string {
+  const host = issuer.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  if (isAwsError(error, "InvalidIdentityToken")) {
+    const unreachable = notPublic(issuer);
+    return unreachable
+      ? `AWS could not check Hangar's token: it fetches the issuer's keys from ${issuer}, but ${unreachable} (InvalidIdentityToken)`
+      : `AWS did not accept Hangar's token (InvalidIdentityToken): the account needs an IAM OIDC provider for ${host} with the audience ${WEB_IDENTITY_AUDIENCE}, and AWS must be able to fetch ${issuer}/.well-known/openid-configuration`;
+  }
+  if (isAwsError(error, "ExpiredTokenException")) return "AWS found Hangar's token expired (ExpiredTokenException): check the broker's clock";
+  if (isAwsError(error, "AccessDenied")) return `AWS refused to let Hangar's token assume the role: its trust policy must trust the OIDC provider ${host} and require the audience ${WEB_IDENTITY_AUDIENCE} and the subject ${webIdentitySubject(externalId)}`;
+  return `the role could not be assumed (${code(error)})`;
 }

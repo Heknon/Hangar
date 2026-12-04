@@ -9,13 +9,43 @@ locals {
   partition = data.aws_partition.current.partition
   account   = data.aws_caller_identity.current.account_id
   bucket    = var.snapshot_bucket
+  keyless   = var.oidc_issuer != ""
+  oidc_host = trimprefix(var.oidc_issuer, "https://")
+  # The OIDC provider made here, or the account's own for that URL.
+  oidc_provider_arn = try(aws_iam_openid_connect_provider.hangar[0].arn, "arn:${local.partition}:iam::${local.account}:oidc-provider/${local.oidc_host}")
+}
+
+# ---- Keyless sign-in: the broker's identity issuer as an IAM OIDC provider ----
+
+resource "aws_iam_openid_connect_provider" "hangar" {
+  count          = local.keyless && var.create_oidc_provider ? 1 : 0
+  url            = var.oidc_issuer
+  client_id_list = ["sts.amazonaws.com"]
+  tags           = { "hangar-managed" = "true" }
 }
 
 # ---- The role Hangar assumes ----
 
 resource "aws_iam_role" "hangar" {
   name = var.role_name
-  assume_role_policy = jsonencode({
+  assume_role_policy = local.keyless ? jsonencode({
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Principal": {
+            "Federated": "${local.oidc_provider_arn}"
+          },
+          "Action": "sts:AssumeRoleWithWebIdentity",
+          "Condition": {
+            "StringEquals": {
+              "${local.oidc_host}:aud": "sts.amazonaws.com",
+              "${local.oidc_host}:sub": "provider:${var.external_id}"
+            }
+          }
+        }
+      ]
+    }) : jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
@@ -25,6 +55,12 @@ resource "aws_iam_role" "hangar" {
     }]
   })
   tags = { "hangar-managed" = "true" }
+  lifecycle {
+    precondition {
+      condition     = local.keyless || var.trusted_principal_arn != ""
+      error_message = "Set oidc_issuer (keyless, recommended) or trusted_principal_arn."
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "hangar" {
