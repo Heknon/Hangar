@@ -1418,7 +1418,12 @@ Found in review, not blocking, each owned by the phase named:
     docs; the assumptions are listed in docs/hetzner.md, "What the build assumed".
   - Disk snapshots (Hetzner's server images) are not used: forks and archive are light snapshots only.
   - The broker reaches servers with its own `ssh` client, which does not go through the outbound guard; the
-    addresses come from Hetzner's API, never from a person. A broker image needs `ssh` installed.
+    addresses come from Hetzner's API, never from a person, and a provider a person adds may use only public
+    ones (no `private` mode; a Network is used only with the provider's own range). A broker image needs `ssh`
+    installed.
+  - With direct networking (on by default) environments of one provider reach each other's published ports
+    over its Network, whoever owns them; never SSH. Per-owner filtering inside a Network is not built; a shared
+    provider can turn direct networking off.
   - Hetzner's API does not say a project's limits, so the connection test reports what the project holds and a
     create that hits a limit says so (`quota_exceeded`).
   - The ECB is fetched only when a price or GET /v1/currency needs rates; the leak test runs with no rates.
