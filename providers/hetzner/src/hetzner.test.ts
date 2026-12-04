@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +17,7 @@ import { startFakeHcloud, type FakeHcloud } from "./fake-hcloud.ts";
 import { hcloudApi, hcloudClient } from "./api.ts";
 import { testHetznerConnection } from "./connection.ts";
 import { hetznerProvider, LABEL, type HetznerProviderOptions } from "./index.ts";
-import { decodeDoc } from "./keys.ts";
+import { decodeDoc, encodeDoc } from "./keys.ts";
 import { configFromArgs } from "./main.ts";
 
 const { spec } = resolveSpec({ defaults: { image: "alpine:3.20" } });
@@ -368,9 +368,11 @@ describe("a delete is final, and races with it leave nothing", () => {
 });
 
 describe("hetzner provider's rate limit, network and prices", () => {
-  it("backs off on 429 and spaces calls near the limit", async () => {
+  it("backs off on 429 (by RateLimit-Reset where that is later) and spaces calls near the limit, concurrent ones too", async () => {
     const waits: number[] = [];
-    const client = hcloudClient({ token: fake.token, endpoint: fake.url, sleep: async (ms) => void waits.push(ms) });
+    // A clock the sleeps move, as real time would.
+    let t = Date.now();
+    const client = hcloudClient({ token: fake.token, endpoint: fake.url, now: () => t, sleep: async (ms) => void (waits.push(ms), (t += ms)) });
     fake.throttle = 3;
     const types = await hcloudApi(client).serverTypes();
     expect(types.length).toBeGreaterThan(10);
@@ -380,6 +382,23 @@ describe("hetzner provider's rate limit, network and prices", () => {
     await hcloudApi(client).serverTypes();
     await hcloudApi(client).serverTypes();
     expect(waits).toEqual([1000]);
+    // A 429 whose RateLimit-Reset says a call comes back every two seconds: the backoff waits that long.
+    waits.length = 0;
+    t = Date.now();
+    fake.remaining = 0;
+    fake.resetAfter = 7200;
+    fake.throttle = 1;
+    await hcloudApi(client).pricing();
+    expect(waits[0]).toBeGreaterThanOrEqual(1990);
+    fake.resetAfter = undefined;
+    // Concurrent calls near the limit queue a second apart, rather than all waking after the same one-second sleep.
+    waits.length = 0;
+    fake.remaining = 10;
+    const fixed = Date.now();
+    const queued = hcloudClient({ token: fake.token, endpoint: fake.url, now: () => fixed, sleep: async (ms) => void waits.push(ms) });
+    await hcloudApi(queued).pricing();
+    await Promise.all(Array.from({ length: 5 }, () => hcloudApi(queued).pricing()));
+    expect(waits.map((w) => Math.round(w / 1000))).toEqual([1, 2, 3, 4, 5]);
     fake.remaining = 3600;
     // A list a busy console asks many times is read once per listCacheMs.
     const provider = providerFor(fake, { listCacheMs: 60_000 });
@@ -387,6 +406,31 @@ describe("hetzner provider's rate limit, network and prices", () => {
     for (let i = 0; i < 20; i++) await inProcessClient(provider).call("list", {});
     expect(fake.calls.length - before).toBeLessThanOrEqual(2);
   });
+
+  it("an hour of status polling with 600 environments stays within half of Hetzner's 3600 calls an hour", async () => {
+    let t = Date.now();
+    const provider = providerFor(fake, { listCacheMs: 10_000 }, { now: () => t });
+    const prefix = provider.config.namePrefix;
+    // 600 definitions, as 600 parked environments leave (no servers, to keep the fake small).
+    let id = 900_000;
+    for (let i = 0; i < 600; i++) {
+      const envId = `env-rate${i}`;
+      const requestId = randomUUID();
+      const made = createHash("sha256").update(`${envId}\0${requestId}\0made`).digest("hex").slice(0, 16);
+      const meta = { v: 1, envId, owner: "u", requestId, specHash: "x", labels: {}, runtimes: [], createdAt: new Date(t).toISOString(), placement: {}, arch: "amd64", template: "none", serverType: "cx22", location: "fsn1", sizeGb: 10, launches: 0, phase: "paused" };
+      fake.sshKeys.set(++id, { id, name: `${prefix}-${made}`, fingerprint: "", public_key: "", created: new Date(t).toISOString(), labels: { [LABEL.managed]: "true", [LABEL.provider]: prefix, [LABEL.role]: "definition", [LABEL.env]: envId, [LABEL.made]: made, ...encodeDoc(meta, KEY, prefix) } });
+    }
+    try {
+      const client = inProcessClient(provider);
+      const before = provider.api.client.calls();
+      // A console asking one environment's status every second for an hour.
+      for (let s = 0; s < 3600; s++, t += 1000) expect((await client.call("status", { envId: "env-rate1" })).state).toBe("paused");
+      const used = provider.api.client.calls() - before;
+      expect(used).toBeLessThanOrEqual(1800);
+    } finally {
+      for (const [k, v] of fake.sshKeys) if (v.labels[LABEL.provider] === prefix) fake.sshKeys.delete(k);
+    }
+  }, 120_000);
 
   it("ipv6-only servers in a private Network reach IPv4 through a NAT server it makes and reaps, and dial each other directly", async () => {
     const provider = providerFor(fake, { address: "ipv6", natIdleMs: 0 });

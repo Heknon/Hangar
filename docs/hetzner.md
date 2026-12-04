@@ -155,8 +155,11 @@ reports stay in dollars.
   twice.
 - **Errors**: Hetzner's error text, and what a server prints, are never relayed to status, answers or logs;
   only the error's code and which step failed.
-- **The rate limit** (3600 requests an hour per project): lists are cached, calls are spaced to keep a reserve,
-  and a 429 backs off (1, 2, 4 seconds…).
+- **The rate limit** (3600 requests an hour per project): status shares the lists it reads, longer the more pages
+  they have (an hour of status polling with 600 environments takes about 1250 calls), and longer again when
+  little of the budget is left. Near the limit calls queue one per refill, concurrent ones included, and a 429
+  backs off (1, 2, 4 seconds…, or longer when `RateLimit-Reset` says a call comes back later). The limit is per
+  project, so two providers or brokers in one project share it.
 
 ## Tests
 

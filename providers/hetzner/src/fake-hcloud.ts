@@ -59,6 +59,8 @@ export interface FakeHcloud {
   throttle: number;
   /** What RateLimit-Remaining says (set by a test; the fake does not count). */
   remaining: number;
+  /** Set: RateLimit-Reset says the budget is full this many seconds from now (default: one second per call missing). */
+  resetAfter?: number | undefined;
   /** Set: writes answer 403 token_readonly. */
   readOnly: boolean;
   /** Set: the next server's host key is not the one its proof is for (a man in the middle). */
@@ -529,7 +531,7 @@ export async function startFakeHcloud(options: FakeHcloudOptions = {}): Promise<
             "content-type": "application/json",
             "ratelimit-limit": "3600",
             "ratelimit-remaining": String(fake.remaining),
-            "ratelimit-reset": String(Math.floor(Date.now() / 1000) + (3600 - fake.remaining)),
+            "ratelimit-reset": String(Math.floor(Date.now() / 1000) + (fake.resetAfter ?? 3600 - fake.remaining)),
           })
           .end(out.body),
       (error: unknown) => res.writeHead(500).end(String(error)),

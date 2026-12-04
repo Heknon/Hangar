@@ -177,6 +177,25 @@ export function hcloudClient(options: HcloudClientOptions) {
   const base = options.endpoint.replace(/\/+$/, "");
   const rate: RateState = { limit: 3600, remaining: 3600, reset: 0 };
   let calls = 0;
+  /** When the next held-back call may go: one queue for every call of this client. */
+  let nextSlot = 0;
+  /**
+   * How long one call takes to come back: RateLimit-Reset is when the budget is full again, and it refills evenly
+   * until then, so (reset - now) / (calls missing). A second when the answers said nothing usable.
+   */
+  const refillMs = () => {
+    const missing = rate.limit - rate.remaining;
+    const untilFull = rate.reset * 1000 - now();
+    return missing > 0 && untilFull > 0 ? Math.min(60_000, Math.max(1000, Math.ceil(untilFull / missing))) : 1000;
+  };
+  /** Waits for this call's slot, at least `gap` after the slot before it. */
+  const slot = async (gap: number) => {
+    const at = Math.max(now(), nextSlot);
+    nextSlot = at + gap;
+    const wait = nextSlot - now();
+    options.onWait?.(wait);
+    await sleep(wait);
+  };
 
   const remember = (headers: Record<string, string> | undefined) => {
     if (!headers) return;
@@ -193,13 +212,14 @@ export function hcloudClient(options: HcloudClientOptions) {
   const request = async <T>(method: string, path: string, body?: unknown, query: Record<string, string | number | undefined> = {}): Promise<T> => {
     const url = new URL(`${base}${path}`);
     for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== "") url.searchParams.set(key, String(value));
+    let backedOff = false;
     for (let attempt = 0; ; attempt++) {
-      // Near the limit, one call a second (what it refills at), so status polling and the reaper never use it up.
-      if (rate.remaining < RESERVE) {
-        const wait = 1000;
-        options.onWait?.(wait);
-        await sleep(wait);
-      }
+      // Near the limit, one call per refill (a second), so status polling and the reaper never use it up. The slots
+      // are shared: concurrent calls queue one behind another rather than all waking after the same sleep.
+      if (!backedOff && rate.remaining < RESERVE) await slot(refillMs());
+      backedOff = false;
+      // Counted before the answer says so, so calls already in flight are part of the budget.
+      rate.remaining = Math.max(0, rate.remaining - 1);
       calls++;
       let answer: { status: number; body: string; headers?: Record<string, string> };
       try {
@@ -227,10 +247,11 @@ export function hcloudClient(options: HcloudClientOptions) {
       }
       if (!/^[a-z_]{1,64}$/.test(code)) code = "unknown";
       if ((answer.status === 429 || code === "rate_limit_exceeded") && attempt < 5) {
-        // Back off until a call is free again: the budget refills by one each second.
-        const wait = Math.min(60_000, Math.max(1000, 1000 * 2 ** attempt));
-        options.onWait?.(wait);
-        await sleep(wait);
+        // Back off until a call is free again, by RateLimit-Reset (when the budget is full; it refills evenly until
+        // then) where that is later than the backoff. Every other call waits behind this one.
+        rate.remaining = Math.min(rate.remaining, 0);
+        await slot(Math.min(60_000, Math.max(1000 * 2 ** attempt, refillMs())));
+        backedOff = true;
         continue;
       }
       if (answer.status >= 500 && READS.has(method) && attempt < 2) {

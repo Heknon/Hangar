@@ -234,19 +234,38 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
     return file;
   };
 
-  // ---- shared lists: one call each per listCacheMs, however many statuses are asked ----
-  const cached = <T>(load: () => Promise<T>) => {
-    let held: { at: number; value: Promise<T> } | undefined;
+  // ---- shared lists: read once per listCacheMs or longer, however many statuses are asked ----
+  /**
+   * How long a list is shared. Hetzner allows 3600 calls an hour, and a list costs a call per 50 items, so a list
+   * of many pages is shared longer (listCacheMs for each 2.5 pages: two such lists then use at most about half
+   * the budget), and four times longer again while the budget is below a quarter.
+   */
+  const shareMs = (pages: number) => {
+    const { rate } = api.client;
+    return config.listCacheMs * Math.max(1, pages * 0.4) * (rate.remaining < rate.limit / 4 ? 4 : 1);
+  };
+  const cached = <T>(load: () => Promise<{ value: T; items: number }>) => {
+    let held: { at: number; value: Promise<T>; pages: number; stale: boolean } | undefined;
     return {
       get: () => {
-        if (!held || now() - held.at >= config.listCacheMs) {
-          const value = load();
-          held = { at: now(), value };
-          value.catch(() => (held = undefined));
+        if (!held || now() - held.at >= (held.stale ? config.listCacheMs : shareMs(held.pages))) {
+          const loading = load();
+          const entry = { at: now(), value: loading.then((l) => l.value), pages: 1, stale: false };
+          held = entry;
+          loading.then(
+            (l) => (entry.pages = Math.max(1, Math.ceil(l.items / 50))),
+            () => held === entry && (held = undefined),
+          );
         }
         return held.value;
       },
-      drop: () => (held = undefined),
+      /**
+       * After a change of this process's own: read again once listCacheMs has passed since the last read (changes
+       * follow operations, each costing more calls than the read).
+       */
+      drop: () => held && (held.stale = true),
+      /** Applies a change this process made to the list held, so status sees it without a read. */
+      patch: (change: (value: T) => T) => held && (held.value = held.value.then(change)),
     };
   };
   const toDef = (key: HcloudSshKey): Def | undefined => {
@@ -255,8 +274,19 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
     const dead = deadOf(key);
     return { key, meta: dead && meta.phase !== "deleted" ? { ...meta, phase: "deleted", kept: dead === "kept" && !!meta.volumeId } : meta, ...(dead ? { dead } : {}) };
   };
-  const allDefs = cached(async () => (await api.sshKeys({ ...ours, [LABEL.role]: "definition" })).map(toDef).filter((d): d is Def => !!d));
-  const allServers = cached(() => api.servers(ours));
+  const allDefs = cached(async () => {
+    const keys = await api.sshKeys({ ...ours, [LABEL.role]: "definition" });
+    return { value: keys.map(toDef).filter((d): d is Def => !!d), items: keys.length };
+  });
+  const allServers = cached(async () => {
+    const servers = await api.servers(ours);
+    return { value: servers, items: servers.length };
+  });
+  /** The definition this process just wrote, in the list held (a heartbeat's write needs no new read). */
+  const patchDef = (key: HcloudSshKey) => {
+    const def = toDef(key);
+    allDefs.patch((defs) => [...defs.filter((d) => d.key.id !== key.id), ...(def ? [def] : [])]);
+  };
   const dropCaches = () => {
     allDefs.drop();
     allServers.drop();
@@ -311,7 +341,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
           if (after) await api.updateSshKey(id, { labels: defLabels({ ...rest, phase: "deleted", kept: deadOf(after) === "kept" && !!meta.volumeId, deletedAt: iso() }) }).catch(() => undefined);
           throw deletedError();
         }
-        allDefs.drop();
+        patchDef(after);
       });
     writes.set(meta.envId, write);
     void write.finally(() => writes.get(meta.envId) === write && writes.delete(meta.envId)).catch(() => undefined);
@@ -876,7 +906,10 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       const state = meta.busy!.verb === "pause" ? "pausing" : "provisioning";
       return { ...statusBase(meta), state, ...(meta.busy!.phase ? { phase: meta.busy!.phase } : {}) };
     }
-    const server = (await allServers.get()).find((s) => s.labels[LABEL.env] === envId && s.labels[LABEL.role] === "env" && !madeElsewhere(s.labels, meta) && (!meta.server || s.id === meta.server.id));
+    const isIts = (s: HcloudServer) => s.labels[LABEL.env] === envId && s.labels[LABEL.role] === "env" && !madeElsewhere(s.labels, meta) && (!meta.server || s.id === meta.server.id);
+    // A server newer than the list held (the list is shared for a while) is read on its own before it counts as gone.
+    const listed = (await allServers.get()).find(isIts);
+    const server = listed ?? (meta.server ? await api.server(meta.server.id).then((s) => (s && isIts(s) ? s : undefined)) : undefined);
     if (!server) {
       if (meta.phase === "paused") return { ...statusBase(meta), state: "paused" };
       if (meta.phase === "creating") return failed(meta, "backend_unavailable", "its create was interrupted before it finished; delete it and create it again", true);
@@ -1044,6 +1077,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       try {
         const key = await api.createSshKey({ name: defName(meta), public_key: envSshKey(secret, prefix, envId, requestId).publicKey, labels: defLabels(meta) });
         keyIds.set(madeFor(meta), key.id);
+        patchDef(key);
       } catch (error) {
         if (!isHcloudError(error, "uniqueness_error")) throw error;
         // The same request, made by a concurrent try: its answer.
@@ -1051,7 +1085,6 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
         if (same) return { envId, state: (await statusOf(envId)).state };
         throw new HangarError("conflict", `environment ${envId} is being made by another request`);
       }
-      allDefs.drop();
       track(meta, "create", { ...statusBase(meta), state: "provisioning", phase: "volume" }, (entry) => provision(entry, meta, request, kept, kept ? [{ location: kept.location.name, type: picks[0]!.type }] : picks), { fail: failedCreate(meta) });
       return { envId, state: "provisioning" as const };
     },
@@ -1145,7 +1178,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
         // The rename first: work for this request anywhere stops at its next write and undoes what it made.
         await api.updateSshKey(def.key.id, { name: `${def.key.name}-${kept ? "kept" : "deleted"}` });
         const { busy: _busy, ...rest } = meta;
-        await api.updateSshKey(def.key.id, { labels: defLabels({ ...rest, phase: "deleted", kept, deletedAt: iso() }) });
+        patchDef(await api.updateSshKey(def.key.id, { labels: defLabels({ ...rest, phase: "deleted", kept, deletedAt: iso() }) }));
       }
       for (const server of await serversOf(envId)) {
         await api.deleteServer(server.id);
