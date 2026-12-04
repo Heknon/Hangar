@@ -1,6 +1,14 @@
 # Telemetry and privacy
 
-Hangar sends nothing anywhere unless you configure where it goes. It never phones home and never checks for updates, so an air-gapped install needs nothing turned off.
+Hangar sends no logs, traces or metrics anywhere unless you configure where they go. It never phones home and never checks for updates. It makes one request of its own by default, for exchange rates, described under [Outbound requests](#outbound-requests) with how to turn it off.
+
+## Outbound requests
+
+Without any configuration, the broker makes one kind of request to the internet: it fetches the European Central Bank's daily reference rates from `www.ecb.europa.eu`, at most once a day, to convert prices in other currencies (Hetzner's euros) to US dollars. The request carries nothing about you, your users or your environments. The broker fetches on its own schedule; `GET /v1/exchange-rates`, which anyone may call, only serves the rates it already has.
+
+To turn it off, set `cost.exchangeRates` in `broker.yaml` to fixed rates (`source: fixed`, with `asOf` and `perUsd`) or to `source: none`. [Pricing and currencies](../pricing.md#currencies) has the settings.
+
+Everything else that leaves the broker goes where you point it: the providers you add (AWS's and Hetzner's APIs, their price lists included), sign-in providers, forges, webhooks, snapshot stores and the telemetry endpoints below.
 
 ## Logs
 

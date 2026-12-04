@@ -1,6 +1,6 @@
 # Air-gapped installs
 
-Hangar runs inside networks with no route to the internet. At runtime it fetches nothing, pulls no `latest` tag and checks for no updates. These docs are served by the broker itself, so they are there too.
+Hangar runs inside networks with no route to the internet. At runtime it pulls no `latest` tag and checks for no updates. The one request it makes on its own by default, for the European Central Bank's exchange rates, is turned off with one setting, shown below. These docs are served by the broker itself, so they are there too.
 
 Getting Hangar in is a two-step transfer: on a connected machine you fetch and verify every artifact of a release into one file, carry that file across, and inside you verify every artifact again before anything is published.
 
@@ -54,7 +54,7 @@ Point the broker and its providers at the internal copies:
 - an Artifactory instance for packages, set once under `artifactory` in `policy.yaml`, so `pip`, `npm`, `apt` and the other package managers in environments use only its approved repositories;
 - your corporate CA under `ca` in `policy.yaml`, which environments add to their trust stores.
 
-Two settings in `broker.yaml` need a value of their own without the internet:
+One setting in `broker.yaml` needs a value of its own without the internet: the exchange rates. By default the broker fetches the European Central Bank's daily reference rates (`source: ecb`) from `www.ecb.europa.eu`, at most once a day. Set fixed rates instead:
 
 ```yaml
 # broker.yaml
@@ -65,7 +65,7 @@ cost:
     perUsd: { EUR: 0.94 }
 ```
 
-Exchange rates come from the ECB by default; inside an air gap, set `fixed` rates or `none`. Cost estimates use the bundled sample prices, which need no network.
+Or set `source: none`, and amounts in other currencies, such as Hetzner's euros, stay unpriced. Left at `ecb` inside an air gap, the broker keeps trying, logs one warning and leaves those amounts unpriced. Cost estimates fall back to the bundled sample prices, which need no network.
 
 ## The Kubernetes provider in restricted clusters
 

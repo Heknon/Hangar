@@ -60,15 +60,38 @@ export interface CurrenciesOptions {
   requireOrg: (user: Principal, slug: string, role: "member" | "admin") => Promise<void>;
 }
 
+/** How often the broker asks its rates source on its own: the ECB's are fetched at most once a day whatever this is. */
+export const RATES_REFRESH_MS = 3_600_000;
+
 export class Currencies {
   readonly #options: CurrenciesOptions;
+  /** The rates the last ask returned, for those who must not cause one (GET /v1/exchange-rates, anonymous). */
+  #held: ExchangeRates | undefined;
   constructor(options: CurrenciesOptions) {
     this.#options = options;
   }
 
-  /** The rates in force, or none (the ECB unreachable and none set). */
+  /** The rates in force, or none (the ECB unreachable and none set). May fetch them (at most once a day). */
   async rates(): Promise<ExchangeRates | undefined> {
-    return this.#options.rates().catch(() => undefined);
+    const rates = await this.#options.rates().catch(() => undefined);
+    this.#held = rates;
+    return rates;
+  }
+
+  /** The rates already at hand, without asking for any: none until the broker's own refresh, or a signed-in request, got them. */
+  held(): ExchangeRates | undefined {
+    return this.#held;
+  }
+
+  /**
+   * Asks for the rates now and every `everyMs` (RATES_REFRESH_MS) on the broker's own schedule, so `held` has them
+   * without an anonymous request ever causing a fetch. Returns the stop.
+   */
+  startRefresh(everyMs = RATES_REFRESH_MS): () => void {
+    void this.rates();
+    const timer = setInterval(() => void this.rates(), everyMs);
+    timer.unref?.();
+    return () => clearInterval(timer);
   }
 
   /** What the caller sees amounts in: an org's choice when asked for one (`?org=`), else their own, else dollars. */

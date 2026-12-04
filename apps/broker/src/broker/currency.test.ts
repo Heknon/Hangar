@@ -85,6 +85,30 @@ describe("currencies", () => {
     expect(ecb.asked()).toBe(1);
   });
 
+  it("serve anyone only the rates already held: an anonymous request never fetches them", async () => {
+    const ecb = await ecbServer();
+    const t = await setup({ source: "ecb", url: ecb.url, allowPrivate: ["127.0.0.1/32"] });
+    const anonymous = async () => {
+      const response = await fetch(`${t.broker.url}/v1/exchange-rates`);
+      expect(response.status).toBe(200);
+      return (await response.json()) as { rates?: { source: string; perUsd: Record<string, number> } };
+    };
+    // Nothing held yet (this test broker runs no timers): no rates, and the ECB was not asked.
+    for (let i = 0; i < 3; i++) expect(await anonymous()).toEqual({});
+    expect(ecb.asked()).toBe(0);
+    // The broker's own refresh fetches them; from then on they are served, still without another fetch.
+    const stop = t.broker.broker.currencies.startRefresh(60_000);
+    try {
+      for (let i = 0; i < 50 && !t.broker.broker.currencies.held(); i++) await Bun.sleep(20);
+      expect(ecb.asked()).toBe(1);
+      expect((await anonymous()).rates).toMatchObject({ source: "ecb", perUsd: { EUR: 0.8 } });
+      await anonymous();
+      expect(ecb.asked()).toBe(1);
+    } finally {
+      stop();
+    }
+  });
+
   it("leave euros unpriced when the broker has no rates at all", async () => {
     const t = await setup({ source: "none" });
     const env = await t.create("unconverted");

@@ -602,7 +602,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     // The API's own description, generated from these routes (openapi/spec.ts); public, like the docs it feeds.
     if (method === "GET" && path === "/v1/openapi.json") return sendJson(res, 200, (openApi ??= openApiDocument(API_ROUTES)));
     if (method === "GET" && path === "/v1/exchange-rates") {
-      const rates = await broker.currencies.rates();
+      // Anyone may ask, so this never fetches: it serves what the broker's own refresh (or a signed-in request) got.
+      const rates = broker.currencies.held();
       return sendJson(res, 200, rates ? { rates } : {}, { "cache-control": "public, max-age=3600" });
     }
     if (method === "GET" && path === "/readyz") {

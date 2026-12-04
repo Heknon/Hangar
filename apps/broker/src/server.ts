@@ -166,8 +166,14 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
     await close().catch(() => undefined);
     throw error;
   }
-  // In external mode nothing runs until a scheduler calls POST /internal/tick/<job>.
-  stopTimers = reaper !== false && config.background.mode === "in-process" ? broker.jobs.startTimers() : () => {};
+  // In external mode nothing runs until a scheduler calls POST /internal/tick/<job>. Exchange rates are each
+  // broker's own (held in memory), so each refreshes them on its own schedule; in external mode, signed-in
+  // requests that need rates refresh them.
+  if (reaper !== false && config.background.mode === "in-process") {
+    const stopJobs = broker.jobs.startTimers();
+    const stopRates = broker.currencies.startRefresh();
+    stopTimers = () => (stopJobs(), stopRates());
+  } else stopTimers = () => {};
   return {
     broker,
     server,

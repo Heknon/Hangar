@@ -1785,7 +1785,10 @@ The broker's static handler (`static.ts`) serves `/docs/<page>` from `<page>.htm
 `docs/404.html` with 404 for any other path under `/docs`, in both modes. `/site/**` is never served directly.
 In cloud mode, `/` without a session cookie is the landing page and with one is the console (`Vary: Cookie`);
 self-hosted, `/` is always the console's sign-in. `GET /v1/exchange-rates` (public) gives the calculator the
-broker's exchange rates, so it shows every amount in US dollars as the console does.
+broker's exchange rates, so it shows every amount in US dollars as the console does. It serves only the rates
+the broker already holds (`Currencies.held`) and never fetches for the request: each broker asks its rates
+source when it starts and hourly after (`startRefresh`, with the in-process timers; in external mode signed-in
+requests that need rates refresh them), and the ECB's are fetched at most once a day whatever asks.
 
 What the pages say is read from the code, and `apps/site/src/site.test.ts` fails when it drifts:
 docs/reference/cli.md is written from the CLI's command definitions (`bun run generate`); the providers table
