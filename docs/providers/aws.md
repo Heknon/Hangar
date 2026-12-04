@@ -116,8 +116,8 @@ days. An operator can keep the key in AWS KMS instead, so it never leaves KMS:
 # broker.yaml
 identitySigning:
   kms:
-    keyArn: arn:aws:kms:eu-central-1:111122223333:key/0f1e2d3c-...
-    # previousKeyArns: [arn:aws:kms:eu-central-1:111122223333:key/9a8b7c6d-...]   # after a rotation
+    keyArn: arn:aws:kms:eu-central-1:111122223333:key/0f1e2d3c-4b5a-6978-8091-a2b3c4d5e6f7
+    # previousKeyArns: [arn:aws:kms:eu-central-1:111122223333:key/9a8b7c6d-5e4f-3a2b-1c0d-e9f8a7b6c5d4]   # after a rotation
     # accessKeyIdEnv: HANGAR_KMS_ACCESS_KEY_ID          # the broker's credentials for KMS (defaults shown)
     # secretAccessKeyEnv: HANGAR_KMS_SECRET_ACCESS_KEY
     # sessionTokenEnv: HANGAR_KMS_SESSION_TOKEN

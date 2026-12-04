@@ -37,6 +37,7 @@ Every amount says which source priced it. An environment nothing can price says 
 A rate card in `policy.yaml`:
 
 ```yaml
+# policy.yaml
 cost:
   currency: USD
   sources: [live, bundled, ratecard]
@@ -90,9 +91,10 @@ The rates come from `cost.exchangeRates` in `broker.yaml`:
 | `none` | No conversion. Estimates in another currency stay unpriced. |
 
 ```yaml
+# broker.yaml
 cost:
   exchangeRates:
-    fixed:
-      asOf: "2026-11-28"
-      perUsd: { EUR: 0.94, GBP: 0.79 }
+    source: fixed
+    asOf: "2026-11-28"
+    perUsd: { EUR: 0.94, GBP: 0.79 }
 ```

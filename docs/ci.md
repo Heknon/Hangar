@@ -40,6 +40,7 @@ The CLI's exit codes tell a script what went wrong: 0 worked, 1 failed, 2 usage 
 ## GitHub Actions
 
 ```yaml
+# .github/workflows/test.yml
 name: test
 on: [push, pull_request]
 
@@ -71,6 +72,7 @@ Hangar does not publish release binaries yet, so `HANGAR_CLI_URL` points at a co
 ## GitLab CI
 
 ```yaml
+# .gitlab-ci.yml
 test:
   image: debian:bookworm-slim
   variables:

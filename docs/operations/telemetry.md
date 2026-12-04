@@ -29,6 +29,7 @@ Environments send their bootstrap spans to `telemetry.environmentEndpoint`, whic
 ## Metrics
 
 ```yaml
+# broker.yaml
 telemetry:
   metrics:
     listen: { host: 127.0.0.1, port: 9464 }

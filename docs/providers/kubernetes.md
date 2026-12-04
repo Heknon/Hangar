@@ -41,6 +41,7 @@ Use the `openshift` kind for an OpenShift cluster: it runs under the restricted 
 For a shared provider, write its settings to a file and have the broker run it:
 
 ```yaml
+# broker.yaml
 providers:
   cluster:
     cli: ["hangar", "provider", "serve", "kubernetes", "--config", "/etc/hangar/kubernetes.yaml"]

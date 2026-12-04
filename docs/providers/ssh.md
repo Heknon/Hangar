@@ -21,6 +21,7 @@ ssh-keyscan -t ed25519 build-1.internal build-2.internal > /etc/hangar/ssh_known
 Write the provider's settings to a YAML file:
 
 ```yaml
+# /etc/hangar/ssh-provider.yaml
 hosts:
   - { name: b1, address: build-1.internal, user: hangar, publishHost: 10.0.4.11, maxEnvs: 8 }
   - { name: b2, address: build-2.internal, user: hangar, publishHost: 10.0.4.12, bin: docker }
@@ -46,6 +47,7 @@ region: eu-de
 Then add it to `broker.yaml`:
 
 ```yaml
+# broker.yaml
 providers:
   build-hosts:
     cli: ["hangar", "provider", "serve", "ssh", "--config", "/etc/hangar/ssh-provider.yaml"]

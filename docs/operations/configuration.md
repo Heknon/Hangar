@@ -11,6 +11,7 @@ Paths in the file are relative to the file. The broker refuses a file with an un
 ## Addresses
 
 ```yaml
+# broker.yaml
 instanceName: acme
 publicUrl: https://hangar.acme.internal
 gatewayUrl: wss://gw.acme.internal
@@ -27,6 +28,7 @@ listen: { host: 0.0.0.0, port: 8080 }
 ## State and secrets
 
 ```yaml
+# broker.yaml
 dataDir: /var/lib/hangar
 database:
   url: postgres://hangar@db.acme.internal:5432/hangar
@@ -51,6 +53,7 @@ Without an encryption key the broker generates one into `dataDir`, which works f
 ## Sign-in
 
 ```yaml
+# broker.yaml
 auth:
   admins: [ada]
   providers:
@@ -76,6 +79,7 @@ You can combine OIDC, LDAP and Hangar's own password accounts; the sign-in page 
 ## Providers
 
 ```yaml
+# broker.yaml
 providers:
   cluster:
     cli: ["hangar", "provider", "serve", "kubernetes", "--config", "kubernetes.yaml"]
@@ -89,6 +93,7 @@ Each entry under `providers` is a provider the broker runs as a CLI (`cli`) or r
 ## Templates, policy and images
 
 ```yaml
+# broker.yaml
 templates: ./templates
 defaultTemplate: default
 policy: ./policy.yaml
@@ -102,6 +107,7 @@ bundleManifest: /opt/hangar-bundle/manifest.json
 ## The gateway
 
 ```yaml
+# broker.yaml
 gatewaySecret: "a-long-random-string-shared-with-the-gateway"
 gateway:
   listen: { host: 0.0.0.0, port: 8081 }
@@ -112,6 +118,7 @@ With a `gateway` section, `hangar server start` runs the gateway in the same pro
 ## Snapshots
 
 ```yaml
+# broker.yaml
 snapshots:
   store: { kind: s3, endpoint: https://minio.acme.internal:9000, bucket: hangar }
 ```
@@ -121,6 +128,7 @@ Without `snapshots`, they go to `<dataDir>/snapshots`. Policy turns snapshots on
 ## Forges
 
 ```yaml
+# broker.yaml
 forges:
   - host: gitlab.acme.internal
     kind: gitlab

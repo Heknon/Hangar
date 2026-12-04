@@ -57,11 +57,12 @@ Point the broker and its providers at the internal copies:
 Two settings in `broker.yaml` need a value of their own without the internet:
 
 ```yaml
+# broker.yaml
 cost:
   exchangeRates:
-    fixed:
-      asOf: "2026-11-28"
-      perUsd: { EUR: 0.94 }
+    source: fixed
+    asOf: "2026-11-28"
+    perUsd: { EUR: 0.94 }
 ```
 
 Exchange rates come from the ECB by default; inside an air gap, set `fixed` rates or `none`. Cost estimates use the bundled sample prices, which need no network.

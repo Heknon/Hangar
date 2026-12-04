@@ -9,6 +9,7 @@ The Docker provider runs each environment as a container on one Docker or rootle
 The provider is part of the `hangar` binary, so the broker runs it as a CLI provider with nothing else installed:
 
 ```yaml
+# broker.yaml
 providers:
   docker:
     cli: ["hangar", "provider", "serve", "docker"]
