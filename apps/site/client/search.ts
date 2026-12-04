@@ -66,6 +66,17 @@ export function startSearch(): void {
   if (!dialog) return;
   const input = dialog.querySelector<HTMLInputElement>("input")!;
   const list = dialog.querySelector<HTMLUListElement>(".search-results")!;
+  // Said aloud as it changes: no results, or an index that did not load. The listbox holds only options.
+  const status = dialog.querySelector<HTMLElement>("[data-search-status]")!;
+  const say = (text: string) => {
+    status.textContent = text;
+    status.hidden = !text;
+  };
+  /** The combobox's state: whether its listbox shows options, and which one is active. */
+  const expanded = (open: boolean) => {
+    input.setAttribute("aria-expanded", String(open));
+    if (!open) input.removeAttribute("aria-activedescendant");
+  };
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   for (const key of document.querySelectorAll<HTMLElement>("[data-search-key]")) key.textContent = mac ? "⌘ K" : "Ctrl K";
   for (const button of document.querySelectorAll<HTMLButtonElement>("[data-search-open]")) {
@@ -87,10 +98,8 @@ export function startSearch(): void {
         entries = [];
         loading = undefined;
         list.innerHTML = "";
-        const li = document.createElement("li");
-        li.className = "search-empty";
-        li.textContent = "The search index did not load. Reload the page to try again, or use the pages list.";
-        list.append(li);
+        expanded(false);
+        say("The search index did not load. Reload the page to try again, or use the pages list.");
       }));
 
   const results = () => [...list.querySelectorAll<HTMLAnchorElement>("a")];
@@ -106,17 +115,17 @@ export function startSearch(): void {
     if (!entries) return;
     const query = input.value.trim();
     list.innerHTML = "";
+    expanded(false);
+    say("");
     if (!query) return;
     const found = rank(entries, query);
     if (!found.length) {
-      const li = document.createElement("li");
-      li.className = "search-empty";
-      li.textContent = `Nothing in the docs matches "${query}".`;
-      list.append(li);
+      say(`Nothing in the docs matches "${query}".`);
       return;
     }
     for (const [i, entry] of found.entries()) {
       const li = document.createElement("li");
+      li.setAttribute("role", "presentation");
       const a = document.createElement("a");
       a.href = entry.u;
       a.id = `search-result-${i}`;
@@ -135,6 +144,7 @@ export function startSearch(): void {
       li.append(a);
       list.append(li);
     }
+    expanded(true);
     select(0);
   };
   const open = () => {
@@ -146,6 +156,7 @@ export function startSearch(): void {
   };
   const close = () => {
     dialog.hidden = true;
+    expanded(false);
     if (opener instanceof HTMLElement) opener.focus();
   };
 

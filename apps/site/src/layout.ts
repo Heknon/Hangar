@@ -109,8 +109,9 @@ ${toc.length > 1 ? html`<aside class="toc" aria-label="On this page"><p class="n
 <div class="search" role="dialog" aria-modal="true" aria-label="Search the docs" hidden data-search>
 <div class="search-box">
 <label class="sr-only" for="search-input">Search the docs</label>
-<input id="search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false">
-<ul class="search-results" role="listbox" aria-label="Results"></ul>
+<input id="search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results">
+<ul class="search-results" id="search-results" role="listbox" aria-label="Results"></ul>
+<p class="search-empty" role="status" data-search-status hidden></p>
 <p class="search-hint"><kbd>↑</kbd> <kbd>↓</kbd> to move, <kbd>Enter</kbd> to open, <kbd>Esc</kbd> to close</p>
 </div>
 </div>`,

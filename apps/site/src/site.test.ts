@@ -5,7 +5,7 @@ import { join, relative, sep } from "node:path";
 import { Spec } from "@hangar/protocol";
 import { BILLING_DEFAULTS } from "../../broker/src/config.ts";
 import { fullTree } from "../../cli/src/commands/full.ts";
-import { loadSpec, operationsByTag } from "./api.ts";
+import { answerText, loadSpec, operationsByTag } from "./api.ts";
 import { buildSite, consoleTokens, type BuildResult } from "./build.ts";
 import { CLI_REFERENCE_PATH, cliReference } from "./cli-reference.ts";
 import { DEMO_IDS, normalize, readDemo, recordDemo } from "./demo.ts";
@@ -53,6 +53,20 @@ describe("drift", () => {
 
   it("has the CLI reference the CLI's own definitions write (bun run generate)", () => {
     expect(readFileSync(CLI_REFERENCE_PATH, "utf8")).toBe(cliReference());
+  });
+
+  it("describes each success answer, never by repeating the operation's summary", () => {
+    const echoes: string[] = [];
+    for (const { op } of [...operationsByTag(loadSpec()).values()].flat()) {
+      for (const [status, r] of Object.entries(op.responses)) {
+        if (!/^2\d\d$/.test(status)) continue;
+        const text = answerText(status, r.description, op.summary);
+        if (!text || text === op.summary) echoes.push(`${op.operationId} ${status}: ${text}`);
+      }
+    }
+    expect(echoes).toEqual([]);
+    const page = readFileSync(join(out, "docs", "api", "environments.html"), "utf8");
+    expect(page).toContain("<td><code>202</code></td><td>Accepted: the work goes on in the background");
   });
 
   it("documents every API operation", () => {
@@ -209,6 +223,14 @@ describe("the built site", () => {
     } finally {
       rmSync(empty, { recursive: true, force: true });
     }
+  });
+
+  it("marks the docs search up as a combobox over a listbox, with its messages in a status", () => {
+    const page = readFileSync(join(out, "docs", "index.html"), "utf8");
+    const input = /<input id="search-input"[^>]*>/.exec(page)?.[0] ?? "";
+    for (const attr of ['role="combobox"', 'aria-autocomplete="list"', 'aria-expanded="false"', 'aria-controls="search-results"']) expect(input).toContain(attr);
+    expect(page).toContain('<ul class="search-results" id="search-results" role="listbox"');
+    expect(page).toContain('role="status" data-search-status');
   });
 
   it("links to the repository only for files it has", () => {

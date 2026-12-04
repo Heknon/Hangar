@@ -212,12 +212,26 @@ ${tabs.map(([label, lang, code], i) => html`<div class="tab-panel" role="tabpane
 </div>`;
 }
 
+/** What a success status means, for an answer whose own description only repeats the operation's summary. */
+const SUCCESS: Record<string, string> = {
+  "200": "Done",
+  "201": "Created",
+  "202": "Accepted: the work goes on in the background",
+  "204": "Done, with no body",
+};
+
+/** A response's description, unless it only repeats the operation's summary: then what its status means. */
+export function answerText(status: string, description: string | undefined, summary: string | undefined): string {
+  if (description && description !== summary) return description;
+  return SUCCESS[status] ?? (description || "");
+}
+
 function responses(spec: OpenApi, op: Operation): Raw {
   const rows = Object.entries(op.responses).filter(([status]) => status !== "default");
   return html`<div class="table-wrap"><table class="responses"><thead><tr><th>Status</th><th>Answer</th></tr></thead><tbody>${rows.map(([status, r]) => {
     const [type, content] = Object.entries(r.content ?? {})[0] ?? [];
     const schema = content?.itemSchema ?? content?.schema;
-    return html`<tr><td><code>${status}</code></td><td>${r.description ?? ""}${type ? html` <span class="muted">(<code>${type}</code>${schema ? html`, <code>${typeOf(spec, schema)}</code>` : ""})</span>` : ""}</td></tr>`;
+    return html`<tr><td><code>${status}</code></td><td>${answerText(status, r.description, op.summary)}${type ? html` <span class="muted">(<code>${type}</code>${schema ? html`, <code>${typeOf(spec, schema)}</code>` : ""})</span>` : ""}</td></tr>`;
   })}<tr><td><code>4xx</code>, <code>5xx</code></td><td>An <code>ErrorResponse</code>: <code>{ "error": { "code", "message", "retryable" } }</code></td></tr></tbody></table></div>`;
 }
 
