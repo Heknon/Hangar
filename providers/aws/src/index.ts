@@ -29,6 +29,7 @@ import { userData } from "./scripts.ts";
 import { ssmRunner } from "./ssm-runner.ts";
 
 export * from "./bucket.ts";
+export * from "./connection.ts";
 export * from "./api.ts";
 export * from "./config.ts";
 export * from "./permissions.ts";

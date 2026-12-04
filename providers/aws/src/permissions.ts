@@ -155,6 +155,79 @@ export const AWS_PERMISSIONS: AwsPermission[] = [
 export const UNSCOPED_NOTE =
   "Describe, Pricing and Cost Explorer actions cannot be scoped by tag: the role can read every EC2 resource's description and every price in the account. Everything it changes is limited to resources tagged hangar-managed=true.";
 
+/** One SimulatePrincipalPolicy question: these actions on a resource like the provider's, in the context it acts in. */
+export interface Simulation {
+  permission: AwsPermission;
+  actions: string[];
+  resource: string;
+  context: Record<string, string>;
+}
+
+/**
+ * What the connection test asks IAM's policy simulator, per permission: each action on a resource shaped like the
+ * ones the provider uses (a tagged instance, a parameter under /hangar/, the instance role), with the tag or the
+ * create action in the context, so a statement scoped by ARN or by tag is matched as it would be for real. The
+ * bucket's are asked only with a bucket, and making it only when the provider makes it.
+ */
+export function simulationPlan(ids: { partition: string; account: string; region: string; roleArn: string; bucket?: string | undefined; createBucket?: boolean }, permissions: readonly AwsPermission[] = AWS_PERMISSIONS): Simulation[] {
+  const { partition: p, account, region } = ids;
+  const ec2 = (resource: string, own = true) => `arn:${p}:ec2:${region}:${own ? account : ""}:${resource}`;
+  const instance = ec2("instance/i-0123456789abcdef0");
+  const volume = ec2("volume/vol-0123456789abcdef0");
+  const tagged = { [`aws:ResourceTag/${MANAGED_TAG}`]: "true" };
+  const tagging = { [`aws:RequestTag/${MANAGED_TAG}`]: "true" };
+  const plan: Simulation[] = [];
+  const ask = (permission: AwsPermission, actions: string[], resource: string, context: Record<string, string> = {}) => plan.push({ permission, actions, resource, context });
+  for (const permission of permissions) {
+    switch (permission.name) {
+      case "launch instances, volumes and network interfaces":
+        ask(permission, ["ec2:RunInstances"], instance, tagging);
+        ask(permission, ["ec2:CreateVolume"], volume, tagging);
+        break;
+      case "launch from images, subnets and security groups":
+        ask(permission, permission.actions, ec2("image/ami-0123456789abcdef0", false));
+        break;
+      case "tag what it makes":
+        ask(permission, permission.actions, instance, { "ec2:CreateAction": "RunInstances" });
+        break;
+      case "start, stop and remove its own instances and volumes":
+        ask(permission, permission.actions.filter((a) => a !== "ec2:DeleteVolume"), instance, tagged);
+        ask(permission, ["ec2:DeleteVolume"], volume, tagged);
+        break;
+      case "run commands on its own instances":
+        ask(permission, permission.actions, instance, { [`ssm:resourceTag/${MANAGED_TAG}`]: "true" });
+        break;
+      case "keep environment definitions":
+        ask(permission, permission.actions, `arn:${p}:ssm:${region}:${account}:parameter/hangar/check`);
+        break;
+      case "read the Ubuntu AMI id":
+        ask(permission, permission.actions, `arn:${p}:ssm:${region}::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id`);
+        break;
+      case "pass the instance role":
+        ask(permission, permission.actions, `arn:${p}:iam::${account}:role/hangar-instance`, { "iam:PassedToService": "ec2.amazonaws.com" });
+        break;
+      case "disk snapshots":
+        ask(permission, ["ec2:CreateSnapshot"], volume, { ...tagged, ...tagging });
+        ask(permission, ["ec2:DeleteSnapshot"], ec2("snapshot/snap-0123456789abcdef0", false), tagged);
+        break;
+      case "snapshot bucket":
+        if (!ids.bucket) break;
+        ask(permission, permission.actions.filter((a) => a !== "s3:ListBucket"), `arn:${p}:s3:::${ids.bucket}/hangar-check`);
+        ask(permission, ["s3:ListBucket"], `arn:${p}:s3:::${ids.bucket}`);
+        break;
+      case "make the snapshot bucket":
+        if (ids.bucket && ids.createBucket) ask(permission, permission.actions, `arn:${p}:s3:::${ids.bucket}`);
+        break;
+      case "check its own permissions":
+        ask(permission, permission.actions, ids.roleArn);
+        break;
+      default:
+        ask(permission, permission.actions, "*");
+    }
+  }
+  return plan;
+}
+
 /** Every action the list grants, once. */
 export const allActions = (permissions: readonly AwsPermission[] = AWS_PERMISSIONS) => [...new Set(permissions.flatMap((p) => p.actions))].sort();
 

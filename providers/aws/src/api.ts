@@ -352,14 +352,15 @@ export function awsApi(client: AwsClient) {
       const answer = await client.query("sts", "GetCallerIdentity");
       return { account: text(answer, "GetCallerIdentityResult.Account") ?? "", arn: text(answer, "GetCallerIdentityResult.Arn") ?? "" };
     },
-    /** iam:SimulatePrincipalPolicy for each action, with the hangar-managed tag in the request's context. */
-    async simulate(principalArn: string, actions: readonly string[], context: Record<string, string>): Promise<Map<string, string>> {
+    /** iam:SimulatePrincipalPolicy for each action on `resource` (default `*`), with `context` (the hangar-managed tag). */
+    async simulate(principalArn: string, actions: readonly string[], context: Record<string, string>, resource?: string): Promise<Map<string, string>> {
       const decisions = new Map<string, string>();
       for (let i = 0; i < actions.length; i += 100) {
         let marker: string | undefined;
         do {
           const answer = await client.query("iam", "SimulatePrincipalPolicy", {
             PolicySourceArn: principalArn,
+            ...(resource ? { "ResourceArns.member.1": resource } : {}),
             ...Object.fromEntries(actions.slice(i, i + 100).map((action, j) => [`ActionNames.member.${j + 1}`, action])),
             ...Object.fromEntries(
               Object.entries(context).flatMap(([key, value], j) => [

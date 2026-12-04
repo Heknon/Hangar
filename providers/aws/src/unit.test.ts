@@ -8,7 +8,8 @@ import { awsClient, fetchTransport, type Transport } from "@hangar/aws";
 import { checkBucket, createBucket } from "./bucket.ts";
 import { bundledSheet } from "@hangar/pricing";
 import { configFromArgs, main } from "./main.ts";
-import { allActions, AWS_PERMISSIONS, MANAGED_TAG, rolePolicy, UNSCOPED_NOTE } from "./permissions.ts";
+import { allActions, AWS_PERMISSIONS, MANAGED_TAG, rolePolicy, simulationPlan, UNSCOPED_NOTE } from "./permissions.ts";
+import { testConnection } from "./connection.ts";
 import { awsLivePricing, onDemandPrice } from "./pricing.ts";
 import { helpersScript, userData } from "./scripts.ts";
 import { openAnswer, sealAnswer, sealRequest } from "./seal.ts";
@@ -181,6 +182,52 @@ describe("the snapshot bucket", () => {
   it("checks an existing one by writing, reading and deleting, and says which step failed", async () => {
     expect(await checkBucket(options("hangar-snaps"))).toEqual({ ok: true });
     expect(await checkBucket(options("not-there"))).toEqual({ ok: false, step: "write", reason: "S3 answered NoSuchBucket" });
+  });
+});
+
+describe("the connection test", () => {
+  let fake: FakeAws;
+  beforeAll(async () => {
+    fake = await startFakeAws({ region: "eu-central-1" });
+  });
+  afterAll(async () => fake.close());
+  const run = (extra: Partial<Parameters<typeof testConnection>[0]> = {}) =>
+    testConnection({ region: fake.region, roleArn: fake.roleArn, externalId: fake.externalId, credentials: () => fake.credentials, client: { endpoints: fake.endpoints }, ...extra });
+
+  it("signs in, assumes the role, finds every permission and checks the bucket", async () => {
+    const checks = await run({ snapshotBucket: "hangar-test-snaps", createBucket: true });
+    expect(checks.filter((c) => !c.ok)).toEqual([]);
+    expect(checks.map((c) => c.name)).toEqual(["signs in", "assumes the role", "permissions", "what cannot be scoped", "snapshot bucket"]);
+    expect(checks.find((c) => c.name === "what cannot be scoped")!.message).toContain("Describe, Pricing and Cost Explorer");
+  });
+
+  it("names the missing permissions, failing only for required ones", async () => {
+    fake.denied.add("ec2:TerminateInstances");
+    fake.denied.add("ce:GetCostAndUsage");
+    try {
+      const checks = await run();
+      expect(checks.find((c) => c.name === "permissions")).toMatchObject({ ok: false, message: expect.stringContaining("start, stop and remove its own instances and volumes (ec2:TerminateInstances)") });
+      expect(checks.find((c) => c.name === "optional permissions")).toMatchObject({ ok: false, warning: true, message: expect.stringContaining("billed cost (ce:GetCostAndUsage)") });
+    } finally {
+      fake.denied.clear();
+    }
+  });
+
+  it("stops at the first step that fails: a wrong ExternalId, or credentials AWS refuses", async () => {
+    const wrongId = await run({ externalId: "not-the-external-id-0000" });
+    expect(wrongId.map((c) => [c.name, c.ok])).toEqual([["signs in", true], ["assumes the role", false]]);
+    expect(wrongId[1]!.message).toContain("ExternalId");
+    const wrongKey = await run({ credentials: () => ({ accessKeyId: "AKIAWRONGWRONGWRONG0", secretAccessKey: "wrong-secret-wrong-secret" }) });
+    expect(wrongKey).toEqual([{ name: "signs in", ok: false, message: "AWS refused the credentials (SignatureDoesNotMatch)" }]);
+    // No message carries the account id or a key.
+    expect(JSON.stringify([...wrongId, ...wrongKey])).not.toMatch(/123456789012|AKIA/);
+  });
+
+  it("asks the simulator about every listed action, each on a resource shaped like the provider's", () => {
+    const plan = simulationPlan({ partition: "aws", account: "123456789012", region: "eu-central-1", roleArn: "arn:aws:iam::123456789012:role/hangar", bucket: "b", createBucket: true });
+    expect([...new Set(plan.flatMap((q) => q.actions))].sort()).toEqual(allActions());
+    expect(plan.find((q) => q.actions.includes("iam:PassRole"))!.resource).toBe("arn:aws:iam::123456789012:role/hangar-instance");
+    expect(simulationPlan({ partition: "aws", account: "1", region: "eu-central-1", roleArn: "r" }).some((q) => q.actions.some((a) => a.startsWith("s3:")))).toBe(false);
   });
 });
 
