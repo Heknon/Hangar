@@ -50,7 +50,7 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
     directNetwork: flag(pick(values["direct-network"], "HANGAR_HETZNER_DIRECT_NETWORK")),
   };
   const serve = values.serve === undefined ? undefined : Number(values.serve);
-  // Each provider its own prefix (docs/hetzner.md), so two in one project never reap each other's resources.
+  // Each provider its own prefix (docs/providers/hetzner.md), so two in one project never reap each other's resources.
   // Unset, it is keyed by HANGAR_HETZNER_KEY, which stays the same for the provider's life: never by the API
   // token, so a new token (a rotation) finds every environment the old one made. Without a key main refuses.
   const key = env.HANGAR_HETZNER_KEY;

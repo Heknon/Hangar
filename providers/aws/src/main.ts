@@ -55,7 +55,7 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
     directNetwork: pick(values["direct-network"], "HANGAR_AWS_DIRECT_NETWORK"),
   };
   const serve = values.serve === undefined ? undefined : Number(values.serve);
-  // Each provider its own prefix (docs/aws.md), so two in one account never reap each other's resources: unset,
+  // Each provider its own prefix (docs/providers/aws.md), so two in one account never reap each other's resources: unset,
   // it is derived from what makes this provider (its region, role and ExternalId).
   config.namePrefix ??= `h${createHash("sha256").update(`${config.region ?? ""}\0${config.roleArn ?? ""}\0${config.externalId ?? ""}`).digest("hex").slice(0, 12)}`;
   return {

@@ -11,7 +11,7 @@ import { allowList, checkedRequest } from "./outbound.ts";
  * public half from GetPublicKey; the `kid` is the SHA-256 of the key ARN (base64url), so it is stable across
  * replicas and restarts and names no account. KMS rotates nothing for asymmetric keys, so neither does the
  * issuer: rotating is pointing broker.yaml at a new key and keeping the old one in `previousKeyArns`, whose public
- * halves stay in the JWKS so tokens it signed still verify until they expire (docs/aws.md says how).
+ * halves stay in the JWKS so tokens it signed still verify until they expire (docs/providers/aws.md says how).
  */
 
 /** KMS signs a RAW message of at most this many bytes; a longer one is hashed here and signed as a DIGEST. */
