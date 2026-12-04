@@ -17,6 +17,7 @@
     "@hangar/provider-docker": "workspace:*",
     "@hangar/provider-kit": "workspace:*",
     "@hangar/telemetry": "workspace:*",
+    "@hangar/vm": "workspace:*",
     "zod": "^4.1.12"
   },
   "devDependencies": {

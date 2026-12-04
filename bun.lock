@@ -172,6 +172,10 @@
         "@opentelemetry/sdk-trace-base": "2.12.0",
       },
     },
+    "packages/vm": {
+      "name": "@hangar/vm",
+      "version": "0.1.0",
+    },
     "providers/aws": {
       "name": "@hangar/provider-aws",
       "version": "0.1.0",
@@ -183,6 +187,7 @@
         "@hangar/provider-docker": "workspace:*",
         "@hangar/provider-kit": "workspace:*",
         "@hangar/telemetry": "workspace:*",
+        "@hangar/vm": "workspace:*",
         "zod": "^4.1.12",
       },
       "devDependencies": {
@@ -337,6 +342,8 @@
     "@hangar/sdk": ["@hangar/sdk@workspace:packages/sdk"],
 
     "@hangar/telemetry": ["@hangar/telemetry@workspace:packages/telemetry"],
+
+    "@hangar/vm": ["@hangar/vm@workspace:packages/vm"],
 
     "@hangar/web": ["@hangar/web@workspace:apps/web"],
 

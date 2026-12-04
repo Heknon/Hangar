@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { escapeXml, parseAuthorization, verifySignature } from "@hangar/aws";
 import { stsErrorOf, type TrustPolicy, webIdentityAnswerXml, webIdentityAssumer } from "@hangar/aws/testing";
 import { AWS_SKUS, bundledSheet } from "@hangar/pricing";
+import { fakeDockerCli } from "@hangar/vm/testing";
 import { helpersScript } from "./scripts.ts";
 
 /**
@@ -17,7 +18,7 @@ import { helpersScript } from "./scripts.ts";
  *
  * Its instances are directories: a launch runs the real user data's helper part (scripts.ts) there, so SSM
  * commands run the real hangar-ssm-exec and hangar-disk, with openssl and python3, against the instance's own
- * key. The container engine is the fake docker CLI (fake-docker.ts) or, with `docker: "real"`, the machine's
+ * key. The container engine is the fake docker CLI (@hangar/vm/testing) or, with `docker: "real"`, the machine's
  * Docker daemon. Volumes and snapshots are directories too, so a fork or a restore carries files.
  */
 
@@ -184,7 +185,6 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
     timers.add(timer);
   };
   const realDocker = options.docker === "real";
-  const fakeDockerCli = join(import.meta.dirname, "fake-docker.ts");
 
   // ---- instances: directories that boot by running the real user data's helper part ----
   const boot = (instance: FakeInstance) => {
