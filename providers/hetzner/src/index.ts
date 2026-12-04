@@ -1104,7 +1104,11 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       // A Volume kept by a delete with keepDisk comes back with its envId (a move back, an archive restored).
       const keptDef = defs.filter((d) => d.dead === "kept" && d.meta.volumeId).sort((a, b) => b.key.created.localeCompare(a.key.created))[0];
       const keptVolume = keptDef ? await api.volume(keptDef.meta.volumeId!) : undefined;
-      const kept = keptVolume && keptVolume.server === null && !defs.some((d) => !d.dead && d.meta.volumeId === keptVolume.id) ? keptVolume : undefined;
+      // Only its owner's create takes a kept disk back: by the definition, and by the Volume's own owner label.
+      if (keptDef && keptVolume && (keptDef.meta.owner !== owner || keptVolume.labels[LABEL.owner] !== opaque(secret, "o", owner))) {
+        throw new HangarError("conflict", `environment ${envId} has a kept disk that is not this owner's`);
+      }
+      const kept =keptVolume && keptVolume.server === null && !defs.some((d) => !d.dead && d.meta.volumeId === keptVolume.id) ? keptVolume : undefined;
       const allowed = kept ? [kept.location.name] : locationsFor(hangar.region, locations);
       const { picks, missing: unavailable } = await choices(spec, arch, allowed);
       if (!picks.length) throw fault("insufficient_resources", `no location can make this server now: ${unavailable.join("; ") || "none is allowed"}`, { retryable: true });

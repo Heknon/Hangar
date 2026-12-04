@@ -281,6 +281,9 @@ describe("a delete is final, and races with it leave nothing", () => {
     const kept = await leftovers(fake, provider, 2_000);
     expect(kept.servers).toEqual([]);
     expect(kept.volumes).toEqual([`${volume!.name} -`]);
+    // Someone else's create with the envId does not get the disk.
+    await expect(client.call("create", createRequest({ envId, owner: "user-2" }))).rejects.toMatchObject({ code: "conflict" });
+    expect(fake.volumes.get(volume!.id)!.server).toBeNull();
     await client.call("create", createRequest({ envId }));
     await wait(client, envId, "ready");
     expect(volumesOf(fake, envId).map((v) => v.id)).toEqual([volume!.id]);
