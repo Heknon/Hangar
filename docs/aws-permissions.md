@@ -24,5 +24,6 @@ and the connection test asks IAM's policy simulator about every action. See [aws
 | quotas | reads | `servicequotas:GetServiceQuota` | account-wide | The probe reports how many vCPUs the account may run on demand and as spot. |
 | billed cost | reads | `ce:GetCostAndUsage` | account-wide | What AWS billed each environment, by its hangar-env tag. Cost Explorer has no resource-level permissions. |
 | check its own permissions | diagnostics | `iam:SimulatePrincipalPolicy` | account-wide (the role itself) | The connection test asks IAM's policy simulator which of these the role has. |
+| check the spot role | diagnostics | `iam:GetRole` | account-wide (the EC2 Spot service-linked role (AWSServiceRoleForEC2Spot)) | With spot capacity, the connection test checks that the account has EC2 Spot's service-linked role. AWS makes it on the first spot request only for a caller that may create it, and this role may not. |
 
 Describe, Pricing and Cost Explorer actions cannot be scoped by tag: the role can read every EC2 resource's description and every price in the account. Everything it changes is limited to resources tagged hangar-managed=true.

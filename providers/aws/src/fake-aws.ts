@@ -113,6 +113,8 @@ export interface FakeAws {
   denied: Set<string>;
   /** Off: spot launches fail with InsufficientInstanceCapacity. */
   spotCapacity: boolean;
+  /** Off: the account has no EC2 Spot service-linked role (iam:GetRole answers NoSuchEntity). */
+  spotRole: boolean;
   /** Zones where every launch fails with InsufficientInstanceCapacity. */
   noCapacityIn: Set<string>;
   /** Set: the instance's helper refuses every sealed command, answering this text (the leak test's echo of a secret). */
@@ -444,6 +446,11 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
   };
 
   const iam = (action: string, p: URLSearchParams): string => {
+    if (action === "GetRole") {
+      if (denied.has("iam:GetRole")) throw new AwsFault("AccessDenied", 403);
+      if (p.get("RoleName") !== "AWSServiceRoleForEC2Spot" || !fake.spotRole) throw new AwsFault("NoSuchEntity", 404);
+      return `<GetRoleResponse><GetRoleResult><Role><RoleName>${p.get("RoleName")}</RoleName></Role></GetRoleResult></GetRoleResponse>`;
+    }
     if (action !== "SimulatePrincipalPolicy") throw new AwsFault("InvalidAction");
     if (p.get("PolicySourceArn") !== roleArn) throw new AwsFault("NoSuchEntity", 404);
     const actions = indexed(p, "ActionNames.member");
@@ -659,6 +666,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
     commands,
     denied,
     spotCapacity: true,
+    spotRole: true,
     noCapacityIn: new Set(),
     interrupt(instanceId) {
       const instance = instances.get(instanceId);

@@ -434,6 +434,16 @@ export function awsApi(client: AwsClient) {
       }
       return decisions;
     },
+    /** Whether the account has the IAM role `name` (iam:GetRole); false on NoSuchEntity. */
+    async roleExists(name: string): Promise<boolean> {
+      try {
+        await client.query("iam", "GetRole", { RoleName: name });
+        return true;
+      } catch (error) {
+        if (isAwsError(error, "NoSuchEntity")) return false;
+        throw error;
+      }
+    },
     async quota(quotaCode: string): Promise<number | undefined> {
       const answer = await client.json<{ Quota?: { Value?: number } }>("servicequotas", "GetServiceQuota", { ServiceCode: "ec2", QuotaCode: quotaCode });
       return answer.Quota?.Value;

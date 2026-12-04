@@ -65,6 +65,8 @@ Both make:
   `permissions.ts`, `INSTANCE_POLICY`). It is not AWS's AmazonSSMManagedInstanceCore, which can also read any
   Parameter Store parameter;
 - optionally, the snapshot bucket;
+- optionally, EC2 Spot's service-linked role (`create_spot_role`, `CreateSpotRole`), which spot launches need
+  once per account (step 6 of the connection test below);
 - optionally, a VPC with one public subnet per zone and a security group that lets the broker reach the
   published ports (32768 to 60999).
 
@@ -144,7 +146,15 @@ The test runs these steps in order and stops at the first one that fails:
    warning, and the test says which feature goes without it.
 5. **what cannot be scoped**: a note that Describe, Pricing and Cost Explorer calls cannot be limited by tag,
    so the role can read every instance's and volume's description in the region.
-6. **snapshot bucket**, when the provider names one: put, get and delete a test object through the role. With
+6. **spot role**, when the provider's capacity is `spot` or `spot-with-fallback`: iam:GetRole for EC2 Spot's
+   service-linked role, `AWSServiceRoleForEC2Spot`. Without it, every spot launch fails, because AWS makes it
+   on the first spot request only for a caller that may create service-linked roles, and Hangar's role may
+   not. A missing role is a warning with the fix: set `create_spot_role = true` (`CreateSpotRole=true`) in
+   the setup, or run once
+   `aws iam create-service-linked-role --aws-service-name spot.amazonaws.com`. An account has one; making
+   it a second time fails, so leave the setting off when it exists. A spec can ask for spot on an on-demand
+   provider; the test does not check then.
+7. **snapshot bucket**, when the provider names one: put, get and delete a test object through the role. With
    "Make the bucket" checked, the test creates the bucket first.
 
 ### The form

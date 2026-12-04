@@ -65,6 +65,15 @@
       ],
       "Description": "Make a VPC, public subnets in Zones and a security group."
     },
+    "CreateSpotRole": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "true",
+        "false"
+      ],
+      "Description": "Make EC2 Spot's service-linked role (AWSServiceRoleForEC2Spot), which spot launches need. Leave false when the account has it."
+    },
     "SubnetIds": {
       "Type": "CommaDelimitedList",
       "Default": "",
@@ -145,6 +154,14 @@
       "Fn::Equals": [
         {
           "Ref": "CreateNetwork"
+        },
+        "true"
+      ]
+    },
+    "MakeSpotRole": {
+      "Fn::Equals": [
+        {
+          "Ref": "CreateSpotRole"
         },
         "true"
       ]
@@ -626,6 +643,16 @@
                   "Resource": {
                     "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/hangar*"
                   }
+                },
+                {
+                  "Sid": "SpotRoleRead",
+                  "Effect": "Allow",
+                  "Action": [
+                    "iam:GetRole"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/spot.amazonaws.com/AWSServiceRoleForEC2Spot"
+                  }
                 }
               ]
             }
@@ -858,6 +885,14 @@
             }
           ]
         }
+      }
+    },
+    "SpotRole": {
+      "Type": "AWS::IAM::ServiceLinkedRole",
+      "Condition": "MakeSpotRole",
+      "Properties": {
+        "AWSServiceName": "spot.amazonaws.com",
+        "Description": "EC2 Spot, for Hangar's spot launches"
       }
     },
     "Vpc": {

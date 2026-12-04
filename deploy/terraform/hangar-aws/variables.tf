@@ -69,6 +69,12 @@ variable "create_network" {
   default     = false
 }
 
+variable "create_spot_role" {
+  description = "Make EC2 Spot's service-linked role (AWSServiceRoleForEC2Spot), which spot launches need. Leave false when the account has it (one per account; making it twice fails)."
+  type        = bool
+  default     = false
+}
+
 variable "zones" {
   description = "With create_network: the availability zones to make a subnet in."
   type        = list(string)

@@ -149,7 +149,18 @@ export const AWS_PERMISSIONS: AwsPermission[] = [
     actions: ["iam:SimulatePrincipalPolicy"],
     why: "The connection test asks IAM's policy simulator which of these the role has.",
   },
+  {
+    name: "check the spot role",
+    need: "diagnostics",
+    scope: "account",
+    resource: "the EC2 Spot service-linked role (AWSServiceRoleForEC2Spot)",
+    actions: ["iam:GetRole"],
+    why: "With spot capacity, the connection test checks that the account has EC2 Spot's service-linked role. AWS makes it on the first spot request only for a caller that may create it, and this role may not.",
+  },
 ];
+
+/** EC2 Spot's service-linked role, which a spot launch needs (the setup can make it: create_spot_role, CreateSpotRole). */
+export const SPOT_ROLE = { name: "AWSServiceRoleForEC2Spot", service: "spot.amazonaws.com", path: "aws-service-role/spot.amazonaws.com/" };
 
 /** The note the connection test and the docs carry about what cannot be scoped. */
 export const UNSCOPED_NOTE =
@@ -221,6 +232,9 @@ export function simulationPlan(ids: { partition: string; account: string; region
         break;
       case "check its own permissions":
         ask(permission, permission.actions, ids.roleArn);
+        break;
+      case "check the spot role":
+        ask(permission, permission.actions, `arn:${p}:iam::${account}:role/${SPOT_ROLE.path}${SPOT_ROLE.name}`);
         break;
       default:
         ask(permission, permission.actions, "*");
@@ -318,6 +332,7 @@ export function rolePolicy(options: PolicyOptions, permissions: readonly AwsPerm
   }
   add({ Sid: "Reads", Effect: "Allow", Action: [...of("prices"), ...of("quotas"), ...of("billed cost")], Resource: "*" });
   add({ Sid: "SimulateSelf", Effect: "Allow", Action: of("check its own permissions"), Resource: `arn:${p}:iam::${options.account}:role/hangar*` });
+  add({ Sid: "SpotRoleRead", Effect: "Allow", Action: of("check the spot role"), Resource: `arn:${p}:iam::${options.account}:role/${SPOT_ROLE.path}${SPOT_ROLE.name}` });
   return { Version: "2012-10-17", Statement: statements };
 }
 

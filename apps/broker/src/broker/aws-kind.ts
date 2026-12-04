@@ -199,6 +199,7 @@ export function awsKind(options: AwsKindOptions = {}): ProviderKindDefinition {
         client: client(ctx),
         snapshotBucket: s.snapshotBucket,
         createBucket: s.createBucket,
+        spot: s.capacity === "spot" || s.capacity === "spot-with-fallback",
         now: ctx.now,
       });
       return { ok: checks.every((check) => check.ok || check.warning), testedAt: new Date(ctx.now()).toISOString(), checks };

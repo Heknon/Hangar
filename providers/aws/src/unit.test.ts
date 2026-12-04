@@ -234,6 +234,24 @@ describe("the connection test", () => {
     }
   });
 
+  it("with spot capacity, says when the account lacks EC2 Spot's service-linked role, and how to make it", async () => {
+    expect((await run()).some((c) => c.name === "spot role")).toBe(false);
+    expect((await run({ spot: true })).find((c) => c.name === "spot role")).toMatchObject({ ok: true });
+    fake.spotRole = false;
+    try {
+      const missing = (await run({ spot: true })).find((c) => c.name === "spot role")!;
+      expect(missing).toMatchObject({ ok: false, warning: true });
+      expect(missing.message).toContain("AWSServiceRoleForEC2Spot");
+      expect(missing.message).toContain("create_spot_role");
+      fake.denied.add("iam:GetRole");
+      const unknown = (await run({ spot: true })).find((c) => c.name === "spot role")!;
+      expect(unknown).toMatchObject({ ok: false, warning: true, message: expect.stringContaining("could not check") });
+    } finally {
+      fake.spotRole = true;
+      fake.denied.clear();
+    }
+  });
+
   it("stops at the first step that fails: a wrong ExternalId, or credentials AWS refuses", async () => {
     const wrongId = await run({ externalId: "not-the-external-id-0000" });
     expect(wrongId.map((c) => [c.name, c.ok])).toEqual([["signs in", true], ["assumes the role", false]]);

@@ -149,6 +149,12 @@ variable "create_network" {
   default     = false
 }
 
+variable "create_spot_role" {
+  description = "Make EC2 Spot's service-linked role (AWSServiceRoleForEC2Spot), which spot launches need. Leave false when the account has it (one per account; making it twice fails)."
+  type        = bool
+  default     = false
+}
+
 variable "zones" {
   description = "With create_network: the availability zones to make a subnet in."
   type        = list(string)
@@ -316,6 +322,13 @@ resource "aws_s3_bucket_lifecycle_configuration" "snapshots" {
   }
 }
 
+# ---- EC2 Spot's service-linked role, optional (one per account) ----
+
+resource "aws_iam_service_linked_role" "spot" {
+  count            = var.create_spot_role ? 1 : 0
+  aws_service_name = "spot.amazonaws.com"
+}
+
 # ---- An optional network ----
 
 resource "aws_vpc" "hangar" {
@@ -466,6 +479,7 @@ export function cloudFormationTemplate(): Record<string, unknown> {
       SnapshotBucket: { Type: "String", Default: "", Description: "A bucket for snapshots: empty for none." },
       CreateBucket: { Type: "String", Default: "false", AllowedValues: ["true", "false"], Description: "Make SnapshotBucket here (public access blocked, encrypted, TLS only)." },
       CreateNetwork: { Type: "String", Default: "false", AllowedValues: ["true", "false"], Description: "Make a VPC, public subnets in Zones and a security group." },
+      CreateSpotRole: { Type: "String", Default: "false", AllowedValues: ["true", "false"], Description: "Make EC2 Spot's service-linked role (AWSServiceRoleForEC2Spot), which spot launches need. Leave false when the account has it." },
       SubnetIds: { Type: "CommaDelimitedList", Default: "", Description: `Your own subnets Hangar may launch into (subnetIds). The ones CreateNetwork makes, and any tagged ${MANAGED_TAG}=true, need not be listed.` },
       SecurityGroupIds: { Type: "CommaDelimitedList", Default: "", Description: `Your own security groups Hangar may launch with (securityGroupIds). The one CreateNetwork makes, and any tagged ${MANAGED_TAG}=true, need not be listed.` },
       Zones: { Type: "CommaDelimitedList", Default: "", Description: "With CreateNetwork: up to three availability zones." },
@@ -477,6 +491,7 @@ export function cloudFormationTemplate(): Record<string, unknown> {
       HasBucket: { "Fn::Not": [{ "Fn::Equals": [{ Ref: "SnapshotBucket" }, ""] }] },
       MakeBucket: { "Fn::And": [{ Condition: "HasBucket" }, { "Fn::Equals": [{ Ref: "CreateBucket" }, "true"] }] },
       MakeNetwork: { "Fn::Equals": [{ Ref: "CreateNetwork" }, "true"] },
+      MakeSpotRole: { "Fn::Equals": [{ Ref: "CreateSpotRole" }, "true"] },
       ...Object.fromEntries(zones.map((i) => [`MakeSubnet${i}`, { "Fn::And": [{ Condition: "MakeNetwork" }, { "Fn::Not": [{ "Fn::Equals": [{ "Fn::Select": [i, { "Fn::Split": [",", { "Fn::Join": [",", [{ "Fn::Join": [",", { Ref: "Zones" }] }, ",,"]] }] }] }, ""] }] }] }])),
     },
     Resources: {
@@ -532,6 +547,7 @@ export function cloudFormationTemplate(): Record<string, unknown> {
         },
       },
       SnapshotsPolicy: { Type: "AWS::S3::BucketPolicy", Condition: "MakeBucket", Properties: { Bucket: { Ref: "Snapshots" }, PolicyDocument: sub(bucketPolicy("arn:${AWS::Partition}:s3:::${Snapshots}")) } },
+      SpotRole: { Type: "AWS::IAM::ServiceLinkedRole", Condition: "MakeSpotRole", Properties: { AWSServiceName: "spot.amazonaws.com", Description: "EC2 Spot, for Hangar's spot launches" } },
       Vpc: { Type: "AWS::EC2::VPC", Condition: "MakeNetwork", Properties: { CidrBlock: "10.42.0.0/16", EnableDnsHostnames: true, EnableDnsSupport: true, Tags: managedTags("hangar") } },
       Gateway: { Type: "AWS::EC2::InternetGateway", Condition: "MakeNetwork", Properties: { Tags: managedTags("hangar") } },
       GatewayAttachment: { Type: "AWS::EC2::VPCGatewayAttachment", Condition: "MakeNetwork", Properties: { VpcId: { Ref: "Vpc" }, InternetGatewayId: { Ref: "Gateway" } } },

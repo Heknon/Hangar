@@ -2,7 +2,7 @@ import { awsClient, isAwsError, type AwsClientOptions } from "@hangar/aws";
 import { isIP } from "node:net";
 import { awsApi, roleCredentials, type CredentialSource, WEB_IDENTITY_AUDIENCE, webIdentityCredentials, webIdentitySubject } from "./api.ts";
 import { checkBucket, createBucket, partitionOf } from "./bucket.ts";
-import { simulationPlan, UNSCOPED_NOTE } from "./permissions.ts";
+import { simulationPlan, SPOT_ROLE, UNSCOPED_NOTE } from "./permissions.ts";
 
 export interface ConnectionCheck {
   name: string;
@@ -23,6 +23,8 @@ export interface ConnectionOptions {
   client?: Pick<AwsClientOptions, "transport" | "endpoints">;
   snapshotBucket?: string | undefined;
   createBucket?: boolean;
+  /** The provider's capacity uses spot: the test checks the account has EC2 Spot's service-linked role. */
+  spot?: boolean;
   now?: () => number;
 }
 
@@ -93,6 +95,15 @@ export async function testConnection(options: ConnectionOptions): Promise<Connec
     checks.push({ name: "permissions", ok: false, warning: true, message: isAwsError(error, "AccessDenied") ? "the role may not run IAM's policy simulator (iam:SimulatePrincipalPolicy), so its permissions were not checked" : `IAM's policy simulator did not answer (${code(error)})` });
   }
   checks.push({ name: "what cannot be scoped", ok: true, message: UNSCOPED_NOTE });
+
+  if (options.spot) {
+    const make = `set create_spot_role = true (CreateSpotRole=true) in the setup, or run once: aws iam create-service-linked-role --aws-service-name ${SPOT_ROLE.service}`;
+    try {
+      checks.push((await role.roleExists(SPOT_ROLE.name)) ? { name: "spot role", ok: true, message: `The account has EC2 Spot's service-linked role (${SPOT_ROLE.name})` } : { name: "spot role", ok: false, warning: true, message: `spot launches will fail until the account has EC2 Spot's service-linked role (${SPOT_ROLE.name}): ${make}` });
+    } catch (error) {
+      checks.push({ name: "spot role", ok: false, warning: true, message: `could not check for EC2 Spot's service-linked role (${code(error)}). Spot launches need ${SPOT_ROLE.name}; if the account has never run a spot instance, ${make}` });
+    }
+  }
 
   if (options.snapshotBucket) {
     const bucketOptions = { client: awsClient({ ...options.client, region: options.region, credentials, backoffMs: [] }), region: options.region, bucket: options.snapshotBucket, pathStyle: !!options.client?.endpoints?.s3 };

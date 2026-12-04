@@ -79,6 +79,15 @@ describe("AWS setup artifacts (deploy/terraform/hangar-aws and the CloudFormatio
     expect(tf).not.toContain("key-pair");
   });
 
+  it("can make EC2 Spot's service-linked role, off by default", () => {
+    const tf = setupFiles()["deploy/terraform/hangar-aws/main.tf"]!;
+    expect(tf).toContain('resource "aws_iam_service_linked_role" "spot"');
+    expect(tf).toContain('aws_service_name = "spot.amazonaws.com"');
+    const cf = cloudFormationTemplate() as { Parameters: Record<string, { Default?: string }>; Resources: Record<string, { Type: string; Condition?: string }> };
+    expect(cf.Parameters.CreateSpotRole!.Default).toBe("false");
+    expect(cf.Resources.SpotRole).toMatchObject({ Type: "AWS::IAM::ServiceLinkedRole", Condition: "MakeSpotRole" });
+  });
+
   it("the CloudFormation template's references all resolve", () => {
     const template = cloudFormationTemplate() as { Parameters: Record<string, unknown>; Conditions: Record<string, unknown>; Resources: Record<string, { Type: string; Condition?: string; DependsOn?: string }>; Outputs: Record<string, { Condition?: string }> };
     const names = new Set([...Object.keys(template.Parameters), ...Object.keys(template.Resources), "AWS::Partition", "AWS::AccountId", "AWS::Region", "AWS::StackName"]);

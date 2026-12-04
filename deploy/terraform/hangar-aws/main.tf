@@ -281,6 +281,14 @@ resource "aws_iam_role_policy" "hangar" {
           "iam:SimulatePrincipalPolicy"
         ],
         "Resource": "arn:${local.partition}:iam::${local.account}:role/hangar*"
+      },
+      {
+        "Sid": "SpotRoleRead",
+        "Effect": "Allow",
+        "Action": [
+          "iam:GetRole"
+        ],
+        "Resource": "arn:${local.partition}:iam::${local.account}:role/aws-service-role/spot.amazonaws.com/AWSServiceRoleForEC2Spot"
       }
     ]
   })
@@ -449,6 +457,13 @@ resource "aws_s3_bucket_lifecycle_configuration" "snapshots" {
       noncurrent_days = 7
     }
   }
+}
+
+# ---- EC2 Spot's service-linked role, optional (one per account) ----
+
+resource "aws_iam_service_linked_role" "spot" {
+  count            = var.create_spot_role ? 1 : 0
+  aws_service_name = "spot.amazonaws.com"
 }
 
 # ---- An optional network ----
