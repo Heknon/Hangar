@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { Policy, type ApiToken, type Environment, type Me } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { Policy, type ApiToken, type Environment, type Me } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { api, readAudit, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 
@@ -35,7 +35,7 @@ describe("scoped tokens", () => {
     expect((await reader.as("GET", "/v1/environments/app")).status).toBe(200);
     expect((await reader.as("GET", "/v1/environments")).status).toBe(200);
     const refused = await reader.as("POST", "/v1/environments/app:pause", {});
-    expect([refused.status, refused.body.error?.message]).toEqual([403, "this token's scopes (envs:read) do not include envs:pause, which POST /v1/environments/{id}:pause needs; create a token with it: hangar token create --scope envs:pause"]);
+    expect([refused.status, refused.body.error?.message]).toEqual([403, "this token's scopes (envs:read) do not include envs:pause, which POST /v1/environments/{id}:pause needs; create a token with it: islet token create --scope envs:pause"]);
     for (const [method, path, body] of [
       ["POST", "/v1/environments", {}],
       ["POST", "/v1/environments/app:connect", {}],

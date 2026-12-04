@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { HangarError } from "@hangar/protocol";
+import { IsletError } from "@islet/protocol";
 
 const text = (block: Buffer, start: number, length: number) => {
   const raw = block.subarray(start, start + length);
@@ -13,7 +13,7 @@ const octal = (block: Buffer, start: number, length: number) => Number.parseInt(
 function safePath(dest: string, name: string): string | undefined {
   const clean = normalize(name.replace(/^\.?\/+/, ""));
   if (!clean || clean === "." ) return undefined;
-  if (clean.startsWith("..") || clean.startsWith("/")) throw new HangarError("invalid_spec", `archive entry ${name} escapes the destination`);
+  if (clean.startsWith("..") || clean.startsWith("/")) throw new IsletError("invalid_spec", `archive entry ${name} escapes the destination`);
   return join(dest, clean);
 }
 

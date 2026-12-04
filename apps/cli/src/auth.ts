@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { HangarError, WellKnown } from "@hangar/protocol";
+import { IsletError, WellKnown } from "@islet/protocol";
 import type { InstanceEntry } from "./config.ts";
 
 const trim = (url: string) => url.replace(/\/+$/, "");
@@ -9,11 +9,11 @@ async function getJson(url: string, what: string): Promise<unknown> {
   try {
     response = await fetch(url, { headers: { accept: "application/json" } });
   } catch (error) {
-    throw new HangarError("backend_unavailable", `cannot reach ${url}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new IsletError("backend_unavailable", `cannot reach ${url}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (!response.ok) throw new HangarError("backend_unavailable", `${what} at ${url} returned HTTP ${response.status}`);
+  if (!response.ok) throw new IsletError("backend_unavailable", `${what} at ${url} returned HTTP ${response.status}`);
   return response.json().catch(() => {
-    throw new HangarError("backend_unavailable", `${what} at ${url} is not JSON`);
+    throw new IsletError("backend_unavailable", `${what} at ${url} is not JSON`);
   });
 }
 
@@ -23,11 +23,11 @@ export interface Discovery {
   apiRoot: string;
 }
 
-/** GET /.well-known/hangar. `apiBase` may be absolute or relative, and may or may not include `/v1`. */
+/** GET /.well-known/islet. `apiBase` may be absolute or relative, and may or may not include `/v1`. */
 export async function discover(url: string): Promise<Discovery> {
   const base = trim(url);
-  const parsed = WellKnown.safeParse(await getJson(`${base}/.well-known/hangar`, "Hangar discovery"));
-  if (!parsed.success) throw new HangarError("backend_unavailable", `${base} is not a Hangar broker (invalid /.well-known/hangar)`);
+  const parsed = WellKnown.safeParse(await getJson(`${base}/.well-known/islet`, "Islet discovery"));
+  if (!parsed.success) throw new IsletError("backend_unavailable", `${base} is not an Islet broker (invalid /.well-known/islet)`);
   const apiRoot = trim(new URL(parsed.data.apiBase || "/", `${base}/`).toString()).replace(/\/v1$/, "");
   return { wellKnown: parsed.data, apiRoot };
 }
@@ -40,7 +40,7 @@ const OidcDiscovery = z.object({
 export async function oidcDiscovery(issuer: string): Promise<z.infer<typeof OidcDiscovery>> {
   const url = `${trim(issuer)}/.well-known/openid-configuration`;
   const parsed = OidcDiscovery.safeParse(await getJson(url, "OIDC discovery"));
-  if (!parsed.success) throw new HangarError("backend_unavailable", `invalid OIDC discovery document at ${url}`);
+  if (!parsed.success) throw new IsletError("backend_unavailable", `invalid OIDC discovery document at ${url}`);
   return parsed.data;
 }
 
@@ -63,7 +63,7 @@ async function postForm(url: string, form: Record<string, string>): Promise<{ st
       body: new URLSearchParams(form).toString(),
     });
   } catch (error) {
-    throw new HangarError("backend_unavailable", `cannot reach ${url}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new IsletError("backend_unavailable", `cannot reach ${url}: ${error instanceof Error ? error.message : String(error)}`);
   }
   return { status: response.status, body: await response.json().catch(() => ({})) };
 }
@@ -95,10 +95,10 @@ function toTokens(response: TokenResponse, now: number, previousRefresh?: string
   };
 }
 
-function oauthError(body: unknown, fallback: string): HangarError {
+function oauthError(body: unknown, fallback: string): IsletError {
   const parsed = OAuthError.safeParse(body);
   const message = parsed.success ? `${parsed.data.error}${parsed.data.error_description ? `: ${parsed.data.error_description}` : ""}` : fallback;
-  return new HangarError("unauthorized", message);
+  return new IsletError("unauthorized", message);
 }
 
 const DeviceAuthorization = z.object({
@@ -122,7 +122,7 @@ export async function deviceLogin(issuer: string, clientId: string, options: Dev
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const discovery = await oidcDiscovery(issuer);
   if (!discovery.device_authorization_endpoint) {
-    throw new HangarError("backend_unavailable", `OIDC issuer ${issuer} does not support the device authorization grant`);
+    throw new IsletError("backend_unavailable", `OIDC issuer ${issuer} does not support the device authorization grant`);
   }
   const started = await postForm(discovery.device_authorization_endpoint, { client_id: clientId, scope: options.scope ?? "openid profile offline_access" });
   const authorization = DeviceAuthorization.safeParse(started.body);
@@ -144,7 +144,7 @@ export async function deviceLogin(issuer: string, clientId: string, options: Dev
     const code = error.success ? error.data.error : undefined;
     if (code === "slow_down") interval += 5000;
     else if (code !== "authorization_pending") throw oauthError(polled.body, `token request failed with HTTP ${polled.status}`);
-    if (Date.now() > deadline) throw new HangarError("unauthorized", "the device code expired before it was approved; run hangar login again");
+    if (Date.now() > deadline) throw new IsletError("unauthorized", "the device code expired before it was approved; run islet login again");
   }
 }
 
@@ -155,7 +155,7 @@ export async function refreshTokens(issuer: string, clientId: string, refreshTok
   const tokens = TokenResponse.safeParse(response.body);
   if (response.status !== 200 || !tokens.success) {
     const error = oauthError(response.body, `token refresh failed with HTTP ${response.status}`);
-    throw new HangarError("unauthorized", `${error.message}; run hangar login again`);
+    throw new IsletError("unauthorized", `${error.message}; run islet login again`);
   }
   return toTokens(tokens.data, Date.now(), refreshToken);
 }

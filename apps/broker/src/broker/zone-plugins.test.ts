@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type Template, type VerbRequest, type Zone } from "@hangar/protocol";
-import { defineZoneProvider, inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { Policy, type Environment, type Template, type VerbRequest, type Zone } from "@islet/protocol";
+import { defineZoneProvider, inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { api, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 
@@ -77,7 +77,7 @@ async function setup() {
   });
   const templates = new Map<string, Template>([
     ...testTemplates(),
-    ["mobile", { name: "mobile", spec: { image: "registry.internal/base:1", customizations: { hangar: { zones: { kinds: ["android-device", "vm", "namespace"], max: { units: { devices: 3, vms: 2 }, cpus: 8, memory: "16gb", count: 3 } } } } } }],
+    ["mobile", { name: "mobile", spec: { image: "registry.internal/base:1", customizations: { islet: { zones: { kinds: ["android-device", "vm", "namespace"], max: { units: { devices: 3, vms: 2 }, cpus: 8, memory: "16gb", count: 3 } } } } } }],
   ]);
   const broker = await startBroker(testConfig(tempDir()), {
     db: testDb(),
@@ -93,7 +93,7 @@ async function setup() {
   const alice = api(broker.url, TOKENS.alice);
   const bob = api(broker.url, TOKENS.bob);
   const created = (await alice<Environment>("POST", "/v1/environments", { template: "mobile", provider: "ssh" })).body;
-  const token = (ssh.calls.filter((c) => c.verb === "create").at(-1)!.request as VerbRequest<"create">).hangar!.token;
+  const token = (ssh.calls.filter((c) => c.verb === "create").at(-1)!.request as VerbRequest<"create">).islet!.token;
   const agent = async <T = Record<string, unknown>>(method: string, path: string, body?: unknown) => {
     const response = await fetch(`${broker.url}${path}`, {
       method,

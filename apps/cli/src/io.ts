@@ -1,4 +1,4 @@
-import { HangarError } from "@hangar/protocol";
+import { IsletError } from "@islet/protocol";
 
 /** Everything a command touches outside its arguments, so tests can run commands in-process. */
 export interface Ctx {
@@ -14,7 +14,7 @@ export interface Ctx {
   promptSecret(prompt: string): Promise<string>;
   /** Ask a question on the terminal and read one line of answer. */
   prompt(question: string): Promise<string>;
-  /** `--instance`: the Hangar instance commands talk to, when the command line names one. */
+  /** `--instance`: the Islet instance commands talk to, when the command line names one. */
   instance?: string | undefined;
   /** `--json` was given: output is for a script, so nothing is asked. */
   json?: boolean;
@@ -38,11 +38,11 @@ export const usageLines = (usage: string) => usage.split("\n\n")[0]!.trimEnd();
 /** What a command prints for an error: what failed, and when known, the next step. */
 export function renderError(error: unknown): string {
   if (error instanceof UsageError) {
-    const command = error.usage ? /^usage: (hangar(?: [a-z][a-z-]*)*)/.exec(error.usage)?.[1] : undefined;
+    const command = error.usage ? /^usage: (islet(?: [a-z][a-z-]*)*)/.exec(error.usage)?.[1] : undefined;
     return `error usage: ${error.message}\n${error.usage ? `${usageLines(error.usage)}\n${command ? `Run ${command} --help for more.\n` : ""}` : ""}`;
   }
-  const hangar = HangarError.wrap(error);
-  return `error ${hangar.code}: ${hangar.message}${hangar.path ? ` (at ${hangar.path})` : ""}\n`;
+  const islet = IsletError.wrap(error);
+  return `error ${islet.code}: ${islet.message}${islet.path ? ` (at ${islet.path})` : ""}\n`;
 }
 
 /** Left-aligned columns separated by two spaces; the header row is upper-cased. */

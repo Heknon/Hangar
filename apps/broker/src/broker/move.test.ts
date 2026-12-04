@@ -1,8 +1,8 @@
 import { describe, expect, it, setDefaultTimeout } from "bun:test";
-import { Policy, type Environment, type MoveResult, type Template } from "@hangar/protocol";
-import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { silentLogger } from "@hangar/telemetry";
+import { Policy, type Environment, type MoveResult, type Template } from "@islet/protocol";
+import { inProcessClient, type ProviderClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { silentLogger } from "@islet/telemetry";
 import { dockerProvider } from "../../../../providers/docker/src/index.ts";
 import { sshProvider } from "../../../../providers/ssh/src/index.ts";
 import { startBroker } from "../server.ts";
@@ -21,7 +21,7 @@ const memory = () => spyClient(inProcessClient(memoryProvider({ readyAfterMs: 0 
 type Spy = ReturnType<typeof memory>;
 
 /** An environment's credential, as its create was given it (the latest create on `spy`). */
-const tokenOf = (spy: Spy, i = -1) => (spy.calls.filter((c) => c.verb === "create").at(i)!.request as { hangar: { token: string } }).hangar.token;
+const tokenOf = (spy: Spy, i = -1) => (spy.calls.filter((c) => c.verb === "create").at(i)!.request as { islet: { token: string } }).islet.token;
 /** A light snapshot uploaded with the environment's credential, as its control runtime does. */
 async function upload(url: string, credential: string, reason = "manual", body = "archive") {
   const response = await fetch(`${url}/v1/environment/snapshot?reason=${reason}`, { method: "PUT", headers: { authorization: `Bearer ${credential}`, "content-type": "application/gzip" }, body });
@@ -91,7 +91,7 @@ describe("a move refuses, and its dry run says so", () => {
   it("the same way in the dry run as for real: no snapshot to move from, or a target that cannot keep the envId (E3)", async () => {
     const a = memory();
     const c = memory();
-    const ssh = spyClient(inProcessClient(sshProvider({ hosts: [{ name: "h0", address: "h0.internal", user: "hangar", publishHost: "h0.lan" }], bundleDir: "/opt/b", knownHostsFile: "/kh" }, { runnerFor: () => (async () => { throw new Error("no hosts in this test"); }) as never, logger: silentLogger })));
+    const ssh = spyClient(inProcessClient(sshProvider({ hosts: [{ name: "h0", address: "h0.internal", user: "islet", publishHost: "h0.lan" }], bundleDir: "/opt/b", knownHostsFile: "/kh" }, { runnerFor: () => (async () => { throw new Error("no hosts in this test"); }) as never, logger: silentLogger })));
     const t = await testBroker({ providers: { a, c, ssh }, policy: policy() });
     try {
       const alice = t.as(TOKENS.alice);
@@ -143,7 +143,7 @@ describe("a move refuses, and its dry run says so", () => {
       return next();
     }));
     // Docker, which says it takes the ssh form too (nothing is created on it: a dry run).
-    const docker = spyClient(inProcessClient(dockerProvider({ namePrefix: "hangar-move-test", bundleDir: "/nonexistent" } as never, { logger: silentLogger })));
+    const docker = spyClient(inProcessClient(dockerProvider({ namePrefix: "islet-move-test", bundleDir: "/nonexistent" } as never, { logger: silentLogger })));
     const t = await testBroker({ providers: { ssh: fromSsh, plain, docker }, policy: policy() });
     try {
       const alice = t.as(TOKENS.alice);
@@ -157,7 +157,7 @@ describe("a move refuses, and its dry run says so", () => {
         shown.push([out.status, out.body.error?.code, out.body.error?.message]);
       }
       expect(shown[0]).toEqual(shown[1]!);
-      expect(shown[0]).toEqual([501, "unsupported", "provider plain cannot take onssh's envId env-h0-abc1, which its shares, ports, networks and identity hang on: it takes envIds like env-<id>, up to 36 characters. Fork it there instead: hangar fork onssh <name> --provider plain"]);
+      expect(shown[0]).toEqual([501, "unsupported", "provider plain cannot take onssh's envId env-h0-abc1, which its shares, ports, networks and identity hang on: it takes envIds like env-<id>, up to 36 characters. Fork it there instead: islet fork onssh <name> --provider plain"]);
       expect(plain.calls.map((call) => call.verb).filter((verb) => verb !== "capabilities")).toEqual([]);
       expect([(await t.broker.store.getEnv(env))!.provider, fromSsh.calls.filter((call) => call.verb === "delete").length]).toEqual(["ssh", 0]);
       // Docker takes it: its dry run says what would move.
@@ -174,7 +174,7 @@ describe("a move refuses, and its dry run says so", () => {
     const c = memory();
     const templates = new Map<string, Template>([
       ...testTemplates(),
-      ["perf", { name: "perf", spec: { image: "registry.internal/base:1", customizations: { hangar: { zones: { kinds: ["namespace"], max: { cpus: 32, memory: "64gb", count: 3 } } } } } }],
+      ["perf", { name: "perf", spec: { image: "registry.internal/base:1", customizations: { islet: { zones: { kinds: ["namespace"], max: { cpus: 32, memory: "64gb", count: 3 } } } } } }],
     ]);
     const zonePolicy = Policy.parse({
       ...testPolicy({ running: 5, total: 20 }),

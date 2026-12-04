@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ShareList, ShareRole } from "@hangar/protocol";
+import { ShareList, ShareRole } from "@islet/protocol";
 import { clientFor, environments } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { age, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
@@ -10,7 +10,7 @@ import { confirmByName, envArg } from "./common.ts";
 
 const sharesPath = (ref: string, user?: string) => `/v1/environments/${encodeURIComponent(ref)}/shares${user === undefined ? "" : `/${encodeURIComponent(user)}`}`;
 
-const shareAddUsage = `usage: hangar share add <env> <user> --role viewer|user|admin [--json]
+const shareAddUsage = `usage: islet share add <env> <user> --role viewer|user|admin [--json]
 
 Share an environment with someone who has signed in here, or with every
 member of an org (org:<slug>). Sharing again changes the role.
@@ -30,11 +30,11 @@ async function shareAdd(argv: string[], ctx: Ctx): Promise<number> {
   if (!role.success) throw new UsageError("--role is one of viewer, user, admin", shareAddUsage);
   const list = await clientFor(ctx).json(ShareList, "POST", sharesPath(ref!), { body: { with: user, role: role.data } });
   if (values.json) ctx.out(json(list));
-  else ctx.out(`${ref} is shared with ${user} as ${role.data}\n${list.notes.map((note) => `note: ${note}\n`).join("")}${next(`hangar share list ${ref}`)}`);
+  else ctx.out(`${ref} is shared with ${user} as ${role.data}\n${list.notes.map((note) => `note: ${note}\n`).join("")}${next(`islet share list ${ref}`)}`);
   return 0;
 }
 
-const shareListUsage = `usage: hangar share list [<env>] [--json]
+const shareListUsage = `usage: islet share list [<env>] [--json]
 
 Who an environment is shared with, at which role, and since when.
 `;
@@ -46,12 +46,12 @@ async function shareList(argv: string[], ctx: Ctx): Promise<number> {
   const ref = await envArg(ctx, given, shareListUsage, api);
   const list = await api.client.json(ShareList, "GET", sharesPath(ref));
   if (values.json) ctx.out(json(list));
-  else if (!list.items.length) ctx.err(`${ref} is shared with no one\n${next(`hangar share add ${ref} <user> --role user`)}`);
+  else if (!list.items.length) ctx.err(`${ref} is shared with no one\n${next(`islet share add ${ref} <user> --role user`)}`);
   else ctx.out(table(["with", "role", "by", "since"], list.items.map((s) => [s.with, s.role, s.grantedBy, `${age(s.createdAt)} ago`])));
   return 0;
 }
 
-const shareRemoveUsage = `usage: hangar share remove <env> <user> [-y] [--json]
+const shareRemoveUsage = `usage: islet share remove <env> <user> [-y] [--json]
 
 Stop sharing an environment with someone (or org:<slug>). Their connections
 end when their tokens expire, within minutes.
@@ -63,9 +63,9 @@ async function shareRemove(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, shareRemoveUsage);
   const [ref, user] = positionals(rest, ["env", "user"], shareRemoveUsage);
   if (!values.yes && interactive(ctx)) ctx.err(`This stops sharing ${ref} with ${user}.\n`);
-  await confirmByName(ctx, user!, values.yes, shareRemoveUsage, `hangar share remove ${ref} ${user}`);
+  await confirmByName(ctx, user!, values.yes, shareRemoveUsage, `islet share remove ${ref} ${user}`);
   await clientFor(ctx).json(z.unknown(), "DELETE", sharesPath(ref!, user));
-  ctx.out(values.json ? json({ env: ref, with: user, removed: true }) : `${ref} is no longer shared with ${user}\n${next(`hangar share list ${ref}`)}`);
+  ctx.out(values.json ? json({ env: ref, with: user, removed: true }) : `${ref} is no longer shared with ${user}\n${next(`islet share list ${ref}`)}`);
   return 0;
 }
 

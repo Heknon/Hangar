@@ -38,11 +38,11 @@ describe("login shells", () => {
   const sh = (script: string, body: string) => spawnSync("/bin/sh", ["-c", `. "$1"; ${body}`, "sh", script], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
 
   it("take every value as it is: a $, a backtick and a quote are not expanded", () => {
-    const dir = mkdtempSync(join(tmpdir(), "hangar-test-profile-"));
+    const dir = mkdtempSync(join(tmpdir(), "islet-test-profile-"));
     const nasty = `a $HOME \`touch ${dir}/pwned\` 'b' "c" \\d $(touch ${dir}/pwned2)`;
     const script = join(dir, "profile.sh");
-    writeFileSync(script, profileScript(bundlePaths({ HANGAR_HOME: "/opt/it's" }), { head: ["/opt/it's/bin"], tail: [], forge: false, env: { NASTY: nasty, "bad-key": "x", "1X": "y", OK_1: "z" } }));
-    const out = sh(script, 'printf "%s\\n%s\\n%s\\n%s" "$NASTY" "$HANGAR_HOME" "$OK_1" "$PATH"');
+    writeFileSync(script, profileScript(bundlePaths({ ISLET_HOME: "/opt/it's" }), { head: ["/opt/it's/bin"], tail: [], forge: false, env: { NASTY: nasty, "bad-key": "x", "1X": "y", OK_1: "z" } }));
+    const out = sh(script, 'printf "%s\\n%s\\n%s\\n%s" "$NASTY" "$ISLET_HOME" "$OK_1" "$PATH"');
     expect(out.stderr).toBe("");
     expect(out.stdout.split("\n")).toEqual([nasty, "/opt/it's", "z", "/opt/it's/bin:/usr/bin:/bin"]);
     expect([existsSync(join(dir, "pwned")), existsSync(join(dir, "pwned2"))]).toEqual([false, false]);
@@ -52,14 +52,14 @@ describe("login shells", () => {
   });
 
   it("without root, include the profile from the user's own login files, once", () => {
-    const home = mkdtempSync(join(tmpdir(), "hangar-test-home-"));
+    const home = mkdtempSync(join(tmpdir(), "islet-test-home-"));
     writeFileSync(join(home, ".bash_profile"), "export FROM_BASH=1");
-    includeUserProfile(home, "/run/hangar/profile.sh");
-    includeUserProfile(home, "/run/hangar/profile.sh");
+    includeUserProfile(home, "/run/islet/profile.sh");
+    includeUserProfile(home, "/run/islet/profile.sh");
     const profile = readFileSync(join(home, ".profile"), "utf8");
     expect(profile.match(/profile\.sh/g)).toHaveLength(2);
-    expect(profile).toContain("[ -r '/run/hangar/profile.sh' ] && . '/run/hangar/profile.sh'");
-    expect(readFileSync(join(home, ".bash_profile"), "utf8")).toMatch(/^export FROM_BASH=1\n# hangar: .*\n\[ -r /);
+    expect(profile).toContain("[ -r '/run/islet/profile.sh' ] && . '/run/islet/profile.sh'");
+    expect(readFileSync(join(home, ".bash_profile"), "utf8")).toMatch(/^export FROM_BASH=1\n# islet: .*\n\[ -r /);
     expect(existsSync(join(home, ".bash_login"))).toBe(false);
   });
 });

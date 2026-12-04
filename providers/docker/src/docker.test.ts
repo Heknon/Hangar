@@ -2,10 +2,10 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { inProcessClient } from "@hangar/provider-kit";
+import { inProcessClient } from "@islet/provider-kit";
 import { ARCH_RETRY_MS, configFromArgs, createArgs, dockerProvider, inspectEvents, LABEL, mapState, parseConfig, type Inspect, type Runner } from "./index.ts";
-import { silentLogger } from "@hangar/telemetry";
-import { memoryTracing } from "@hangar/telemetry/testing";
+import { silentLogger } from "@islet/telemetry";
+import { memoryTracing } from "@islet/telemetry/testing";
 
 interface FakeContainer {
   id: string;
@@ -65,7 +65,7 @@ function fakeDocker() {
         return ok("last line\n");
       case "exec": {
         const c = byRef(rest[0] === "-i" ? rest[1]! : rest[0]!);
-        if (rest.includes("cat") && rest.at(-1) === "/run/hangar/bootstrap.json") {
+        if (rest.includes("cat") && rest.at(-1) === "/run/islet/bootstrap.json") {
           return c?.bootstrap ? ok(c.bootstrap) : { code: 1, stdout: "", stderr: "No such file" };
         }
         return ok();
@@ -98,7 +98,7 @@ function fakeDocker() {
   return { runner, containers, calls };
 }
 
-const spec = { image: "mirror.gcr.io/library/busybox", workspaceFolder: "/workspaces/app", remoteUser: "dev", customizations: { hangar: {} } };
+const spec = { image: "mirror.gcr.io/library/busybox", workspaceFolder: "/workspaces/app", remoteUser: "dev", customizations: { islet: {} } };
 const createRequest = { requestId: "req-1", owner: "alice", spec, specHash: "sha256:abc", labels: { team: "a" }, runtimes: [{ name: "echo" }] };
 const silent = { logger: silentLogger };
 
@@ -118,7 +118,7 @@ describe("createArgs", () => {
     runtimes: [{ name: "echo" }],
     createdAt: "2026-01-01T00:00:00.000Z",
     image: "img",
-    bundle: ["--mount", "type=bind,src=/b,dst=/opt/hangar,readonly"],
+    bundle: ["--mount", "type=bind,src=/b,dst=/opt/islet,readonly"],
     bundleComponents: [] as string[],
     network: undefined,
     published: [{ runtime: "echo", kind: "ws" as const, port: 8080 }],
@@ -129,7 +129,7 @@ describe("createArgs", () => {
     const all = ["node", "t3", "claude-code", "codex", "opencode", "python", "uv"];
     const hidden = (runtimes: { name: string }[]) =>
       createArgs({ ...base, spec, runtimes, bundleComponents: all })
-        .filter((arg) => arg.startsWith("type=tmpfs,dst=/opt/hangar/components/"))
+        .filter((arg) => arg.startsWith("type=tmpfs,dst=/opt/islet/components/"))
         .map((arg) => arg.split("/").at(-1)!.split(",")[0]);
     expect(hidden([{ name: "echo" }])).toEqual(["node", "t3", "claude-code", "codex", "opencode"]);
     expect(hidden([{ name: "t3-server" }])).toEqual([]);
@@ -139,19 +139,19 @@ describe("createArgs", () => {
   it("runs init as root with dropped capabilities, the bundle, tmpfs and both volumes", () => {
     const argv = createArgs({ ...base, spec });
     const joined = argv.join(" ");
-    expect(argv.slice(0, 3)).toEqual(["create", "--name", "hangar-env-abc"]);
-    expect(joined).toContain("--entrypoint /opt/hangar/bin/hangar --user 0:0");
+    expect(argv.slice(0, 3)).toEqual(["create", "--name", "islet-env-abc"]);
+    expect(joined).toContain("--entrypoint /opt/islet/bin/islet --user 0:0");
     expect(joined).toContain("--security-opt no-new-privileges --cap-drop ALL");
     expect(argv.filter((_, i) => argv[i - 1] === "--cap-add")).toEqual(["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER", "KILL"]);
-    expect(joined).toContain("--tmpfs /run/hangar:");
-    expect(joined).toContain("--mount type=bind,src=/b,dst=/opt/hangar,readonly");
-    expect(joined).toContain("-v hangar-env-abc-workspace:/workspaces/app");
-    expect(joined).toContain("-v hangar-env-abc-home:/home/dev");
+    expect(joined).toContain("--tmpfs /run/islet:");
+    expect(joined).toContain("--mount type=bind,src=/b,dst=/opt/islet,readonly");
+    expect(joined).toContain("-v islet-env-abc-workspace:/workspaces/app");
+    expect(joined).toContain("-v islet-env-abc-home:/home/dev");
     expect(joined).toContain("-p 127.0.0.1::8080");
     expect(argv.slice(-3)).toEqual(["img", "environment", "boot"]);
   });
 
-  it("maps resources, network and env, never publishes forwardPorts (previews are Hangar's), and never passes secret references", () => {
+  it("maps resources, network and env, never publishes forwardPorts (previews are Islet's), and never passes secret references", () => {
     const argv = createArgs({
       ...base,
       network: "none",
@@ -169,8 +169,8 @@ describe("createArgs", () => {
     expect(joined).not.toContain("::3000");
     expect(joined).toContain("-e PLAIN=1");
     const env = argv.filter((_, i) => argv[i - 1] === "-e");
-    expect(env).toEqual(["HANGAR_HOME=/opt/hangar", "HANGAR_ENV_ID=env-abc", "PLAIN=1"]);
-    expect(joined).toContain("-v hangar-env-abc-home:/root");
+    expect(env).toEqual(["ISLET_HOME=/opt/islet", "ISLET_ENV_ID=env-abc", "PLAIN=1"]);
+    expect(joined).toContain("-v islet-env-abc-home:/root");
   });
 
   it("adds sshd capabilities only when sshd is requested", () => {
@@ -182,7 +182,7 @@ describe("createArgs", () => {
 
 describe("mapState", () => {
   const info = (Status: string, ExitCode = 0, extra: Partial<Inspect["State"]> = {}): Inspect => ({
-    Name: "/hangar-env-x",
+    Name: "/islet-env-x",
     Created: "",
     State: { Status, ExitCode, StartedAt: "", FinishedAt: "", ...extra },
     Config: { Labels: {} },
@@ -219,8 +219,8 @@ describe("mapState", () => {
     expect(mapState(info("exited", 1), undefined, "write /workspace/x: no space left on device").problem?.code).toBe("out_of_disk");
     expect(mapState(info("exited", 137, { OOMKilled: true }), undefined, undefined).state).toBe("failed");
     expect(inspectEvents(info("exited", 137, { OOMKilled: true, Error: "x" })).map((e) => [e.reason, e.object])).toEqual([
-      ["OOMKilled", "Container/hangar-env-x"],
-      ["Error", "Container/hangar-env-x"],
+      ["OOMKilled", "Container/islet-env-x"],
+      ["Error", "Container/islet-env-x"],
     ]);
   });
 
@@ -254,7 +254,7 @@ describe("mapState", () => {
 describe("docker provider with a fake runner", () => {
   it("creates, writes inputs with secrets only on stdin, and round-trips status from labels", async () => {
     const { client, calls, containers } = setup();
-    const secretSpec = { ...spec, customizations: { hangar: { secrets: ["llm-key"] } } };
+    const secretSpec = { ...spec, customizations: { islet: { secrets: ["llm-key"] } } };
     const { envId, state } = await client.call("create", { ...createRequest, spec: secretSpec, secrets: { "llm-key": "sk-very-secret" } });
     expect(envId).toMatch(/^env-[0-9a-f]{12}$/);
     expect(state).toBe("bootstrapping");
@@ -264,7 +264,7 @@ describe("docker provider with a fake runner", () => {
     expect(JSON.parse(write.stdin!)).toMatchObject({ envId, owner: "alice", runtimes: [{ name: "echo" }], secrets: { "llm-key": "sk-very-secret" } });
     for (const call of calls) expect(call.argv.join(" ")).not.toContain("sk-very-secret");
 
-    const container = containers.get(`hangar-${envId}`)!;
+    const container = containers.get(`islet-${envId}`)!;
     expect(container.labels[LABEL.requestId]).toBe("req-1");
     container.bootstrap = JSON.stringify({ state: "ready", updatedAt: "2026-01-01T00:00:00Z" });
     const status = await client.call("status", { envId });
@@ -284,7 +284,7 @@ describe("docker provider with a fake runner", () => {
     const { client, containers } = setup({ directNetwork: "host-1" });
     expect((await client.call("capabilities", {})).network).toEqual({ direct: ["host-1"] });
     const { envId } = await client.call("create", createRequest);
-    containers.get(`hangar-${envId}`)!.bootstrap = JSON.stringify({ state: "ready", updatedAt: "2026-01-01T00:00:00Z" });
+    containers.get(`islet-${envId}`)!.bootstrap = JSON.stringify({ state: "ready", updatedAt: "2026-01-01T00:00:00Z" });
     expect((await client.call("connect", { envId })).endpoints).toEqual([
       { runtime: "control", kind: "ws", url: "http://127.0.0.1:47022", direct: ["ws://172.17.0.9:7022/"] },
       { runtime: "echo", kind: "ws", url: "http://127.0.0.1:48080" },
@@ -294,7 +294,7 @@ describe("docker provider with a fake runner", () => {
   it("reports a busy runtime's activeAt as lastActiveAt, and diagnostics only when unhealthy", async () => {
     const { client, containers } = setup();
     const { envId } = await client.call("create", createRequest);
-    const container = containers.get(`hangar-${envId}`)!;
+    const container = containers.get(`islet-${envId}`)!;
     container.bootstrap = JSON.stringify({ state: "ready", activeAt: "2026-01-05T00:00:00.000Z", runtimes: [{ name: "echo", version: "1", kind: "ws", healthy: true }], updatedAt: "x" });
     const healthy = await client.call("status", { envId });
     expect(healthy.lastActiveAt).toBe("2026-01-05T00:00:00.000Z");
@@ -304,7 +304,7 @@ describe("docker provider with a fake runner", () => {
     const degraded = await client.call("status", { envId });
     expect(degraded).toMatchObject({ state: "ready", phase: "degraded", message: "unhealthy runtime: echo (boom)" });
     expect(degraded.lastActiveAt).toBe("2026-01-02T00:00:00.123Z");
-    expect(degraded.diagnostics).toEqual({ events: [], logs: [{ source: `hangar-${envId}/boot`, lines: ["last line"] }] });
+    expect(degraded.diagnostics).toEqual({ events: [], logs: [{ source: `islet-${envId}/boot`, lines: ["last line"] }] });
 
     Object.assign(container, { status: "exited", exitCode: 1 });
     const failed = await client.call("status", { envId });
@@ -314,12 +314,12 @@ describe("docker provider with a fake runner", () => {
 
   it("refuses Docker's host network, which publishes no ports for control or any ws runtime, before touching Docker", async () => {
     const { client, calls } = setup({ networks: { open: "host", lan: "bridge" } });
-    const onHost = { ...createRequest, spec: { ...spec, customizations: { hangar: { network: "open" } } }, runtimes: [{ name: "t3-server" }] };
+    const onHost = { ...createRequest, spec: { ...spec, customizations: { islet: { network: "open" } } }, runtimes: [{ name: "t3-server" }] };
     await expect(client.call("create", onHost)).rejects.toMatchObject({ code: "invalid_spec", message: expect.stringMatching(/network profile open is Docker's host network.*t3-server.*bridge/) });
     expect(calls.filter((call) => ["create", "run"].includes(call.argv[0]!))).toEqual([]);
     // Every environment runs control, a ws runtime, so even one asking for sshd alone is refused there; on a bridge profile it is fine.
     await expect(client.call("create", { ...onHost, requestId: "req-2", runtimes: [{ name: "sshd" }] })).rejects.toMatchObject({ code: "invalid_spec", message: expect.stringMatching(/so control would have no endpoint/) });
-    await expect(client.call("create", { ...onHost, requestId: "req-3", spec: { ...spec, customizations: { hangar: { network: "lan" } } } })).resolves.toMatchObject({ envId: expect.any(String) });
+    await expect(client.call("create", { ...onHost, requestId: "req-3", spec: { ...spec, customizations: { islet: { network: "lan" } } } })).resolves.toMatchObject({ envId: expect.any(String) });
   });
 
   it("reports an unreachable daemon as backend_unavailable", async () => {
@@ -352,7 +352,7 @@ describe("docker provider with a fake runner", () => {
     expect((await client.call("capabilities", {})).envIds).toEqual({ hosted: true, maxLength: 57 });
     for (const envId of ["env-0123456789ab", "env-h0-abc1", "env-hhhhhhhhhhhhhhhhhhhh-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]) {
       expect((await client.call("create", { ...createRequest, requestId: `moved-${envId}`, envId })).envId).toBe(envId);
-      expect(containers.has(`hangar-${envId}`)).toBe(true);
+      expect(containers.has(`islet-${envId}`)).toBe(true);
       expect((await client.call("status", { envId })).envId).toBe(envId);
     }
     for (const envId of ["env-hhhhhhhhhhhhhhhhhhhh-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaax", "env-a-b-c", "env-Upper"]) {
@@ -362,7 +362,7 @@ describe("docker provider with a fake runner", () => {
 
   it("start after stop needs secrets when the spec declares them", async () => {
     const { client, calls } = setup();
-    const secretSpec = { ...spec, customizations: { hangar: { secrets: ["llm-key"] } } };
+    const secretSpec = { ...spec, customizations: { islet: { secrets: ["llm-key"] } } };
     const { envId } = await client.call("create", { ...createRequest, spec: secretSpec, secrets: { "llm-key": "v1" } });
     await client.call("pause", { envId });
     expect((await client.call("status", { envId })).state).toBe("paused");
@@ -373,11 +373,11 @@ describe("docker provider with a fake runner", () => {
 
   it("copies the assertion config into inputs.json on create and start, never into labels", async () => {
     const { client, calls, containers } = setup();
-    const assertion = { issuer: "https://hangar.internal", jwksUrl: "https://hangar.internal/.well-known/jwks.json" };
+    const assertion = { issuer: "https://islet.internal", jwksUrl: "https://islet.internal/.well-known/jwks.json" };
     const { envId } = await client.call("create", { ...createRequest, assertion });
     const inputs = () => JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!);
     expect(inputs().assertion).toEqual(assertion);
-    expect(JSON.stringify(containers.get(`hangar-${envId}`)!.labels)).not.toContain("jwks");
+    expect(JSON.stringify(containers.get(`islet-${envId}`)!.labels)).not.toContain("jwks");
     await client.call("pause", { envId });
     await client.call("resume", { envId });
     expect(inputs()).not.toHaveProperty("assertion");
@@ -408,26 +408,26 @@ describe("docker provider with a fake runner", () => {
 
   it("copies the environment's broker credential into inputs.json, never into labels", async () => {
     const { client, calls, containers } = setup();
-    const { envId } = await client.call("create", { ...createRequest, hangar: { url: "https://hangar.internal", token: "hgv_one" } });
+    const { envId } = await client.call("create", { ...createRequest, islet: { url: "https://islet.internal", token: "hgv_one" } });
     const inputs = () => JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!);
-    expect(inputs().hangar).toEqual({ url: "https://hangar.internal", token: "hgv_one" });
-    expect(JSON.stringify(containers.get(`hangar-${envId}`)!.labels)).not.toContain("hgv_");
+    expect(inputs().islet).toEqual({ url: "https://islet.internal", token: "hgv_one" });
+    expect(JSON.stringify(containers.get(`islet-${envId}`)!.labels)).not.toContain("hgv_");
     await client.call("pause", { envId });
-    await client.call("resume", { envId, hangar: { url: "https://hangar.internal", token: "hgv_two" } });
-    expect(inputs().hangar.token).toBe("hgv_two");
+    await client.call("resume", { envId, islet: { url: "https://islet.internal", token: "hgv_two" } });
+    expect(inputs().islet.token).toBe("hgv_two");
   });
 
   it("keeps the create's context on a start that gives none, and each field a start does not give", async () => {
     const { client, calls } = setup();
     const inputs = () => JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!);
-    const { envId } = await client.call("create", { ...createRequest, context: { name: "my-app", url: "https://hangar.internal" } });
-    expect(inputs().context).toMatchObject({ name: "my-app", url: "https://hangar.internal" });
+    const { envId } = await client.call("create", { ...createRequest, context: { name: "my-app", url: "https://islet.internal" } });
+    expect(inputs().context).toMatchObject({ name: "my-app", url: "https://islet.internal" });
     await client.call("pause", { envId });
     await client.call("resume", { envId });
-    expect(inputs().context).toMatchObject({ name: "my-app", url: "https://hangar.internal" });
+    expect(inputs().context).toMatchObject({ name: "my-app", url: "https://islet.internal" });
     await client.call("pause", { envId });
     await client.call("resume", { envId, context: { name: "renamed" } });
-    expect(inputs().context).toMatchObject({ name: "renamed", url: "https://hangar.internal" });
+    expect(inputs().context).toMatchObject({ name: "renamed", url: "https://islet.internal" });
   });
 
   it("start without secrets works when none are declared", async () => {
@@ -443,17 +443,17 @@ describe("docker provider with a fake runner", () => {
     await client.call("delete", { envId, keepDisk: true });
     expect(calls.some((c) => c.argv[0] === "volume")).toBe(false);
     await client.call("delete", { envId });
-    expect(calls.at(-1)!.argv).toEqual(["volume", "rm", "-f", `hangar-${envId}-workspace`, `hangar-${envId}-home`]);
+    expect(calls.at(-1)!.argv).toEqual(["volume", "rm", "-f", `islet-${envId}-workspace`, `islet-${envId}-home`]);
     await expect(client.call("status", { envId })).rejects.toMatchObject({ code: "not_found" });
     await expect(client.call("status", { envId: "../etc" })).rejects.toMatchObject({ code: "not_found" });
   });
 
   it("bind-mounts a disk under volumeRoot, and never removes it", async () => {
-    const { client, calls } = setup({ volumeRoot: "/var/lib/hangar/envs" });
+    const { client, calls } = setup({ volumeRoot: "/var/lib/islet/envs" });
     const { envId } = await client.call("create", createRequest);
     const argv = calls.find((c) => c.argv[0] === "create")!.argv;
-    expect(argv).toContain(`/var/lib/hangar/envs/${envId}/workspace:/workspaces/app`);
-    expect(argv).toContain(`/var/lib/hangar/envs/${envId}/home:/home/dev`);
+    expect(argv).toContain(`/var/lib/islet/envs/${envId}/workspace:/workspaces/app`);
+    expect(argv).toContain(`/var/lib/islet/envs/${envId}/home:/home/dev`);
     await client.call("delete", { envId });
     expect(calls.some((c) => c.argv[0] === "volume")).toBe(false);
   });
@@ -473,11 +473,11 @@ describe("docker provider with a fake runner", () => {
   });
 
   it("refuses profiles missing from a configured network map, and ignores profiles when none are configured", async () => {
-    const network = { customizations: { hangar: { network: "corp" } } };
+    const network = { customizations: { islet: { network: "corp" } } };
     const configured = setup({ networks: { open: "bridge" } });
     await expect(configured.client.call("create", { ...createRequest, spec: { ...spec, ...network } })).rejects.toMatchObject({
       code: "unsupported_field",
-      path: "customizations.hangar.network",
+      path: "customizations.islet.network",
     });
     const unconfigured = setup();
     await unconfigured.client.call("create", { ...createRequest, spec: { ...spec, ...network } });
@@ -490,7 +490,7 @@ describe("docker provider with a fake runner", () => {
     await expect(client.call("create", { ...createRequest, spec: { ...spec, runArgs: ["--shm-size", "evil-image"] } })).rejects.toMatchObject({ path: "runArgs.1" });
     await expect(client.call("create", { ...createRequest, spec: { ...spec, runArgs: ["--privileged"] } })).rejects.toMatchObject({ path: "runArgs.0" });
     const { envId } = await client.call("create", { ...createRequest, spec: { ...spec, runArgs: ["--shm-size=1g"] } });
-    const argv = containers.get(`hangar-${envId}`)!.argv;
+    const argv = containers.get(`islet-${envId}`)!.argv;
     expect(argv.slice(-4)).toEqual(["--shm-size=1g", spec.image, "environment", "boot"]);
   });
 
@@ -500,17 +500,17 @@ describe("docker provider with a fake runner", () => {
     await expect(client.call("create", { ...createRequest, spec: { ...spec, image: undefined, build: { dockerfile: "../x" } } })).rejects.toMatchObject({ code: "invalid_spec", path: "build.dockerfile" });
     calls.length = 0;
     await client.call("create", { ...createRequest, spec: { ...spec, image: undefined, build } });
-    expect(calls.find((c) => c.argv[0] === "image")!.argv.at(-1)).toMatch(/^hangar-build:/);
+    expect(calls.find((c) => c.argv[0] === "image")!.argv.at(-1)).toMatch(/^islet-build:/);
   });
 
   it("uses a configured network profile and a bundle image volume", async () => {
-    const { client, calls, containers } = setup({ bundleDir: undefined, bundleImage: "ghcr.io/x/bundle:1", networks: { locked: "hangar-locked" } });
-    const { envId } = await client.call("create", { ...createRequest, spec: { ...spec, customizations: { hangar: { network: "locked" } } } });
-    const argv = containers.get(`hangar-${envId}`)!.argv.join(" ");
-    expect(argv).toContain("--network hangar-locked");
-    expect(argv).toContain("-v hangar-bundle-abcdef012345:/opt/hangar:ro");
-    const populate = calls.find((c) => c.argv[0] === "run" && c.argv.includes("hangar-bundle-abcdef012345:/dst"))!;
-    expect(populate.argv.at(-1)).toContain("cp -a /opt/hangar/. /dst/");
+    const { client, calls, containers } = setup({ bundleDir: undefined, bundleImage: "ghcr.io/x/bundle:1", networks: { locked: "islet-locked" } });
+    const { envId } = await client.call("create", { ...createRequest, spec: { ...spec, customizations: { islet: { network: "locked" } } } });
+    const argv = containers.get(`islet-${envId}`)!.argv.join(" ");
+    expect(argv).toContain("--network islet-locked");
+    expect(argv).toContain("-v islet-bundle-abcdef012345:/opt/islet:ro");
+    const populate = calls.find((c) => c.argv[0] === "run" && c.argv.includes("islet-bundle-abcdef012345:/dst"))!;
+    expect(populate.argv.at(-1)).toContain("cp -a /opt/islet/. /dst/");
   });
 
   it("says the provider is unavailable when its bundle image cannot be pulled, and the spec is wrong when its own image cannot", async () => {
@@ -573,18 +573,18 @@ describe("docker provider with a fake runner", () => {
     const client = inProcessClient(dockerProvider({ bundleDir: "/b", background: true }, { runner, ...silent }));
     const { envId } = await client.call("create", { ...createRequest, requestId: "first" });
     for (let i = 0; i < 50 && !docker.containers.size; i++) await new Promise((resolve) => setTimeout(resolve, 2));
-    const first = docker.containers.get(`hangar-${envId}`)!.id;
+    const first = docker.containers.get(`islet-${envId}`)!.id;
     await client.call("delete", { envId });
     expect(docker.containers.size).toBe(0);
 
     await client.call("create", { ...createRequest, requestId: "second", envId });
-    for (let i = 0; i < 50 && docker.containers.get(`hangar-${envId}`)?.status !== "running"; i++) await new Promise((resolve) => setTimeout(resolve, 2));
-    const second = docker.containers.get(`hangar-${envId}`)!;
+    for (let i = 0; i < 50 && docker.containers.get(`islet-${envId}`)?.status !== "running"; i++) await new Promise((resolve) => setTimeout(resolve, 2));
+    const second = docker.containers.get(`islet-${envId}`)!;
     expect(second.id).not.toBe(first);
     release();
     await new Promise((resolve) => setTimeout(resolve, 20));
     // The second create's container, volumes and status are untouched by the first's cleanup.
-    expect(docker.containers.get(`hangar-${envId}`)).toMatchObject({ id: second.id, status: "running" });
+    expect(docker.containers.get(`islet-${envId}`)).toMatchObject({ id: second.id, status: "running" });
     expect(docker.calls.filter((c) => c.argv[0] === "volume" && c.argv[1] === "rm")).toHaveLength(1);
     expect((await client.call("status", { envId })).state).not.toBe("deleted");
   });
@@ -593,10 +593,10 @@ describe("docker provider with a fake runner", () => {
 describe("config", () => {
   it("reads flags over env and leaves the verb", () => {
     const { config, positionals, serve } = configFromArgs(["--bin", "podman", "status"], {
-      HANGAR_DOCKER_BIN: "docker",
-      HANGAR_DOCKER_BUNDLE_DIR: "/b",
-      HANGAR_DOCKER_NETWORKS: '{"none":"none"}',
-      HANGAR_DOCKER_ALLOW_RUN_ARGS: "--shm-size,--init",
+      ISLET_DOCKER_BIN: "docker",
+      ISLET_DOCKER_BUNDLE_DIR: "/b",
+      ISLET_DOCKER_NETWORKS: '{"none":"none"}',
+      ISLET_DOCKER_ALLOW_RUN_ARGS: "--shm-size,--init",
     });
     expect(config).toMatchObject({ bin: "podman", bundleDir: "/b", networks: { none: "none" }, allowRunArgs: ["--shm-size", "--init"], background: false });
     expect(positionals).toEqual(["status"]);
@@ -609,7 +609,7 @@ describe("config", () => {
 describe("the host's architecture", () => {
   /** A CLI named `name` that logs its argv and answers `info --format <its field>` with what `answer` holds. */
   const fakeBin = (name: string, field: string) => {
-    const dir = mkdtempSync(join(tmpdir(), "hangar-test-bin-"));
+    const dir = mkdtempSync(join(tmpdir(), "islet-test-bin-"));
     const bin = join(dir, name);
     writeFileSync(join(dir, "answer"), "");
     writeFileSync(

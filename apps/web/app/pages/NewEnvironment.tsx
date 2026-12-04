@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
-import { EnvironmentName, PROTOCOL, type Environment, type SpecCheckResponse } from "@hangar/protocol";
+import { EnvironmentName, PROTOCOL, type Environment, type SpecCheckResponse } from "@islet/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { getHello } from "../lib/shared.ts";
 import { useResource } from "../lib/hooks.ts";
@@ -18,12 +18,12 @@ import { canConnect, FailureCallout, Progress, useAlwaysOn } from "./Environment
  * Lock paths that hold the runtimes, as the broker reads them (`runtimes` is short for its full path), and the
  * objects that contain them: a template that locks one of these sets its runtimes.
  */
-const LOCKS_RUNTIMES = new Set(["runtimes", "customizations.hangar.runtimes", "customizations.hangar", "customizations"]);
+const LOCKS_RUNTIMES = new Set(["runtimes", "customizations.islet.runtimes", "customizations.islet", "customizations"]);
 
 /** The request paths a field of the form shows its own error for. */
-const FIELD_PATHS = new Set(["name", "template", "provider", "repo.url", "repo.ref", "customizations.hangar.repo.url"]);
+const FIELD_PATHS = new Set(["name", "template", "provider", "repo.url", "repo.ref", "customizations.islet.repo.url"]);
 /** The input each of those paths belongs to (its id suffix), to put the keyboard on the one to fix. */
-const FIELD_INPUTS: Record<string, string> = { name: "name", template: "tpl", provider: "prov", "repo.url": "repo", "customizations.hangar.repo.url": "repo", "repo.ref": "ref" };
+const FIELD_INPUTS: Record<string, string> = { name: "name", template: "tpl", provider: "prov", "repo.url": "repo", "customizations.islet.repo.url": "repo", "repo.ref": "ref" };
 
 /** What a runtime is and what it costs: its description, what it brings, whether it needs root, and the space it adds. */
 function runtimeHint(runtime: { description?: string | undefined; root?: boolean | undefined; size?: number | undefined; requires?: string[] | undefined; version: string }): string {
@@ -43,7 +43,7 @@ function CannotCallout({ title, unmet, elsewhere, onUse, fix }: { title: string;
       <ul className="check-list small">
         {unmet.map((u) => (
           <li key={`${u.field}:${u.reason}`}>
-            <code>{u.field.replace(/^customizations\.hangar\./, "")}</code>: {u.reason}
+            <code>{u.field.replace(/^customizations\.islet\./, "")}</code>: {u.reason}
           </li>
         ))}
       </ul>
@@ -133,18 +133,18 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   const chosen = [...(templates.data ?? []), ...(catalog.data ?? [])].find((t) => t.ref === template);
   const zones = useMemo(() => {
     if (!chosen?.source) return undefined;
-    const spec = parseJsonc(chosen.source) as { customizations?: { hangar?: { zones?: { max?: { cpus: number; memory: string; count?: number } } } } } | undefined;
-    const max = spec?.customizations?.hangar?.zones?.max;
+    const spec = parseJsonc(chosen.source) as { customizations?: { islet?: { zones?: { max?: { cpus: number; memory: string; count?: number } } } } } | undefined;
+    const max = spec?.customizations?.islet?.zones?.max;
     return max ? { max: { ...max, count: max.count ?? 1 } } : undefined;
   }, [chosen?.source]);
   // The template's runtimes as it writes them (a version range kept), and whether it locks them.
-  const templateHangar = useMemo(() => {
+  const templateIslet = useMemo(() => {
     if (!chosen?.source) return { runtimes: undefined, locked: false };
-    const hangar = (parseJsonc(chosen.source) as { customizations?: { hangar?: { runtimes?: unknown; locked?: unknown } } } | undefined)?.customizations?.hangar;
-    const runtimes = Array.isArray(hangar?.runtimes) ? hangar.runtimes.filter((r): r is string => typeof r === "string") : undefined;
-    return { runtimes, locked: Array.isArray(hangar?.locked) && hangar.locked.some((path) => typeof path === "string" && LOCKS_RUNTIMES.has(path)) };
+    const islet = (parseJsonc(chosen.source) as { customizations?: { islet?: { runtimes?: unknown; locked?: unknown } } } | undefined)?.customizations?.islet;
+    const runtimes = Array.isArray(islet?.runtimes) ? islet.runtimes.filter((r): r is string => typeof r === "string") : undefined;
+    return { runtimes, locked: Array.isArray(islet?.locked) && islet.locked.some((path) => typeof path === "string" && LOCKS_RUNTIMES.has(path)) };
   }, [chosen?.source]);
-  const templateRuntimes = templateHangar.runtimes;
+  const templateRuntimes = templateIslet.runtimes;
   // A pick is for the template it was made with: another template starts from its own choice.
   useEffect(() => setPicked(undefined), [template]);
   const knownRefs = useMemo(() => new Set([...(templates.data ?? []), ...(catalog.data ?? [])].map((t) => t.ref)), [templates.data, catalog.data]);
@@ -226,7 +226,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
   const cannot = verdict && !verdict.ok && verdict.unsupported.length ? verdict.unsupported : undefined;
   const elsewhere = cannot ? check?.providers.filter((p) => p.ok && p.provider !== provider).map((p) => p.provider) : undefined;
   // What the runtime pick causes is said at the picker; the rest, at the provider.
-  const RUNTIMES_FIELD = "customizations.hangar.runtimes";
+  const RUNTIMES_FIELD = "customizations.islet.runtimes";
   const cannotRuntimes = cannot?.filter((u) => u.field === RUNTIMES_FIELD);
   const cannotSpec = cannot?.filter((u) => u.field !== RUNTIMES_FIELD);
   // A spec or policy error the check found (a locked field, a runtime the broker does not offer): Create waits for it.
@@ -354,7 +354,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
         </p>
       ) : verdict?.ok ? (
         <p className="small muted">
-          {verdict.unpriced?.startsWith("priced in") ? `${provider}'s prices are in another currency (${verdict.unpriced})` : `${provider} doesn't price environments`}, so Hangar can't show what this one costs. Your operator can add a rate card.
+          {verdict.unpriced?.startsWith("priced in") ? `${provider}'s prices are in another currency (${verdict.unpriced})` : `${provider} doesn't price environments`}, so Islet can't show what this one costs. Your operator can add a rate card.
         </p>
       ) : null}
       {cannotSpec?.length ? (
@@ -369,7 +369,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
       <fieldset className="fieldset">
         <legend>Repository</legend>
         <div className="grid-2">
-          <Field label="Git URL" htmlFor={`${id}-repo`} optional error={fieldError("repo.url") ?? fieldError("customizations.hangar.repo.url")}>
+          <Field label="Git URL" htmlFor={`${id}-repo`} optional error={fieldError("repo.url") ?? fieldError("customizations.islet.repo.url")}>
             <TextInput id={`${id}-repo`} placeholder="https://git.example.internal/team/app.git" value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} inputMode="url" spellCheck={false} />
           </Field>
           <Field label="Ref" htmlFor={`${id}-ref`} optional error={fieldError("repo.ref")}>
@@ -378,7 +378,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
         </div>
         <Checkbox
           label="Use the repo's own config"
-          hint={<>Merge <code>.hangar/devcontainer.json</code> (or <code>.devcontainer/</code>) from the repo over the template.</>}
+          hint={<>Merge <code>.islet/devcontainer.json</code> (or <code>.devcontainer/</code>) from the repo over the template.</>}
           checked={useRepoConfig}
           onChange={setUseRepoConfig}
           disabled={!repoUrl.trim()}
@@ -391,10 +391,10 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
           What runs in the environment.
           {hasControl && (
             <>
-              {" "}Hangar's own control channel is always there, so <code>hangar shell</code> and <code>hangar run</code> work with none of these.
+              {" "}Islet's own control channel is always there, so <code>islet shell</code> and <code>islet run</code> work with none of these.
             </>
           )}
-          {templateHangar.locked
+          {templateIslet.locked
             ? ""
             : picked === undefined && templateRuntimes
               ? " The template chose these; your pick replaces them."
@@ -414,7 +414,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
           ) : (
             <p className="muted small">Loading…</p>
           )
-        ) : templateHangar.locked ? (
+        ) : templateIslet.locked ? (
           <p className="small">
             This template sets its runtimes:{" "}
             {runtimes.length ? (
@@ -446,7 +446,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
             ))}
           </div>
         )}
-        {picked !== undefined && templateRuntimes && !templateHangar.locked && (
+        {picked !== undefined && templateRuntimes && !templateIslet.locked && (
           <p className="small">
             <Button size="sm" variant="ghost" onClick={() => setPicked(undefined)}>
               Use the template's
@@ -542,7 +542,7 @@ function CreateProgress({ initial, onDone, onConnect, onUpdate }: { initial: Env
       {env.state === "ready" && (
         <Callout tone="ok" title="Ready">
           {env.running?.some((r) => r.name === "agents") && "Agents, MCP servers and skills are set up. "}
-          {connectable ? "Connect to start a session." : <>It runs nothing to connect to: reach it with <code>hangar shell {env.name}</code>.</>}
+          {connectable ? "Connect to start a session." : <>It runs nothing to connect to: reach it with <code>islet shell {env.name}</code>.</>}
         </Callout>
       )}
       {stream === "retrying" && <p className="muted small">Reconnecting to the status stream…</p>}

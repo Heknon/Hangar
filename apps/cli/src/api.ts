@@ -6,14 +6,14 @@ import {
   EnvironmentPage,
   environmentsQueryString,
   ForkResponse,
-  HangarError,
+  IsletError,
   Resumable,
   Snapshot,
   type PauseLevel,
   type SnapshotKind,
   type RuntimeRequest,
   type Spec,
-} from "@hangar/protocol";
+} from "@islet/protocol";
 import { BrokerClient } from "./broker.ts";
 import { selectInstance } from "./config.ts";
 import type { Ctx } from "./io.ts";
@@ -30,7 +30,7 @@ export type ApiEnvironment = z.infer<typeof ApiEnvironment> & { spec?: ResolvedV
 export interface ResolvedView {
   image?: string;
   hostRequirements?: { cpus?: number; memory?: string; storage?: string };
-  customizations?: { hangar?: { lifecycle?: { idleTimeout?: string; ttl?: string }; region?: string; arch?: string } };
+  customizations?: { islet?: { lifecycle?: { idleTimeout?: string; ttl?: string }; region?: string; arch?: string } };
 }
 
 export interface CreateInput {
@@ -61,7 +61,7 @@ export interface ListInput {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const timedOut = (ref: string, last: Environment | undefined) =>
-  new HangarError("internal", `timed out waiting for ${last?.name ?? ref}${last ? `; it is still ${last.state}` : ""}`, { retryable: true });
+  new IsletError("internal", `timed out waiting for ${last?.name ?? ref}${last ? `; it is still ${last.state}` : ""}`, { retryable: true });
 
 const envPath = (ref: string, suffix = "") => `/v1/environments/${encodeURIComponent(ref)}${suffix}`;
 const One = z.union([z.object({ environment: ApiEnvironment }).transform((v) => v.environment), ApiEnvironment]);

@@ -1,4 +1,4 @@
-import type { Environment, PauseDescriptor, PauseState } from "@hangar/protocol";
+import type { Environment, PauseDescriptor, PauseState } from "@islet/protocol";
 import { pauseActionLabel } from "../lib/pauseWords.ts";
 import { hourly } from "../lib/format.ts";
 import { Button, OverflowMenu, type MenuAction } from "./ui.tsx";

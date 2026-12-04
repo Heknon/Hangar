@@ -1,5 +1,5 @@
-import { BYTES_BUCKETS, createMetrics, SECONDS_BUCKETS, type Metrics } from "@hangar/telemetry/metrics";
-import { withoutTracing } from "@hangar/telemetry";
+import { BYTES_BUCKETS, createMetrics, SECONDS_BUCKETS, type Metrics } from "@islet/telemetry/metrics";
+import { withoutTracing } from "@islet/telemetry";
 import { probe, type Db } from "./db.ts";
 
 /** How long one gauge refresh may wait on Postgres. */
@@ -14,28 +14,28 @@ export const statusClass = (status: number) => `${Math.floor(status / 100)}xx`;
  * provider, state, code); never a user, an environment id, an address or a name.
  */
 export function brokerMetrics(options: { env?: NodeJS.ProcessEnv; db: Db }) {
-  const metrics = createMetrics({ service: "hangar-broker", ...(options.env ? { env: options.env } : {}) });
+  const metrics = createMetrics({ service: "islet-broker", ...(options.env ? { env: options.env } : {}) });
   const m = {
     metrics,
-    httpDuration: metrics.histogram("hangar_http_request_duration_seconds", "API request latency by route template, method, status class and error code", { unit: "s", buckets: SECONDS_BUCKETS }),
-    providerDuration: metrics.histogram("hangar_provider_request_duration_seconds", "Provider call latency by provider, verb and error code", { unit: "s", buckets: SECONDS_BUCKETS }),
-    readyTime: metrics.histogram("hangar_environment_ready_seconds", "Time from a create or start until the environment is first seen ready", { unit: "s", buckets: SECONDS_BUCKETS }),
-    recoveryAttempts: metrics.counter("hangar_recovery_attempts", "Recovery restarts by the problem that took the environment down, and the result"),
-    reaperActions: metrics.counter("hangar_reaper_actions", "What the reaper did: idle stops, TTL deletes, pruned environments and snapshots, released zones"),
-    snapshotBytes: metrics.histogram("hangar_snapshot_size_bytes", "Size of each stored snapshot, by reason", { unit: "By", buckets: BYTES_BUCKETS }),
-    snapshotDuration: metrics.histogram("hangar_snapshot_store_duration_seconds", "Time to receive and store a snapshot, by reason and result", { unit: "s", buckets: SECONDS_BUCKETS }),
-    approvalWait: metrics.histogram("hangar_zone_approval_wait_seconds", "Time from a zone request needing approval until it is decided or expires", { unit: "s", buckets: SECONDS_BUCKETS }),
-    auditDropped: metrics.counter("hangar_audit_dropped", "Audit entries the HTTP sink dropped because its queue was full"),
-    capabilityDrift: metrics.counter("hangar_capability_drift", "A provider answered unsupported for a capability its probe said worked, by provider (user-defined ones count as `user`) and capability (the `kind` label)"),
-    identityTokens: metrics.counter("hangar_identity_tokens", "Workload identity tokens issued to environments (no labels: audiences are what people chose)"),
-    moves: metrics.counter("hangar_moves", "Moves between providers by result (ok, or the error code)"),
-    forks: metrics.counter("hangar_forks", "Fork attempts by method (volume-clone, volume-snapshot, light) and result (ok, unsupported, or the error code)"),
-    webhookDeliveries: metrics.counter("hangar_webhook_deliveries", "Webhook delivery attempts by result (delivered, retrying, failed) and reason (status, refused, no-answer, timeout)"),
+    httpDuration: metrics.histogram("islet_http_request_duration_seconds", "API request latency by route template, method, status class and error code", { unit: "s", buckets: SECONDS_BUCKETS }),
+    providerDuration: metrics.histogram("islet_provider_request_duration_seconds", "Provider call latency by provider, verb and error code", { unit: "s", buckets: SECONDS_BUCKETS }),
+    readyTime: metrics.histogram("islet_environment_ready_seconds", "Time from a create or start until the environment is first seen ready", { unit: "s", buckets: SECONDS_BUCKETS }),
+    recoveryAttempts: metrics.counter("islet_recovery_attempts", "Recovery restarts by the problem that took the environment down, and the result"),
+    reaperActions: metrics.counter("islet_reaper_actions", "What the reaper did: idle stops, TTL deletes, pruned environments and snapshots, released zones"),
+    snapshotBytes: metrics.histogram("islet_snapshot_size_bytes", "Size of each stored snapshot, by reason", { unit: "By", buckets: BYTES_BUCKETS }),
+    snapshotDuration: metrics.histogram("islet_snapshot_store_duration_seconds", "Time to receive and store a snapshot, by reason and result", { unit: "s", buckets: SECONDS_BUCKETS }),
+    approvalWait: metrics.histogram("islet_zone_approval_wait_seconds", "Time from a zone request needing approval until it is decided or expires", { unit: "s", buckets: SECONDS_BUCKETS }),
+    auditDropped: metrics.counter("islet_audit_dropped", "Audit entries the HTTP sink dropped because its queue was full"),
+    capabilityDrift: metrics.counter("islet_capability_drift", "A provider answered unsupported for a capability its probe said worked, by provider (user-defined ones count as `user`) and capability (the `kind` label)"),
+    identityTokens: metrics.counter("islet_identity_tokens", "Workload identity tokens issued to environments (no labels: audiences are what people chose)"),
+    moves: metrics.counter("islet_moves", "Moves between providers by result (ok, or the error code)"),
+    forks: metrics.counter("islet_forks", "Fork attempts by method (volume-clone, volume-snapshot, light) and result (ok, unsupported, or the error code)"),
+    webhookDeliveries: metrics.counter("islet_webhook_deliveries", "Webhook delivery attempts by result (delivered, retrying, failed) and reason (status, refused, no-answer, timeout)"),
     // Cost (phase 7): counts only, by bounded labels. No amount is ever a metric: an amount tied to a person is personal.
-    budgetAlerts: metrics.counter("hangar_budget_alerts", "Budget thresholds passed, by budget kind (user, org, template) and level (warning, exceeded)"),
-    estimates: metrics.counter("hangar_estimates", "Environments priced, by the pricing source that answered (live, bundled, ratecard, none)"),
-    costSyncs: metrics.counter("hangar_cost_syncs", "Billed-cost syncs by billing source kind and result"),
-    forkDuration: metrics.histogram("hangar_fork_duration_seconds", "Time for a fork's create to be accepted, by the method that made it", { unit: "s", buckets: SECONDS_BUCKETS }),
+    budgetAlerts: metrics.counter("islet_budget_alerts", "Budget thresholds passed, by budget kind (user, org, template) and level (warning, exceeded)"),
+    estimates: metrics.counter("islet_estimates", "Environments priced, by the pricing source that answered (live, bundled, ratecard, none)"),
+    costSyncs: metrics.counter("islet_cost_syncs", "Billed-cost syncs by billing source kind and result"),
+    forkDuration: metrics.histogram("islet_fork_duration_seconds", "Time for a fork's create to be accepted, by the method that made it", { unit: "s", buckets: SECONDS_BUCKETS }),
     /** Re-reads the row counts the gauges report: on a timer, never on a scrape, untraced, and never two at once. */
     refresh: () => {
       refreshing ??= read().finally(() => (refreshing = undefined));
@@ -56,10 +56,10 @@ export function brokerMetrics(options: { env?: NodeJS.ProcessEnv; db: Db }) {
   };
   // Every replica reports the same totals from Postgres; dashboards take the max.
   const counts: Record<"environments" | "zones", { value: number; labels: Record<string, string> }[]> = { environments: [], zones: [] };
-  metrics.gauge("hangar_environments", "Environments by state and provider (user-defined providers count as `user`)").onCollect((observe) => {
+  metrics.gauge("islet_environments", "Environments by state and provider (user-defined providers count as `user`)").onCollect((observe) => {
     for (const { value, labels } of counts.environments) observe(value, labels);
   });
-  metrics.gauge("hangar_zones", "Zones that hold or wait for capacity, by state and kind").onCollect((observe) => {
+  metrics.gauge("islet_zones", "Zones that hold or wait for capacity, by state and kind").onCollect((observe) => {
     for (const { value, labels } of counts.zones) observe(value, labels);
   });
   return m;
@@ -68,12 +68,12 @@ export type BrokerMetrics = ReturnType<typeof brokerMetrics>;
 
 /** The gateway's metrics: proxied latency, open tunnels and bytes, by bounded labels only. */
 export function gatewayMetrics(env?: NodeJS.ProcessEnv) {
-  const metrics: Metrics = createMetrics({ service: "hangar-gateway", ...(env ? { env } : {}) });
+  const metrics: Metrics = createMetrics({ service: "islet-gateway", ...(env ? { env } : {}) });
   return {
     metrics,
-    requestDuration: metrics.histogram("hangar_gateway_request_duration_seconds", "Gateway latency until the upstream answers (HTTP) or the tunnel is up (WebSocket), by kind and outcome", { unit: "s", buckets: SECONDS_BUCKETS }),
-    websockets: metrics.upDownCounter("hangar_gateway_websockets", "WebSocket tunnels open now"),
-    bytes: metrics.counter("hangar_gateway_proxied_bytes", "Bytes proxied, by direction (to the environment, or to the client)", "By"),
+    requestDuration: metrics.histogram("islet_gateway_request_duration_seconds", "Gateway latency until the upstream answers (HTTP) or the tunnel is up (WebSocket), by kind and outcome", { unit: "s", buckets: SECONDS_BUCKETS }),
+    websockets: metrics.upDownCounter("islet_gateway_websockets", "WebSocket tunnels open now"),
+    bytes: metrics.counter("islet_gateway_proxied_bytes", "Bytes proxied, by direction (to the environment, or to the client)", "By"),
   };
 }
 export type GatewayMetrics = ReturnType<typeof gatewayMetrics>;

@@ -3,7 +3,7 @@ import { BRAND } from "./site-config.ts";
 /**
  * The docs' table of contents: every published page, in reading order. A source is a path under docs/; `api/`
  * pages are generated from docs/api/openapi.json (api.ts). A page in docs/ that is not listed here is not
- * published (docs/design is for the people building Hangar), and the build fails on a listed page that is
+ * published (docs/design is for the people building Islet), and the build fails on a listed page that is
  * missing, so the two cannot drift apart.
  */
 export interface NavSection {

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import type { Environment, Me } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import type { Environment, Me } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startFakeIdp } from "../fake-idp.ts";
 import { testBroker, TOKENS } from "../testkit.ts";
 
@@ -9,7 +9,7 @@ import { testBroker, TOKENS } from "../testkit.ts";
  * One namespace for user ids and org slugs (`slug/name` must mean one thing), and ids the operator named in
  * broker.yaml (static tokens' users, `auth.admins`) that no new identity can claim first.
  */
-const CLIENT = { id: "hangar-console", secret: "console-secret-0123456789", cli: "hangar-cli" };
+const CLIENT = { id: "islet-console", secret: "console-secret-0123456789", cli: "islet-cli" };
 const CI = "ci-static-token-0123456789";
 const ACME = "acme-static-token-01234567";
 const closers: (() => Promise<void>)[] = [];
@@ -26,7 +26,7 @@ async function setup(auth: { admins?: string[]; tokens?: Record<string, { user: 
         tokens: { [TOKENS.root]: { user: "root", admin: true }, [TOKENS.alice]: { user: "alice" }, [TOKENS.bob]: { user: "carol" }, ...auth.tokens },
         providers: [
           { kind: "oidc", id: "idp", label: "IdP", issuer: idp.issuer, clientId: CLIENT.id, clientSecret: CLIENT.secret, cliClientId: CLIENT.cli },
-          { kind: "password", label: "Hangar account" },
+          { kind: "password", label: "Islet account" },
         ],
         ...(auth.admins ? { admins: auth.admins } : {}),
       },
@@ -34,7 +34,7 @@ async function setup(auth: { admins?: string[]; tokens?: Record<string, { user: 
     providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
   });
   closers.push(t.close);
-  /** Signs in at the IdP as `sub` claiming `preferred` and returns the Hangar user it became. */
+  /** Signs in at the IdP as `sub` claiming `preferred` and returns the Islet user it became. */
   const signIn = async (sub: string, preferred: string) => {
     const token = await idp.idToken({ sub, preferred_username: preferred, email: undefined, email_verified: undefined });
     const me = await t.as(token)<Me>("GET", "/v1/me");

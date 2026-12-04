@@ -1,5 +1,5 @@
-import { HangarError, type Estimate, type LevelCost, type Note, type PauseDescriptor, type PricedSize, type ProviderPricingSource, type RateCard, type Spec } from "@hangar/protocol";
-import { parseSize } from "@hangar/core";
+import { IsletError, type Estimate, type LevelCost, type Note, type PauseDescriptor, type PricedSize, type ProviderPricingSource, type RateCard, type Spec } from "@islet/protocol";
+import { parseSize } from "@islet/core";
 import { BUNDLED_LABEL, bundledSheet, cloudRegion, SKUS } from "./bundled.ts";
 import type { LivePricing } from "./live.ts";
 import { HOURS_PER_MONTH, type PriceSheet, type Sku } from "./sheet.ts";
@@ -53,7 +53,7 @@ export function pickSku(cloud: string, size: Pick<PricedSize, "cpus" | "memoryGb
   const fits = skusOf(cloud, sheet)
     .filter((sku) => sku.cpus >= size.cpus && sku.memoryGb >= size.memoryGb && sku.arch === (arch ?? "amd64") && sheet.compute[sku.name])
     .sort((a, b) => sheet.compute[a.name]!.onDemand - sheet.compute[b.name]!.onDemand);
-  if (!fits[0]) throw new HangarError("unsupported_field", `${cloud} sells no ${arch ?? "amd64"} size with ${size.cpus} CPUs and ${size.memoryGb} GB of memory in ${sheet.region}`, { path: "hostRequirements" });
+  if (!fits[0]) throw new IsletError("unsupported_field", `${cloud} sells no ${arch ?? "amd64"} size with ${size.cpus} CPUs and ${size.memoryGb} GB of memory in ${sheet.region}`, { path: "hostRequirements" });
   return fits[0];
 }
 
@@ -80,8 +80,8 @@ export interface CloudEstimateInput {
  * when it cannot answer (no network); a cloud with no bundled sheet for the region fails over too.
  */
 export async function cloudEstimate(input: CloudEstimateInput): Promise<Estimate> {
-  const hangar = (input.spec.customizations as { hangar?: { region?: string; arch?: "amd64" | "arm64"; capacity?: PricedSize["capacity"] } } | undefined)?.hangar ?? {};
-  const region = cloudRegion(input.cloud, hangar.region, input.region);
+  const islet = (input.spec.customizations as { islet?: { region?: string; arch?: "amd64" | "arm64"; capacity?: PricedSize["capacity"] } } | undefined)?.islet ?? {};
+  const region = cloudRegion(input.cloud, islet.region, input.region);
   const { size, notes } = sizeOf(input.spec, input.defaults);
   const failures: string[] = [];
   let noFit: unknown;
@@ -105,7 +105,7 @@ export async function cloudEstimate(input: CloudEstimateInput): Promise<Estimate
     }
     let sku: Sku;
     try {
-      sku = input.sku ? input.sku(sheet) : pickSku(input.cloud, size, hangar.arch, sheet);
+      sku = input.sku ? input.sku(sheet) : pickSku(input.cloud, size, islet.arch, sheet);
     } catch (error) {
       // This source sells no size that fits (a live sheet that lists fewer): the next source may.
       noFit ??= error;
@@ -114,7 +114,7 @@ export async function cloudEstimate(input: CloudEstimateInput): Promise<Estimate
       continue;
     }
     const price = sheet.compute[sku.name]!;
-    const spot = hangar.capacity === "spot" || hangar.capacity === "spot-with-fallback";
+    const spot = islet.capacity === "spot" || islet.capacity === "spot-with-fallback";
     const address = input.address && sheet.addressHourly !== undefined ? sheet.addressHourly : 0;
     const computeHourly = (spot && price.spot !== undefined ? price.spot : price.onDemand) + address;
     const storageMonthly = sheet.diskGbMonthly * size.diskGb;
@@ -124,7 +124,7 @@ export async function cloudEstimate(input: CloudEstimateInput): Promise<Estimate
     const extra: Note[] = [];
     if (capped !== undefined && capped < computeHourly * HOURS_PER_MONTH) extra.push({ severity: "info", text: `Billed by the hour up to ${sheet.currency} ${capped.toFixed(2)} a month for the server, so a whole month costs less than 730 hours at the hourly rate.` });
     if (address) extra.push({ severity: "info", text: `Includes the server's public IPv4 address, ${sheet.currency} ${address.toFixed(4)}/hr while the server exists.` });
-    if (hangar.capacity === "spot-with-fallback" && price.spot !== undefined) extra.push({ severity: "info", text: `Priced as spot; when spot is not there it runs on-demand at ${sheet.currency} ${price.onDemand.toFixed(4)}/hr.` });
+    if (islet.capacity === "spot-with-fallback" && price.spot !== undefined) extra.push({ severity: "info", text: `Priced as spot; when spot is not there it runs on-demand at ${sheet.currency} ${price.onDemand.toFixed(4)}/hr.` });
     if (source === "bundled") extra.push({ severity: "info", text: `These are ${BUNDLED_LABEL}, shipped with this release; your bill can differ.` });
     return {
       currency: sheet.currency,
@@ -139,14 +139,14 @@ export async function cloudEstimate(input: CloudEstimateInput): Promise<Estimate
       pricingSource: source,
       ...(source === "bundled" ? { label: BUNDLED_LABEL } : { label: `live prices from ${input.live!.name}` }),
       updatedAt: source === "bundled" ? sheet.asOf : new Date(input.now?.() ?? Date.now()).toISOString(),
-      size: { ...size, region, ...(hangar.capacity ? { capacity: hangar.capacity } : {}), sku: sku.name },
+      size: { ...size, region, ...(islet.capacity ? { capacity: islet.capacity } : {}), sku: sku.name },
       levels: levelCosts(input.levels, computeHourly, sheet.diskGbMonthly, size.diskGb),
       notes: [...notes, ...extra],
     };
   }
   // No source sells a size that fits: that, rather than an outage.
   if (noFit && noFits === failures.length) throw noFit;
-  throw new HangarError("backend_unavailable", `no pricing source could price this: ${failures.join("; ") || "none was tried"}`, { retryable: true });
+  throw new IsletError("backend_unavailable", `no pricing source could price this: ${failures.join("; ") || "none was tried"}`, { retryable: true });
 }
 
 /** An estimate from a rate card (policy.yaml), for on-prem providers: CPUs and memory per hour, disk per GB-month. */

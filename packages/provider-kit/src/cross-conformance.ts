@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { CONTROL_RUNTIME, HangarError, type Capabilities, type ResolvedSpec, type RuntimeRequest, type WsEndpoint } from "@hangar/protocol";
-import { parseSize, specHash } from "@hangar/core";
+import { CONTROL_RUNTIME, IsletError, type Capabilities, type ResolvedSpec, type RuntimeRequest, type WsEndpoint } from "@islet/protocol";
+import { parseSize, specHash } from "@islet/core";
 import { waitForState, type ProviderClient } from "./client.ts";
 import type { ConformanceResult } from "./conformance.ts";
 import type { ContractExec } from "./contract-conformance.ts";
@@ -46,13 +46,13 @@ export interface InsideView {
 export type InsideProbe = (envId: string) => Promise<InsideView>;
 
 /** Where the cross suite's postStartCommand writes what a hook saw: world-writable, whoever the user is. */
-const CROSS_REPORT = "/tmp/.hangar-cross";
+const CROSS_REPORT = "/tmp/.islet-cross";
 const crossHook = (keys: readonly string[]) =>
   [
     `{ echo "user=$(id -un)"; echo "pwd=$(pwd)"`,
     `env | grep -E '^(${keys.map((k) => k.replace(/[^A-Za-z0-9_]/g, "")).join("|")})=' | sort; } > ${CROSS_REPORT}.tmp && mv ${CROSS_REPORT}.tmp ${CROSS_REPORT}`,
   ].join("; ");
-const CONTRACT_KEYS = ["HANGAR_ENV_ID", "HANGAR_OWNER"] as const;
+const CONTRACT_KEYS = ["ISLET_ENV_ID", "ISLET_OWNER"] as const;
 
 /** An `InsideProbe` that reads the suite's hook report and the cgroup's limits with `exec`. */
 export function insideByExec(exec: ContractExec): InsideProbe {
@@ -92,7 +92,7 @@ function unlike(spec: ResolvedSpec, envId: string, view: InsideView): string[] {
   const memory = spec.hostRequirements?.memory ? parseSize(spec.hostRequirements.memory) : undefined;
   // Allow a provider's rounding to MiB.
   if (memory !== undefined && view.memoryBytes !== undefined && view.memoryBytes + 2 ** 20 < memory) wrong.push(`has ${view.memoryBytes} bytes of memory, asked for ${memory}`);
-  const expected: Record<string, string> = { ...(spec.containerEnv ?? {}), HANGAR_ENV_ID: envId, HANGAR_OWNER: "conformance" };
+  const expected: Record<string, string> = { ...(spec.containerEnv ?? {}), ISLET_ENV_ID: envId, ISLET_OWNER: "conformance" };
   for (const [key, value] of Object.entries(expected)) if (view.env[key] !== value) wrong.push(`${key} is ${view.env[key] === undefined ? "unset" : JSON.stringify(view.env[key])}, not ${JSON.stringify(value)}`);
   return wrong;
 }
@@ -133,7 +133,7 @@ export async function runCrossProviderConformance(a: ProviderClient, b: Provider
   // With a way to look inside, a hook reports what it sees (the spec's own postStartCommand is the pair's to keep).
   const spec: ResolvedSpec =
     probes.a || probes.b ? { ...options.spec, postStartCommand: crossHook([...CONTRACT_KEYS, ...Object.keys(options.spec.containerEnv ?? {})]) } : options.spec;
-  const labels = { "hangar.dev/conformance": "cross" };
+  const labels = { "islet.dev/conformance": "cross" };
   const create = (client: ProviderClient, envId?: string) =>
     client.call("create", {
       requestId: randomUUID(),
@@ -169,7 +169,7 @@ export async function runCrossProviderConformance(a: ProviderClient, b: Provider
       const status = await client.call("status", { envId });
       if (status.state !== "deleted") throw new Error(`${envId} is ${status.state} after delete`);
     } catch (error) {
-      if (!(error instanceof HangarError && error.code === "not_found")) throw error;
+      if (!(error instanceof IsletError && error.code === "not_found")) throw error;
     }
   };
 
@@ -179,8 +179,8 @@ export async function runCrossProviderConformance(a: ProviderClient, b: Provider
   let sideA: CrossSide | undefined;
   let sideB: CrossSide | undefined;
 
-  await step("both speak hangar/1", async () => {
-    for (const caps of [capsA, capsB]) if (!caps.protocols.includes("hangar/1")) throw new Error(`${caps.provider.name} does not speak hangar/1`);
+  await step("both speak islet/1", async () => {
+    for (const caps of [capsA, capsB]) if (!caps.protocols.includes("islet/1")) throw new Error(`${caps.provider.name} does not speak islet/1`);
   });
   await step("an environment on each becomes ready, with a control endpoint", async () => {
     const [onA, onB] = await Promise.all([create(a), create(b)]);

@@ -1,11 +1,11 @@
-import { HangarError, type TokenLimits, type TokenScope, type PauseState, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
+import { IsletError, type TokenLimits, type TokenScope, type PauseState, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@islet/protocol";
 import { randomBytes } from "node:crypto";
-import { parseDuration } from "@hangar/core";
+import { parseDuration } from "@islet/core";
 import { probe, type Db, type Queryable } from "./db.ts";
 import { heldLease, leaseLost } from "./lease.ts";
 import { migrate } from "./migrations.ts";
 import type { SecretBox } from "./secretbox.ts";
-import { addSecrets } from "@hangar/telemetry";
+import { addSecrets } from "@islet/telemetry";
 import type { RetentionKind, RetentionRule } from "./retention.ts";
 
 export type ProviderScope = "shared" | "user";
@@ -254,7 +254,7 @@ function decodeCursor(cursor: string): [string, string] {
     const value: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
     if (Array.isArray(value) && value.length === 2 && typeof value[1] === "string" && !Number.isNaN(Date.parse(String(value[0])))) return [String(value[0]), value[1]];
   } catch {}
-  throw new HangarError("invalid_spec", "invalid cursor", { path: "cursor" });
+  throw new IsletError("invalid_spec", "invalid cursor", { path: "cursor" });
 }
 const likePattern = (text: string) => `%${text.replace(/[\\%_]/g, "\\$&")}%`;
 const seconds = (duration: string | undefined) => (duration ? Math.round(parseDuration(duration) / 1000) : null);
@@ -403,7 +403,7 @@ export interface WebhookRow {
   enabled: boolean;
   createdBy: string;
   createdAt: string;
-  /** Why Hangar paused it, and when (cleared when someone enables or pauses it themselves). */
+  /** Why Islet paused it, and when (cleared when someone enables or pauses it themselves). */
   paused?: { reason: string; at: string } | undefined;
   /** Until when the secret a rotation replaced still signs deliveries, beside the new one. */
   previousSecretUntil?: string | undefined;
@@ -735,7 +735,7 @@ async function unique<T>(what: string, fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (error) {
-    if ((error as { code?: unknown }).code === "23505") throw new HangarError("conflict", what);
+    if ((error as { code?: unknown }).code === "23505") throw new IsletError("conflict", what);
     throw error;
   }
 }
@@ -780,7 +780,7 @@ export class Store {
     try {
       ok = box.decrypt(rows[0]!.value) === KEY_CHECK;
     } catch {}
-    if (!ok) throw new Error("the encryption key does not match the one this database was written with (check encryptionKey / HANGAR_ENCRYPTION_KEY)");
+    if (!ok) throw new Error("the encryption key does not match the one this database was written with (check encryptionKey / ISLET_ENCRYPTION_KEY)");
     return store;
   }
 
@@ -811,7 +811,7 @@ export class Store {
     try {
       ok = !!rows[0] && this.#box.decrypt(rows[0].value) === KEY_CHECK;
     } catch {}
-    if (!ok) throw new Error("the encryption key does not match the one this database was written with (check encryptionKey / HANGAR_ENCRYPTION_KEY)");
+    if (!ok) throw new Error("the encryption key does not match the one this database was written with (check encryptionKey / ISLET_ENCRYPTION_KEY)");
   }
 
   /**
@@ -1194,7 +1194,7 @@ export class Store {
   /** `fn` in a transaction holding owner's webhook lock (taken by creates and URL changes on every broker), given their webhooks. */
   async #withinWebhooksOf<T>(owner: string, fn: (tx: Pick<Db, "query">, theirs: WebhookRow[]) => Promise<T>): Promise<T> {
     return this.db.transaction(async (tx) => {
-      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`hangar.webhooks:${owner}`]);
+      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`islet.webhooks:${owner}`]);
       const { rows } = await tx.query<Record<string, unknown>>("select * from webhooks where owner = $1 order by created_at, id", [owner]);
       return fn(tx as Pick<Db, "query">, rows.map(webhookFrom));
     });
@@ -1216,7 +1216,7 @@ export class Store {
 
   /**
    * Changes webhook `id`. A new URL is checked by `guard.check` (given its owner's webhooks) under the owner's lock, as a create is.
-   * Enabling or pausing it forgets why Hangar paused it, except that pausing one paused for its maker (they left, or are no
+   * Enabling or pausing it forgets why Islet paused it, except that pausing one paused for its maker (they left, or are no
    * longer an admin) keeps that reason, so only its maker may enable it again.
    */
   async updateWebhook(id: string, change: Partial<Pick<WebhookRow, "url" | "events" | "description" | "enabled">>, guard?: { owner: string; check: (theirs: WebhookRow[]) => void }): Promise<WebhookRow | undefined> {
@@ -1633,7 +1633,7 @@ export class Store {
   /** HMAC with the deployment's key (CSRF tokens). */
   /** Runs `fn` while no other broker on this database runs one with the same `key` (Db.lock); in-process, as it is. */
   async exclusive<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    return this.db.lock ? this.db.lock(`hangar.${key}`, fn) : fn();
+    return this.db.lock ? this.db.lock(`islet.${key}`, fn) : fn();
   }
 
   /** `value` encrypted with the broker's key, URL-safe: what the caller may hold without reading (a page cursor). */
@@ -2367,7 +2367,7 @@ export class Store {
   /** `fn` in a transaction holding the owner's named-snapshot lock, while they have fewer than `max`. */
   async #withinNamedQuota<T>(owner: string, max: number, fn: (tx: Pick<Db, "query">) => Promise<T>): Promise<T> {
     return this.db.transaction(async (tx) => {
-      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`hangar.named-snapshots:${owner}`]);
+      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`islet.named-snapshots:${owner}`]);
       const { rows } = await tx.query<{ n: unknown }>("select count(*) as n from snapshots where owner = $1 and name is not null", [owner]);
       const count = Number(rows[0]?.n ?? 0);
       if (count >= max) throw new NamedQuotaFull(count);

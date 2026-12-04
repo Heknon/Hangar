@@ -1,0 +1,31 @@
+# Generated from providers/kubernetes/src/access.ts by `bun run generate`. Do not edit: change the permission list instead.
+
+namespace:
+  # The namespace environments run in. Empty: the release's namespace.
+  name: ""
+  # Create it here (or use helm install --create-namespace).
+  create: false
+
+serviceAccount:
+  # The identity Islet signs in as. The Role and its binding take this name too.
+  name: islet
+
+# Optional permissions. The required ones are always granted.
+permissions:
+  # events and pods/log: lets Islet explain why an environment failed to start.
+  diagnostics: true
+  # volumesnapshots: disk snapshots and disk fork where the cluster has the VolumeSnapshot API.
+  disks: true
+  # storageclasses, csidrivers and volumesnapshotclasses (a ClusterRole): lets the probe tell why a disk cannot be copied, without a test copy.
+  reads: true
+
+token:
+  # A long-lived token Secret for the service account, to give Islet.
+  create: true
+
+volumeSnapshotClass:
+  # A VolumeSnapshotClass for a CSI driver, for disk snapshots. Needs the external-snapshotter CRDs.
+  create: false
+  name: islet
+  driver: ""
+  deletionPolicy: Delete

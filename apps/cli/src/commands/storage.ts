@@ -1,4 +1,4 @@
-import { StorageSort, StorageUsage, type StorageQuota } from "@hangar/protocol";
+import { StorageSort, StorageUsage, type StorageQuota } from "@islet/protocol";
 import { clientFor } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { json, next, table, UsageError, type Ctx } from "../io.ts";
@@ -15,7 +15,7 @@ export const quotaLine = (quota: StorageQuota) => {
   return `hosted storage of ${quota.owner}: ${bytesText(quota.usedBytes)} of ${bytesText(quota.limitBytes)} (${percent}%)${level}\n`;
 };
 
-const storageUsage = `usage: hangar storage [--sort size|name|snapshots|last] [--json]
+const storageUsage = `usage: islet storage [--sort size|name|snapshots|last] [--json]
 
 What snapshots take, per environment you own or administer (live, paused,
 archived, or deleted with snapshots kept): largest first, against your hosted
@@ -45,7 +45,7 @@ async function storage(argv: string[], ctx: Ctx): Promise<number> {
   }
   for (const quota of usage.quotas) ctx.out(quotaLine(quota));
   if (!usage.items.length) {
-    ctx.err(`no snapshots take storage yet\n${next("hangar snapshot save <env> <name>")}`);
+    ctx.err(`no snapshots take storage yet\n${next("islet snapshot save <env> <name>")}`);
     return 0;
   }
   const showOwner = new Set(usage.items.map((item) => item.owner)).size > 1;
@@ -66,9 +66,9 @@ async function storage(argv: string[], ctx: Ctx): Promise<number> {
       (usage.items.some((item) => item.unreachable) ? "unreachable: kept because their store could not be reached to delete them\n" : "") +
       next(
         usage.items.some((item) => item.unreachable)
-          ? "hangar bucket update <bucket> with keys that work, then delete them again; or hangar snapshot delete <env> <snapshot> --forget"
+          ? "islet bucket update <bucket> with keys that work, then delete them again; or islet snapshot delete <env> <snapshot> --forget"
           : usage.quotas.some((q) => q.level !== "ok")
-            ? "hangar snapshot delete <env> <snapshot>, or hangar delete <env> (with its snapshots)"
+            ? "islet snapshot delete <env> <snapshot>, or islet delete <env> (with its snapshots)"
             : undefined,
       ),
   );

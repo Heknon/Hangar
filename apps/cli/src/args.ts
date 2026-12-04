@@ -21,7 +21,7 @@ export function parse<const O extends ParseArgsOptionsConfig>(argv: readonly str
   }
 }
 
-/** parseArgs's error in Hangar's words: the option, what is wrong, and the option meant when it is a typo. */
+/** parseArgs's error in Islet's words: the option, what is wrong, and the option meant when it is a typo. */
 function optionError(error: unknown, known: readonly string[]): string {
   const message = error instanceof Error ? error.message : String(error);
   const code = (error as { code?: unknown }).code;

@@ -1,5 +1,5 @@
 {
-  "name": "@hangar/aws",
+  "name": "@islet/aws",
   "version": "0.1.0",
   "private": true,
   "type": "module",

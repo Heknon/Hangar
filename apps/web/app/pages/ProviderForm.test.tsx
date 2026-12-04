@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, mock } from "bun:test";
-import type { ProviderKindView, ProviderView } from "@hangar/protocol";
+import type { ProviderKindView, ProviderView } from "@islet/protocol";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -22,7 +22,7 @@ const NOMAD: ProviderKindView = {
     { key: "datacenters", label: "Datacenters", type: "list", advanced: true },
     { key: "skipVerify", label: "Skip TLS verification", type: "boolean", caution: { title: "The token can be intercepted", text: "Use the CA instead." } },
   ],
-  setup: { title: "Make an ACL policy", defaults: { region: "global" }, steps: [{ text: "Write a policy for {{region}}:", code: "nomad acl policy apply -region {{region}} hangar hangar.hcl", copy: "Copy" }] },
+  setup: { title: "Make an ACL policy", defaults: { region: "global" }, steps: [{ text: "Write a policy for {{region}}:", code: "nomad acl policy apply -region {{region}} islet islet.hcl", copy: "Copy" }] },
   permissions: [{ name: "submit-job", need: "required", why: "Each environment is a job.", scope: "namespace" }],
 };
 
@@ -75,7 +75,7 @@ describe("the provider wizard, for a kind it was never told about", () => {
     expect(labels().some((l) => l?.startsWith("Client certificate"))).toBe(false);
     expect(byLabel("ACL token").type).toBe("password");
     // The setup steps show the default until a region is typed, then the region.
-    expect(host.querySelector(".help")!.textContent).toContain("nomad acl policy apply -region global hangar hangar.hcl");
+    expect(host.querySelector(".help")!.textContent).toContain("nomad acl policy apply -region global islet islet.hcl");
 
     // Empty required fields and patterns are checked before anything is sent.
     await type(byLabel("Name"), "lab");
@@ -88,7 +88,7 @@ describe("the provider wizard, for a kind it was never told about", () => {
     await act(async () => button("Add provider").click());
     expect(host.textContent).toContain("A region like eu-west.");
     await type(byLabel("Region"), "eu-west");
-    expect(host.querySelector(".help")!.textContent).toContain("-region eu-west hangar");
+    expect(host.querySelector(".help")!.textContent).toContain("-region eu-west islet");
 
     // A boolean's caution shows while it is on; advanced fields open on demand and lists split.
     await act(async () => host.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());

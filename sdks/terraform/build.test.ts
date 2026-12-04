@@ -14,7 +14,7 @@ import { join } from "node:path";
 const go = [process.env.GO, "go", "/usr/local/go/bin/go"].find((bin) => bin && spawnSync(bin, ["version"], { stdio: "ignore" }).status === 0);
 if (!go) console.warn("Go is not installed (no `go` on PATH, nor $GO): the Terraform provider and the Go webhook example are not built or vetted.");
 
-const scratch = mkdtempSync(join(tmpdir(), "hangar-go-build-"));
+const scratch = mkdtempSync(join(tmpdir(), "islet-go-build-"));
 const env = {
   ...(process.env as Record<string, string>),
   GOCACHE: process.env.GOCACHE ?? join(scratch, "cache"),

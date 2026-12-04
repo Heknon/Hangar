@@ -5,14 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey, type JWK } from "jose";
-import { CONTROL_MAX_FRAME, type ControlExit, type ControlOpenInput } from "@hangar/protocol";
-import { encodeFrame, openControl, type ControlConnection } from "@hangar/core";
+import { CONTROL_MAX_FRAME, type ControlExit, type ControlOpenInput } from "@islet/protocol";
+import { encodeFrame, openControl, type ControlConnection } from "@islet/core";
 import { serveSnapshotRequests } from "../snapshot-requests.ts";
 import { Ring } from "./ring.ts";
 import { assertionVerifier, parseStat, startControl, sttyKeys, type ControlServer } from "./server.ts";
 import { loginShell } from "./shell.ts";
+import { unusedPort } from "@islet/core/test-ports";
 
-const ISSUER = "https://hangar.test";
+const ISSUER = "https://islet.test";
 const ENV_ID = "env-control1";
 const decoder = new TextDecoder();
 const hasSetsid = spawnSync("setsid", ["--help"], { stdio: "ignore" }).status === 0;
@@ -21,7 +22,7 @@ let key: CryptoKey;
 let jwk: JWK;
 let server: ControlServer;
 let url: string;
-const dir = mkdtempSync(join(tmpdir(), "hangar-control-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-control-"));
 const activityFile = join(dir, "activity-control");
 
 const token = (claims: Record<string, unknown> = {}, sub = "alice", audience = ENV_ID) =>
@@ -47,7 +48,7 @@ interface Seen {
 /** A session straight to the server, the assertion in the header the gateway sets. */
 async function open(request: ControlOpenInput, assertion?: string, at = url): Promise<Seen> {
   const seen = { stdout: "", stderr: "", bytes: 0 } as Seen;
-  const headers: Record<string, string> = assertion === "" ? {} : { "x-hangar-assertion": assertion ?? (await token()) };
+  const headers: Record<string, string> = assertion === "" ? {} : { "x-islet-assertion": assertion ?? (await token()) };
   seen.connection = openControl({
     url: at,
     open: request,
@@ -80,7 +81,7 @@ beforeAll(async () => {
     port: 0,
     hostname: "127.0.0.1",
     verify: assertionVerifier({ issuer: ISSUER, audience: ENV_ID, keys: [jwk] }),
-    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, PS1: "$ ", PORT: "7022", HANGAR_ACTIVITY_FILE: activityFile, HANGAR_ENV_NAME: "before" },
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, PS1: "$ ", PORT: "7022", ISLET_ACTIVITY_FILE: activityFile, ISLET_ENV_NAME: "before" },
     cwd: dir,
     shell: "/bin/sh",
     setsid: hasSetsid ? "setsid" : undefined,
@@ -113,7 +114,7 @@ describe("the control runtime's front door", () => {
     // Its refusal says it is the runtime's own, so it reads apart from an answer from something in front of it.
     const refusal = await fetch(url.replace(/^ws/, "http"), { headers: { connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } });
     expect(refusal.status).toBe(401);
-    expect(refusal.headers.get("x-hangar-control")).toBe("assertion-rejected");
+    expect(refusal.headers.get("x-islet-control")).toBe("assertion-rejected");
   });
 
   it("refuses a first message that opens nothing, and frames over the limit", async () => {
@@ -123,7 +124,7 @@ describe("the control runtime's front door", () => {
     // One byte over (the client splits its writes, so a raw socket): the server closes rather than buffer it.
     const raw = new Uint8Array(CONTROL_MAX_FRAME + 1);
     raw[0] = 1;
-    const socket = new WebSocket(url, { headers: { "x-hangar-assertion": await token() } } as unknown as string[]);
+    const socket = new WebSocket(url, { headers: { "x-islet-assertion": await token() } } as unknown as string[]);
     await new Promise((resolve) => socket.addEventListener("open", resolve));
     socket.send(JSON.stringify({ type: "run", argv: ["cat"] }));
     socket.send(raw);
@@ -153,10 +154,10 @@ describe("run", () => {
   });
 
   it("says when a command or directory does not exist", async () => {
-    const missing = await open({ type: "run", argv: ["no-such-command-hangar"] });
+    const missing = await open({ type: "run", argv: ["no-such-command-islet"] });
     await missing.closed;
     expect(missing.exit?.code).toBe(127);
-    expect(missing.stderr).toContain("no-such-command-hangar");
+    expect(missing.stderr).toContain("no-such-command-islet");
     const nowhere = await open({ type: "run", argv: ["true"], cwd: "/no/such/dir" });
     await nowhere.closed;
     expect(nowhere.error).toContain("/no/such/dir does not exist");
@@ -333,7 +334,7 @@ describe("shell", () => {
     let offset = 0;
     // The ws package's client, which can stop reading, as a slow network does.
     const { WebSocket: Ws } = await import("ws");
-    const socket = new Ws(url, { headers: { "x-hangar-assertion": await token() } });
+    const socket = new Ws(url, { headers: { "x-islet-assertion": await token() } });
     socket.on("message", (data: Buffer, binary: boolean) => {
       if (!binary) return;
       if (data[0] === 2) received += data.length - 1;
@@ -514,13 +515,7 @@ describe("tcp", () => {
   });
 
   it("says when nothing listens on the port, and never tunnels to itself", async () => {
-    const closedPort = await new Promise<number>((resolve) => {
-      const probe = createServer();
-      probe.listen(0, "127.0.0.1", () => {
-        const { port } = probe.address() as { port: number };
-        probe.close(() => resolve(port));
-      });
-    });
+    const closedPort = await unusedPort();
     const seen = await open({ type: "tcp", port: closedPort });
     await seen.closed;
     expect(seen.error).toBe(`nothing listens on port ${closedPort} inside the environment`);
@@ -578,7 +573,7 @@ describe("tcp", () => {
     /** A connection that says nothing yet (one of the pending ones), or how it was refused. */
     const silent = (assertion: string) =>
       new Promise<{ socket: WebSocket; opened: boolean }>((resolve) => {
-        const socket = new WebSocket(url, { headers: { "x-hangar-assertion": assertion } } as unknown as string[]);
+        const socket = new WebSocket(url, { headers: { "x-islet-assertion": assertion } } as unknown as string[]);
         socket.onopen = () => resolve({ socket, opened: true });
         socket.onerror = () => resolve({ socket, opened: false });
       });
@@ -602,7 +597,7 @@ describe("context", () => {
     const broker = await open({ type: "context", name: "after" }, await token({ control: "context" }));
     await broker.closed;
     expect(broker.exit?.code).toBe(0);
-    const seen = await open({ type: "run", argv: ["sh", "-c", "echo $HANGAR_ENV_NAME"] });
+    const seen = await open({ type: "run", argv: ["sh", "-c", "echo $ISLET_ENV_NAME"] });
     await seen.closed;
     expect(seen.stdout).toBe("after\n");
   });

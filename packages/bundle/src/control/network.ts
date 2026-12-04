@@ -11,8 +11,8 @@ import {
   type NetworkPath,
   type PeerNames,
   type PeerRoute,
-} from "@hangar/protocol";
-import { openControl, type ControlConnection } from "@hangar/core";
+} from "@islet/protocol";
+import { openControl, type ControlConnection } from "@islet/core";
 import { exportPrivate, generateKeys, Initiator, keysFromPrivate, type KeyPair } from "./noise.ts";
 import { deliver, parseFrame, peerPrologue, PeerStream, helloFrame, type PeerAnswer, type PeerDirectory } from "./peer.ts";
 
@@ -33,11 +33,11 @@ export interface BrokerAccess {
 export interface NetworkAgentOptions {
   /** The environment's broker credential (re-read each time: every start rewrites it). */
   access: () => BrokerAccess | undefined;
-  /** Where the key and the peers' hosts file are kept (`/run/hangar/network`). */
+  /** Where the key and the peers' hosts file are kept (`/run/islet/network`). */
   stateDir: string;
   /** The system's hosts file, written when this user may write it. */
   systemHosts?: string;
-  /** Where the identity token is kept fresh (`/run/hangar/identity`); without it, no token is kept. */
+  /** Where the identity token is kept fresh (`/run/islet/identity`); without it, no token is kept. */
   identityDir?: string | undefined;
   fetch?: typeof fetch;
   log?: (line: string) => void;
@@ -49,8 +49,8 @@ export interface NetworkAgentOptions {
   bindAddress?: (peer: EnvironmentPeer) => string;
 }
 
-const HOSTS_BEGIN = "# hangar network peers: begin (written by Hangar's control runtime)";
-const HOSTS_END = "# hangar network peers: end";
+const HOSTS_BEGIN = "# islet network peers: begin (written by Islet's control runtime)";
+const HOSTS_END = "# islet network peers: end";
 
 /** /etc/hosts with the managed block replaced by `lines` (or removed when there are none). */
 export function withPeerBlock(current: string, lines: string[]): string {
@@ -143,7 +143,7 @@ export function startNetworkAgent(options: NetworkAgentOptions) {
       // In place: /etc/hosts is often a bind mount, which a rename would not replace.
       if (next !== current) writeFileSync(options.systemHosts, next);
     } catch (error) {
-      log(`hangar: could not write the peers' names to ${options.systemHosts}: ${(error as NodeJS.ErrnoException).code ?? "error"}`);
+      log(`islet: could not write the peers' names to ${options.systemHosts}: ${(error as NodeJS.ErrnoException).code ?? "error"}`);
     }
   };
 
@@ -167,7 +167,7 @@ export function startNetworkAgent(options: NetworkAgentOptions) {
         new Outbound(current.envId, port, socket).start();
       });
       server.on("error", (error: NodeJS.ErrnoException) => {
-        log(`hangar: could not listen for a peer on one of its ports: ${error.code ?? "error"}`);
+        log(`islet: could not listen for a peer on one of its ports: ${error.code ?? "error"}`);
         listeners.delete(key);
       });
       server.listen(port, host);
@@ -209,7 +209,7 @@ export function startNetworkAgent(options: NetworkAgentOptions) {
     } catch (error) {
       // Once per kind of failure, not every few seconds.
       const text = (error as Error).message;
-      if (text !== lastError) log(`hangar: could not reach the broker for this environment's networks (${text}); trying again`);
+      if (text !== lastError) log(`islet: could not reach the broker for this environment's networks (${text}); trying again`);
       lastError = text;
       wait = Math.min(60, wait * 2);
     }
@@ -230,7 +230,7 @@ export function startNetworkAgent(options: NetworkAgentOptions) {
       renameSync(`${file}.new`, file);
       wait = Math.max(30, (Date.parse(answer.expiresAt) - Date.now()) / 1000 - IDENTITY_REFRESH_SECONDS);
     } catch (error) {
-      log(`hangar: could not refresh the identity token (${(error as Error).message}); trying again`);
+      log(`islet: could not refresh the identity token (${(error as Error).message}); trying again`);
     }
     if (!stopped) identityTimer = setTimeout(() => void identity(), wait * 1000);
   };
@@ -276,7 +276,7 @@ export function startNetworkAgent(options: NetworkAgentOptions) {
       const next = routes[0];
       const peer = peerOf(this.envId);
       if (!next || !peer?.key || stopped) {
-        log(`hangar: could not reach a peer's port ${this.port}${failures.length ? ` (${failures.join("; ")})` : ""}`);
+        log(`islet: could not reach a peer's port ${this.port}${failures.length ? ` (${failures.join("; ")})` : ""}`);
         return this.stop();
       }
       const started = performance.now();
@@ -302,7 +302,7 @@ export function startNetworkAgent(options: NetworkAgentOptions) {
             const read = initiator.read(parsed.message);
             answer = JSON.parse(read.payload.toString("utf8")) as PeerAnswer;
             if ("error" in answer) {
-              log(`hangar: a peer refused a connection: ${answer.error}`);
+              log(`islet: a peer refused a connection: ${answer.error}`);
               conn.close();
               return this.stop();
             }
@@ -327,7 +327,7 @@ export function startNetworkAgent(options: NetworkAgentOptions) {
     }
 
     dial(next: { route: PeerRoute; path: NetworkPath }, received: number | undefined, handlers: Parameters<typeof openControl>[0]["handlers"]): ControlConnection {
-      const headers: Record<string, string> = next.path === "direct" ? { "x-hangar-assertion": next.route.token } : { authorization: `Bearer ${next.route.token}` };
+      const headers: Record<string, string> = next.path === "direct" ? { "x-islet-assertion": next.route.token } : { authorization: `Bearer ${next.route.token}` };
       return openControl({ url: next.route.url, headers, open: { type: "peer", session: this.session, ...(received !== undefined ? { received } : {}) }, handlers });
     }
 
@@ -372,7 +372,7 @@ export function startNetworkAgent(options: NetworkAgentOptions) {
       await Bun.sleep(delayMs);
       if (this.finished || stopped || this.socket.destroyed) return;
       if (Date.now() > this.deadline) {
-        log("hangar: a peer connection could not be resumed in time; closing it");
+        log("islet: a peer connection could not be resumed in time; closing it");
         return this.stop();
       }
       const routes = this.routes();

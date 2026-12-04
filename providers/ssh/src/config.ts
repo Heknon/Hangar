@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { HangarError, Region } from "@hangar/protocol";
+import { IsletError, Region } from "@islet/protocol";
 
 export const SshHost = z.strictObject({
   /** Short name encoded in envIds (`env-<name>-<hex>`), so it must stay stable while environments exist. */
@@ -32,12 +32,12 @@ export const SshConfig = z.strictObject({
   knownHostsFile: z.string().min(1),
   connectTimeoutSec: z.number().int().positive().default(10),
   /** Where ControlMaster sockets live. Keep it short: socket paths are limited to ~100 bytes. */
-  controlDir: z.string().default(join(tmpdir(), `hangar-ssh-${process.getuid?.() ?? "u"}`)),
+  controlDir: z.string().default(join(tmpdir(), `islet-ssh-${process.getuid?.() ?? "u"}`)),
   controlPersistSec: z.number().int().nonnegative().default(300),
   sshBin: z.string().default("ssh"),
   /** SSH user CA private key (unencrypted). Enables `ssh` endpoints for the sshd runtime. */
   caKey: z.string().optional(),
-  namePrefix: z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/).default("hangar"),
+  namePrefix: z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/).default("islet"),
   networks: z.record(z.string(), z.string()).default({}),
   pullPolicy: z.enum(["missing", "always", "never"]).default("missing"),
   background: z.boolean().default(false),
@@ -51,10 +51,10 @@ export function parseConfig(input: unknown): SshConfig {
   const parsed = SshConfig.safeParse(input);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;
-    throw new HangarError("invalid_spec", `ssh provider config: ${issue.path.join(".")}: ${issue.message}`);
+    throw new IsletError("invalid_spec", `ssh provider config: ${issue.path.join(".")}: ${issue.message}`);
   }
   if (Boolean(parsed.data.bundleDir) === Boolean(parsed.data.bundleImage)) {
-    throw new HangarError("invalid_spec", "ssh provider config: set exactly one of bundleDir or bundleImage");
+    throw new IsletError("invalid_spec", "ssh provider config: set exactly one of bundleDir or bundleImage");
   }
   return parsed.data;
 }
@@ -64,7 +64,7 @@ const json = (name: string, value: string | undefined): unknown => {
   try {
     return JSON.parse(value);
   } catch {
-    throw new HangarError("invalid_spec", `${name} is not valid JSON`);
+    throw new IsletError("invalid_spec", `${name} is not valid JSON`);
   }
 };
 
@@ -73,10 +73,10 @@ function readConfigFile(path: string): Record<string, unknown> {
   try {
     text = readFileSync(path, "utf8");
   } catch (error) {
-    throw new HangarError("invalid_spec", `cannot read ssh provider config ${path}: ${String(error)}`);
+    throw new IsletError("invalid_spec", `cannot read ssh provider config ${path}: ${String(error)}`);
   }
   const value: unknown = /\.json$/i.test(path) ? json(path, text) : parseYaml(text);
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new HangarError("invalid_spec", `${path} must contain an object`);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new IsletError("invalid_spec", `${path} must contain an object`);
   return value as Record<string, unknown>;
 }
 
@@ -100,16 +100,16 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
     },
   });
   const pick = (flag: string | undefined, name: string) => flag ?? (env[name] || undefined);
-  const file = pick(values.config, "HANGAR_SSH_CONFIG");
+  const file = pick(values.config, "ISLET_SSH_CONFIG");
   const serve = values.serve === undefined ? undefined : Number(values.serve);
   const overrides = {
-    hosts: json("hosts", pick(values.hosts, "HANGAR_SSH_HOSTS")),
-    bundleDir: pick(values["bundle-dir"], "HANGAR_SSH_BUNDLE_DIR"),
-    bundleImage: pick(values["bundle-image"], "HANGAR_SSH_BUNDLE_IMAGE"),
-    knownHostsFile: pick(values["known-hosts"], "HANGAR_SSH_KNOWN_HOSTS"),
-    caKey: pick(values["ca-key"], "HANGAR_SSH_CA_KEY"),
-    controlDir: pick(values["control-dir"], "HANGAR_SSH_CONTROL_DIR"),
-    namePrefix: pick(values["name-prefix"], "HANGAR_SSH_NAME_PREFIX"),
+    hosts: json("hosts", pick(values.hosts, "ISLET_SSH_HOSTS")),
+    bundleDir: pick(values["bundle-dir"], "ISLET_SSH_BUNDLE_DIR"),
+    bundleImage: pick(values["bundle-image"], "ISLET_SSH_BUNDLE_IMAGE"),
+    knownHostsFile: pick(values["known-hosts"], "ISLET_SSH_KNOWN_HOSTS"),
+    caKey: pick(values["ca-key"], "ISLET_SSH_CA_KEY"),
+    controlDir: pick(values["control-dir"], "ISLET_SSH_CONTROL_DIR"),
+    namePrefix: pick(values["name-prefix"], "ISLET_SSH_NAME_PREFIX"),
     ...(serve === undefined ? {} : { background: true }),
   };
   const config = parseConfig({
@@ -119,6 +119,6 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
   return {
     config,
     positionals,
-    serve: serve === undefined ? undefined : { port: serve, host: values.host ?? "127.0.0.1", token: pick(values.token, "HANGAR_SSH_TOKEN") },
+    serve: serve === undefined ? undefined : { port: serve, host: values.host ?? "127.0.0.1", token: pick(values.token, "ISLET_SSH_TOKEN") },
   };
 }

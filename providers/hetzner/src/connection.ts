@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { Transport } from "@hangar/aws";
+import type { Transport } from "@islet/aws";
 import { hcloudApi, hcloudClient, isHcloudError } from "./api.ts";
 import { checkHetznerBucket, createHetznerBucket, type HetznerBucketOptions } from "./bucket.ts";
 import { ed25519FromSeed } from "./keys.ts";
@@ -29,7 +29,7 @@ const said = (error: unknown) => (isHcloudError(error) ? `Hetzner answered ${err
 /**
  * The connection test (next.md section 9, "Hetzner"): the token reads, the token writes (it makes and deletes a
  * labelled SSH key, the cheapest write there is), the locations can make servers now, what the project already
- * holds (a token reaches its whole project, so a project of Hangar's own is the advice), and the snapshot bucket.
+ * holds (a token reaches its whole project, so a project of Islet's own is the advice), and the snapshot bucket.
  * Messages carry Hetzner's error code, never its text.
  */
 export async function testHetznerConnection(options: HetznerConnectionOptions): Promise<ConnectionCheck[]> {
@@ -54,8 +54,8 @@ export async function testHetznerConnection(options: HetznerConnectionOptions): 
 
   // A write that costs nothing: an SSH key, labelled, deleted at once.
   try {
-    const probe = ed25519FromSeed(randomBytes(32), "hangar-connection-test");
-    const key = await api.createSshKey({ name: `${options.namePrefix}-test-${randomBytes(4).toString("hex")}`, public_key: probe.publicKey, labels: { "hangar-managed": "true", "hangar-provider": options.namePrefix, "hangar-role": "test" } });
+    const probe = ed25519FromSeed(randomBytes(32), "islet-connection-test");
+    const key = await api.createSshKey({ name: `${options.namePrefix}-test-${randomBytes(4).toString("hex")}`, public_key: probe.publicKey, labels: { "islet-managed": "true", "islet-provider": options.namePrefix, "islet-role": "test" } });
     await api.deleteSshKey(key.id);
     checks.push({ name: "writes", ok: true, message: "The token may make and delete resources (it made and deleted a test SSH key)" });
   } catch (error) {
@@ -85,12 +85,12 @@ export async function testHetznerConnection(options: HetznerConnectionOptions): 
 
   try {
     const [volumes, ips] = await Promise.all([api.volumes({}), api.primaryIps()]);
-    const foreign = servers.filter((s) => s.labels["hangar-provider"] !== options.namePrefix).length + volumes.filter((v) => v.labels["hangar-provider"] !== options.namePrefix).length;
+    const foreign = servers.filter((s) => s.labels["islet-provider"] !== options.namePrefix).length + volumes.filter((v) => v.labels["islet-provider"] !== options.namePrefix).length;
     checks.push({
       name: "project",
       ok: true,
       warning: true,
-      message: `A Hetzner token reaches its whole project, not only Hangar's resources: use a project of Hangar's own. This one holds ${servers.length} servers, ${volumes.length} Volumes and ${ips.length} primary IPs${foreign ? `, ${foreign} of them not this provider's` : ""}. Hetzner's API does not say the project's limits (a new project allows few servers): a create past them is refused, so ask Hetzner to raise them before many environments run`,
+      message: `A Hetzner token reaches its whole project, not only Islet's resources: use a project of Islet's own. This one holds ${servers.length} servers, ${volumes.length} Volumes and ${ips.length} primary IPs${foreign ? `, ${foreign} of them not this provider's` : ""}. Hetzner's API does not say the project's limits (a new project allows few servers): a create past them is refused, so ask Hetzner to raise them before many environments run`,
     });
   } catch (error) {
     checks.push({ name: "project", ok: false, warning: true, message: `the project's resources could not be counted (${said(error)})` });
@@ -98,7 +98,7 @@ export async function testHetznerConnection(options: HetznerConnectionOptions): 
 
   if (options.bucket) {
     const result = options.bucket.create ? await createHetznerBucket(options.bucket) : await checkHetznerBucket(options.bucket);
-    checks.push(result.ok ? { name: "snapshot bucket", ok: true, message: options.bucket.create ? "Made the bucket (private, with Hangar's lifecycle rule) and wrote, read and deleted a test object" : "Wrote, read and deleted a test object" } : { name: "snapshot bucket", ok: false, message: `the bucket failed at ${result.step}: ${result.reason}` });
+    checks.push(result.ok ? { name: "snapshot bucket", ok: true, message: options.bucket.create ? "Made the bucket (private, with Islet's lifecycle rule) and wrote, read and deleted a test object" : "Wrote, read and deleted a test object" } : { name: "snapshot bucket", ok: false, message: `the bucket failed at ${result.step}: ${result.reason}` });
   }
   return checks;
 }

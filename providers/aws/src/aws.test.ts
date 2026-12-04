@@ -4,16 +4,16 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { fetchTransport, type Transport } from "@hangar/aws";
-import { buildBundle } from "@hangar/bundle";
-import { resolveSpec, specHash } from "@hangar/core";
-import { dockerProvider } from "@hangar/provider-docker";
-import { inProcessClient, insideByExec, runConformance, runContractConformance, runCrossProviderConformance, waitForState } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { silentLogger } from "@hangar/telemetry";
+import { fetchTransport, type Transport } from "@islet/aws";
+import { buildBundle } from "@islet/bundle";
+import { resolveSpec, specHash } from "@islet/core";
+import { dockerProvider } from "@islet/provider-docker";
+import { inProcessClient, insideByExec, runConformance, runContractConformance, runCrossProviderConformance, waitForState } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { silentLogger } from "@islet/telemetry";
 import { awsProvider, metaName, TAG, tombstoneName, type AwsProviderOptions } from "./index.ts";
 import { startFakeAws, type FakeAws } from "./fake-aws.ts";
-import { startTestIssuer } from "@hangar/aws/testing";
+import { startTestIssuer } from "@islet/aws/testing";
 import { WEB_IDENTITY_AUDIENCE, webIdentitySubject } from "./api.ts";
 import { webIdentityTrust } from "./setup.ts";
 import type { AwsConfigInput } from "./config.ts";
@@ -33,9 +33,9 @@ const configFor = (f: FakeAws, extra: Partial<AwsConfigInput> = {}): AwsConfigIn
   region: f.region,
   roleArn: f.roleArn,
   externalId: f.externalId,
-  instanceProfile: "hangar-instance",
+  instanceProfile: "islet-instance",
   endpoints: f.endpoints,
-  bundleImage: "hangar-bundle:test",
+  bundleImage: "islet-bundle:test",
   pollMs: 10,
   bootTimeoutMs: 20_000,
   commandTimeoutMs: 20_000,
@@ -51,7 +51,7 @@ async function leftovers(f: FakeAws, provider: { reap(): Promise<number> }, time
     instances: [...f.instances.values()].filter((i) => i.state !== "terminated").map((i) => `${i.instanceId} ${i.state} ${i.tags[TAG.env]}`),
     volumes: [...f.volumes.values()].filter((v) => v.state !== "deleted").map((v) => `${v.volumeId} ${v.state} ${v.tags[TAG.env]}`),
     // A delete's tombstones stay a few hours (the reaper removes them; tested below), so they are not leftovers.
-    parameters: [...f.parameters.keys()].filter((k) => k.startsWith("/hangar/") && !k.includes("/deleted/")),
+    parameters: [...f.parameters.keys()].filter((k) => k.startsWith("/islet/") && !k.includes("/deleted/")),
   });
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -65,17 +65,17 @@ async function leftovers(f: FakeAws, provider: { reap(): Promise<number> }, time
 describe("aws provider on the fake AWS", () => {
   it("passes provider-kit conformance", async () => {
     const provider = providerFor(fake);
-    const results = await runConformance(inProcessClient(provider), { spec, runtimes, timeoutMs: 60_000, log: (l) => process.env.HANGAR_TEST_LOG && console.log(l) });
+    const results = await runConformance(inProcessClient(provider), { spec, runtimes, timeoutMs: 60_000, log: (l) => process.env.ISLET_TEST_LOG && console.log(l) });
     expect(results.filter((r) => !r.ok)).toEqual([]);
     expect(await leftovers(fake, provider)).toEqual({ instances: [], volumes: [], parameters: [] });
   }, 120_000);
 });
 
 const SECRET = "s3cr3t-value-9f2c1a7e";
-const createRequest = (extra: Record<string, unknown> = {}, hangar: Record<string, unknown> = {}) => {
-  const { spec: resolved } = resolveSpec({ defaults: { image: "alpine:3.20", customizations: { hangar: { secrets: ["API_TOKEN"], ...hangar } } } as never });
+const createRequest = (extra: Record<string, unknown> = {}, islet: Record<string, unknown> = {}) => {
+  const { spec: resolved } = resolveSpec({ defaults: { image: "alpine:3.20", customizations: { islet: { secrets: ["API_TOKEN"], ...islet } } } as never });
   // The broker records which template an environment came from (a user's, so its tag must be opaque).
-  const asked = { ...resolved, customizations: { ...resolved.customizations, hangar: { ...resolved.customizations?.hangar, template: "user-1/web" } } };
+  const asked = { ...resolved, customizations: { ...resolved.customizations, islet: { ...resolved.customizations?.islet, template: "user-1/web" } } };
   return { requestId: randomUUID(), owner: "user-1", spec: asked, specHash: specHash(asked), labels: { team: "a" }, runtimes, secrets: { API_TOKEN: SECRET }, ...extra } as never;
 };
 const instanceOf = (f: FakeAws, envId: string) => [...f.instances.values()].filter((i) => i.tags[TAG.env] === envId && i.state !== "terminated");
@@ -282,7 +282,7 @@ describe("aws provider lifecycle on the fake AWS", () => {
     const theirs = await otherClient.call("create", createRequest());
     await wait(otherClient, theirs.envId, "ready");
     // The definition goes (as if a delete's write landed and the broker died before terminating anything).
-    fake.parameters.delete(metaName("hangar", envId));
+    fake.parameters.delete(metaName("islet", envId));
     expect(await provider.reap()).toBeGreaterThan(0);
     const left = await leftovers(fake, provider, 3_000);
     expect(left.instances).toEqual([expect.stringContaining(theirs.envId)]);
@@ -302,7 +302,7 @@ const slow = (action: string, ms: number, onStart?: () => void): Transport => as
   return fetchTransport(url, request);
 };
 /** What is left of one environment: its instances and volumes not ended, and its definition's phase. */
-const remains = (f: FakeAws, envId: string, prefix = "hangar") => {
+const remains = (f: FakeAws, envId: string, prefix = "islet") => {
   const meta = f.parameters.get(metaName(prefix, envId));
   return { instances: instanceOf(f, envId).map((i) => i.instanceId), volumes: volumeOf(f, envId).map((v) => v.volumeId), meta: meta ? (JSON.parse(meta) as { phase: string }).phase : undefined };
 };
@@ -476,7 +476,7 @@ describe("a delete is final, and races with it leave nothing (review X1-X9)", ()
     const clock = { at: Date.now() };
     const later = providerFor(fake, {}, { now: () => clock.at });
     const made = "snap-x8left000000001";
-    fake.snapshots.set(made, { snapshotId: made, startTime: new Date(clock.at).toISOString(), state: "completed", volumeId: volumeOf(fake, source)[0]!.volumeId, size: 1, tags: { [TAG.managed]: "true", [TAG.provider]: "hangar", [TAG.env]: source, [TAG.temp]: "true" } });
+    fake.snapshots.set(made, { snapshotId: made, startTime: new Date(clock.at).toISOString(), state: "completed", volumeId: volumeOf(fake, source)[0]!.volumeId, size: 1, tags: { [TAG.managed]: "true", [TAG.provider]: "islet", [TAG.env]: source, [TAG.temp]: "true" } });
     await later.reap();
     expect(fake.snapshots.has(made)).toBe(true);
     clock.at += 2 * 3600_000;
@@ -572,18 +572,18 @@ describe("a delete is final, and races with it leave nothing (review X1-X9)", ()
     const client = inProcessClient(provider);
     const { envId } = await client.call("create", createRequest());
     await wait(client, envId, "ready");
-    const meta = fake.parameters.get(metaName("hangar", envId))!;
+    const meta = fake.parameters.get(metaName("islet", envId))!;
     await client.call("delete", { envId });
     expect(await settle(fake, provider, envId)).toEqual(gone);
     // A create that died between writing its definition back and seeing the delete: the reaper finishes the delete.
-    fake.parameters.set(metaName("hangar", envId), meta);
+    fake.parameters.set(metaName("islet", envId), meta);
     await expect(client.call("status", { envId })).rejects.toMatchObject({ code: "not_found" });
     expect(await settle(fake, provider, envId)).toEqual(gone);
     const { requestId } = JSON.parse(meta) as { requestId: string };
-    expect(fake.parameters.has(tombstoneName("hangar", envId, requestId))).toBe(true);
+    expect(fake.parameters.has(tombstoneName("islet", envId, requestId))).toBe(true);
     offset = 7 * 3600_000;
     await provider.reap();
-    expect(fake.parameters.has(tombstoneName("hangar", envId, requestId))).toBe(false);
+    expect(fake.parameters.has(tombstoneName("islet", envId, requestId))).toBe(false);
   }, 60_000);
 
   it("a retried snapshotCreate answers the snapshot already made, and the reaper keeps one of a request's duplicates", async () => {
@@ -637,7 +637,7 @@ describe("aws provider and the other providers", () => {
 
   it("estimates in its own region whatever portable name the spec used, with stop and hibernate priced", async () => {
     const client = inProcessClient(providerFor(fake));
-    const { spec: portable } = resolveSpec({ defaults: { image: "alpine:3.20", hostRequirements: { cpus: 2, memory: "8gb" }, customizations: { hangar: { region: "eu-de" } } } as never });
+    const { spec: portable } = resolveSpec({ defaults: { image: "alpine:3.20", hostRequirements: { cpus: 2, memory: "8gb" }, customizations: { islet: { region: "eu-de" } } } as never });
     const estimate = await client.call("estimate", { spec: portable, sources: ["bundled"] });
     expect(estimate.pricingSource).toBe("bundled");
     expect(JSON.stringify(estimate)).toContain("suspend");
@@ -669,7 +669,7 @@ describe.skipIf(!dockerOk)("aws provider on the fake AWS, with real containers",
     if (ids.length) spawnSync("docker", ["rm", "-fv", ...ids], { stdio: "ignore" });
     if (bundleOut) rmSync(bundleOut, { recursive: true, force: true });
   });
-  const bundleDir = () => join(bundleOut, "opt", "hangar");
+  const bundleDir = () => join(bundleOut, "opt", "islet");
   const exec = (namePrefix: string) => async (envId: string, argv: string[]) => {
     const r = spawnSync("docker", ["exec", `${namePrefix}-${envId}`, ...argv], { encoding: "utf8" });
     return { code: r.status ?? 1, stdout: r.stdout };

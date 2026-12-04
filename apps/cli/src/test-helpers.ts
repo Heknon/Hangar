@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll } from "bun:test";
-import type { Environment } from "@hangar/protocol";
+import type { Environment } from "@islet/protocol";
 import type { Ctx } from "./io.ts";
 import { fullTree } from "./commands/full.ts";
 import { run } from "./main.ts";
@@ -15,7 +15,7 @@ afterAll(() => {
   for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-export function tempDir(prefix = "hangar-test-cli-"): string {
+export function tempDir(prefix = "islet-test-cli-"): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   created.push(dir);
   return dir;
@@ -44,7 +44,7 @@ export async function cli(argv: string[], options: CliOptions = {}): Promise<Cap
   let err = "";
   const answers = [...(options.answers ?? [])];
   const ctx: Ctx = {
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, HANGAR_CONFIG: join(tempDir(), "config.json"), ...options.env },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, ISLET_CONFIG: join(tempDir(), "config.json"), ...options.env },
     cwd: options.cwd ?? process.cwd(),
     out: (s) => void (out += s),
     err: (s) => void (err += s),

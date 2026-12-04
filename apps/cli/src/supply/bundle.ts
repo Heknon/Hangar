@@ -2,8 +2,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HangarError } from "@hangar/protocol";
-import { canonicalJson, parseOrThrow, sha256 } from "@hangar/core";
+import { IsletError } from "@islet/protocol";
+import { canonicalJson, parseOrThrow, sha256 } from "@islet/core";
 import { parse, positionals } from "../args.ts";
 import { json, table, UsageError, type Ctx } from "../io.ts";
 import { mustExec, sha256File } from "./exec.ts";
@@ -23,19 +23,19 @@ import {
 } from "./manifest.ts";
 import { hexOf, isManifestType, pullArtifact, pushArtifact, walkGraph } from "./oci.ts";
 
-const tool = (ctx: Ctx, name: "docker" | "npm") => ctx.env[name === "docker" ? "HANGAR_DOCKER" : "HANGAR_NPM"] ?? name;
+const tool = (ctx: Ctx, name: "docker" | "npm") => ctx.env[name === "docker" ? "ISLET_DOCKER" : "ISLET_NPM"] ?? name;
 
 /** List a tar first and refuse anything but plain files and directories at relative paths, then extract it. */
 export async function safeExtract(tarPath: string, dir: string, allowed?: (path: string) => boolean): Promise<void> {
   const verbose = await mustExec("tar", ["-tvf", tarPath]);
   const names = (await mustExec("tar", ["-tf", tarPath])).split("\n").filter(Boolean);
   const types = verbose.split("\n").filter(Boolean).map((line) => line[0]);
-  if (types.length !== names.length) throw new HangarError("invalid_spec", `cannot list ${tarPath}`);
+  if (types.length !== names.length) throw new IsletError("invalid_spec", `cannot list ${tarPath}`);
   names.forEach((name, i) => {
     const clean = name.replace(/^\.\//, "").replace(/\/$/, "");
-    if (name.startsWith("/") || clean.split("/").includes("..")) throw new HangarError("invalid_spec", `${basename(tarPath)} contains an unsafe path ${name}`);
-    if (types[i] !== "-" && types[i] !== "d") throw new HangarError("invalid_spec", `${basename(tarPath)} contains a link or special file ${name}`);
-    if (allowed && clean !== "" && clean !== "." && !allowed(clean)) throw new HangarError("invalid_spec", `${basename(tarPath)} contains an unexpected file ${name}`);
+    if (name.startsWith("/") || clean.split("/").includes("..")) throw new IsletError("invalid_spec", `${basename(tarPath)} contains an unsafe path ${name}`);
+    if (types[i] !== "-" && types[i] !== "d") throw new IsletError("invalid_spec", `${basename(tarPath)} contains a link or special file ${name}`);
+    if (allowed && clean !== "" && clean !== "." && !allowed(clean)) throw new IsletError("invalid_spec", `${basename(tarPath)} contains an unexpected file ${name}`);
   });
   await mustExec("tar", ["-xf", tarPath, "-C", dir, "--no-same-owner"]);
 }
@@ -58,7 +58,7 @@ export async function verifyImageTar(tarPath: string, digest: string, scratch: s
   const dir = mkdtempSync(join(scratch, "image-"));
   try {
     await safeExtract(tarPath, dir, (path) => IMAGE_FILES.has(path) || path === "blobs" || path === "blobs/sha256" || /^blobs\/sha256\/[0-9a-f]{64}$/.test(path));
-    const notPinned = new HangarError("invalid_spec", `the saved image is not an OCI layout pinned to ${digest} (Docker must use the containerd image store)`);
+    const notPinned = new IsletError("invalid_spec", `the saved image is not an OCI layout pinned to ${digest} (Docker must use the containerd image store)`);
     if (!existsSync(join(dir, "index.json"))) throw notPinned;
     const index = JSON.parse(readFileSync(join(dir, "index.json"), "utf8")) as { manifests?: { digest?: string }[] };
     if (!index.manifests?.length || index.manifests.some((m) => m.digest !== digest)) throw notPinned;
@@ -69,13 +69,13 @@ export async function verifyImageTar(tarPath: string, digest: string, scratch: s
     const reached = walkGraph(digest, read, true);
     for (const file of listFiles(dir)) {
       if (!file.startsWith("blobs/")) continue;
-      if (!reached.has(`sha256:${basename(file)}`)) throw new HangarError("invalid_spec", `the saved image contains ${file}, which ${digest} does not reference`);
+      if (!reached.has(`sha256:${basename(file)}`)) throw new IsletError("invalid_spec", `the saved image contains ${file}, which ${digest} does not reference`);
     }
     if (existsSync(join(dir, "manifest.json"))) {
       const legacy = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")) as { Config?: string; Layers?: string[] }[];
       for (const path of legacy.flatMap((entry) => [entry.Config ?? "", ...(entry.Layers ?? [])])) {
         const match = /^blobs\/sha256\/([0-9a-f]{64})$/.exec(path);
-        if (!match || !reached.has(`sha256:${match[1]}`)) throw new HangarError("invalid_spec", `manifest.json references ${path}, which ${digest} does not reference`);
+        if (!match || !reached.has(`sha256:${match[1]}`)) throw new IsletError("invalid_spec", `manifest.json references ${path}, which ${digest} does not reference`);
       }
     }
   } finally {
@@ -90,7 +90,7 @@ async function storeFile(work: string, source: string): Promise<{ hex: string; s
 }
 
 const mismatch = (artifact: ReleaseArtifact, actual: string) =>
-  new HangarError("invalid_spec", `${artifact.name}: ${artifact.ref} has sha256:${actual}, but the manifest pins ${artifact.digest}`, { path: `artifacts.${artifact.name}.digest` });
+  new IsletError("invalid_spec", `${artifact.name}: ${artifact.ref} has sha256:${actual}, but the manifest pins ${artifact.digest}`, { path: `artifacts.${artifact.name}.digest` });
 
 interface MirrorOptions {
   ctx: Ctx;
@@ -122,7 +122,7 @@ async function mirrorArtifact(artifact: ReleaseArtifact, { ctx, work, plainHttp 
     if (artifact.kind === "npm") {
       const out = await mustExec(tool(ctx, "npm"), ["pack", artifact.ref, "--json", "--pack-destination", scratch], { cwd: scratch, env: ctx.env });
       const filename = (JSON.parse(out) as { filename?: string }[])[0]?.filename;
-      if (!filename) throw new HangarError("backend_unavailable", `npm pack ${artifact.ref} did not report a tarball`);
+      if (!filename) throw new IsletError("backend_unavailable", `npm pack ${artifact.ref} did not report a tarball`);
       const path = join(scratch, basename(filename));
       const hex = await sha256File(path);
       if (`sha256:${hex}` !== artifact.digest) throw mismatch(artifact, hex);
@@ -134,9 +134,9 @@ async function mirrorArtifact(artifact: ReleaseArtifact, { ctx, work, plainHttp 
     if (url.protocol === "file:") copyFileSync(fileURLToPath(url), path);
     else {
       const response = await fetch(url).catch((error: unknown) => {
-        throw new HangarError("backend_unavailable", `cannot download ${artifact.ref}: ${error instanceof Error ? error.message : String(error)}`);
+        throw new IsletError("backend_unavailable", `cannot download ${artifact.ref}: ${error instanceof Error ? error.message : String(error)}`);
       });
-      if (!response.ok) throw new HangarError("backend_unavailable", `downloading ${artifact.ref} returned HTTP ${response.status}`);
+      if (!response.ok) throw new IsletError("backend_unavailable", `downloading ${artifact.ref} returned HTTP ${response.status}`);
       writeFileSync(path, new Uint8Array(await response.arrayBuffer()));
     }
     const hex = await sha256File(path);
@@ -150,12 +150,12 @@ async function mirrorArtifact(artifact: ReleaseArtifact, { ctx, work, plainHttp 
 
 export async function mirror(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { out: { type: "string" }, "plain-http": { type: "boolean" }, json: { type: "boolean" } }, mirrorUsage);
-  const [manifestPath] = positionals(rest, ["hangar-release.yaml"], mirrorUsage);
+  const [manifestPath] = positionals(rest, ["islet-release.yaml"], mirrorUsage);
   if (!values.out) throw new UsageError("missing --out <bundle.tar>", mirrorUsage);
   const text = await readFile(resolve(ctx.cwd, manifestPath!), "utf8");
   const manifest = parseManifest(text, manifestPath!);
   const out = resolve(ctx.cwd, values.out);
-  const work = mkdtempSync(join(dirname(out), ".hangar-mirror-"));
+  const work = mkdtempSync(join(dirname(out), ".islet-mirror-"));
   try {
     mkdirSync(join(work, "blobs", "sha256"), { recursive: true });
     const entries: BundleEntry[] = [];
@@ -164,7 +164,7 @@ export async function mirror(argv: string[], ctx: Ctx): Promise<number> {
       entries.push(await mirrorArtifact(artifact, { ctx, work, plainHttp: values["plain-http"] ?? false }));
     }
     writeFileSync(join(work, MANIFEST_FILE), text);
-    const index: BundleIndex = { apiVersion: "hangar/1", kind: "BundleIndex", version: manifest.version, manifestSha256: sha256(text), artifacts: entries };
+    const index: BundleIndex = { apiVersion: "islet/1", kind: "BundleIndex", version: manifest.version, manifestSha256: sha256(text), artifacts: entries };
     writeFileSync(join(work, INDEX_FILE), `${JSON.stringify(index, null, 2)}\n`);
     const partial = `${out}.partial`;
     await mustExec("tar", ["-cf", partial, "-C", work, MANIFEST_FILE, INDEX_FILE, "blobs"]);
@@ -212,7 +212,7 @@ export async function verifyBundle(work: string, manifest: ReleaseManifest, inde
       }
       try {
         if (artifact.kind === "npm" || artifact.kind === "file") {
-          if (`sha256:${actual}` !== artifact.digest) throw new HangarError("invalid_spec", `content is sha256:${actual}, the manifest pins ${artifact.digest}`);
+          if (`sha256:${actual}` !== artifact.digest) throw new IsletError("invalid_spec", `content is sha256:${actual}, the manifest pins ${artifact.digest}`);
         } else if (artifact.kind === "image") {
           await verifyImageTar(path, artifact.digest, scratch);
         } else {
@@ -224,7 +224,7 @@ export async function verifyBundle(work: string, manifest: ReleaseManifest, inde
           reached.delete(artifact.digest);
           const listed = new Set((entry.parts ?? []).map((p) => p.digest));
           if (listed.size !== reached.size || [...reached].some((d) => !listed.has(d))) {
-            throw new HangarError("invalid_spec", "the index's parts do not match the content graph of the digest");
+            throw new IsletError("invalid_spec", "the index's parts do not match the content graph of the digest");
           }
         }
       } catch (error) {
@@ -256,23 +256,23 @@ export async function importBundle(argv: string[], ctx: Ctx): Promise<number> {
   );
   const [bundle] = positionals(rest, ["bundle.tar"], importUsage);
   const bundlePath = resolve(ctx.cwd, bundle!);
-  const work = mkdtempSync(join(dirname(bundlePath), ".hangar-import-"));
+  const work = mkdtempSync(join(dirname(bundlePath), ".islet-import-"));
   try {
     await safeExtract(bundlePath, work, BUNDLE_PATH);
     if (!existsSync(join(work, MANIFEST_FILE)) || !existsSync(join(work, INDEX_FILE))) {
-      throw new HangarError("invalid_spec", `${bundle} is not a Hangar bundle (no ${MANIFEST_FILE} or ${INDEX_FILE})`);
+      throw new IsletError("invalid_spec", `${bundle} is not an Islet bundle (no ${MANIFEST_FILE} or ${INDEX_FILE})`);
     }
     const text = readFileSync(join(work, MANIFEST_FILE), "utf8");
     const manifest = parseManifest(text, `${bundle}:${MANIFEST_FILE}`);
     if (values.manifest) {
       const trusted = parseManifest(await readFile(resolve(ctx.cwd, values.manifest), "utf8"), values.manifest);
-      if (canonicalJson(trusted) !== canonicalJson(manifest)) throw new HangarError("invalid_spec", `the bundle's manifest differs from ${values.manifest}; nothing was imported`);
+      if (canonicalJson(trusted) !== canonicalJson(manifest)) throw new IsletError("invalid_spec", `the bundle's manifest differs from ${values.manifest}; nothing was imported`);
     }
     let indexValue: unknown;
     try {
       indexValue = JSON.parse(readFileSync(join(work, INDEX_FILE), "utf8"));
     } catch {
-      throw new HangarError("invalid_spec", `${INDEX_FILE} is not JSON`);
+      throw new IsletError("invalid_spec", `${INDEX_FILE} is not JSON`);
     }
     const index = parseOrThrow(BundleIndex, indexValue, INDEX_FILE);
     const pushes = manifest.artifacts.filter((a) => a.kind === "image" || a.kind === "oci-artifact");
@@ -281,7 +281,7 @@ export async function importBundle(argv: string[], ctx: Ctx): Promise<number> {
     const problems = await verifyBundle(work, manifest, index, text);
     if (problems.length) {
       for (const problem of problems) ctx.err(`refused: ${problem}\n`);
-      throw new HangarError("invalid_spec", `bundle verification failed (${problems.length} problem${problems.length === 1 ? "" : "s"}); nothing was imported`);
+      throw new IsletError("invalid_spec", `bundle verification failed (${problems.length} problem${problems.length === 1 ? "" : "s"}); nothing was imported`);
     }
     ctx.err(`verified ${manifest.artifacts.length} artifacts of release ${manifest.version}\n`);
     if (values["verify-only"]) {
@@ -289,7 +289,7 @@ export async function importBundle(argv: string[], ctx: Ctx): Promise<number> {
       return 0;
     }
 
-    const outDir = resolve(ctx.cwd, values.out ?? "hangar-import");
+    const outDir = resolve(ctx.cwd, values.out ?? "islet-import");
     const results: { name: string; kind: string; result: string }[] = [];
     for (const artifact of manifest.artifacts) {
       const entry = index.artifacts.find((e) => e.name === artifact.name)!;

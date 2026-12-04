@@ -1,4 +1,4 @@
-import { durationMs, HangarError, type ControlExit, type RunEvent } from "@hangar/protocol";
+import { durationMs, IsletError, type ControlExit, type RunEvent } from "@islet/protocol";
 import { parse, splitDashDash, positionals } from "../args.ts";
 import { clientFor, environments } from "../api.ts";
 import type { Command } from "../registry.ts";
@@ -6,7 +6,7 @@ import { envArg } from "./common.ts";
 import { UsageError, type Ctx } from "../io.ts";
 import { openSession, writeOut } from "./control.ts";
 
-export const runUsage = `usage: hangar run [<env>] [options] -- <command…>
+export const runUsage = `usage: islet run [<env>] [options] -- <command…>
 
 Run one command in the environment, as its user, and exit with the command's
 own exit code. Output streams as it comes, stdout and stderr apart. Input
@@ -18,7 +18,7 @@ piped in reaches the command; Ctrl-C sends it SIGINT (twice: hang up, leave).
   --json             each output chunk and the exit as JSON lines, as the
                      API's POST :run gives them
 
-Example: hangar run my-app -- npm test
+Example: islet run my-app -- npm test
 `;
 
 /** Seconds from `90`, `90s`, `10m`, `2h` or `1d`. */
@@ -52,7 +52,7 @@ export async function run(argv: string[], ctx: Ctx): Promise<number> {
   const line = (event: RunEvent) => ctx.out(`${JSON.stringify(event)}\n`);
 
   let exit: ControlExit | undefined;
-  let failure: HangarError | undefined;
+  let failure: IsletError | undefined;
   // Whoever reads our output went away (`| head`): hang up, as a pipe would.
   let readerGone = false;
   const write = (stream: NodeJS.WriteStream, data: Uint8Array) => writeOut(stream, data, () => ((readerGone = true), connection.close()));
@@ -82,7 +82,7 @@ export async function run(argv: string[], ctx: Ctx): Promise<number> {
   const onInt = () => {
     interrupted++;
     if (interrupted === 1) return connection.signal("INT");
-    ctx.err("\nhangar: hanging up; the command gets SIGHUP\n");
+    ctx.err("\nislet: hanging up; the command gets SIGHUP\n");
     connection.close();
   };
   const onTerm = () => connection.signal("TERM");
@@ -101,12 +101,12 @@ export async function run(argv: string[], ctx: Ctx): Promise<number> {
   }
   if (exit) {
     if (json) line({ channel: "exit", ...exit });
-    else if (exit.timedOut) ctx.err(`hangar: the command ran past its timeout (${values.timeout}) and was stopped\n`);
+    else if (exit.timedOut) ctx.err(`islet: the command ran past its timeout (${values.timeout}) and was stopped\n`);
     return exit.code;
   }
   if (interrupted > 1) return 130;
   if (readerGone) return 141;
-  throw failure ?? new HangarError("backend_unavailable", `the connection to ${env} closed before the command finished`);
+  throw failure ?? new IsletError("backend_unavailable", `the connection to ${env} closed before the command finished`);
 }
 
 export const runCommand: Command = { path: ["run"], args: "[<env>] -- <command…>", section: "Work inside", summary: "run one command and exit with its code", usage: runUsage, run };

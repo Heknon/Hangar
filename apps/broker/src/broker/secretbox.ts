@@ -12,7 +12,7 @@ export interface SecretBox {
 /** AES-256-GCM; the stored form is base64(iv ‖ tag ‖ ciphertext). */
 export function secretBox(key: Buffer): SecretBox {
   if (key.length !== 32) throw new Error("the encryption key must be 32 bytes (base64-encoded)");
-  const macKey = createHash("sha256").update("hangar mac\0").update(key).digest();
+  const macKey = createHash("sha256").update("islet mac\0").update(key).digest();
   return {
     mac: (value) => createHmac("sha256", macKey).update(value).digest("base64url"),
     encrypt(value) {
@@ -31,7 +31,7 @@ export function secretBox(key: Buffer): SecretBox {
 }
 
 /**
- * `encryptionKey` (config or HANGAR_ENCRYPTION_KEY) when set; otherwise a key generated into
+ * `encryptionKey` (config or ISLET_ENCRYPTION_KEY) when set; otherwise a key generated into
  * `dataDir/credentials.key`, which only works for a single broker replica.
  */
 export function loadEncryptionKey(configured: string | undefined, dataDir: string): Buffer {

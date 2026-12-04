@@ -1,4 +1,4 @@
-apiVersion: hangar/1
+apiVersion: islet/1
 kind: Policy
 images:
   allow: ["registry.internal/**"]

@@ -1,10 +1,10 @@
-import { CONTROL_RUNTIME, parseRuntimeRef, type RuntimeRequest } from "@hangar/protocol";
+import { CONTROL_RUNTIME, parseRuntimeRef, type RuntimeRequest } from "@islet/protocol";
 
 /** What runs besides control when no layer of the spec names runtimes. */
 export const DEFAULT_RUNTIMES: readonly string[] = ["agents"];
 
 /**
- * The runtimes an environment runs for `runtimes` (the resolved spec's `customizations.hangar.runtimes`): control
+ * The runtimes an environment runs for `runtimes` (the resolved spec's `customizations.islet.runtimes`): control
  * first, then the spec's in order, or `defaults` when the spec names none. An empty list is control alone. A name
  * given twice (a template's and a repo's) must meet both ranges: they are joined (`>=0.1 >=0.2`).
  */

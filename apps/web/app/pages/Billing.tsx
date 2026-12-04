@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import type { BillingInterval, BillingInvoice, BillingStatus, BillingView } from "@hangar/protocol";
+import type { BillingInterval, BillingInvoice, BillingStatus, BillingView } from "@islet/protocol";
 import { api } from "../lib/api.ts";
 import { useResource } from "../lib/hooks.ts";
 import { Link } from "../lib/router.tsx";
@@ -7,7 +7,7 @@ import { Icon } from "../components/icons.tsx";
 import { Button, Callout, cx, Empty, ErrorState, Loading, Segmented, useToast } from "../components/ui.tsx";
 
 /**
- * An org's plan, seats and invoices (billing.md), on the hosted service only. Hangar never sees a card: subscribing
+ * An org's plan, seats and invoices (billing.md), on the hosted service only. Islet never sees a card: subscribing
  * and changing the card, the address or the plan happen on Paddle's own pages, which this page sends you to.
  */
 export function BillingPage({ slug }: { slug: string }) {
@@ -124,7 +124,7 @@ function StatusNote({ view }: { view: BillingView }): ReactNode {
     case "beta":
       return (
         <Callout tone="info" title="Nothing to pay">
-          <p>Every org has Team while Hangar is in beta. Owners get at least 30 days' notice, here, before a subscription is needed.</p>
+          <p>Every org has Team while Islet is in beta. Owners get at least 30 days' notice, here, before a subscription is needed.</p>
         </Callout>
       );
     case "notice":

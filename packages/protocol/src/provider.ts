@@ -6,7 +6,7 @@ import { Placement, PlacementCapabilities } from "./placement.ts";
 import { Spec } from "./spec.ts";
 import { ZoneApp, ZoneAppName, ZoneCredentials, ZoneKind, ZoneKindInfo, ZoneSize, ZoneTarget } from "./zones.ts";
 
-export const PROTOCOL = "hangar/1";
+export const PROTOCOL = "islet/1";
 export const PROTOCOL_MAJOR = 1;
 
 export const ErrorCode = z.enum([
@@ -253,7 +253,7 @@ export type Endpoint = z.infer<typeof Endpoint>;
 export type WsEndpoint = z.infer<typeof WsEndpoint>;
 export type SshEndpoint = z.infer<typeof SshEndpoint>;
 
-/** How the environment can verify gateway-forwarded `X-Hangar-Assertion` tokens. */
+/** How the environment can verify gateway-forwarded `X-Islet-Assertion` tokens. */
 export const AssertionConfig = z.object({
   issuer: z.string(),
   jwksUrl: z.string(),
@@ -270,17 +270,17 @@ export type GitCredential = z.infer<typeof GitCredential>;
  * How the environment reaches the broker for its owner's forge tokens: a per-environment credential,
  * minted at create and rotated at every start, that can only read those tokens.
  */
-export const HangarAccess = z.object({
+export const IsletAccess = z.object({
   url: z.string().min(1),
   token: z.string().min(1),
   /**
    * The environment starts from a snapshot (a light fork, or a create with restoreFrom): its restore step waits
    * a bounded time for it, rather than starting empty if it asks before the broker has recorded its credential
-   * or the snapshot. Providers pass it through with the rest of `hangar`.
+   * or the snapshot. Providers pass it through with the rest of `islet`.
    */
   restore: z.boolean().optional(),
 });
-export type HangarAccess = z.infer<typeof HangarAccess>;
+export type IsletAccess = z.infer<typeof IsletAccess>;
 
 /**
  * Where an environment's bootstrap reports its traces: the W3C context of the call that created or
@@ -299,13 +299,13 @@ export const EnvironmentTelemetry = z
 export type EnvironmentTelemetry = z.infer<typeof EnvironmentTelemetry>;
 
 /**
- * What the environment is told about itself (the environment contract): its name and the Hangar URL it can
- * reach, as HANGAR_ENV_NAME and HANGAR_URL. Providers add the region they picked and pass it to inputs.json.
+ * What the environment is told about itself (the environment contract): its name and the Islet URL it can
+ * reach, as ISLET_ENV_NAME and ISLET_URL. Providers add the region they picked and pass it to inputs.json.
  */
 export const EnvironmentContext = z.object({
   name: z.string().max(64).optional(),
   url: z.string().max(2048).optional(),
-  /** The networks it is in at start, by name (HANGAR_NETWORKS); the control runtime keeps the live list. */
+  /** The networks it is in at start, by name (ISLET_NETWORKS); the control runtime keeps the live list. */
   networks: z.array(z.string().max(64)).max(64).optional(),
 });
 export type EnvironmentContext = z.infer<typeof EnvironmentContext>;
@@ -415,7 +415,7 @@ export const Verbs = {
       secrets: z.record(z.string(), z.string()).default({}),
       assertion: AssertionConfig.optional(),
       git: GitCredential.optional(),
-      hangar: HangarAccess.optional(),
+      islet: IsletAccess.optional(),
       telemetry: EnvironmentTelemetry.optional(),
       context: EnvironmentContext.optional(),
       /**
@@ -432,7 +432,7 @@ export const Verbs = {
       secrets: z.record(z.string(), z.string()).optional(),
       assertion: AssertionConfig.optional(),
       git: GitCredential.optional(),
-      hangar: HangarAccess.optional(),
+      islet: IsletAccess.optional(),
       telemetry: EnvironmentTelemetry.optional(),
       context: EnvironmentContext.optional(),
     }),

@@ -66,7 +66,7 @@ export function addContext(fields: TelemetryContext): void {
   const extra = defined(fields);
   if (store) Object.assign(store, extra);
   const span = trace.getActiveSpan();
-  if (span) for (const [key, value] of Object.entries(extra)) span.setAttribute(`hangar.${key}`, value as string);
+  if (span) for (const [key, value] of Object.entries(extra)) span.setAttribute(`islet.${key}`, value as string);
 }
 
 export function currentContext(): TelemetryContext {
@@ -130,7 +130,7 @@ export function addPersonal(values: Iterable<string | undefined>, options: { idS
   if (!store) return;
   store.personal ??= new Set();
   for (const value of values) {
-    // Hangar's own ids stay readable, unless the caller knows these are names that only look like one (a
+    // Islet's own ids stay readable, unless the caller knows these are names that only look like one (a
     // provider or template named before such names were refused).
     if (!value || value.length < 4 || (!options.idShaped && /^(env|z|snap)-[a-z0-9]+$/.test(value))) continue;
     const kept = value.slice(0, 256);

@@ -1,11 +1,11 @@
-// A Hangar webhook receiver in TypeScript (Bun or Node), with nothing but the standard library.
+// An Islet webhook receiver in TypeScript (Bun or Node), with nothing but the standard library.
 //
-//   HANGAR_WEBHOOK_SECRET=whsec_... PORT=8000 bun examples/webhooks/verify.ts
+//   ISLET_WEBHOOK_SECRET=whsec_... PORT=8000 bun examples/webhooks/verify.ts
 //
-// Every delivery is signed: X-Hangar-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">, keyed with
+// Every delivery is signed: X-Islet-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">, keyed with
 // the webhook's secret. Check it against the raw body before parsing, and refuse one older than five minutes (a
 // replay). After the secret is rotated there are two v1= for a while (new, then old): one matching is enough. With
-// @hangar/sdk, `verifyWebhook` does the same.
+// @islet/sdk, `verifyWebhook` does the same.
 //
 // A delivery can come more than once (a retry after a lost answer, a redelivery): keep the event ids you handled
 // (the body's "id", the same on every retry) and drop a repeat.
@@ -27,13 +27,13 @@ export function verify(secret: string, header: string | undefined, body: string,
 }
 
 if (import.meta.main) {
-  const secret = process.env.HANGAR_WEBHOOK_SECRET ?? "";
+  const secret = process.env.ISLET_WEBHOOK_SECRET ?? "";
   const server = createServer((req, res) => {
     let body = "";
     req.setEncoding("utf8");
     req.on("data", (chunk: string) => (body += chunk));
     req.on("end", () => {
-      const result = verify(secret, req.headers["x-hangar-signature"] as string | undefined, body);
+      const result = verify(secret, req.headers["x-islet-signature"] as string | undefined, body);
       // Answer fast: a 2xx is all the broker needs; do slow work after, once per event id.
       console.log(result.ok ? `event ${result.event.type} ${result.event.id}` : `refused: ${result.reason}`);
       res.writeHead(result.ok ? 204 : 401).end();

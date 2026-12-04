@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
-import { Spec } from "@hangar/protocol";
+import { Spec } from "@islet/protocol";
 import { BILLING_DEFAULTS } from "../../broker/src/config.ts";
 import { fullTree } from "../../cli/src/commands/full.ts";
 import { answerText, loadSpec, operationsByTag } from "./api.ts";
@@ -25,7 +25,7 @@ let out: string;
 let built: BuildResult;
 
 beforeAll(async () => {
-  out = mkdtempSync(join(tmpdir(), "hangar-site-"));
+  out = mkdtempSync(join(tmpdir(), "islet-site-"));
   built = await buildSite(out);
 }, 60_000);
 afterAll(() => rmSync(out, { recursive: true, force: true }));
@@ -111,7 +111,7 @@ describe("drift", () => {
   it("shows a devcontainer.json whose command the image has", () => {
     // What each image the example may name ships on its PATH (the devcontainers images' Node toolchain).
     const TOOLS: Record<string, string[]> = { "mcr.microsoft.com/devcontainers/typescript-node:22": ["node", "npm", "npx", "yarn", "git"] };
-    const example = JSON.parse(DEVCONTAINER) as { image: string; postCreateCommand: string; customizations: { hangar: { agents: string[] } } };
+    const example = JSON.parse(DEVCONTAINER) as { image: string; postCreateCommand: string; customizations: { islet: { agents: string[] } } };
     expect(Spec.safeParse(example).success).toBe(true);
     expect(TOOLS[example.image]).toContain(example.postCreateCommand.split(" ")[0]);
   });
@@ -123,13 +123,13 @@ describe("drift", () => {
     // The first command after it runs the CLI that script writes for this machine, on any platform.
     expect(scripts[script!]).toContain("bun apps/cli/src/build.ts");
     expect(FIRST_RUN_COMMAND).toBe(`${LOCAL_CLI} server start --local`);
-    expect(readFileSync(join(ROOT, "apps/cli/src/build.ts"), "utf8")).toContain("a copy of this machine's as `<out>/hangar`");
+    expect(readFileSync(join(ROOT, "apps/cli/src/build.ts"), "utf8")).toContain("a copy of this machine's as `<out>/islet`");
   });
 });
 
 describe("the docs' commands", () => {
   const commands = fullTree.commands.filter((c) => !c.planned);
-  /** Every `hangar …` line in a shell block of a published page, with its page. */
+  /** Every `islet …` line in a shell block of a published page, with its page. */
   const lines = () => {
     const found: { page: string; line: string }[] = [];
     for (const page of publishedSources()) {
@@ -139,7 +139,7 @@ describe("the docs' commands", () => {
         const joined = block[1]!.replace(/\\\n\s*/g, " ");
         for (const raw of joined.split("\n")) {
           const line = raw.replace(/^\$ /, "").trim();
-          for (const part of line.split(/&&|\|/).map((p) => p.trim())) if (/^hangar\s/.test(part)) found.push({ page, line: part });
+          for (const part of line.split(/&&|\|/).map((p) => p.trim())) if (/^islet\s/.test(part)) found.push({ page, line: part });
         }
       }
     }
@@ -164,7 +164,7 @@ describe("the docs' commands", () => {
       }
       for (const flag of words.filter((w) => w.startsWith("--")).map((w) => w.replace(/=.*$/, ""))) {
         if (flag === "--" || flag === "--json" || flag === "--help") continue;
-        if (!new RegExp(`${flag}(?![\\w-])`).test(command.usage)) problems.push(`${page}: ${line}: ${flag} is not an option of hangar ${command.path.join(" ")}`);
+        if (!new RegExp(`${flag}(?![\\w-])`).test(command.usage)) problems.push(`${page}: ${line}: ${flag} is not an option of islet ${command.path.join(" ")}`);
       }
     }
     expect(problems).toEqual([]);
@@ -217,7 +217,7 @@ describe("the built site", () => {
   it("shows the committed console screenshots, and refuses to build without them", () => {
     for (const name of CONSOLE_SHOTS) expect(statSync(join(out, "_site", name)).size).toBeGreaterThan(10_000);
     expect(readFileSync(join(out, "site", "index.html"), "utf8")).toContain('src="/_site/console-light.png"');
-    const empty = mkdtempSync(join(tmpdir(), "hangar-no-shots-"));
+    const empty = mkdtempSync(join(tmpdir(), "islet-no-shots-"));
     try {
       expect(() => consoleShots(empty)).toThrow("console-light.png and console-dark.png missing from");
     } finally {

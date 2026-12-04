@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { CreateOrgRequest, HangarError, OrgMemberRequest, type Org, type OrgRole } from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
+import { CreateOrgRequest, IsletError, OrgMemberRequest, type Org, type OrgRole } from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import type { Store } from "./store.ts";
@@ -63,10 +63,10 @@ export class Orgs {
     return this.#audited(user.id, `orgs.create:${request.slug}`, async () => {
       // A slug is what `slug/name` addresses an org's environments by, as a user id addresses theirs: never both.
       // That includes the ids broker.yaml names (static tokens' users, auth.admins), before anyone has used them.
-      if (await this.#reserved(request.slug)) throw new HangarError("conflict", `${request.slug} is taken; choose another`, { path: "slug" });
+      if (await this.#reserved(request.slug)) throw new IsletError("conflict", `${request.slug} is taken; choose another`, { path: "slug" });
       const id = `org_${randomBytes(8).toString("hex")}`;
       if (!(await this.#store.insertOrg({ id, slug: request.slug, name: request.name, createdBy: user.id }))) {
-        throw new HangarError("conflict", `${request.slug} is taken; choose another`, { path: "slug" });
+        throw new IsletError("conflict", `${request.slug} is taken; choose another`, { path: "slug" });
       }
       await this.#store.putOrgMember(id, user.id, "owner");
       owner = orgOwner(request.slug);
@@ -92,7 +92,7 @@ export class Orgs {
       const { org } = await this.#member(user, slug, "owner");
       owner = orgOwner(slug);
       const live = await this.#store.liveEnvsOf(orgOwner(slug));
-      if (live.length) throw new HangarError("conflict", `${slug} still owns ${live.length} environment${live.length === 1 ? "" : "s"}; delete them first`);
+      if (live.length) throw new IsletError("conflict", `${slug} still owns ${live.length} environment${live.length === 1 ? "" : "s"}; delete them first`);
       // In cloud mode, not while it pays for a subscription.
       await this.#beforeDelete(slug);
       // Its members lose what was shared with the org.
@@ -113,11 +113,11 @@ export class Orgs {
       const { org, role } = await this.#member(user, slug, "admin");
       owner = orgOwner(slug);
       if (!(await this.#store.getUser(request.user))) {
-        throw new HangarError("not_found", `nobody called ${request.user} has signed in to this Hangar yet; they need to sign in once before they can join`, { path: "user" });
+        throw new IsletError("not_found", `nobody called ${request.user} has signed in to this Islet yet; they need to sign in once before they can join`, { path: "user" });
       }
       const current = (await this.#store.membershipsOf(request.user)).get(slug);
-      if ((request.role === "owner" || current === "owner") && role !== "owner") throw new HangarError("forbidden", `only an owner of ${slug} can make or change owners`);
-      if (current === "owner" && request.role !== "owner" && (await this.#owners(org.id)) <= 1) throw new HangarError("conflict", `${request.user} is the last owner of ${slug}; make someone else an owner first`);
+      if ((request.role === "owner" || current === "owner") && role !== "owner") throw new IsletError("forbidden", `only an owner of ${slug} can make or change owners`);
+      if (current === "owner" && request.role !== "owner" && (await this.#owners(org.id)) <= 1) throw new IsletError("conflict", `${request.user} is the last owner of ${slug}; make someone else an owner first`);
       // An admin made a member loses what the org's admins have.
       const changed = current && current !== request.role ? await this.#onChange(slug, [request.user]) : undefined;
       await this.#store.putOrgMember(org.id, request.user, request.role);
@@ -140,9 +140,9 @@ export class Orgs {
       const { org, role } = await this.#member(user, slug, own ? "member" : "admin");
       owner = orgOwner(slug);
       const theirs = (await this.#store.membershipsOf(member)).get(slug);
-      if (!theirs) throw new HangarError("not_found", `${member} is not a member of ${slug}`);
-      if (!own && theirs === "owner" && role !== "owner") throw new HangarError("forbidden", `only an owner of ${slug} can remove an owner`);
-      if (theirs === "owner" && (await this.#owners(org.id)) <= 1) throw new HangarError("conflict", `${member} is the last owner of ${slug}; make someone else an owner first`);
+      if (!theirs) throw new IsletError("not_found", `${member} is not a member of ${slug}`);
+      if (!own && theirs === "owner" && role !== "owner") throw new IsletError("forbidden", `only an owner of ${slug} can remove an owner`);
+      if (theirs === "owner" && (await this.#owners(org.id)) <= 1) throw new IsletError("conflict", `${member} is the last owner of ${slug}; make someone else an owner first`);
       const changed = await this.#onChange(slug, [member]);
       await this.#store.removeOrgMember(org.id, member);
       await this.#onLeave(slug, member);
@@ -165,8 +165,8 @@ export class Orgs {
     // A deleted org's tombstone is no org: it only keeps its slug from being taken.
     const org = found && !found.deleted ? found : undefined;
     const role = org && (user.admin ? "owner" : (await this.#store.membershipsOf(user.id)).get(slug));
-    if (!org || !role) throw new HangarError("not_found", `no org ${slug}`);
-    if (RANK[role] < RANK[needed]) throw new HangarError("forbidden", `that needs the ${needed} role in ${slug}, and you are ${role === "member" ? "a member" : `an ${role}`}`);
+    if (!org || !role) throw new IsletError("not_found", `no org ${slug}`);
+    if (RANK[role] < RANK[needed]) throw new IsletError("forbidden", `that needs the ${needed} role in ${slug}, and you are ${role === "member" ? "a member" : `an ${role}`}`);
     return { org, role };
   }
 }

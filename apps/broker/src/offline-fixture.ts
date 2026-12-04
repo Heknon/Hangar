@@ -46,15 +46,15 @@ for (const attempt of [() => fetch("https://api.paddle.com/"), () => dns.promise
 
 const { TOKENS, testBroker } = await import("./testkit.ts");
 const { allowAll } = await import("./broker/entitlements.ts");
-const { inProcessClient } = await import("@hangar/provider-kit");
-const { memoryProvider } = await import("@hangar/provider-memory");
+const { inProcessClient } = await import("@islet/provider-kit");
+const { memoryProvider } = await import("@islet/provider-memory");
 // The console's directory, with the docs and the public site built into it as the release build does (apps/site),
 // here, offline: the build fetches nothing either.
 const { buildSite } = await import("../../site/src/build.ts");
 const { mkdtempSync, writeFileSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
-const uiDir = mkdtempSync(join(tmpdir(), "hangar-offline-ui-"));
+const uiDir = mkdtempSync(join(tmpdir(), "islet-offline-ui-"));
 writeFileSync(join(uiDir, "index.html"), "<!doctype html><title>console</title>");
 await buildSite(uiDir);
 const running = await testBroker({
@@ -78,7 +78,7 @@ results.shared = (await bob("GET", `/v1/environments/${env.envId}`)).status;
 results.billingView = (await alice("GET", "/v1/orgs/acme/billing")).status;
 results.checkout = (await alice("POST", "/v1/orgs/acme/billing:checkout", {})).status;
 results.webhook = (await realFetch(`${running.url}/v1/billing/paddle`, { method: "POST", body: "{}" })).status;
-results.wellKnown = (await alice<Record<string, unknown>>("GET", "/.well-known/hangar")).body.billing ?? null;
+results.wellKnown = (await alice<Record<string, unknown>>("GET", "/.well-known/islet")).body.billing ?? null;
 const broker = running.broker;
 results.entitlements = broker.entitlements === allowAll;
 results.billing = broker.billing === undefined;
@@ -89,7 +89,7 @@ results.limits = [await broker.entitlements.limit(subject, "hosted_storage_bytes
 for (const job of broker.jobs.names) await broker.jobs.tick(job);
 const { rows } = await broker.store.db.query("select (select count(*)::int from subscriptions) + (select count(*)::int from billing_switches) as n");
 results.rows = rows[0]!.n;
-results.loaded = (globalThis as Record<symbol, unknown>)[Symbol.for("hangar.billing.loaded")] === true;
+results.loaded = (globalThis as Record<symbol, unknown>)[Symbol.for("islet.billing.loaded")] === true;
 // The docs, served by this broker with no network: pages, search index, assets, a 404, and `/` stays the console.
 const page = async (path: string) => {
   const res = await realFetch(`${running.url}${path}`);

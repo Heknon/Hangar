@@ -1,4 +1,4 @@
-import { HangarError, type AccessRole, type ShareRole } from "@hangar/protocol";
+import { IsletError, type AccessRole, type ShareRole } from "@islet/protocol";
 
 /**
  * What each role may do with an environment (next.md section 17). A role includes everything below it.
@@ -70,7 +70,7 @@ export function allows(role: AccessRole | undefined, action: EnvAction): boolean
 export function requireRole(role: AccessRole, action: EnvAction, env: string): void {
   if (allows(role, action)) return;
   const needed = NEEDS[action];
-  throw new HangarError("forbidden", `${DOING[action]} needs ${needed === "owner" ? "the owner" : `the ${needed} role`}, and you have ${role} access to ${env}; ask its owner${needed === "owner" ? "" : " to share it with you at that role"}`);
+  throw new IsletError("forbidden", `${DOING[action]} needs ${needed === "owner" ? "the owner" : `the ${needed} role`}, and you have ${role} access to ${env}; ask its owner${needed === "owner" ? "" : " to share it with you at that role"}`);
 }
 
 /** What a share lets people do, said when sharing (shown verbatim by clients). */

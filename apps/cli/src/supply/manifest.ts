@@ -1,6 +1,6 @@
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { parseOrThrow } from "@hangar/core";
+import { parseOrThrow } from "@islet/core";
 
 export const Sha256Digest = z.string().regex(/^sha256:[0-9a-f]{64}$/, "expected a digest like sha256:<64 hex characters>");
 const Hex = z.string().regex(/^[0-9a-f]{64}$/);
@@ -45,7 +45,7 @@ export const ReleaseArtifact = z
   .superRefine((artifact, ctx) => {
     const issue = (path: "name" | "ref", message: string) => ctx.addIssue({ code: "custom", path: [path], message });
     if (artifact.kind === "image" || artifact.kind === "oci-artifact") {
-      if (!REPOSITORY.test(artifact.name)) issue("name", "must be a lower-case repository path such as hangar/bundle");
+      if (!REPOSITORY.test(artifact.name)) issue("name", "must be a lower-case repository path such as islet/bundle");
       const ref = parseImageRef(artifact.ref);
       if (!ref.repository) issue("ref", "is missing a repository");
       if (ref.tag === "latest") issue("ref", "must not use the latest tag; pin a version tag and the digest");
@@ -69,10 +69,10 @@ export const ReleaseArtifact = z
   });
 export type ReleaseArtifact = z.infer<typeof ReleaseArtifact>;
 
-/** hangar-release.yaml: every artifact a release needs, each pinned by sha256. The unit carried across an air gap. */
+/** islet-release.yaml: every artifact a release needs, each pinned by sha256. The unit carried across an air gap. */
 export const ReleaseManifest = z
   .strictObject({
-    apiVersion: z.literal("hangar/1"),
+    apiVersion: z.literal("islet/1"),
     kind: z.literal("Release"),
     version: z.string().regex(TAG, "must be a tag-like version such as 0.1.0").refine((v) => v !== "latest", "must not be latest"),
     artifacts: z.array(ReleaseArtifact).min(1),
@@ -86,7 +86,7 @@ export const ReleaseManifest = z
   });
 export type ReleaseManifest = z.infer<typeof ReleaseManifest>;
 
-export function parseManifest(text: string, source = "hangar-release.yaml"): ReleaseManifest {
+export function parseManifest(text: string, source = "islet-release.yaml"): ReleaseManifest {
   return parseOrThrow(ReleaseManifest, parseYaml(text), source);
 }
 
@@ -118,7 +118,7 @@ export const BundleEntry = z.strictObject({
 export type BundleEntry = z.infer<typeof BundleEntry>;
 
 export const BundleIndex = z.strictObject({
-  apiVersion: z.literal("hangar/1"),
+  apiVersion: z.literal("islet/1"),
   kind: z.literal("BundleIndex"),
   version: z.string(),
   manifestSha256: Hex,
@@ -126,6 +126,6 @@ export const BundleIndex = z.strictObject({
 });
 export type BundleIndex = z.infer<typeof BundleIndex>;
 
-export const MANIFEST_FILE = "hangar-release.yaml";
+export const MANIFEST_FILE = "islet-release.yaml";
 export const INDEX_FILE = "index.json";
 export const blobPath = (hex: string) => `blobs/sha256/${hex}`;

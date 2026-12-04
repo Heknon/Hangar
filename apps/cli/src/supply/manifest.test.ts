@@ -1,17 +1,17 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { HangarError } from "@hangar/protocol";
+import { IsletError } from "@islet/protocol";
 import { parseImageRef, parseManifest } from "./manifest.ts";
 
 const digest = `sha256:${"a".repeat(64)}`;
-const manifest = (artifacts: string) => `apiVersion: hangar/1\nkind: Release\nversion: 0.1.0\nartifacts:\n${artifacts}`;
+const manifest = (artifacts: string) => `apiVersion: islet/1\nkind: Release\nversion: 0.1.0\nartifacts:\n${artifacts}`;
 const refused = (text: string) => {
   try {
     parseManifest(text);
   } catch (error) {
-    expect(error).toBeInstanceOf(HangarError);
-    return (error as HangarError).message;
+    expect(error).toBeInstanceOf(IsletError);
+    return (error as IsletError).message;
   }
   throw new Error("expected the manifest to be refused");
 };
@@ -24,7 +24,7 @@ describe("release manifest", () => {
   });
 
   it("accepts the example release manifest", () => {
-    const text = readFileSync(join(import.meta.dirname, "..", "..", "..", "..", "examples", "release", "hangar-release.yaml"), "utf8");
+    const text = readFileSync(join(import.meta.dirname, "..", "..", "..", "..", "examples", "release", "islet-release.yaml"), "utf8");
     expect(parseManifest(text).artifacts.map((a) => [a.name, a.kind])).toEqual([
       ["gh_2.105.0_linux_amd64.tar.gz", "file"],
       ["glab_1.133.0_linux_amd64.tar.gz", "file"],
@@ -36,7 +36,7 @@ describe("release manifest", () => {
 
   it("accepts pinned artifacts of every kind", () => {
     const parsed = parseManifest(
-      manifest(`  - { name: hangar/bundle, kind: image, ref: "reg.example/hangar/bundle:0.1.0", digest: "${digest}" }
+      manifest(`  - { name: islet/bundle, kind: image, ref: "reg.example/islet/bundle:0.1.0", digest: "${digest}" }
   - { name: skills/conventions, kind: oci-artifact, ref: "oci://reg.example/skills/conventions@${digest}", digest: "${digest}" }
   - { name: is-number, kind: npm, ref: "is-number@7.0.0", digest: "${digest}" }
   - { name: "@scope/pkg", kind: npm, ref: "@scope/pkg@1.2.3-rc.1", digest: "${digest}" }
@@ -58,6 +58,6 @@ describe("release manifest", () => {
     expect(refused(manifest(`  - { name: Busy, kind: image, ref: "busybox:1", digest: "${digest}" }\n`))).toMatch(/repository path/);
     expect(refused(manifest(`  - { name: a, kind: file, ref: "https://e.com/x", digest: "${digest}" }\n  - { name: a, kind: file, ref: "https://e.com/y", digest: "${digest}" }\n`))).toMatch(/duplicate/);
     expect(refused(manifest(`  - { name: a, kind: file, ref: "https://e.com/x", digest: "${digest}", extra: 1 }\n`))).toMatch(/unknown key/);
-    expect(refused(`apiVersion: hangar/1\nkind: Release\nversion: latest\nartifacts:\n  - { name: a, kind: file, ref: "https://e.com/x", digest: "${digest}" }\n`)).toMatch(/latest/);
+    expect(refused(`apiVersion: islet/1\nkind: Release\nversion: latest\nartifacts:\n  - { name: a, kind: file, ref: "https://e.com/x", digest: "${digest}" }\n`)).toMatch(/latest/);
   });
 });

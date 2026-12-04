@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { HangarError } from "@hangar/protocol";
+import { IsletError } from "@islet/protocol";
 import { sha256Bytes } from "./exec.ts";
 import { Descriptor, parseImageRef } from "./manifest.ts";
 
@@ -25,10 +25,10 @@ export function children(bytes: Uint8Array): { mediaType: string | undefined; ma
   try {
     value = JSON.parse(Buffer.from(bytes).toString("utf8"));
   } catch {
-    throw new HangarError("invalid_spec", "manifest is not JSON");
+    throw new IsletError("invalid_spec", "manifest is not JSON");
   }
   const parsed = ManifestBody.safeParse(value);
-  if (!parsed.success) throw new HangarError("invalid_spec", "manifest has invalid descriptors");
+  if (!parsed.success) throw new IsletError("invalid_spec", "manifest has invalid descriptors");
   const m = parsed.data;
   return { mediaType: m.mediaType, manifests: m.manifests ?? [], blobs: [...(m.config ? [m.config] : []), ...(m.layers ?? []), ...(m.blobs ?? [])] };
 }
@@ -46,10 +46,10 @@ export function walkGraph(digest: string, read: (digest: string) => Uint8Array |
     if (reached.has(d)) return;
     const bytes = read(d);
     if (!bytes) {
-      if (required) throw new HangarError("invalid_spec", `content ${d} is missing`);
+      if (required) throw new IsletError("invalid_spec", `content ${d} is missing`);
       return;
     }
-    if (`sha256:${sha256Bytes(bytes)}` !== d) throw new HangarError("invalid_spec", `content ${d} does not match its digest`);
+    if (`sha256:${sha256Bytes(bytes)}` !== d) throw new IsletError("invalid_spec", `content ${d} does not match its digest`);
     reached.add(d);
     if (!isManifest) return;
     const { manifests, blobs } = children(bytes);
@@ -98,7 +98,7 @@ export class Registry {
       const headers = new Headers(init.headers);
       if (token) headers.set("authorization", `Bearer ${token}`);
       return fetch(path.startsWith("http") ? path : `${this.base}${path}`, { ...init, headers, redirect: "follow" }).catch((error: unknown) => {
-        throw new HangarError("backend_unavailable", `cannot reach registry ${this.host}: ${error instanceof Error ? (error.cause instanceof Error ? error.cause.message : error.message) : String(error)}`);
+        throw new IsletError("backend_unavailable", `cannot reach registry ${this.host}: ${error instanceof Error ? (error.cause instanceof Error ? error.cause.message : error.message) : String(error)}`);
       });
     };
     let response = await send();
@@ -106,14 +106,14 @@ export class Registry {
     if (response.status === 401 && challenge && !this.tokens.has(scope)) {
       await response.body?.cancel();
       const params = parseChallenge(challenge[1]!);
-      if (!params.realm) throw new HangarError("unauthorized", `registry ${this.host} sent an auth challenge without a realm`);
+      if (!params.realm) throw new IsletError("unauthorized", `registry ${this.host} sent an auth challenge without a realm`);
       const url = new URL(params.realm);
       if (params.service) url.searchParams.set("service", params.service);
       url.searchParams.set("scope", scope);
       const tokenResponse = await fetch(url).catch(() => undefined);
       const body = z.object({ token: z.string().optional(), access_token: z.string().optional() }).safeParse(await tokenResponse?.json().catch(() => ({})));
       const token = body.success ? (body.data.token ?? body.data.access_token) : undefined;
-      if (!tokenResponse?.ok || !token) throw new HangarError("unauthorized", `registry ${this.host} refused an anonymous token for ${scope}`);
+      if (!tokenResponse?.ok || !token) throw new IsletError("unauthorized", `registry ${this.host} refused an anonymous token for ${scope}`);
       this.tokens.set(scope, token);
       response = await send();
     }
@@ -124,7 +124,7 @@ export class Registry {
     if (response.ok) return response;
     const text = await response.text().catch(() => "");
     const code = response.status === 401 ? "unauthorized" : response.status === 403 ? "forbidden" : response.status === 404 ? "not_found" : "backend_unavailable";
-    throw new HangarError(code, `${what} on ${this.host}: HTTP ${response.status} ${text.slice(0, 200)}`.trim());
+    throw new IsletError(code, `${what} on ${this.host}: HTTP ${response.status} ${text.slice(0, 200)}`.trim());
   }
 
   async getManifest(repo: string, digest: string): Promise<{ bytes: Uint8Array; mediaType: string }> {
@@ -148,7 +148,7 @@ export class Registry {
     const started = await this.expectOk(await this.request(repo, true, `/v2/${repo}/blobs/uploads/`, { method: "POST" }), `starting upload to ${repo}`);
     await started.body?.cancel();
     const location = started.headers.get("location");
-    if (!location) throw new HangarError("backend_unavailable", `registry ${this.host} returned no upload location`);
+    if (!location) throw new IsletError("backend_unavailable", `registry ${this.host} returned no upload location`);
     const url = new URL(location, `${this.base}/`);
     url.searchParams.set("digest", digest);
     const put = await this.request(repo, true, url.toString(), { method: "PUT", headers: { "content-type": "application/octet-stream" }, body: bytes });
@@ -171,7 +171,7 @@ export async function pullArtifact(ref: string, digest: string, options: { plain
   const { host, repo } = splitRepository(parseImageRef(ref).repository);
   const registry = new Registry(host, options);
   const top = await registry.getManifest(repo, digest);
-  if (`sha256:${sha256Bytes(top.bytes)}` !== digest) throw new HangarError("invalid_spec", `manifest of ${ref} does not match ${digest}`);
+  if (`sha256:${sha256Bytes(top.bytes)}` !== digest) throw new IsletError("invalid_spec", `manifest of ${ref} does not match ${digest}`);
   const parts: PulledArtifact["parts"] = [];
   const seen = new Set([digest]);
   const visit = async (bytes: Uint8Array) => {
@@ -180,7 +180,7 @@ export async function pullArtifact(ref: string, digest: string, options: { plain
       if (seen.has(child.digest)) continue;
       seen.add(child.digest);
       const fetched = await registry.getManifest(repo, child.digest);
-      if (`sha256:${sha256Bytes(fetched.bytes)}` !== child.digest) throw new HangarError("invalid_spec", `manifest ${child.digest} does not match its digest`);
+      if (`sha256:${sha256Bytes(fetched.bytes)}` !== child.digest) throw new IsletError("invalid_spec", `manifest ${child.digest} does not match its digest`);
       parts.push({ descriptor: { ...child, mediaType: fetched.mediaType }, bytes: fetched.bytes });
       await visit(fetched.bytes);
     }
@@ -188,7 +188,7 @@ export async function pullArtifact(ref: string, digest: string, options: { plain
       if (seen.has(child.digest)) continue;
       seen.add(child.digest);
       const blob = await registry.getBlob(repo, child.digest);
-      if (`sha256:${sha256Bytes(blob)}` !== child.digest) throw new HangarError("invalid_spec", `blob ${child.digest} does not match its digest`);
+      if (`sha256:${sha256Bytes(blob)}` !== child.digest) throw new IsletError("invalid_spec", `blob ${child.digest} does not match its digest`);
       parts.push({ descriptor: child, bytes: blob });
     }
   };

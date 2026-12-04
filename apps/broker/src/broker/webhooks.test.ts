@@ -2,10 +2,10 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { ApiToken, Environment, Webhook, WebhookCreated, WebhookDelivery, WebhookPayload } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { Policy } from "@hangar/protocol";
+import type { ApiToken, Environment, Webhook, WebhookCreated, WebhookDelivery, WebhookPayload } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { Policy } from "@islet/protocol";
 import { testBroker, testPolicy, TOKENS } from "../testkit.ts";
 import { backoffMs, MAX_ATTEMPTS, webhookSignature } from "./webhooks.ts";
 
@@ -32,7 +32,7 @@ async function receiver(): Promise<Receiver> {
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const { port } = server.address() as AddressInfo;
   return {
-    url: `http://127.0.0.1:${port}/hooks/hangar?team=ops`,
+    url: `http://127.0.0.1:${port}/hooks/islet?team=ops`,
     got,
     get status() {
       return state.status;
@@ -151,15 +151,15 @@ describe("webhooks", () => {
     expect(paused).toMatchObject({ owner: "alice", data: { environment: { envId: created.envId, name: "hook-target", owner: "alice" }, level: expect.any(String) } });
     expect(payloads().find((p) => p.type === "env.deleted")!.data).toMatchObject({ reason: "user" });
     for (const each of hooks.got) {
-      expect(each.path).toBe("/hooks/hangar?team=ops");
+      expect(each.path).toBe("/hooks/islet?team=ops");
       expect(each.headers["content-type"]).toBe("application/json");
-      expect(each.headers["x-hangar-event"]).toBe((JSON.parse(each.body) as WebhookPayload).type);
-      expect(each.headers["x-hangar-webhook"]).toBe(made.id);
-      expect(each.headers["x-hangar-signature"]).toMatch(/^t=\d+,v1=[0-9a-f]{64}$/);
-      expect(verify(made.secret, each.headers["x-hangar-signature"] as string, each.body, Math.floor(clock / 1000))).toBe(true);
+      expect(each.headers["x-islet-event"]).toBe((JSON.parse(each.body) as WebhookPayload).type);
+      expect(each.headers["x-islet-webhook"]).toBe(made.id);
+      expect(each.headers["x-islet-signature"]).toMatch(/^t=\d+,v1=[0-9a-f]{64}$/);
+      expect(verify(made.secret, each.headers["x-islet-signature"] as string, each.body, Math.floor(clock / 1000))).toBe(true);
       // Five minutes on, the same delivery replayed is refused; a body changed by one byte is refused at once.
-      expect(verify(made.secret, each.headers["x-hangar-signature"] as string, each.body, Math.floor(clock / 1000) + 301)).toBe(false);
-      expect(verify(made.secret, each.headers["x-hangar-signature"] as string, `${each.body} `, Math.floor(clock / 1000))).toBe(false);
+      expect(verify(made.secret, each.headers["x-islet-signature"] as string, each.body, Math.floor(clock / 1000) + 301)).toBe(false);
+      expect(verify(made.secret, each.headers["x-islet-signature"] as string, `${each.body} `, Math.floor(clock / 1000))).toBe(false);
       expect(each.body).not.toContain(made.secret);
     }
     const log = (await alice()<{ items: WebhookDelivery[] }>("GET", `/v1/webhooks/${made.id}/deliveries`)).body.items;
@@ -220,18 +220,18 @@ describe("webhooks", () => {
     await alice()("POST", `/v1/webhooks/${made.id}:test`);
     const during = hooks.got.at(-1)!;
     const now = () => Math.floor(clock / 1000);
-    expect(signatures(during.headers["x-hangar-signature"])).toBe(2);
+    expect(signatures(during.headers["x-islet-signature"])).toBe(2);
     // New first, then old: a receiver holding either accepts it.
-    expect(String(during.headers["x-hangar-signature"]).split(",")[1]).toBe(webhookSignature(rotated.secret, now(), during.body).split(",")[1]);
-    for (const secret of [rotated.secret, made.secret]) expect(verify(secret, during.headers["x-hangar-signature"] as string, during.body, now())).toBe(true);
+    expect(String(during.headers["x-islet-signature"]).split(",")[1]).toBe(webhookSignature(rotated.secret, now(), during.body).split(",")[1]);
+    for (const secret of [rotated.secret, made.secret]) expect(verify(secret, during.headers["x-islet-signature"] as string, during.body, now())).toBe(true);
     // A rotation during the overlap keeps only the secret it replaced: the first one stops.
     clock += 24 * 3600_000 + 1000;
     expect((await alice()<Webhook>("GET", `/v1/webhooks/${made.id}`)).body).not.toHaveProperty("previousSecretExpiresAt");
     await alice()("POST", `/v1/webhooks/${made.id}:test`);
     const after = hooks.got.at(-1)!;
-    expect(signatures(after.headers["x-hangar-signature"])).toBe(1);
-    expect(verify(rotated.secret, after.headers["x-hangar-signature"] as string, after.body, now())).toBe(true);
-    expect(verify(made.secret, after.headers["x-hangar-signature"] as string, after.body, now())).toBe(false);
+    expect(signatures(after.headers["x-islet-signature"])).toBe(1);
+    expect(verify(rotated.secret, after.headers["x-islet-signature"] as string, after.body, now())).toBe(true);
+    expect(verify(made.secret, after.headers["x-islet-signature"] as string, after.body, now())).toBe(false);
     await alice()("DELETE", `/v1/webhooks/${made.id}`);
   });
 
@@ -371,7 +371,7 @@ describe("webhook events from snapshots, forks and failures", () => {
     expect(payloads()[0]!.data).toMatchObject({ environment: { envId: env.envId, name: "disk-source" }, snapshot: { name: "before-upgrade", kind: "disk" } });
     expect(payloads()[1]!.data).toMatchObject({ environment: { envId: fork.body.envId, name: "disk-fork" }, source: { envId: env.envId, name: "disk-source" }, method: "volume-clone" });
     expect(payloads()[2]!.data).toMatchObject({ environment: { envId: env.envId, state: "failed" } });
-    for (const each of hooks.got) expect(verify(made.secret, each.headers["x-hangar-signature"] as string, each.body, Math.floor(Date.now() / 1000))).toBe(true);
+    for (const each of hooks.got) expect(verify(made.secret, each.headers["x-islet-signature"] as string, each.body, Math.floor(Date.now() / 1000))).toBe(true);
   });
 });
 

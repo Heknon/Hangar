@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import type { Environment, ProblemCode } from "@hangar/protocol";
-import { HangarError } from "@hangar/protocol";
-import { inProcessClient, problem, type ProviderClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import type { Environment, ProblemCode } from "@islet/protocol";
+import { IsletError } from "@islet/protocol";
+import { inProcessClient, problem, type ProviderClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { principal, readAudit, tempDir, testConfig, testDb, testPolicy, testTemplates } from "../testkit.ts";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 
 let running: RunningBroker[] = [];
 afterEach(async () => {
@@ -23,7 +23,7 @@ async function setup() {
   const inner = inProcessClient(memory);
   const client: ProviderClient = {
     description: inner.description,
-    call: (verb, request) => (backend.down ? Promise.reject(new HangarError("backend_unavailable", "kubernetes API unreachable")) : inner.call(verb, request)),
+    call: (verb, request) => (backend.down ? Promise.reject(new IsletError("backend_unavailable", "kubernetes API unreachable")) : inner.call(verb, request)),
   };
   const dataDir = tempDir();
   const running_ = await startBroker(testConfig(dataDir), {
@@ -132,7 +132,7 @@ describe("recovery", () => {
 
   it("the reaper never stops an environment mid-recovery, and a restart is not activity", async () => {
     const t = await setup();
-    const envId = await t.create({ customizations: { hangar: { lifecycle: { idleTimeout: "1h" } } } });
+    const envId = await t.create({ customizations: { islet: { lifecycle: { idleTimeout: "1h" } } } });
     t.advance(2 * 60 * MIN);
     t.crash(envId, "evicted");
     expect(await t.broker.recover()).toEqual([envId]);
@@ -144,7 +144,7 @@ describe("recovery", () => {
 
   it("shows an unreachable backend as a problem, and neither recovers nor reaps on it", async () => {
     const t = await setup();
-    const envId = await t.create({ customizations: { hangar: { lifecycle: { idleTimeout: "1h" } } } });
+    const envId = await t.create({ customizations: { islet: { lifecycle: { idleTimeout: "1h" } } } });
     expect((await t.get(envId)).state).toBe("ready");
     t.advance(2 * 60 * MIN);
     t.backend.down = true;

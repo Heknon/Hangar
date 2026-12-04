@@ -55,7 +55,7 @@ http_headers = { Authorization = "Bearer glpat-123" }
 `);
   });
 
-  it("keeps the user's settings and replaces only Hangar's tables", () => {
+  it("keeps the user's settings and replaces only Islet's tables", () => {
     const existing = `model = "o3"
 
 [mcp_servers.gitlab]
@@ -118,15 +118,15 @@ describe("materialize", () => {
   const owner = { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 };
 
   it("writes every agent's config at mode 0600, copies skills and drops stale entries on the next run", async () => {
-    const home = mkdtempSync(join(tmpdir(), "hangar-mat-"));
+    const home = mkdtempSync(join(tmpdir(), "islet-mat-"));
     writeFileSync(join(home, ".claude.json"), JSON.stringify({ userID: "u1" }));
-    const run = (hangar: Record<string, unknown>) =>
+    const run = (islet: Record<string, unknown>) =>
       materialize({
-        spec: { customizations: { hangar } },
+        spec: { customizations: { islet } },
         secrets,
         home,
         owner,
-        bundleHome: "/opt/hangar",
+        bundleHome: "/opt/islet",
         tmp: join(home, "tmp"),
         log: () => {},
         runGit: async () => 1,
@@ -144,7 +144,7 @@ describe("materialize", () => {
     expect(report.skills[0]).toMatchObject({ name: "hello", digest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/) });
     for (const path of report.mcp[0]!.writtenTo) expect(statSync(path).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(join(home, ".claude.json"), "utf8")).userID).toBe("u1");
-    expect(readFileSync(join(home, ".codex/skills/hello/SKILL.md"), "utf8")).toContain("hello from hangar");
+    expect(readFileSync(join(home, ".codex/skills/hello/SKILL.md"), "utf8")).toContain("hello from islet");
 
     await run({ agents: ["claude-code"], mcp: {}, skills: [] });
     expect(JSON.parse(readFileSync(join(home, ".claude.json"), "utf8")).mcpServers).toEqual({});

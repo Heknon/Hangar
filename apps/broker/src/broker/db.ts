@@ -1,6 +1,6 @@
 import pg from "pg";
-import { HangarError } from "@hangar/protocol";
-import { SpanKind, SpanStatusCode, withSpan } from "@hangar/telemetry";
+import { IsletError } from "@islet/protocol";
+import { SpanKind, SpanStatusCode, withSpan } from "@islet/telemetry";
 
 export type Row = Record<string, unknown>;
 
@@ -65,7 +65,7 @@ export function postgresDb(url: string, options: { max?: number } = {}): Db {
   pool.on("error", () => undefined);
   probePool.on("error", () => undefined);
   lockPool.on("error", () => undefined);
-  const busy = () => new HangarError("backend_unavailable", "other work of the same owner is still running; try again shortly");
+  const busy = () => new IsletError("backend_unavailable", "other work of the same owner is still running; try again shortly");
   let probesRunning = 0;
   return {
     query: <R extends Row>(text: string, params?: unknown[]) => pool.query<R>(text, params),
@@ -112,7 +112,7 @@ export function postgresDb(url: string, options: { max?: number } = {}): Db {
       // every probe connection is busy (a locked table), a new probe fails at once instead of queueing.
       if (probesRunning >= 2 * PROBE_CONNECTIONS) return Promise.reject(new Error("no answer: earlier checks are still waiting on Postgres"));
       probesRunning++;
-      const query = probePool.query<R>(`/* hangar probe */ ${text}`).finally(() => probesRunning--);
+      const query = probePool.query<R>(`/* islet probe */ ${text}`).finally(() => probesRunning--);
       return new Promise<{ rows: R[] }>((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error(`no answer within ${timeoutMs} ms`)), timeoutMs);
         // The caller stops waiting at its timeout; the server ends the query by its own statement_timeout,

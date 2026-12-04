@@ -1,4 +1,4 @@
-// An Artifactory-shaped server for hangar package's tests: repository list, PyPI simple indexes with real
+// An Artifactory-shaped server for islet package's tests: repository list, PyPI simple indexes with real
 // wheels, npm metadata, docker tags, maven-metadata.xml, GOPROXY, AQL, Debian repositories with real
 // (tiny) .debs, rpm metadata paths, token checks, and the broker's credentials endpoint. Node builtins only, so the Docker test runs it as a sidecar with the bundle's node.
 import { createHash } from "node:crypto";
@@ -44,10 +44,10 @@ export const REPOS: Repo[] = [
 
 /** package → versions, per repository. pypi-official is virtual over pypi-remote, so they share content. */
 export const PYPI: Record<string, Record<string, string[]>> = {
-  "pypi-official": { "hangar-demo": ["1.0.0"], requests: ["2.31.0", "2.32.3"] },
-  "pypi-remote": { "hangar-demo": ["1.0.0"], requests: ["2.31.0", "2.32.3"] },
-  "pypi-ml": { "hangar-ml": ["0.3.0", "0.4.0"] },
-  "pypi-secret": { "hangar-ml": ["9.9.9"], "top-secret": ["1.0"] },
+  "pypi-official": { "islet-demo": ["1.0.0"], requests: ["2.31.0", "2.32.3"] },
+  "pypi-remote": { "islet-demo": ["1.0.0"], requests: ["2.31.0", "2.32.3"] },
+  "pypi-ml": { "islet-ml": ["0.3.0", "0.4.0"] },
+  "pypi-secret": { "islet-ml": ["9.9.9"], "top-secret": ["1.0"] },
 };
 export const NPM: Record<string, Record<string, string[]>> = {
   "npm-official": { "left-pad": ["1.2.0", "1.3.0"] },
@@ -166,13 +166,13 @@ function ar(members: Record<string, Buffer<ArrayBufferLike>>): Buffer<ArrayBuffe
   return Buffer.concat(parts);
 }
 
-const debControl = (name: string, version: string) => `Package: ${name}\nVersion: ${version}\nArchitecture: all\nMaintainer: Hangar tests <tests@hangar.invalid>\nDescription: a stand-in ${name} for Hangar's tests\n`;
+const debControl = (name: string, version: string) => `Package: ${name}\nVersion: ${version}\nArchitecture: all\nMaintainer: Islet tests <tests@islet.invalid>\nDescription: a stand-in ${name} for Islet's tests\n`;
 
 /** A .deb with uncompressed members (dpkg reads them), so its bytes don't depend on node's zlib. */
 export function deb(name: string, version: string): { file: string; path: string; data: Buffer } {
   const doc = `./usr/share/doc/${name}/`;
   const control = tar([{ name: "./" }, { name: "./control", data: debControl(name, version) }]);
-  const data = tar([{ name: "./" }, { name: "./usr/" }, { name: "./usr/share/" }, { name: "./usr/share/doc/" }, { name: doc }, { name: `${doc}hangar-fake`, data: `${name} ${version}\n` }]);
+  const data = tar([{ name: "./" }, { name: "./usr/" }, { name: "./usr/share/" }, { name: "./usr/share/doc/" }, { name: doc }, { name: `${doc}islet-fake`, data: `${name} ${version}\n` }]);
   const file = `${name}_${version}_all.deb`;
   return { file, path: `pool/main/${name[0]}/${name}/${file}`, data: ar({ "debian-binary": Buffer.from("2.0\n"), "control.tar": control, "data.tar": data }) };
 }

@@ -1,4 +1,4 @@
-import type { PauseDescriptor, PauseLevel, PauseState, State } from "@hangar/protocol";
+import type { PauseDescriptor, PauseLevel, PauseState, State } from "@islet/protocol";
 
 /**
  * The words for a pause level, the same in the menu, the badge and the drawer (next.md section 5). The

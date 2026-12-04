@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HangarError, type SshEndpoint } from "@hangar/protocol";
+import { IsletError, type SshEndpoint } from "@islet/protocol";
 
 /** A provider's own ssh address (the ssh provider's certificate endpoint), as ssh's arguments and files. */
 
@@ -22,13 +22,13 @@ export function sshArgs(endpoint: SshEndpoint, dir: string, extra: readonly stri
 
 /** The credential in a 0700 temp dir (files 0600); the caller removes it once ssh exits. */
 export function writeSshFiles(endpoint: SshEndpoint): string {
-  const dir = mkdtempSync(join(tmpdir(), "hangar-ssh-"));
+  const dir = mkdtempSync(join(tmpdir(), "islet-ssh-"));
   const withNewline = (text: string) => (text.endsWith("\n") ? text : `${text}\n`);
   const { credential } = endpoint;
   const privateKey = credential.type === "cert" ? credential.privateKey : credential.type === "key" ? credential.value : undefined;
   if (credential.type !== "none" && !privateKey) {
     rmSync(dir, { recursive: true, force: true });
-    throw new HangarError("internal", "the ssh endpoint has a certificate but no private key");
+    throw new IsletError("internal", "the ssh endpoint has a certificate but no private key");
   }
   if (privateKey) writeFileSync(join(dir, "id"), withNewline(privateKey), { mode: 0o600 });
   if (credential.type === "cert" && credential.value) writeFileSync(join(dir, "id-cert.pub"), withNewline(credential.value), { mode: 0o600 });

@@ -1,6 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto";
 import {
-  HangarError,
+  IsletError,
   WEBHOOK_TEST_EVENT,
   WebhookRequest,
   WebhookUpdate,
@@ -10,9 +10,9 @@ import {
   type WebhookEventType,
   type WebhookPauseReason,
   type WebhookPayload,
-} from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
-import { addPersonal, addSecrets, type Logger } from "@hangar/telemetry";
+} from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
+import { addPersonal, addSecrets, type Logger } from "@islet/telemetry";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import { orgOwner, orgSlugOf, type Orgs } from "./orgs.ts";
@@ -122,7 +122,7 @@ export class Webhooks {
       const row = await this.#o.store
         .insertWebhook({ id: `wh-${randomBytes(6).toString("hex")}`, owner, url: request.url, events: unique(request.events), description: request.description, enabled: request.enabled, createdBy: user.id }, secret, (theirs) => {
           if (theirs.length >= this.#o.maxPerOwner) {
-            throw new HangarError("quota_exceeded", `${who} already ${request.org !== undefined ? "has" : "have"} ${theirs.length} of ${this.#o.maxPerOwner} webhooks (broker.yaml webhooks.maxPerOwner); remove one, or add events to one that exists`, { retryable: false });
+            throw new IsletError("quota_exceeded", `${who} already ${request.org !== undefined ? "has" : "have"} ${theirs.length} of ${this.#o.maxPerOwner} webhooks (broker.yaml webhooks.maxPerOwner); remove one, or add events to one that exists`, { retryable: false });
           }
           this.#oneUrl(theirs, request.url);
         })
@@ -161,7 +161,7 @@ export class Webhooks {
       const row = await this.#manage(user, id);
       owner = row.owner;
       if (change.enabled === true && row.paused && MAKER_REASONS.has(row.paused.reason) && row.createdBy !== user.id) {
-        throw new HangarError(
+        throw new IsletError(
           "conflict",
           `${row.id} sends the org's events to a URL ${row.createdBy} chose, and they are no longer one of its admins: it stays paused. To keep sending there, make a webhook for that URL yourself (delete this one first), so its URL is an admin's.`,
           { path: "enabled", retryable: false },
@@ -171,7 +171,7 @@ export class Webhooks {
       const updated = await this.#o.store.updateWebhook(row.id, { ...change, ...(change.events ? { events: unique(change.events) } : {}) }, guard).catch((error: unknown) => {
         throw duplicateUrl(error) ? urlTaken("there is a webhook for this URL already") : error;
       });
-      if (!updated) throw new HangarError("not_found", `no webhook ${id}`);
+      if (!updated) throw new IsletError("not_found", `no webhook ${id}`);
       return this.#view(updated, (await this.#o.store.lastDeliveries([row.id])).get(row.id));
     }, () => owner);
   }
@@ -207,7 +207,7 @@ export class Webhooks {
     this.#limitAsked(row);
     const at = new Date(this.#o.now()).toISOString();
     const eventId = newEventId();
-    const payload: WebhookPayload = { id: eventId, type: WEBHOOK_TEST_EVENT, createdAt: at, ...ownerFields(row.owner), data: { webhook: row.id, message: "A test delivery from Hangar" } };
+    const payload: WebhookPayload = { id: eventId, type: WEBHOOK_TEST_EVENT, createdAt: at, ...ownerFields(row.owner), data: { webhook: row.id, message: "A test delivery from Islet" } };
     const delivery = { id: newDeliveryId(), webhookId: row.id, eventId, type: WEBHOOK_TEST_EVENT, payload: JSON.stringify(payload) };
     await this.#o.store.insertDeliveries([delivery], at);
     const [taken] = await this.#o.store.takeDueDeliveries(at, 1, this.#holdMs, { id: delivery.id });
@@ -228,16 +228,16 @@ export class Webhooks {
   async redeliver(user: Principal, id: string, deliveryId: string): Promise<WebhookDelivery> {
     const row = await this.#manage(user, id);
     const found = await this.#o.store.getDelivery(row.id, deliveryId);
-    if (!found) throw new HangarError("not_found", `no delivery ${deliveryId} of webhook ${id}`);
-    if (found.type === WEBHOOK_TEST_EVENT) throw new HangarError("conflict", `delivery ${deliveryId} is a test; send a new one with POST /v1/webhooks/${id}:test`, { retryable: false });
-    if (found.state === "delivered") throw new HangarError("conflict", `delivery ${deliveryId} was delivered already; send a test with POST /v1/webhooks/${id}:test`, { retryable: false });
+    if (!found) throw new IsletError("not_found", `no delivery ${deliveryId} of webhook ${id}`);
+    if (found.type === WEBHOOK_TEST_EVENT) throw new IsletError("conflict", `delivery ${deliveryId} is a test; send a new one with POST /v1/webhooks/${id}:test`, { retryable: false });
+    if (found.state === "delivered") throw new IsletError("conflict", `delivery ${deliveryId} was delivered already; send a test with POST /v1/webhooks/${id}:test`, { retryable: false });
     this.#limitAsked(row);
     const now = new Date(this.#o.now()).toISOString();
     if (!(await this.#o.store.redeliver(row.id, deliveryId, now))) {
       if ((await this.#o.store.getDelivery(row.id, deliveryId))?.state === "delivered") {
-        throw new HangarError("conflict", `delivery ${deliveryId} was delivered already; send a test with POST /v1/webhooks/${id}:test`, { retryable: false });
+        throw new IsletError("conflict", `delivery ${deliveryId} was delivered already; send a test with POST /v1/webhooks/${id}:test`, { retryable: false });
       }
-      throw new HangarError("conflict", `delivery ${deliveryId} is being sent now; see how it went with GET /v1/webhooks/${id}/deliveries/${deliveryId}, or try again in a few seconds`, { retryable: true });
+      throw new IsletError("conflict", `delivery ${deliveryId} is being sent now; see how it went with GET /v1/webhooks/${id}/deliveries/${deliveryId}, or try again in a few seconds`, { retryable: true });
     }
     const [taken] = await this.#o.store.takeDueDeliveries(now, 1, this.#holdMs, { id: deliveryId });
     if (taken) await this.#attempt(taken, true);
@@ -251,7 +251,7 @@ export class Webhooks {
   #limitAsked(row: WebhookRow): void {
     const retryAfterSeconds = this.#asked.take(row.owner);
     if (retryAfterSeconds > 0) {
-      throw Object.assign(new HangarError("quota_exceeded", `too many test deliveries and redeliveries to ${orgSlugOf(row.owner) ?? "your"} webhooks; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
+      throw Object.assign(new IsletError("quota_exceeded", `too many test deliveries and redeliveries to ${orgSlugOf(row.owner) ?? "your"} webhooks; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
     }
   }
 
@@ -381,7 +381,7 @@ export class Webhooks {
 
   /**
    * An event's delivery to `hook` is over: delivered, or failed every attempt. After `disableAfterFailedEvents`
-   * failures in a row the webhook is paused, saying why, so Hangar stops sending to a receiver that is gone; it
+   * failures in a row the webhook is paused, saying why, so Islet stops sending to a receiver that is gone; it
    * shows on the console's webhooks page, and enabling it again starts the count over.
    */
   async #counted(hook: WebhookRow, failed: boolean): Promise<void> {
@@ -405,11 +405,11 @@ export class Webhooks {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          "user-agent": "Hangar-Webhooks/1",
-          "x-hangar-event": row.type,
-          "x-hangar-delivery": row.id,
-          "x-hangar-webhook": hook.id,
-          "x-hangar-signature": webhookSignature(secrets, timestamp, row.payload),
+          "user-agent": "Islet-Webhooks/1",
+          "x-islet-event": row.type,
+          "x-islet-delivery": row.id,
+          "x-islet-webhook": hook.id,
+          "x-islet-signature": webhookSignature(secrets, timestamp, row.payload),
           "content-length": String(Buffer.byteLength(row.payload)),
         },
         body: row.payload,
@@ -436,7 +436,7 @@ export class Webhooks {
       addPersonal(personal(row.url));
       return row;
     }
-    throw new HangarError("not_found", `no webhook ${id}`);
+    throw new IsletError("not_found", `no webhook ${id}`);
   }
 
   /**
@@ -445,8 +445,8 @@ export class Webhooks {
    */
   async #orgAdmin(user: Principal, slug: string): Promise<void> {
     const role = (await this.#o.orgs.memberships(user.id)).get(slug);
-    if (!role) throw new HangarError("not_found", `no org ${slug}`);
-    if (role !== "owner" && role !== "admin") throw new HangarError("forbidden", `managing ${slug}'s webhooks needs the admin role in it, and you are a member`);
+    if (!role) throw new IsletError("not_found", `no org ${slug}`);
+    if (role !== "owner" && role !== "admin") throw new IsletError("forbidden", `managing ${slug}'s webhooks needs the admin role in it, and you are a member`);
   }
 }
 
@@ -479,7 +479,7 @@ function normalUrl(url: string): string {
 }
 
 /** Another of the owner's webhooks has this URL: asking again does not help. */
-const urlTaken = (message: string) => new HangarError("conflict", message, { path: "url", retryable: false });
+const urlTaken = (message: string) => new IsletError("conflict", message, { path: "url", retryable: false });
 
 /** Pauses for a maker who is no longer one of the org's admins: only they (an admin again) enable such a webhook. */
 const MAKER_REASONS: ReadonlySet<string> = new Set(["maker_left", "maker_not_admin"]);
@@ -512,7 +512,7 @@ function ownerFields(owner: string): { owner: string; org?: string } {
   return slug === undefined ? { owner } : { owner: slug, org: slug };
 }
 
-/** What a webhook's managers are told when Hangar paused it. */
+/** What a webhook's managers are told when Islet paused it. */
 const PAUSE_MESSAGES: Record<WebhookPauseReason, (row: WebhookRow) => string> = {
   maker_left: (row) => `Paused because ${row.createdBy}, who made it, left the org: its URL is theirs. It stays paused; to keep sending the org's events there, an admin deletes it and makes one for that URL.`,
   maker_not_admin: (row) =>

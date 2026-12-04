@@ -1,7 +1,6 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -15,10 +14,11 @@ import { GatewayFileConfig } from "../apps/broker/src/config.ts";
 import { startFakeSts } from "../apps/broker/src/fake-aws-sts.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../apps/broker/src/server.ts";
 import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../apps/broker/src/testkit.ts";
+import { unusedPort } from "../packages/core/src/test-ports.ts";
 
 /**
  * Environment networks, workload identity and move (next.md section 19) on real providers, with the real bundle:
- * the broker and the gateway on this machine, where containers and pods reach them (HANGAR_E2E_HOST_IP, default
+ * the broker and the gateway on this machine, where containers and pods reach them (ISLET_E2E_HOST_IP, default
  * 192.0.2.2), and each environment's control runtime carrying its peers' connections, as uid 1000.
  *
  * On Docker (whenever Docker runs): two providers that name the daemon's bridge as their private network, and one
@@ -28,25 +28,25 @@ import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTempl
  *
  * Docker and Kubernetes (restricted) together, on a real cluster with a bundle image and a user image of this
  * branch imported:
- *   HANGAR_K8S_REAL_KUBECONFIG=/etc/rancher/k3s/k3s.yaml HANGAR_K8S_REAL_NAMESPACE=<ns> \
- *   HANGAR_TEST_BUNDLE_IMAGE=hangar-bundle:<tag> HANGAR_TEST_USER_IMAGE=<user image> \
+ *   ISLET_K8S_REAL_KUBECONFIG=/etc/rancher/k3s/k3s.yaml ISLET_K8S_REAL_NAMESPACE=<ns> \
+ *   ISLET_TEST_BUNDLE_IMAGE=islet-bundle:<tag> ISLET_TEST_USER_IMAGE=<user image> \
  *   bun test --timeout 1200000 test/networks.e2e.test.ts
- * A Docker and a Kubernetes environment in one network reach each other by name (the pod through HANGAR_PEERS:
+ * A Docker and a Kubernetes environment in one network reach each other by name (the pod through ISLET_PEERS:
  * a restricted pod cannot write /etc/hosts), then the Docker one moves to Kubernetes and keeps its envId, its
  * shares, its network and its kept files, and reaches its peer again, now directly inside the cluster.
  */
 
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
-const kubeconfig = process.env.HANGAR_K8S_REAL_KUBECONFIG;
-const namespace = process.env.HANGAR_K8S_REAL_NAMESPACE ?? "hangar-test";
-const hostIp = process.env.HANGAR_E2E_HOST_IP ?? "192.0.2.2";
+const kubeconfig = process.env.ISLET_K8S_REAL_KUBECONFIG;
+const namespace = process.env.ISLET_K8S_REAL_NAMESPACE ?? "islet-test";
+const hostIp = process.env.ISLET_E2E_HOST_IP ?? "192.0.2.2";
 const prefix = `w6-4b-${randomBytes(3).toString("hex")}`;
 /** debian with a user dev, uid 1000 (kubernetes: import it into the cluster and name it here). */
-const IMAGE = process.env.HANGAR_TEST_USER_IMAGE ?? "hangar-w6-4b-user:dev";
-const SPEC = { image: IMAGE, remoteUser: "dev", hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" }, customizations: { hangar: { state: ["~/notes"] } } };
+const IMAGE = process.env.ISLET_TEST_USER_IMAGE ?? "islet-w6-4b-user:dev";
+const SPEC = { image: IMAGE, remoteUser: "dev", hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" }, customizations: { islet: { state: ["~/notes"] } } };
 const PORT = 9000;
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
-const dir = mkdtempSync(join(tmpdir(), "hangar-networks-e2e-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-networks-e2e-"));
 let bundleDir = "";
 
 /**
@@ -75,7 +75,7 @@ if (mode === "serve") {
   const t = setInterval(() => { if (fs.existsSync("/tmp/go")) { clearInterval(t); s.write("two\\n"); } }, 200);
 }
 `;
-const BUN = 'BUN_BE_BUN=1 /opt/hangar/platform/linux-$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64)/hangar /tmp/net-e2e.js';
+const BUN = 'BUN_BE_BUN=1 /opt/islet/platform/linux-$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64)/islet /tmp/net-e2e.js';
 
 beforeAll(async () => {
   if (!dockerOk) return;
@@ -90,15 +90,6 @@ afterAll(() => {
   if (dockerOk) for (const id of docker("volume", "ls", "-q", "--filter", `name=${prefix}`).split("\n").filter(Boolean)) spawnSync("docker", ["volume", "rm", "-f", id]);
   rmSync(dir, { recursive: true, force: true });
 });
-
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const probe = createServer();
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as AddressInfo;
-      probe.close(() => resolve(port));
-    });
-  });
 
 async function until<T>(what: string, fn: () => Promise<T | undefined> | T | undefined, timeoutMs = 300_000): Promise<T> {
   const deadline = Date.now() + timeoutMs;
@@ -137,7 +128,7 @@ interface System {
 
 /** A broker and a gateway both on addresses containers and pods reach; environments relay through the gateway. */
 async function system(providers: Record<string, ProviderClient>): Promise<System> {
-  const [gatewayPort, brokerPort] = [await freePort(), await freePort()];
+  const [gatewayPort, brokerPort] = [await unusedPort(), await unusedPort()];
   const broker = await startBroker(
     testConfig(tempDir(), {
       gatewayUrl: `http://127.0.0.1:${gatewayPort}`,
@@ -154,7 +145,7 @@ async function system(providers: Record<string, ProviderClient>): Promise<System
       logger: silentLogger,
     },
   );
-  const gatewayConfig = GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "0.0.0.0", port: gatewayPort }, brokerUrl: broker.url } });
+  const gatewayConfig = GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "0.0.0.0", port: gatewayPort }, brokerUrl: broker.url } });
   const alice = api(broker.url, TOKENS.alice);
   const it: System = {
     broker,
@@ -194,7 +185,7 @@ const inContainer =
 const inPod =
   (envId: string): Shell =>
   (script, input) =>
-    run(["kubectl", "--kubeconfig", kubeconfig!, "-n", namespace, "exec", "-i", `pod/hangar-${envId}`, "-c", "workspace", "--", "sh", "-c", script], input);
+    run(["kubectl", "--kubeconfig", kubeconfig!, "-n", namespace, "exec", "-i", `pod/islet-${envId}`, "-c", "workspace", "--", "sh", "-c", script], input);
 
 async function serve(sh: Shell) {
   expect((await sh("cat > /tmp/net-e2e.js", SCRIPT)).code).toBe(0);
@@ -234,14 +225,14 @@ describe.skipIf(!dockerOk)("environment networks on docker", () => {
     for (const each of [sh.web, sh.api]) expect((await each("cat > /tmp/net-e2e.js", SCRIPT)).code).toBe(0);
 
     // The name is in /etc/hosts (the bootstrap let the user write it), at a loopback address of its own.
-    const resolved = await until("db's name in web", async () => (await sh.web("getent hosts db.app.hangar")).out.trim() || undefined, 60_000);
-    expect(resolved).toMatch(/^127\.77\.\d+\.\d+\s+db\.app\.hangar$/);
+    const resolved = await until("db's name in web", async () => (await sh.web("getent hosts db.app.islet")).out.trim() || undefined, 60_000);
+    expect(resolved).toMatch(/^127\.77\.\d+\.\d+\s+db\.app\.islet$/);
     // Not root: uid 1000, as every program in the environment.
     expect((await sh.web("id -u")).out.trim()).toBe("1000");
 
     // web and db share the bridge: direct.
     const fromWeb = await until("web reaches db", async () => {
-      const r = await sh.web(`${BUN} once db.app.hangar ${PORT}`);
+      const r = await sh.web(`${BUN} once db.app.islet ${PORT}`);
       return r.code === 0 ? r.out : undefined;
     }, 60_000);
     expect(fromWeb).toBe("ping\n");
@@ -249,7 +240,7 @@ describe.skipIf(!dockerOk)("environment networks on docker", () => {
 
     // api's provider names no private network: through the gateway.
     const fromApi = await until("api reaches db", async () => {
-      const r = await sh.api(`${BUN} once db.app.hangar ${PORT}`);
+      const r = await sh.api(`${BUN} once db.app.islet ${PORT}`);
       return r.code === 0 ? r.out : undefined;
     }, 60_000);
     expect(fromApi).toBe("ping\n");
@@ -258,10 +249,10 @@ describe.skipIf(!dockerOk)("environment networks on docker", () => {
     // A port db did not expose is refused though something listens on it, directly and through the relay.
     expect((await sh.db(`setsid nohup sh -c '${BUN} serve ${PORT + 1}' >/tmp/serve2.log 2>&1 &`)).code).toBe(0);
     await until("the second echo server", async () => (await sh.db("cat /tmp/serve2.log")).out.includes("listening") || undefined, 60_000);
-    for (const from of [sh.web, sh.api]) expect((await from(`${BUN} once db.app.hangar ${PORT + 1}`)).code).not.toBe(0);
+    for (const from of [sh.web, sh.api]) expect((await from(`${BUN} once db.app.islet ${PORT + 1}`)).code).not.toBe(0);
 
     // A connection open through the relay, across a gateway restart: the same connection, nothing lost.
-    expect((await sh.api(`rm -f /tmp/go /tmp/hold.log; setsid nohup sh -c '${BUN} hold db.app.hangar ${PORT}' >/tmp/hold.out 2>&1 &`)).code).toBe(0);
+    expect((await sh.api(`rm -f /tmp/go /tmp/hold.log; setsid nohup sh -c '${BUN} hold db.app.islet ${PORT}' >/tmp/hold.out 2>&1 &`)).code).toBe(0);
     await until("the held connection's first echo", async () => (await sh.api("cat /tmp/hold.log 2>/dev/null")).out.includes("got one"), 60_000);
     await s.restartGateway();
     expect((await sh.api("touch /tmp/go")).code).toBe(0);
@@ -271,16 +262,16 @@ describe.skipIf(!dockerOk)("environment networks on docker", () => {
     }, 120_000);
     expect(held.trim().split("\n")).toEqual(["got one", "got two"]);
 
-    // Workload identity: the control runtime keeps one (audience hangar) in a file; one for AWS comes from the
+    // Workload identity: the control runtime keeps one (audience islet) in a file; one for AWS comes from the
     // broker with the environment's credential, and a fake AWS STS takes it.
-    const kept = (await sh.web("/opt/hangar/bin/hangar identity token")).out.trim();
+    const kept = (await sh.web("/opt/islet/bin/islet identity token")).out.trim();
     // (Kept since boot, before web joined app: its `networks` catch up at the next refresh, within 5 minutes.)
     const claims = (jwt: string) => JSON.parse(Buffer.from(jwt.split(".")[1]!, "base64url").toString()) as Record<string, unknown>;
-    expect(claims(kept)).toMatchObject({ aud: "hangar", sub: `env:alice/${web.envId}`, env_id: web.envId, env_name: "web", owner: "alice" });
-    const token = (await sh.web("/opt/hangar/bin/hangar identity token --audience sts.amazonaws.com")).out.trim();
+    expect(claims(kept)).toMatchObject({ aud: "islet", sub: `env:alice/${web.envId}`, env_id: web.envId, env_name: "web", owner: "alice" });
+    const token = (await sh.web("/opt/islet/bin/islet identity token --audience sts.amazonaws.com")).out.trim();
     expect(claims(token)).toMatchObject({ aud: "sts.amazonaws.com", sub: `env:alice/${web.envId}`, networks: ["app"] });
     expect(claims(token)).not.toHaveProperty("provider");
-    const issuer = "hangar.test";
+    const issuer = "islet.test";
     const sts = await startFakeSts({
       allowHttp: true,
       providers: [{ url: issuer, clientIds: ["sts.amazonaws.com"] }],
@@ -309,7 +300,7 @@ describe.skipIf(!dockerOk)("environment networks on docker", () => {
       expect(xml).toContain(`<SubjectFromWebIdentityToken>env:alice/${web.envId}</SubjectFromWebIdentityToken>`);
       expect(xml).toContain("arn:aws:sts::123456789012:assumed-role/deploy/web");
       // Another environment's token is refused by the same role.
-      const other = (await sh.api("/opt/hangar/bin/hangar identity token --audience sts.amazonaws.com")).out.trim();
+      const other = (await sh.api("/opt/islet/bin/islet identity token --audience sts.amazonaws.com")).out.trim();
       const refused = await fetch(sts.url, { method: "POST", body: new URLSearchParams({ ...Object.fromEntries(body), WebIdentityToken: other }) });
       expect([refused.status, await refused.text()]).toEqual([403, expect.stringContaining("AccessDenied")]);
     } finally {
@@ -359,12 +350,12 @@ function kubernetesClient(): ProviderClient {
       config: {
         kubeconfig,
         namespace,
-        bundleImage: process.env.HANGAR_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev",
+        bundleImage: process.env.ISLET_TEST_BUNDLE_IMAGE ?? "islet-bundle:dev",
         bundleImagePullPolicy: "IfNotPresent",
         imagePullPolicy: "IfNotPresent",
         networkProfiles: { e2e: { egress: ["0.0.0.0/0"] } },
         defaultNetworkProfile: "e2e",
-        gateway: { podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
+        gateway: { podSelector: { "app.kubernetes.io/name": "islet-gateway" } },
         dns: { namespaceSelector: { "kubernetes.io/metadata.name": "kube-system" }, podSelector: { "k8s-app": "kube-dns" }, ports: [53] },
         restricted: true,
         runAsUser: 1000,
@@ -378,11 +369,11 @@ function kubernetesClient(): ProviderClient {
     for (const { child } of forwards.values()) child.kill();
   });
   const forward = async (envId: string): Promise<number> => {
-    const pod = JSON.parse(execFileSync("kubectl", ["--kubeconfig", kubeconfig!, "-n", namespace, "get", "pod", `hangar-${envId}`, "-o", "json"], { encoding: "utf8" })).metadata.uid as string;
+    const pod = JSON.parse(execFileSync("kubectl", ["--kubeconfig", kubeconfig!, "-n", namespace, "get", "pod", `islet-${envId}`, "-o", "json"], { encoding: "utf8" })).metadata.uid as string;
     const known = forwards.get(envId);
     if (known && known.child.exitCode === null && known.pod === pod) return known.port;
     known?.child.kill();
-    const child = spawn("kubectl", ["--kubeconfig", kubeconfig!, "-n", namespace, "port-forward", `pod/hangar-${envId}`, ":7022"], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("kubectl", ["--kubeconfig", kubeconfig!, "-n", namespace, "port-forward", `pod/islet-${envId}`, ":7022"], { stdio: ["ignore", "pipe", "pipe"] });
     const port = await new Promise<number>((resolve, reject) => {
       child.stdout!.on("data", (chunk) => {
         const match = /127\.0\.0\.1:(\d+)/.exec(String(chunk));
@@ -430,11 +421,11 @@ describe.skipIf(!dockerOk || !kubeconfig)("environment networks across docker an
     await serve(webSh);
     await serve(dbSh);
 
-    // The docker environment by /etc/hosts; the restricted pod cannot write it, so by HANGAR_PEERS (hangar network hosts).
-    const lookup = (sh: Shell, name: string) => until(`${name}'s address`, async () => (await sh(`/opt/hangar/bin/hangar network hosts | awk '$2 == "${name}" { print $1 }'`)).out.trim() || undefined, 90_000);
-    expect(await until("db's name in web", async () => (await webSh("getent hosts db.mix.hangar")).out.trim() || undefined, 90_000)).toMatch(/^127\.77\./);
+    // The docker environment by /etc/hosts; the restricted pod cannot write it, so by ISLET_PEERS (islet network hosts).
+    const lookup = (sh: Shell, name: string) => until(`${name}'s address`, async () => (await sh(`/opt/islet/bin/islet network hosts | awk '$2 == "${name}" { print $1 }'`)).out.trim() || undefined, 90_000);
+    expect(await until("db's name in web", async () => (await webSh("getent hosts db.mix.islet")).out.trim() || undefined, 90_000)).toMatch(/^127\.77\./);
     expect((await dbSh("id -u")).out.trim()).toBe("1000");
-    const webAddress = await lookup(dbSh, "web.mix.hangar");
+    const webAddress = await lookup(dbSh, "web.mix.islet");
     expect(webAddress).toMatch(/^127\.77\./);
     const once = (sh: Shell, host: string) =>
       until(`a reply from ${host}`, async () => {
@@ -445,7 +436,7 @@ describe.skipIf(!dockerOk || !kubeconfig)("environment networks across docker an
     // Both providers say they share "node", but they do not route to each other: the Service's name means nothing
     // outside the cluster, and Docker drops traffic from the pods' bridge to a container's port published on
     // loopback. Each side tries the direct address, falls back to the relay, and says why.
-    expect(await once(webSh, "db.mix.hangar")).toBe("ping\n");
+    expect(await once(webSh, "db.mix.islet")).toBe("ping\n");
     expect(await pairPath(s, "mix", web.envId, db.envId)).toMatchObject({ path: "relay", reason: expect.stringMatching(/^direct: /) });
     expect(await once(dbSh, webAddress)).toBe("ping\n");
     expect(await pairPath(s, "mix", db.envId, web.envId)).toMatchObject({ path: "relay", reason: expect.stringMatching(/^direct: /) });
@@ -476,8 +467,8 @@ describe.skipIf(!dockerOk || !kubeconfig)("environment networks across docker an
 
     // Programs stopped with the move: start the server again; inside the cluster now, db reaches it directly.
     await serve(movedSh);
-    expect(await once(dbSh, await lookup(dbSh, "web.mix.hangar"))).toBe("ping\n");
-    expect(await once(movedSh, await lookup(movedSh, "db.mix.hangar"))).toBe("ping\n");
+    expect(await once(dbSh, await lookup(dbSh, "web.mix.islet"))).toBe("ping\n");
+    expect(await once(movedSh, await lookup(movedSh, "db.mix.islet"))).toBe("ping\n");
     const inside = await until("a direct path inside the cluster", async () => {
       const { body } = await s.alice<Network>("GET", "/v1/networks/mix");
       const pair = body.pairs?.find((p) => p.from === web.envId && p.to === db.envId);

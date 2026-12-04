@@ -1,6 +1,6 @@
 import { createServer, type Server, type Socket } from "node:net";
-import { ExposedPort, HangarError, PortList, PreviewLink, type WsEndpoint } from "@hangar/protocol";
-import { openControl, type ControlConnection } from "@hangar/core";
+import { ExposedPort, IsletError, PortList, PreviewLink, type WsEndpoint } from "@islet/protocol";
+import { openControl, type ControlConnection } from "@islet/core";
 import { parse, positionals } from "../args.ts";
 import type { BrokerClient } from "../broker.ts";
 import { clientFor, environments } from "../api.ts";
@@ -10,14 +10,14 @@ import { envArg } from "./common.ts";
 import { controlEndpoint } from "./control.ts";
 
 /**
- * `hangar port` (next.md sections 2 and 4): a preview URL through the gateway, a local tunnel over the control
+ * `islet port` (next.md sections 2 and 4): a preview URL through the gateway, a local tunnel over the control
  * runtime's tcp channel, and the ports an environment exposes.
  */
 
-export const previewUsage = `usage: hangar port preview [<env>] <port> [--link <time> | --private] [--json]
+export const previewUsage = `usage: islet port preview [<env>] <port> [--link <time> | --private] [--json]
 
 Expose a port of the environment and print its preview URL, served through
-Hangar's gateway. Only people who may connect to the environment can open it;
+Islet's gateway. Only people who may connect to the environment can open it;
 a browser without access is sent to sign in first.
 
   --link <time>  also make a share link that lets anyone with it in, for
@@ -28,10 +28,10 @@ a browser without access is sent to sign in first.
 Without either, a port already exposed stays as it is. The app must listen
 on 127.0.0.1 or 0.0.0.0 inside.
 
-Example: hangar port preview my-app 3000
+Example: islet port preview my-app 3000
 `;
 
-export const forwardUsage = `usage: hangar port forward [<env>] <port> [--local-port <n>]
+export const forwardUsage = `usage: islet port forward [<env>] <port> [--local-port <n>]
 
 Listen on localhost on this machine and carry each connection to <port>
 inside the environment, through the gateway. Nothing is made public. Runs
@@ -39,16 +39,16 @@ until Ctrl-C.
 
   --local-port <n>  the port to listen on here (default: the same number)
 
-Example: hangar port forward my-app 5432 --local-port 15432
+Example: islet port forward my-app 5432 --local-port 15432
 `;
 
-export const listUsage = `usage: hangar port list [<env>] [--json]
+export const listUsage = `usage: islet port list [<env>] [--json]
 
 The environment's exposed ports: who may open each preview, its share links
 and its URL.
 `;
 
-export const closeUsage = `usage: hangar port close [<env>] <port> [--json]
+export const closeUsage = `usage: islet port close [<env>] <port> [--json]
 
 Stop exposing a port: its preview stops answering and its share links are
 revoked. What runs on the port inside the environment keeps running.
@@ -95,7 +95,7 @@ async function preview(argv: string[], ctx: Ctx): Promise<number> {
   if (link) {
     ctx.out(`Share link to port ${port} of ${env}, for ${inWords(values.link!)} (until ${clock(link.expiresAt)}):\n${link.url}\n`);
     ctx.out("Anyone with the link can open the preview until then. It is shown only once.\n");
-    ctx.out(next(`hangar port preview ${env} ${port} --private makes it private again and revokes the link`));
+    ctx.out(next(`islet port preview ${env} ${port} --private makes it private again and revokes the link`));
     return 0;
   }
   ctx.out(`Preview of port ${port} of ${env}, for people who may connect to it:\n${exposed.url}\n`);
@@ -115,12 +115,12 @@ async function list(argv: string[], ctx: Ctx): Promise<number> {
   }
   if (!items.length) {
     ctx.out(`${env} exposes no ports.\n`);
-    ctx.out(next(`hangar port preview ${env} <port>`));
+    ctx.out(next(`islet port preview ${env} <port>`));
     return 0;
   }
   const who = (port: ExposedPort) => (port.visibility === "link" ? `link (${port.links.length} live)` : "private");
   ctx.out(table(["port", "open to", "url"], items.map((port) => [String(port.port), who(port), port.url])));
-  ctx.out(next(`hangar port forward ${env} <port> to reach one from this machine`));
+  ctx.out(next(`islet port forward ${env} <port> to reach one from this machine`));
   return 0;
 }
 
@@ -135,7 +135,7 @@ async function close(argv: string[], ctx: Ctx): Promise<number> {
     return 0;
   }
   ctx.out(`Closed port ${port} of ${env}: its preview no longer answers, and its share links are revoked.\n`);
-  ctx.out(next(`hangar port list ${env}`));
+  ctx.out(next(`islet port list ${env}`));
   return 0;
 }
 
@@ -152,7 +152,7 @@ function endpoints(client: BrokerClient, env: string) {
 async function forward(argv: string[], ctx: Ctx): Promise<number> {
   const client = clientFor(ctx);
   const { values, positionals: rest } = parse(argv, { "local-port": { type: "string" }, json: { type: "boolean" } }, forwardUsage);
-  if (values.json) throw new UsageError("hangar port forward runs until stopped and has no JSON output", forwardUsage);
+  if (values.json) throw new UsageError("islet port forward runs until stopped and has no JSON output", forwardUsage);
   const { env: given, port } = envAndPort(rest, forwardUsage);
   const localPort = values["local-port"] === undefined ? port : portNumber(values["local-port"], "--local-port", forwardUsage);
   const env = await envArg(ctx, given, forwardUsage, environments(client));
@@ -209,15 +209,15 @@ async function forward(argv: string[], ctx: Ctx): Promise<number> {
         socket.on("end", () => connection!.closeStdin());
       },
       (error: unknown) => {
-        ctx.err(`connection ${id}: ${HangarError.wrap(error).message}\n`);
+        ctx.err(`connection ${id}: ${IsletError.wrap(error).message}\n`);
         done();
       },
     );
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", (error: NodeJS.ErrnoException) => {
-      if (error.code === "EADDRINUSE") reject(new HangarError("conflict", `localhost:${localPort} is already in use on this machine; pick another with --local-port`));
-      else if (error.code === "EACCES") reject(new HangarError("forbidden", `this machine does not let you listen on port ${localPort}; pick one above 1023 with --local-port`));
+      if (error.code === "EADDRINUSE") reject(new IsletError("conflict", `localhost:${localPort} is already in use on this machine; pick another with --local-port`));
+      else if (error.code === "EACCES") reject(new IsletError("forbidden", `this machine does not let you listen on port ${localPort}; pick one above 1023 with --local-port`));
       else reject(error);
     });
     server.listen(localPort, "127.0.0.1", () => resolve());
@@ -240,8 +240,8 @@ async function forward(argv: string[], ctx: Ctx): Promise<number> {
 }
 
 /** The next step when a connection found nothing on the port. */
-function nothingListens(error: HangarError, env: string, port: number): string {
-  return /nothing listens/.test(error.message) ? `; start it in the environment (hangar shell ${env}) and connect again` : `; port ${port} could not be reached`;
+function nothingListens(error: IsletError, env: string, port: number): string {
+  return /nothing listens/.test(error.message) ? `; start it in the environment (islet shell ${env}) and connect again` : `; port ${port} could not be reached`;
 }
 
 export const portCommands: Command[] = [

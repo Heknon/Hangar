@@ -1,4 +1,4 @@
-apiVersion: hangar/1
+apiVersion: islet/1
 kind: Policy
 images:
   allow: ["mirror.gcr.io/**", "docker.io/library/**"]
@@ -9,7 +9,7 @@ mcp:
   allowStdio: ["/opt/**"]
 skills:
   allow: ["oci://**", "git+https://**"]
-# Named volumes templates can pick with customizations.hangar.storage. Shared scopes need kubernetes.
+# Named volumes templates can pick with customizations.islet.storage. Shared scopes need kubernetes.
 storage:
   scratch: { scope: environment, size: 20gb }
 # Snapshots of harness and agent state and uncommitted work, so deleted environments can be resumed.
@@ -46,5 +46,5 @@ lifecycle:
 #     apt: { default: { debian-12: debian-bookworm, ubuntu-24.04: ubuntu-noble } }
 #     rpm: { default: { rhel-9: rhel9-baseos, rocky-9: rocky9-baseos } }
 # osPackages: allow     # remoteUser may `sudo apt-get install` / `sudo dnf install`, nothing else
-# instructions: |       # what every agent reads first (replaces Hangar's built-in block)
-#   Packages come only from {{artifactory.url}}; use `hangar package find` before giving up on one.
+# instructions: |       # what every agent reads first (replaces Islet's built-in block)
+#   Packages come only from {{artifactory.url}}; use `islet package find` before giving up on one.

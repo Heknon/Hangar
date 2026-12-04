@@ -3,38 +3,38 @@ import { promisify } from "node:util";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type Template, type Zone } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { dockerProvider } from "@hangar/provider-docker";
-import { kubeClient, kubernetesProvider, loadKubeAuth } from "@hangar/provider-kubernetes";
+import { Policy, type Environment, type Template, type Zone } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { dockerProvider } from "@islet/provider-docker";
+import { kubeClient, kubernetesProvider, loadKubeAuth } from "@islet/provider-kubernetes";
 import { startBroker, type RunningBroker } from "./server.ts";
 import { api, tempDir, testConfig, testDb, testPolicy, TOKENS } from "./testkit.ts";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 import { assertFreshBundle, assertFreshBundleImage } from "../../../packages/bundle/src/source.ts";
 
 /**
  * A Docker environment with a Kubernetes zone: the environment runs on one provider, its zone on another.
- * The agent asks with hangar zone, deploys through Hangar, and reaches the zone through the API server from
+ * The agent asks with islet zone, deploys through Islet, and reaches the zone through the API server from
  * outside the cluster. Needs Docker, and a cluster the provider may make namespaces in, reachable from
- * containers at HANGAR_E2E_DOCKER_HOST_IP (an address of this machine the API server has as a SAN, e.g. the
+ * containers at ISLET_E2E_DOCKER_HOST_IP (an address of this machine the API server has as a SAN, e.g. the
  * node's IP, or the bridge gateway given to k3s as a --tls-san), on a bridge network (the docker provider
  * refuses the host network: it could not publish the control runtime's port):
- *   HANGAR_K8S_REAL_ADMIN_KUBECONFIG=/etc/rancher/k3s/k3s.yaml HANGAR_E2E_DOCKER_NETWORK=bridge \
- *   HANGAR_E2E_DOCKER_HOST_IP=192.0.2.2 HANGAR_K8S_REAL_CA="$(cat ca.pem)" bun test apps/broker/src/cross-provider.e2e.test.ts
- * The environment runs packages/bundle/dist (build it first); HANGAR_TEST_BUNDLE_IMAGE names the kubernetes
- * provider's bundle image instead of hangar-bundle:dev.
+ *   ISLET_K8S_REAL_ADMIN_KUBECONFIG=/etc/rancher/k3s/k3s.yaml ISLET_E2E_DOCKER_NETWORK=bridge \
+ *   ISLET_E2E_DOCKER_HOST_IP=192.0.2.2 ISLET_K8S_REAL_CA="$(cat ca.pem)" bun test apps/broker/src/cross-provider.e2e.test.ts
+ * The environment runs packages/bundle/dist (build it first); ISLET_TEST_BUNDLE_IMAGE names the kubernetes
+ * provider's bundle image instead of islet-bundle:dev.
  */
-const admin = process.env.HANGAR_K8S_REAL_ADMIN_KUBECONFIG;
+const admin = process.env.ISLET_K8S_REAL_ADMIN_KUBECONFIG;
 /**
  * Where containers reach this machine: the broker and the cluster's API server (which must have it as a SAN).
  */
-const network = process.env.HANGAR_E2E_DOCKER_NETWORK;
-const nodeIp = process.env.HANGAR_E2E_DOCKER_HOST_IP;
+const network = process.env.ISLET_E2E_DOCKER_NETWORK;
+const nodeIp = process.env.ISLET_E2E_DOCKER_HOST_IP;
 const exec = promisify(execFile);
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
-const bundleImage = process.env.HANGAR_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev";
+const bundleImage = process.env.ISLET_TEST_BUNDLE_IMAGE ?? "islet-bundle:dev";
 const PORT = 18766;
-const prefix = `hangar-xp-${randomBytes(3).toString("hex")}`;
+const prefix = `islet-xp-${randomBytes(3).toString("hex")}`;
 
 describe.skipIf(!admin || !nodeIp || !dockerOk)("a Docker environment with a Kubernetes zone", () => {
   let broker: RunningBroker | undefined;
@@ -53,21 +53,21 @@ describe.skipIf(!admin || !nodeIp || !dockerOk)("a Docker environment with a Kub
   };
 
   it("asks for a namespace from inside the container, deploys, reaches it over the API server, and the zone goes with the environment", async () => {
-    await assertFreshBundle(join(import.meta.dirname, "..", "..", "..", "packages", "bundle", "dist", "opt", "hangar"));
+    await assertFreshBundle(join(import.meta.dirname, "..", "..", "..", "packages", "bundle", "dist", "opt", "islet"));
     await assertFreshBundleImage(bundleImage);
     const kube = kubeClient(() => loadKubeAuth({ kubeconfig: admin! }));
     const k8s = kubernetesProvider({
       config: {
         kubeconfig: admin,
-        namespace: "hangar-test",
+        namespace: "islet-test",
         bundleImage,
-        gateway: { podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
+        gateway: { podSelector: { "app.kubernetes.io/name": "islet-gateway" } },
         // The environment is outside the cluster: it reaches zones at the API server's address on the node.
-        zones: { dynamic: "namespace", namespacePrefix: "hz-", apiServer: `https://${nodeIp}:6443`, apiServerCa: process.env.HANGAR_K8S_REAL_CA! },
+        zones: { dynamic: "namespace", namespacePrefix: "hz-", apiServer: `https://${nodeIp}:6443`, apiServerCa: process.env.ISLET_K8S_REAL_CA! },
       },
       client: kube,
     });
-    const docker = dockerProvider({ namePrefix: prefix, zones: true, ...(network ? { networks: { e2e: network } } : {}), bundleDir: join(import.meta.dirname, "..", "..", "..", "packages", "bundle", "dist", "opt", "hangar") }, { logger: silentLogger });
+    const docker = dockerProvider({ namePrefix: prefix, zones: true, ...(network ? { networks: { e2e: network } } : {}), bundleDir: join(import.meta.dirname, "..", "..", "..", "packages", "bundle", "dist", "opt", "islet") }, { logger: silentLogger });
     const policy = Policy.parse({
       ...testPolicy({ running: 4, total: 10 }),
       images: { allow: ["**"] },
@@ -75,7 +75,7 @@ describe.skipIf(!admin || !nodeIp || !dockerOk)("a Docker environment with a Kub
       zones: { rules: [{ name: "e2e", match: { templates: ["perf"] }, targets: [{ mode: "dynamic", kinds: ["namespace"], provider: "k8s", quota: { cpus: 1, memory: "1gb" } }] }] },
     });
     const templates = new Map<string, Template>([
-      ["perf", { name: "perf", spec: { image: "mirror.gcr.io/library/debian:bookworm-slim", customizations: { hangar: { zones: { kinds: ["namespace"], max: { cpus: 1, memory: "1gb", count: 1 } } } } } }],
+      ["perf", { name: "perf", spec: { image: "mirror.gcr.io/library/debian:bookworm-slim", customizations: { islet: { zones: { kinds: ["namespace"], max: { cpus: 1, memory: "1gb", count: 1 } } } } } }],
     ]);
     broker = await startBroker(testConfig(tempDir(), { listen: { host: "0.0.0.0", port: PORT }, publicUrl: `http://${nodeIp}:${PORT}`, environmentBrokerUrl: `http://${nodeIp}:${PORT}` }), {
       db: testDb(),
@@ -97,12 +97,12 @@ describe.skipIf(!admin || !nodeIp || !dockerOk)("a Docker environment with a Kub
     // kubectl is the agent's own tool; the test brings it, as an image would.
     execFileSync("docker", ["cp", "-L", "/usr/local/bin/kubectl", `${container}:/usr/local/bin/kubectl`]);
 
-    const kinds = JSON.parse(await sh("/opt/hangar/bin/hangar zone kinds")) as { kind: string; provider: string }[];
+    const kinds = JSON.parse(await sh("/opt/islet/bin/islet zone kinds")) as { kind: string; provider: string }[];
     expect(kinds.map((k) => [k.kind, k.provider])).toEqual([["namespace", "k8s"]]);
-    const zone = JSON.parse(await sh("/opt/hangar/bin/hangar zone request --kind namespace --cpus 1 --memory 512mb --reason 'integration tests against a real cluster'")) as Zone;
+    const zone = JSON.parse(await sh("/opt/islet/bin/islet zone request --kind namespace --cpus 1 --memory 512mb --reason 'integration tests against a real cluster'")) as Zone;
     expect(zone).toMatchObject({ state: "ready", kind: "namespace", provider: "k8s", handle: expect.stringMatching(/^hz-/) });
     // No egress policy was made for a pod that does not exist in the cluster.
-    expect((await kube.request("GET", `/apis/networking.k8s.io/v1/namespaces/hangar-test/networkpolicies?labelSelector=hangar.dev%2Fzone%3D${zone.zoneId}`)).items ?? []).toEqual([]);
+    expect((await kube.request("GET", `/apis/networking.k8s.io/v1/namespaces/islet-test/networkpolicies?labelSelector=islet.dev%2Fzone%3D${zone.zoneId}`)).items ?? []).toEqual([]);
 
     const manifest = `apiVersion: apps/v1
 kind: Deployment
@@ -119,18 +119,18 @@ kind: Service
 metadata: { name: web }
 spec: { selector: { app: web }, ports: [{ port: 8080 }] }
 `;
-    await sh(`cat <<'EOF' | /opt/hangar/bin/hangar zone deploy ${zone.zoneId} site --file -\n${manifest}EOF`);
-    await until("the app ready", async () => ((JSON.parse(await sh(`/opt/hangar/bin/hangar zone apps ${zone.zoneId}`)) as { state: string }[])[0]?.state === "ready" ? true : undefined));
+    await sh(`cat <<'EOF' | /opt/islet/bin/islet zone deploy ${zone.zoneId} site --file -\n${manifest}EOF`);
+    await until("the app ready", async () => ((JSON.parse(await sh(`/opt/islet/bin/islet zone apps ${zone.zoneId}`)) as { state: string }[])[0]?.state === "ready" ? true : undefined));
 
     // Reached from the container through the API server: connect writes the kubeconfig, port-forward gets to the service.
-    const connected = JSON.parse(await sh(`/opt/hangar/bin/hangar zone connect ${zone.zoneId}`)) as { env: { KUBECONFIG: string } };
+    const connected = JSON.parse(await sh(`/opt/islet/bin/islet zone connect ${zone.zoneId}`)) as { env: { KUBECONFIG: string } };
     const k = `kubectl --kubeconfig ${connected.env.KUBECONFIG}`;
-    expect(await sh(`${k} get pods -l hangar.dev/app=site -o jsonpath='{.items[0].status.phase}'`)).toBe("Running");
+    expect(await sh(`${k} get pods -l islet.dev/app=site -o jsonpath='{.items[0].status.phase}'`)).toBe("Running");
     // A GET with bash alone: the image has no HTTP client, and the bundle carries no runtime to script one.
     const get = `bash -c 'exec 3<>/dev/tcp/127.0.0.1/18080 && printf "GET / HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n" >&3 && tail -n 1 <&3' 2>/dev/null`;
     const served = await sh(`(${k} port-forward svc/web 18080:8080 >/tmp/pf.log 2>&1 &); for i in $(seq 1 30); do ${get} && break; sleep 1; done`);
     expect(served).toBe("from-the-zone");
-    // Read and debug, not write: the agent deploys through Hangar, which is why release can promise to remove it all.
+    // Read and debug, not write: the agent deploys through Islet, which is why release can promise to remove it all.
     await expect(sh(`${k} delete svc web`)).rejects.toThrow(/forbidden/i);
 
     // Deleting the environment releases the zone: the namespace goes whole.

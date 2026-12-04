@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import type { TemplateView } from "@hangar/protocol";
+import type { TemplateView } from "@islet/protocol";
 import { api, isApiError } from "../lib/api.ts";
 import { useDebounced, useResource } from "../lib/hooks.ts";
 import { slugify } from "../lib/format.ts";
@@ -24,7 +24,7 @@ export function CatalogPage({ selected }: { selected?: string }) {
 
   return (
     <div className="page">
-      <PageHeader title="Catalog" description="Templates people on this Hangar made public. Start an environment from one as is, or copy it to your templates and change it." />
+      <PageHeader title="Catalog" description="Templates people on this Islet made public. Start an environment from one as is, or copy it to your templates and change it." />
       <div className="catalog-bar">
         <div className="search">
           <Icon name="search" size={16} />

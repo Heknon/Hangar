@@ -1,6 +1,6 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import type { MaterializedReport, Spec } from "@hangar/protocol";
+import type { MaterializedReport, Spec } from "@islet/protocol";
 import { claudeCode } from "./claude.ts";
 import { codex } from "./codex.ts";
 import { readIfExists, replaceDir, writeOwned, type Owner } from "./fsutil.ts";
@@ -22,9 +22,9 @@ export interface MaterializeOptions extends FetchContext {
   owner: Owner;
   bundleHome: string;
   log: (line: string) => void;
-  /** The environment's instructions with placeholders filled; undefined removes Hangar's region. */
+  /** The environment's instructions with placeholders filled; undefined removes Islet's region. */
   instructions?: string | undefined;
-  /** Servers Hangar adds for every agent (the Artifactory MCP server); the spec's own of the same name win. */
+  /** Servers Islet adds for every agent (the Artifactory MCP server); the spec's own of the same name win. */
   extraMcp?: Record<string, ResolvedMcp>;
 }
 
@@ -33,21 +33,21 @@ interface State {
   skills: string[];
 }
 
-/** Write each agent's native user-scope config from customizations.hangar.mcp and .skills. Never touches the repo. */
+/** Write each agent's native user-scope config from customizations.islet.mcp and .skills. Never touches the repo. */
 export async function materialize(options: MaterializeOptions): Promise<MaterializedReport> {
-  const hangar = options.spec.customizations?.hangar ?? {};
+  const islet = options.spec.customizations?.islet ?? {};
   const adapters: AgentAdapter[] = [];
-  for (const agent of hangar.agents ?? []) {
+  for (const agent of islet.agents ?? []) {
     const adapter = ADAPTERS[agent];
     if (adapter) adapters.push(adapter);
     else options.log(`no materializer for agent ${agent}; skipped`);
   }
 
-  const statePath = join(options.home, ".local", "state", "hangar", "materialized.json");
+  const statePath = join(options.home, ".local", "state", "islet", "materialized.json");
   const previous: State = JSON.parse(readIfExists(statePath) ?? '{"mcp":[],"skills":[]}');
 
   const servers: Record<string, ResolvedMcp> = { ...options.extraMcp };
-  for (const [name, server] of Object.entries(hangar.mcp ?? {})) if (server) servers[name] = resolveMcp(server, options.secrets);
+  for (const [name, server] of Object.entries(islet.mcp ?? {})) if (server) servers[name] = resolveMcp(server, options.secrets);
   const stale = previous.mcp.filter((name) => !(name in servers));
 
   const written = new Map<string, string>();
@@ -65,13 +65,13 @@ export async function materialize(options: MaterializeOptions): Promise<Material
     const next = withInstructions(existing, options.instructions);
     if (next !== undefined && next !== existing) {
       writeOwned(path, next, 0o644, options.owner);
-      options.log(`${adapter.agent}: ${options.instructions === undefined ? "removed Hangar's instructions from" : "wrote the environment's instructions to"} ${path}`);
+      options.log(`${adapter.agent}: ${options.instructions === undefined ? "removed Islet's instructions from" : "wrote the environment's instructions to"} ${path}`);
     }
     if (options.instructions !== undefined) instructions.push(path);
   }
 
   const skills: MaterializedReport["skills"] = [];
-  for (const [index, source] of (hangar.skills ?? []).entries()) {
+  for (const [index, source] of (islet.skills ?? []).entries()) {
     const parsed = parseSkillSource(source, options.bundleHome);
     const root = await fetchSkillSource(parsed, join(options.tmp, `skill-${index}`), options);
     for (const skill of discoverSkills(root, defaultSkillName(parsed), source)) {

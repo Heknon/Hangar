@@ -4,7 +4,7 @@ import { PERMISSIONS, rbacResource, type Permission } from "./access.ts";
 
 /**
  * The setup artifacts for a Kubernetes or OpenShift backend (next.md section 18), generated from PERMISSIONS:
- * the Terraform module `hangar-kubernetes` and the Helm chart of the same name, in deploy/. Both create the
+ * the Terraform module `islet-kubernetes` and the Helm chart of the same name, in deploy/. Both create the
  * same objects with the same values: a service account, a Role with exactly the namespaced permissions, an
  * optional ClusterRole with the probe's cluster-wide reads, a long-lived token for it, and optionally the
  * namespace and a VolumeSnapshotClass.
@@ -19,7 +19,7 @@ const VERSION = "0.1.0";
 
 /** The optional groups, by their switch: each turns off what WITHOUT says. */
 const GROUPS = {
-  diagnostics: "events and pods/log: lets Hangar explain why an environment failed to start.",
+  diagnostics: "events and pods/log: lets Islet explain why an environment failed to start.",
   disks: "volumesnapshots: disk snapshots and disk fork where the cluster has the VolumeSnapshot API.",
   reads: "storageclasses, csidrivers and volumesnapshotclasses (a ClusterRole): lets the probe tell why a disk cannot be copied, without a test copy.",
 } as const;
@@ -40,14 +40,14 @@ function helmRules(list: readonly Permission[]): string {
     .join("\n");
 }
 
-const LABELS = `  labels:\n    app.kubernetes.io/managed-by: {{ .Release.Service }}\n    app.kubernetes.io/name: hangar-kubernetes\n    hangar-managed: "true"`;
+const LABELS = `  labels:\n    app.kubernetes.io/managed-by: {{ .Release.Service }}\n    app.kubernetes.io/name: islet-kubernetes\n    islet-managed: "true"`;
 
 function helmChart(): Record<string, string> {
   const files: Record<string, string> = {};
   files["Chart.yaml"] = `# ${NOTICE}
 apiVersion: v2
-name: hangar-kubernetes
-description: A service account with exactly the access Hangar's kubernetes provider needs in one namespace.
+name: islet-kubernetes
+description: A service account with exactly the access Islet's kubernetes provider needs in one namespace.
 type: application
 version: ${VERSION}
 appVersion: "${VERSION}"
@@ -61,8 +61,8 @@ namespace:
   create: false
 
 serviceAccount:
-  # The identity Hangar signs in as. The Role and its binding take this name too.
-  name: hangar
+  # The identity Islet signs in as. The Role and its binding take this name too.
+  name: islet
 
 # Optional permissions. The required ones are always granted.
 permissions:
@@ -74,18 +74,18 @@ permissions:
   reads: true
 
 token:
-  # A long-lived token Secret for the service account, to give Hangar.
+  # A long-lived token Secret for the service account, to give Islet.
   create: true
 
 volumeSnapshotClass:
   # A VolumeSnapshotClass for a CSI driver, for disk snapshots. Needs the external-snapshotter CRDs.
   create: false
-  name: hangar
+  name: islet
   driver: ""
   deletionPolicy: Delete
 `;
   files["templates/_helpers.tpl"] = `{{/* ${NOTICE} */}}
-{{- define "hangar.namespace" -}}
+{{- define "islet.namespace" -}}
 {{- default .Release.Namespace .Values.namespace.name -}}
 {{- end -}}
 `;
@@ -93,7 +93,7 @@ volumeSnapshotClass:
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: {{ include "hangar.namespace" . }}
+  name: {{ include "islet.namespace" . }}
 ${LABELS}
 {{- end }}
 `;
@@ -101,7 +101,7 @@ ${LABELS}
 kind: ServiceAccount
 metadata:
   name: {{ .Values.serviceAccount.name }}
-  namespace: {{ include "hangar.namespace" . }}
+  namespace: {{ include "islet.namespace" . }}
 ${LABELS}
 `;
   files["templates/role.yaml"] = `# ${NOTICE}
@@ -109,7 +109,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ .Values.serviceAccount.name }}
-  namespace: {{ include "hangar.namespace" . }}
+  namespace: {{ include "islet.namespace" . }}
 ${LABELS}
 rules:
 ${helmRules(namespaced)}
@@ -118,7 +118,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: {{ .Values.serviceAccount.name }}
-  namespace: {{ include "hangar.namespace" . }}
+  namespace: {{ include "islet.namespace" . }}
 ${LABELS}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -127,14 +127,14 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ .Values.serviceAccount.name }}
-    namespace: {{ include "hangar.namespace" . }}
+    namespace: {{ include "islet.namespace" . }}
 `;
   files["templates/clusterrole.yaml"] = `# ${NOTICE}
 {{- if .Values.permissions.reads }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: hangar-{{ include "hangar.namespace" . }}-{{ .Values.serviceAccount.name }}-reads
+  name: islet-{{ include "islet.namespace" . }}-{{ .Values.serviceAccount.name }}-reads
 ${LABELS}
 rules:
 ${helmRules(clusterWide)}
@@ -142,16 +142,16 @@ ${helmRules(clusterWide)}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: hangar-{{ include "hangar.namespace" . }}-{{ .Values.serviceAccount.name }}-reads
+  name: islet-{{ include "islet.namespace" . }}-{{ .Values.serviceAccount.name }}-reads
 ${LABELS}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: hangar-{{ include "hangar.namespace" . }}-{{ .Values.serviceAccount.name }}-reads
+  name: islet-{{ include "islet.namespace" . }}-{{ .Values.serviceAccount.name }}-reads
 subjects:
   - kind: ServiceAccount
     name: {{ .Values.serviceAccount.name }}
-    namespace: {{ include "hangar.namespace" . }}
+    namespace: {{ include "islet.namespace" . }}
 {{- end }}
 `;
   files["templates/token.yaml"] = `{{- if .Values.token.create }}
@@ -160,7 +160,7 @@ kind: Secret
 type: kubernetes.io/service-account-token
 metadata:
   name: {{ .Values.serviceAccount.name }}-token
-  namespace: {{ include "hangar.namespace" . }}
+  namespace: {{ include "islet.namespace" . }}
   annotations:
     kubernetes.io/service-account.name: {{ .Values.serviceAccount.name }}
 ${LABELS}
@@ -176,17 +176,17 @@ driver: {{ required "volumeSnapshotClass.driver names the CSI driver" .Values.vo
 deletionPolicy: {{ .Values.volumeSnapshotClass.deletionPolicy }}
 {{- end }}
 `;
-  files["templates/NOTES.txt"] = `Hangar's identity is ready in namespace {{ include "hangar.namespace" . }}.
+  files["templates/NOTES.txt"] = `Islet's identity is ready in namespace {{ include "islet.namespace" . }}.
 {{- if .Values.token.create }}
 
-Its token, to paste into Hangar (Providers, Add provider, Service account token):
+Its token, to paste into Islet (Providers, Add provider, Service account token):
 
-  kubectl get secret {{ .Values.serviceAccount.name }}-token -n {{ include "hangar.namespace" . }} -o jsonpath='{.data.token}' | base64 -d
+  kubectl get secret {{ .Values.serviceAccount.name }}-token -n {{ include "islet.namespace" . }} -o jsonpath='{.data.token}' | base64 -d
 {{- end }}
 
-Then: hangar provider add kubernetes --set namespace={{ include "hangar.namespace" . }}
+Then: islet provider add kubernetes --set namespace={{ include "islet.namespace" . }}
 `;
-  return Object.fromEntries(Object.entries(files).map(([name, text]) => [`deploy/helm/hangar-kubernetes/${name}`, text]));
+  return Object.fromEntries(Object.entries(files).map(([name, text]) => [`deploy/helm/islet-kubernetes/${name}`, text]));
 }
 
 // ---- Terraform ----
@@ -247,9 +247,9 @@ variable "create_namespace" {
 }
 
 variable "service_account" {
-  description = "The identity Hangar signs in as. The Role and its binding take this name too."
+  description = "The identity Islet signs in as. The Role and its binding take this name too."
   type        = string
-  default     = "hangar"
+  default     = "islet"
 }
 
 variable "diagnostics" {
@@ -271,7 +271,7 @@ variable "reads" {
 }
 
 variable "create_token" {
-  description = "A long-lived token Secret for the service account, to give Hangar."
+  description = "A long-lived token Secret for the service account, to give Islet."
   type        = bool
   default     = true
 }
@@ -290,11 +290,11 @@ variable "volume_snapshot_class" {
 locals {
   labels = {
     "app.kubernetes.io/managed-by" = "terraform"
-    "app.kubernetes.io/name"       = "hangar-kubernetes"
-    "hangar-managed"               = "true"
+    "app.kubernetes.io/name"       = "islet-kubernetes"
+    "islet-managed"               = "true"
   }
   namespace = var.create_namespace ? kubernetes_namespace_v1.this[0].metadata[0].name : var.namespace
-  reads     = "hangar-\${local.namespace}-\${var.service_account}-reads"
+  reads     = "islet-\${local.namespace}-\${var.service_account}-reads"
 }
 
 resource "kubernetes_namespace_v1" "this" {
@@ -305,7 +305,7 @@ resource "kubernetes_namespace_v1" "this" {
   }
 }
 
-resource "kubernetes_service_account_v1" "hangar" {
+resource "kubernetes_service_account_v1" "islet" {
   metadata {
     name      = var.service_account
     namespace = local.namespace
@@ -313,7 +313,7 @@ resource "kubernetes_service_account_v1" "hangar" {
   }
 }
 
-resource "kubernetes_role_v1" "hangar" {
+resource "kubernetes_role_v1" "islet" {
   metadata {
     name      = var.service_account
     namespace = local.namespace
@@ -323,7 +323,7 @@ resource "kubernetes_role_v1" "hangar" {
 ${tfRules(namespaced)}
 }
 
-resource "kubernetes_role_binding_v1" "hangar" {
+resource "kubernetes_role_binding_v1" "islet" {
   metadata {
     name      = var.service_account
     namespace = local.namespace
@@ -332,11 +332,11 @@ resource "kubernetes_role_binding_v1" "hangar" {
   role_ref {
     api_group = "rbac.authorization.k8s.io"
     kind      = "Role"
-    name      = kubernetes_role_v1.hangar.metadata[0].name
+    name      = kubernetes_role_v1.islet.metadata[0].name
   }
   subject {
     kind      = "ServiceAccount"
-    name      = kubernetes_service_account_v1.hangar.metadata[0].name
+    name      = kubernetes_service_account_v1.islet.metadata[0].name
     namespace = local.namespace
   }
 }
@@ -364,7 +364,7 @@ resource "kubernetes_cluster_role_binding_v1" "reads" {
   }
   subject {
     kind      = "ServiceAccount"
-    name      = kubernetes_service_account_v1.hangar.metadata[0].name
+    name      = kubernetes_service_account_v1.islet.metadata[0].name
     namespace = local.namespace
   }
 }
@@ -376,7 +376,7 @@ resource "kubernetes_secret_v1" "token" {
     namespace = local.namespace
     labels    = local.labels
     annotations = {
-      "kubernetes.io/service-account.name" = kubernetes_service_account_v1.hangar.metadata[0].name
+      "kubernetes.io/service-account.name" = kubernetes_service_account_v1.islet.metadata[0].name
     }
   }
   type                           = "kubernetes.io/service-account-token"
@@ -395,7 +395,7 @@ resource "kubernetes_manifest" "volume_snapshot_class" {
 }
 `;
   files["outputs.tf"] = `# ${NOTICE}
-# Exactly what a hangar_provider resource of kind kubernetes needs, with the cluster's API server.
+# Exactly what a islet_provider resource of kind kubernetes needs, with the cluster's API server.
 
 output "namespace" {
   description = "The namespace environments run in."
@@ -403,8 +403,8 @@ output "namespace" {
 }
 
 output "service_account" {
-  description = "The identity Hangar signs in as."
-  value       = kubernetes_service_account_v1.hangar.metadata[0].name
+  description = "The identity Islet signs in as."
+  value       = kubernetes_service_account_v1.islet.metadata[0].name
 }
 
 output "token" {
@@ -418,7 +418,7 @@ output "ca_certificate" {
   value       = var.create_token ? kubernetes_secret_v1.token[0].data["ca.crt"] : null
 }
 `;
-  return Object.fromEntries(Object.entries(files).map(([name, text]) => [`deploy/terraform/hangar-kubernetes/${name}`, text]));
+  return Object.fromEntries(Object.entries(files).map(([name, text]) => [`deploy/terraform/islet-kubernetes/${name}`, text]));
 }
 
 /** Every generated file, by its path from the repository root. */
@@ -430,7 +430,7 @@ export function setupFiles(): Record<string, string> {
 export const REPO_ROOT = join(import.meta.dirname, "..", "..", "..");
 
 /** The directories setupFiles generates whole: every file in them is generated. */
-export const SETUP_DIRS = ["deploy/helm/hangar-kubernetes", "deploy/terraform/hangar-kubernetes"];
+export const SETUP_DIRS = ["deploy/helm/islet-kubernetes", "deploy/terraform/islet-kubernetes"];
 
 /** Files under SETUP_DIRS that setupFiles does not render: a hand-added template would grant what the list does not. */
 export function extraSetupFiles(root = REPO_ROOT): string[] {

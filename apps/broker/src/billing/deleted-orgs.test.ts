@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
-import type { BillingConflict, BillingRedirect } from "@hangar/protocol";
-import { capturingLogger } from "@hangar/telemetry/testing";
+import type { BillingConflict, BillingRedirect } from "@islet/protocol";
+import { capturingLogger } from "@islet/telemetry/testing";
 import { acme, type Billed, cleanup, type Items, raceDeleteAndPay, setup } from "./testing.ts";
 
 /**
@@ -175,7 +175,7 @@ describe("a deleted org's refund (round 3, item 2)", () => {
 
 describe("the deletedOrgs sweep, row by row (round 4, item 1)", () => {
   it("a Paddle error on one subscription is logged without its id, and the next is still canceled", async () => {
-    const logger = capturingLogger("hangar-broker");
+    const logger = capturingLogger("islet-broker");
     const t = await setup({ logger });
     await acme(t);
     expect((await t.dave("POST", "/v1/orgs", { slug: "beta", name: "Beta" })).status).toBe(201);

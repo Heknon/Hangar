@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { afterAll, describe, expect, it } from "bun:test";
-import { resolveSpec, sha256 } from "@hangar/core";
-import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
-import type { VerbRequest } from "@hangar/protocol";
+import { resolveSpec, sha256 } from "@islet/core";
+import { inProcessClient, type ProviderClient } from "@islet/provider-kit";
+import type { VerbRequest } from "@islet/protocol";
 import { roleYaml } from "./access.ts";
 import { kubernetesProvider } from "./index.ts";
 import { kubeAuthFromValues, kubeClient, loadKubeAuth, type KubeClient, type KubeObject } from "./kube.ts";
@@ -10,18 +10,18 @@ import { diskName, objectName, paths } from "./manifests.ts";
 
 /**
  * Disk fork and snapshots against a real cluster (next.md section 6), as the phase 3 done-when asks:
- *   HANGAR_K8S_REAL_KUBECONFIG=/etc/rancher/k3s/k3s.yaml HANGAR_K8S_REAL_NAMESPACE=<ns> bun test providers/kubernetes/src/real-disks.test.ts
+ *   ISLET_K8S_REAL_KUBECONFIG=/etc/rancher/k3s/k3s.yaml ISLET_K8S_REAL_NAMESPACE=<ns> bun test providers/kubernetes/src/real-disks.test.ts
  * On the cluster's default class it checks what the probe says and that a copy it cannot make is refused as
- * `unsupported` with nothing made (k3s: local-path, no VolumeSnapshot API). With HANGAR_K8S_REAL_STORAGE_CLASS
+ * `unsupported` with nothing made (k3s: local-path, no VolumeSnapshot API). With ISLET_K8S_REAL_STORAGE_CLASS
  * naming a CSI class that clones and snapshots (csi-hostpath, with the external-snapshotter installed), it runs
  * as a service account that is admin of the namespace only (plus reading the storage classes): the probe finds
  * both methods, a fork by clone and one by snapshot make their disks, and after the account's RBAC on
  * volumesnapshots is revoked the probe says so and a fork by snapshot is `unsupported` with nothing made.
  */
-const kubeconfig = process.env.HANGAR_K8S_REAL_KUBECONFIG;
-const namespace = process.env.HANGAR_K8S_REAL_NAMESPACE ?? "hangar-test";
-const storageClass = process.env.HANGAR_K8S_REAL_STORAGE_CLASS;
-const SA = "hangar-disks-e2e";
+const kubeconfig = process.env.ISLET_K8S_REAL_KUBECONFIG;
+const namespace = process.env.ISLET_K8S_REAL_NAMESPACE ?? "islet-test";
+const storageClass = process.env.ISLET_K8S_REAL_STORAGE_CLASS;
+const SA = "islet-disks-e2e";
 
 const spec = () => resolveSpec({ defaults: { image: "mirror.gcr.io/library/debian:bookworm-slim", hostRequirements: { cpus: 0.25, memory: "256mb", storage: "1gb" } } }).spec;
 const create = (requestId: string, extra: Partial<VerbRequest<"create">> = {}): VerbRequest<"create"> => ({ requestId: `${requestId}-${Date.now().toString(36)}`, owner: "e2e", spec: spec(), specHash: "h", runtimes: [], ...extra });
@@ -41,7 +41,7 @@ async function until<T>(what: string, fn: () => Promise<T | undefined>, ms = 120
 
 /** Everything a create made for this envId: its anchor, pod, disk, policy and a fork's source snapshot. */
 async function objectsOf(kube: KubeClient, envId: string): Promise<string[]> {
-  const selector = `?labelSelector=${encodeURIComponent(`hangar.dev/env-id=${envId}`)}`;
+  const selector = `?labelSelector=${encodeURIComponent(`islet.dev/env-id=${envId}`)}`;
   const kinds = [paths.secrets(namespace), paths.pods(namespace), paths.pvcs(namespace), `/apis/snapshot.storage.k8s.io/v1/namespaces/${namespace}/volumesnapshots`];
   const found = await Promise.all(kinds.map((kind) => kube.request<{ items?: KubeObject[] } | undefined>("GET", `${kind}${selector}`, undefined, { allow404: true }).then((list) => (list?.items ?? []).map((o) => `${o.kind ?? kind.split("/").at(-1)}/${o.metadata.name}`))));
   return found.flat();
@@ -52,7 +52,7 @@ async function objectsOf(kube: KubeClient, envId: string): Promise<string[]> {
  * Terminating (pvc-protection) until its clone and snapshot are gone. Wait for all of them to go.
  */
 async function probeObjectsGone(kube: KubeClient): Promise<void> {
-  const selector = `?labelSelector=${encodeURIComponent("hangar.dev/role=probe")}`;
+  const selector = `?labelSelector=${encodeURIComponent("islet.dev/role=probe")}`;
   const left = async () => {
     const lists = await Promise.all(
       [paths.pvcs(namespace), `/apis/snapshot.storage.k8s.io/v1/namespaces/${namespace}/volumesnapshots`].map((kind) =>
@@ -72,7 +72,7 @@ describe.skipIf(!kubeconfig)("disks on a real cluster", () => {
   });
 
   it("probes the default storage class, saying why what does not work does not", async () => {
-    const client = inProcessClient(kubernetesProvider({ config: { kubeconfig, namespace, bundleImage: "hangar-bundle:dev" }, client: admin, diskWaitMs: 60_000 }));
+    const client = inProcessClient(kubernetesProvider({ config: { kubeconfig, namespace, bundleImage: "islet-bundle:dev" }, client: admin, diskWaitMs: 60_000 }));
     const result = await client.call("probe", {});
     log(`probe: ${JSON.stringify(result)}`);
     expect(result.scope.namespace).toBe(namespace);
@@ -87,7 +87,7 @@ describe.skipIf(!kubeconfig)("disks on a real cluster", () => {
   }, 180_000);
 
   it("refuses a disk copy the default class cannot make as unsupported, having made nothing", async () => {
-    const client = inProcessClient(kubernetesProvider({ config: { kubeconfig, namespace, bundleImage: "hangar-bundle:dev" }, client: admin }));
+    const client = inProcessClient(kubernetesProvider({ config: { kubeconfig, namespace, bundleImage: "islet-bundle:dev" }, client: admin }));
     const probe = await client.call("probe", {});
     if (probe.results["fork.volume-clone"]?.available && probe.results["fork.volume-snapshot"]?.available) return log("the default class copies disks both ways: nothing to refuse here");
     const { envId: source } = await client.call("create", create("disk-source"));
@@ -100,8 +100,8 @@ describe.skipIf(!kubeconfig)("disks on a real cluster", () => {
       expect(refused).toMatchObject({ code: "unsupported", retryable: false });
       expect(refused!.message).toBe(probe.results[`fork.${method}`]!.reason!);
     }
-    const objects = (await admin.request<{ items?: KubeObject[] }>("GET", `${paths.secrets(namespace)}?labelSelector=hangar.dev%2Frole%3Denvironment`)).items ?? [];
-    expect(objects.map((o) => o.metadata.labels?.["hangar.dev/env-id"]).filter((id) => id !== source && made.every((m) => m.envId !== id))).toEqual([]);
+    const objects = (await admin.request<{ items?: KubeObject[] }>("GET", `${paths.secrets(namespace)}?labelSelector=islet.dev%2Frole%3Denvironment`)).items ?? [];
+    expect(objects.map((o) => o.metadata.labels?.["islet.dev/env-id"]).filter((id) => id !== source && made.every((m) => m.envId !== id))).toEqual([]);
   }, 180_000);
 
   describe.skipIf(!storageClass)(`with CSI storage class ${storageClass}, as a namespace admin`, () => {
@@ -123,9 +123,9 @@ describe.skipIf(!kubeconfig)("disks on a real cluster", () => {
       const token = kubectl("create", "token", SA, "-n", namespace, "--duration", "1h");
       const adminAuth = loadKubeAuth({ kubeconfig: kubeconfig! });
       kube = kubeClient(kubeAuthFromValues({ server: adminAuth.server, ...(adminAuth.ca ? { ca: adminAuth.ca.toString("utf8") } : {}), token }));
-      client = inProcessClient(kubernetesProvider({ config: { namespace, bundleImage: "hangar-bundle:dev", storageClass }, client: kube, diskWaitMs: 90_000 }));
+      client = inProcessClient(kubernetesProvider({ config: { namespace, bundleImage: "islet-bundle:dev", storageClass }, client: kube, diskWaitMs: 90_000 }));
       // The account loses rights below, and its Role goes before the cleanup runs: delete as the admin.
-      const cleaner = inProcessClient(kubernetesProvider({ config: { namespace, bundleImage: "hangar-bundle:dev", storageClass }, client: admin }));
+      const cleaner = inProcessClient(kubernetesProvider({ config: { namespace, bundleImage: "islet-bundle:dev", storageClass }, client: admin }));
 
       const probe = await client.call("probe", {});
       log(`probe as ${SA}: ${JSON.stringify(probe.results)}`);

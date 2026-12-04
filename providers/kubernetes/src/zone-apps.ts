@@ -1,21 +1,21 @@
 import { parseAllDocuments } from "yaml";
-import { HangarError, zoneLabels, type ZoneApp, type ComputeSize } from "@hangar/protocol";
-import { parseSize } from "@hangar/core";
+import { IsletError, zoneLabels, type ZoneApp, type ComputeSize } from "@islet/protocol";
+import { parseSize } from "@islet/core";
 import type { KubernetesConfig } from "./config.ts";
 import type { KubeClient, KubeObject } from "./kube.ts";
 
 /**
- * Apps in a `namespace` zone. Hangar is the only writer: the zone's own credentials can read, follow logs,
- * exec and port-forward, nothing more. Every object an app deploys is applied by Hangar (server-side apply,
- * field manager `hangar`), labelled with its zone and app, and recorded in the app's inventory ConfigMap.
+ * Apps in a `namespace` zone. Islet is the only writer: the zone's own credentials can read, follow logs,
+ * exec and port-forward, nothing more. Every object an app deploys is applied by Islet (server-side apply,
+ * field manager `islet`), labelled with its zone and app, and recorded in the app's inventory ConfigMap.
  * Removing the app, or the zone, deletes exactly that inventory, in a shared namespace too.
  */
 
 const APPLY = { contentType: "application/apply-patch+yaml" };
-export const inventoryName = (zoneId: string, app: string) => `hangar-app-${zoneId}-${app}`;
+export const inventoryName = (zoneId: string, app: string) => `islet-app-${zoneId}-${app}`;
 
 /**
- * Kinds an app may not bring: the zone's own limits and access are Hangar's, and a DaemonSet's (or an
+ * Kinds an app may not bring: the zone's own limits and access are Islet's, and a DaemonSet's (or an
  * autoscaler's) size is not the manifest's to state, so it could not be checked against the zone's.
  */
 const REFUSED_KINDS = new Set(["Namespace", "ResourceQuota", "LimitRange", "NetworkPolicy", "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding", "DaemonSet", "HorizontalPodAutoscaler"]);
@@ -80,12 +80,12 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
     let kinds = discovery.get(apiVersion);
     if (!kinds) {
       const list = await kube.request<{ resources?: { name: string; kind: string; namespaced: boolean }[] } | undefined>("GET", base(apiVersion), undefined, { allow404: true });
-      if (!list) throw new HangarError("invalid_spec", `the cluster does not serve ${apiVersion}`, { path: "manifest" });
+      if (!list) throw new IsletError("invalid_spec", `the cluster does not serve ${apiVersion}`, { path: "manifest" });
       kinds = new Map(list.resources?.filter((r) => !r.name.includes("/")).map((r) => [r.kind, { resource: r.name, namespaced: r.namespaced }]) ?? []);
       discovery.set(apiVersion, kinds);
     }
     const found = kinds.get(kind);
-    if (!found) throw new HangarError("invalid_spec", `the cluster has no ${kind} in ${apiVersion}`, { path: "manifest" });
+    if (!found) throw new IsletError("invalid_spec", `the cluster has no ${kind} in ${apiVersion}`, { path: "manifest" });
     return found;
   };
 
@@ -93,23 +93,23 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
   const prepare = (manifest: string, zoneId: string, envId: string, app: string, namespace: string): KubeObject[] => {
     const docs = parseAllDocuments(manifest);
     const objects: KubeObject[] = [];
-    const labels = { ...zoneLabels(zoneId, envId), "hangar.dev/app": app, "hangar.dev/managed": "true" };
+    const labels = { ...zoneLabels(zoneId, envId), "islet.dev/app": app, "islet.dev/managed": "true" };
     for (const doc of docs) {
-      if (doc.errors.length) throw new HangarError("invalid_spec", `manifest: ${doc.errors[0]!.message}`, { path: "manifest" });
+      if (doc.errors.length) throw new IsletError("invalid_spec", `manifest: ${doc.errors[0]!.message}`, { path: "manifest" });
       const value = doc.toJS() as unknown;
       if (value === null || value === undefined) continue;
       const list = isObject(value) && value.kind === "List" && Array.isArray(value.items) ? (value.items as unknown[]) : [value];
       for (const item of list) {
         if (!isObject(item) || typeof item.apiVersion !== "string" || typeof item.kind !== "string" || !isObject(item.metadata) || typeof item.metadata.name !== "string") {
-          throw new HangarError("invalid_spec", "every manifest object needs apiVersion, kind and metadata.name", { path: "manifest" });
+          throw new IsletError("invalid_spec", "every manifest object needs apiVersion, kind and metadata.name", { path: "manifest" });
         }
         const group = item.apiVersion.includes("/") ? item.apiVersion.split("/")[0]! : "";
         if (REFUSED_KINDS.has(item.kind) || REFUSED_GROUPS.has(group)) {
-          throw new HangarError("policy_denied", `${item.kind} ${item.metadata.name}: a zone's access, quota and network policy are Hangar's, not an app's`, { path: "manifest" });
+          throw new IsletError("policy_denied", `${item.kind} ${item.metadata.name}: a zone's access, quota and network policy are Islet's, not an app's`, { path: "manifest" });
         }
         const metadata = item.metadata as Record<string, unknown>;
         if (metadata.namespace !== undefined && metadata.namespace !== namespace) {
-          throw new HangarError("invalid_spec", `${item.kind} ${String(metadata.name)} names namespace ${String(metadata.namespace)}; an app lives in its zone (${namespace})`, { path: "manifest" });
+          throw new IsletError("invalid_spec", `${item.kind} ${String(metadata.name)} names namespace ${String(metadata.namespace)}; an app lives in its zone (${namespace})`, { path: "manifest" });
         }
         const stamped = structuredClone(item) as Record<string, unknown> & KubeObject;
         stamped.metadata = { ...(stamped.metadata as object), namespace, labels: { ...((stamped.metadata as { labels?: Record<string, string> }).labels ?? {}), ...labels } } as unknown as KubeObject["metadata"];
@@ -137,7 +137,7 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
         objects.push(stamped);
       }
     }
-    if (!objects.length) throw new HangarError("invalid_spec", "the manifest has no objects", { path: "manifest" });
+    if (!objects.length) throw new IsletError("invalid_spec", "the manifest has no objects", { path: "manifest" });
     return objects;
   };
 
@@ -153,8 +153,8 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
   };
 
   const appNames = async (zoneId: string, namespace: string): Promise<string[]> => {
-    const maps = await kube.request<{ items?: KubeObject[] }>("GET", `/api/v1/namespaces/${namespace}/configmaps?labelSelector=${encodeURIComponent(`hangar.dev/zone=${zoneId},hangar.dev/role=app-inventory`)}`);
-    return (maps.items ?? []).map((m) => m.metadata.labels?.["hangar.dev/app"]).filter((n): n is string => !!n).sort();
+    const maps = await kube.request<{ items?: KubeObject[] }>("GET", `/api/v1/namespaces/${namespace}/configmaps?labelSelector=${encodeURIComponent(`islet.dev/zone=${zoneId},islet.dev/role=app-inventory`)}`);
+    return (maps.items ?? []).map((m) => m.metadata.labels?.["islet.dev/app"]).filter((n): n is string => !!n).sort();
   };
 
   /** Everything the zone's apps may use together, from their inventories, optionally leaving one out. */
@@ -200,7 +200,7 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
     );
     // Pods of the app's workloads tell crash loops and image errors apart from still starting.
     const pods = await kube
-      .request<{ items?: KubeObject[] }>("GET", `/api/v1/namespaces/${namespace}/pods?labelSelector=${encodeURIComponent(`hangar.dev/zone=${zoneId},hangar.dev/app=${app}`)}`)
+      .request<{ items?: KubeObject[] }>("GET", `/api/v1/namespaces/${namespace}/pods?labelSelector=${encodeURIComponent(`islet.dev/zone=${zoneId},islet.dev/app=${app}`)}`)
       .then((list) => list.items ?? [], () => [] as KubeObject[]);
     const broken = pods.map((p) => statusOf("Pod", p).status).find((s) => s && /BackOff|Err|Invalid|Failed/.test(s));
     const ready = objects.every((o) => o.ready !== false);
@@ -218,7 +218,7 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
 
     async deploy(zoneId: string, envId: string, app: string, manifest: string, namespace: string, now: string, size: ComputeSize): Promise<ZoneApp> {
       const objects = prepare(manifest, zoneId, envId, app, namespace);
-      // The zone's size holds because Hangar is the only writer: it adds up every app before applying one.
+      // The zone's size holds because Islet is the only writer: it adds up every app before applying one.
       const mine = objects.reduce((sum, o) => {
         const f = footprintOf(o as unknown as Record<string, unknown>);
         return { cpus: sum.cpus + f.cpus, memory: sum.memory + f.memory };
@@ -227,7 +227,7 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
       const cpus = Math.round((others.cpus + mine.cpus) * 1000) / 1000;
       const memory = others.memory + mine.memory;
       if (cpus > size.cpus || memory > parseSize(size.memory)) {
-        throw new HangarError(
+        throw new IsletError(
           "quota_exceeded",
           `the zone holds ${size.cpus} CPUs and ${size.memory}; with this app its apps would need ${cpus} CPUs and ${Math.ceil(memory / 1e6)}MB (limits × replicas). Lower the app's limits or replicas, or resize the zone`,
           { path: "manifest" },
@@ -236,13 +236,13 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
       const items: InventoryItem[] = [];
       for (const object of objects) {
         const { resource, namespaced } = await resourceFor(object.apiVersion as string, object.kind as string);
-        if (!namespaced) throw new HangarError("policy_denied", `${String(object.kind)} ${object.metadata.name} is cluster-scoped; an app lives in its zone's namespace`, { path: "manifest" });
+        if (!namespaced) throw new IsletError("policy_denied", `${String(object.kind)} ${object.metadata.name} is cluster-scoped; an app lives in its zone's namespace`, { path: "manifest" });
         items.push({ apiVersion: object.apiVersion as string, kind: object.kind as string, name: object.metadata.name, resource });
       }
       const seen = new Set<string>();
       for (const item of items) {
         const key = `${item.kind}/${item.name}`;
-        if (seen.has(key)) throw new HangarError("invalid_spec", `${key} appears twice in the manifest`, { path: "manifest" });
+        if (seen.has(key)) throw new IsletError("invalid_spec", `${key} appears twice in the manifest`, { path: "manifest" });
         seen.add(key);
       }
       // The inventory is written before anything is applied: an object is never live without being on it.
@@ -251,16 +251,16 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
       const inventory = (list: InventoryItem[]) => ({
         apiVersion: "v1",
         kind: "ConfigMap",
-        metadata: { name: inventoryName(zoneId, app), namespace, labels: { ...zoneLabels(zoneId, envId), "hangar.dev/app": app, "hangar.dev/role": "app-inventory" } },
+        metadata: { name: inventoryName(zoneId, app), namespace, labels: { ...zoneLabels(zoneId, envId), "islet.dev/app": app, "islet.dev/role": "app-inventory" } },
         data: { objects: JSON.stringify(list), deployedAt: now, footprint: JSON.stringify(mine) },
       });
-      await kube.request("PATCH", `/api/v1/namespaces/${namespace}/configmaps/${inventoryName(zoneId, app)}?fieldManager=hangar&force=true`, inventory(union), APPLY);
+      await kube.request("PATCH", `/api/v1/namespaces/${namespace}/configmaps/${inventoryName(zoneId, app)}?fieldManager=islet&force=true`, inventory(union), APPLY);
       for (const [i, object] of objects.entries()) {
-        await kube.request("PATCH", `${objectPath(items[i]!, namespace)}?fieldManager=hangar&force=true`, object, APPLY);
+        await kube.request("PATCH", `${objectPath(items[i]!, namespace)}?fieldManager=islet&force=true`, object, APPLY);
       }
       // What the new manifest no longer lists goes, then the inventory is exactly what is live.
       for (const gone of previous.filter((p) => !seen.has(`${p.kind}/${p.name}`))) await remove(objectPath(gone, namespace));
-      await kube.request("PATCH", `/api/v1/namespaces/${namespace}/configmaps/${inventoryName(zoneId, app)}?fieldManager=hangar&force=true`, inventory(items), APPLY);
+      await kube.request("PATCH", `/api/v1/namespaces/${namespace}/configmaps/${inventoryName(zoneId, app)}?fieldManager=islet&force=true`, inventory(items), APPLY);
       return (await view(zoneId, app, namespace))!;
     },
 
@@ -278,7 +278,7 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
     },
 
     async logs(zoneId: string, app: string, namespace: string, tail: number) {
-      const pods = (await kube.request<{ items?: KubeObject[] }>("GET", `/api/v1/namespaces/${namespace}/pods?labelSelector=${encodeURIComponent(`hangar.dev/zone=${zoneId},hangar.dev/app=${app}`)}`)).items ?? [];
+      const pods = (await kube.request<{ items?: KubeObject[] }>("GET", `/api/v1/namespaces/${namespace}/pods?labelSelector=${encodeURIComponent(`islet.dev/zone=${zoneId},islet.dev/app=${app}`)}`)).items ?? [];
       const sources: { source: string; lines: string[] }[] = [];
       for (const pod of pods.filter((p) => !p.metadata.deletionTimestamp).slice(0, 5)) {
         for (const container of ((pod.spec as { containers?: { name: string }[] } | undefined)?.containers ?? []).slice(0, 4)) {

@@ -5,7 +5,7 @@ import {
   ChangePasswordRequest,
   CreateApiTokenRequest,
   CreateInviteRequest,
-  HangarError,
+  IsletError,
   LoginRequest,
   SessionRequest,
   type ApiToken,
@@ -16,8 +16,8 @@ import {
   type Me,
   type Policy,
   type TokenScope,
-} from "@hangar/protocol";
-import { parseDuration, parseOrThrow } from "@hangar/core";
+} from "@islet/protocol";
+import { parseDuration, parseOrThrow } from "@islet/core";
 import { USER_ID, type BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
 import { bearer, chainAuthenticator, staticTokenVerifier, type Authenticator, type Principal, type Verifier } from "./auth.ts";
@@ -142,7 +142,7 @@ interface SignInProvider {
   oidc?: OidcProvider;
 }
 
-/** An identity a provider vouched for, before it is mapped to a Hangar user. */
+/** An identity a provider vouched for, before it is mapped to an Islet user. */
 interface VerifiedIdentity {
   providerId: string;
   source: UserSource;
@@ -170,20 +170,20 @@ export interface FinishedSignIn extends StartedSession {
 }
 
 /**
- * The console's session cookie. On https it is `__Host-hangar_session`: Secure, Path=/ and host-only by its prefix,
+ * The console's session cookie. On https it is `__Host-islet_session`: Secure, Path=/ and host-only by its prefix,
  * so no other host (an environment's preview under a shared parent domain) can set or shadow it. Plain http (a
- * laptop's `http://127.0.0.1`) cannot have a Secure cookie, so there it is `hangar_session`, host-only too; cookies
+ * laptop's `http://127.0.0.1`) cannot have a Secure cookie, so there it is `islet_session`, host-only too; cookies
  * ignore ports, so the gateway must then be on another host name (examples/local: `localhost` against
  * `127.0.0.1`), and the broker warns at startup when it is not. The gateway strips both names either way.
  */
-export const SESSION_COOKIES = ["__Host-hangar_session", "hangar_session"] as const;
+export const SESSION_COOKIES = ["__Host-islet_session", "islet_session"] as const;
 export const sessionCookieName = (publicUrl: string) => (publicUrl.startsWith("https:") ? SESSION_COOKIES[0] : SESSION_COOKIES[1]);
 /**
  * The OIDC sign-in flow's cookie, which ties the callback to the browser that started it. On https it is
- * `__Host-hangar_oidc` (Secure, Path=/, host-only), which a sibling host cannot set: otherwise one could toss its
+ * `__Host-islet_oidc` (Secure, Path=/, host-only), which a sibling host cannot set: otherwise one could toss its
  * own flow's cookie into a visitor's browser and sign them in as itself (login CSRF).
  */
-export const OIDC_COOKIES = ["__Host-hangar_oidc", "hangar_oidc"] as const;
+export const OIDC_COOKIES = ["__Host-islet_oidc", "islet_oidc"] as const;
 export const oidcCookieName = (publicUrl: string) => (publicUrl.startsWith("https:") ? OIDC_COOKIES[0] : OIDC_COOKIES[1]);
 export const OIDC_CALLBACK_PATH = "/v1/auth/oidc/callback";
 const FLOW_TTL_MS = 10 * 60_000;
@@ -239,7 +239,7 @@ export class Accounts {
     const { auth } = options.config;
     this.#providers = auth.providers.map((p): SignInProvider => {
       if (p.kind === "ldap") return { id: p.id, kind: "ldap", label: p.label ?? "Directory (LDAP)", password: ldapBackend(p, env), emailVerified: p.emailVerified };
-      if (p.kind === "password") return { id: p.id, kind: "password", label: p.label ?? "Hangar account", password: localPasswordBackend(options.store) };
+      if (p.kind === "password") return { id: p.id, kind: "password", label: p.label ?? "Islet account", password: localPasswordBackend(options.store) };
       return { id: p.id, kind: "oidc", label: p.label ?? p.id, oidc: new OidcProvider(p, { ...(options.fetch ? { fetch: options.fetch } : {}), env, now: options.now }) };
     });
     if (options.passwordBackend) {
@@ -318,7 +318,7 @@ export class Accounts {
     return this.#providers.some((p) => p.password);
   }
 
-  /** The OIDC provider the CLI signs in with (device flow), for /.well-known/hangar. */
+  /** The OIDC provider the CLI signs in with (device flow), for /.well-known/islet. */
   get cliOidc(): { issuer: string; clientId: string } | undefined {
     const provider = this.#providers.find((p) => p.oidc?.config.cliClientId);
     return provider ? { issuer: provider.oidc!.config.issuer, clientId: provider.oidc!.config.cliClientId! } : undefined;
@@ -335,23 +335,23 @@ export class Accounts {
   /** The console's cookie: a console session, and nothing else. */
   async cookieSession(token: string): Promise<Principal> {
     const principal = await this.#session(token, true);
-    if (!principal) throw new HangarError("unauthorized", "the session cookie is not a console session; sign in again");
+    if (!principal) throw new IsletError("unauthorized", "the session cookie is not a console session; sign in again");
     return principal;
   }
 
   async #session(token: string, fromCookie: boolean): Promise<Principal | undefined> {
     const console = token.startsWith(CONSOLE_SESSION_PREFIX);
     if (!console && !(token.startsWith(SESSION_PREFIX) && !fromCookie)) return undefined;
-    if (console && !fromCookie) throw new HangarError("unauthorized", "a console session works only as the console's cookie; for scripts, make an API token (hangar token create)");
+    if (console && !fromCookie) throw new IsletError("unauthorized", "a console session works only as the console's cookie; for scripts, make an API token (islet token create)");
     const user = await this.#store.sessionUser(sha256Hex(token), this.#iso());
-    if (!user) throw new HangarError("unauthorized", "the session has expired or was signed out; sign in again");
+    if (!user) throw new IsletError("unauthorized", "the session has expired or was signed out; sign in again");
     return { id: user.id, name: user.name, email: user.email, admin: user.admin, via: "session", sessionExpiresAt: user.sessionExpiresAt };
   }
 
   async #apiToken(token: string): Promise<Principal | undefined> {
     if (!token.startsWith(API_TOKEN_PREFIX)) return undefined;
     const found = await this.#store.apiTokenUser(sha256Hex(token), this.#iso());
-    if (!found) throw new HangarError("unauthorized", "invalid or expired API token");
+    if (!found) throw new IsletError("unauthorized", "invalid or expired API token");
     const now = this.#now();
     if (now - (this.#touched.get(found.token.id) ?? 0) > TOUCH_EVERY_MS) {
       this.#touched.set(found.token.id, now);
@@ -363,7 +363,7 @@ export class Accounts {
     return { id: user.id, name: user.name, email: user.email, admin: user.admin && full, via: "api-token", tokenId: row.id, ...(full ? {} : { scopes: row.scopes }), ...(row.limits ? { limits: row.limits } : {}) };
   }
 
-  /** An ID token from the CLI's device flow: the identity it names, mapped to its Hangar user like any sign-in. */
+  /** An ID token from the CLI's device flow: the identity it names, mapped to its Islet user like any sign-in. */
   async #oidcBearer(oidc: OidcProvider, token: string): Promise<Principal | undefined> {
     if (!/^[\w-]+\.[\w-]+\.[\w-]*$/.test(token)) return undefined;
     const identity = await oidc.verifyBearer(token);
@@ -373,7 +373,7 @@ export class Accounts {
   }
 
   /**
-   * The Hangar user an identity belongs to. Seen before: that user, its name and email refreshed. New: the
+   * The Islet user an identity belongs to. Seen before: that user, its name and email refreshed. New: the
    * user with the same verified email when the provider links by email and exactly one has it; otherwise a
    * new user, whose id is the provider's preferred one when it is free and usable, else that with a
    * number, so an identity at one provider never becomes another provider's user of the same name.
@@ -417,16 +417,16 @@ export class Accounts {
       const admin = identity.admin || this.#configuredAdmin(candidate, identity);
       if (await this.#store.insertUser({ id: candidate, name: identity.name, email: identity.email, emailVerified: this.#emailVerified(identity), admin, source: identity.source })) return candidate;
     }
-    throw new HangarError("conflict", "could not find a free user id for this sign-in; try again");
+    throw new IsletError("conflict", "could not find a free user id for this sign-in; try again");
   }
 
   #passwordProvider(id: string | undefined): SignInProvider {
     const provider = id ? this.#providers.find((p) => p.id === id) : this.#providers.find((p) => p.password);
     if (!provider) {
-      if (!this.passwordLogin) throw new HangarError("not_found", "password sign-in is not enabled on this broker");
-      throw new HangarError("not_found", `no sign-in provider ${id}; GET /v1/auth/providers lists them`);
+      if (!this.passwordLogin) throw new IsletError("not_found", "password sign-in is not enabled on this broker");
+      throw new IsletError("not_found", `no sign-in provider ${id}; GET /v1/auth/providers lists them`);
     }
-    if (!provider.password) throw new HangarError("invalid_spec", `sign-in provider ${provider.id} signs in through the browser, not with a password`, { path: "provider" });
+    if (!provider.password) throw new IsletError("invalid_spec", `sign-in provider ${provider.id} signs in through the browser, not with a password`, { path: "provider" });
     return provider;
   }
 
@@ -437,18 +437,18 @@ export class Accounts {
     const retryAfterSeconds = await this.#limiter.reserve(username, clientAddress);
     if (retryAfterSeconds > 0) {
       // The HTTP layer turns retryAfterSeconds into a Retry-After header.
-      throw Object.assign(new HangarError("quota_exceeded", `too many failed sign-ins; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
+      throw Object.assign(new IsletError("quota_exceeded", `too many failed sign-ins; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
     }
     const started = this.#now();
     let identity;
     try {
       identity = await provider.password!.verify(username, password);
     } catch (error) {
-      const wrong = error instanceof HangarError && error.code === "unauthorized";
+      const wrong = error instanceof IsletError && error.code === "unauthorized";
       if (!wrong) await this.#limiter.release(username, clientAddress);
       const wait = this.#floorMs - (this.#now() - started);
       if (wait > 0) await sleep(wait);
-      throw wrong ? new HangarError("unauthorized", INVALID_LOGIN, { retryable: false }) : error;
+      throw wrong ? new IsletError("unauthorized", INVALID_LOGIN, { retryable: false }) : error;
     }
     await this.#limiter.succeeded(username, clientAddress);
     const source: UserSource = provider.kind === "password" ? "password" : "ldap";
@@ -468,7 +468,7 @@ export class Accounts {
     const raw = (body ?? {}) as { username?: unknown };
     const attempted = typeof raw.username === "string" ? raw.username.slice(0, 200) : "";
     return this.#audited(attempted || "(none)", "auth.login", async () => {
-      if (!this.passwordLogin) throw new HangarError("not_found", "password sign-in is not enabled on this broker");
+      if (!this.passwordLogin) throw new IsletError("not_found", "password sign-in is not enabled on this broker");
       const request = parseOrThrow(LoginRequest, body, "login");
       const { token, expiresAt, user } = await this.#passwordSignIn(request, clientAddress, false, false);
       return { token, expiresAt, user };
@@ -480,7 +480,7 @@ export class Accounts {
     const raw = (body ?? {}) as { username?: unknown };
     const attempted = typeof raw.username === "string" ? raw.username.slice(0, 200) : "";
     return this.#audited(attempted || "(none)", "auth.login", async () => {
-      if (!this.passwordLogin) throw new HangarError("not_found", "password sign-in is not enabled on this broker");
+      if (!this.passwordLogin) throw new IsletError("not_found", "password sign-in is not enabled on this broker");
       const request = parseOrThrow(SessionRequest, body, "session");
       return this.#passwordSignIn(request, clientAddress, request.remember, true);
     });
@@ -496,20 +496,20 @@ export class Accounts {
     const expected = Buffer.from(this.csrf(sessionToken));
     const presented = Buffer.from(header ?? "");
     if (presented.length !== expected.length || !timingSafeEqual(presented, expected)) {
-      throw new HangarError("forbidden", "this request needs the X-Hangar-CSRF header from GET /v1/auth/session; reload the console");
+      throw new IsletError("forbidden", "this request needs the X-Islet-CSRF header from GET /v1/auth/session; reload the console");
     }
   }
 
   /** GET /v1/auth/session: the console's view of its own session. */
   consoleSession(user: Principal, sessionToken: string): ConsoleSession {
-    if (user.via !== "session" || !user.sessionExpiresAt) throw new HangarError("unauthorized", "no console session; sign in");
+    if (user.via !== "session" || !user.sessionExpiresAt) throw new IsletError("unauthorized", "no console session; sign in");
     return { user: this.me(user), expiresAt: user.sessionExpiresAt, csrf: this.csrf(sessionToken) };
   }
 
   /** GET /v1/auth/oidc/{id}/start: where to send the browser, and the nonce for its flow cookie. */
   async oidcStart(providerId: string, returnTo: string | null, remember: boolean): Promise<{ location: string; browserNonce: string }> {
     const provider = this.#providers.find((p) => p.id === providerId && p.oidc);
-    if (!provider) throw new HangarError("not_found", `no browser sign-in provider ${providerId}; GET /v1/auth/providers lists them`);
+    if (!provider) throw new IsletError("not_found", `no browser sign-in provider ${providerId}; GET /v1/auth/providers lists them`);
     const [state, nonce, verifier, browserNonce] = [randomToken(), randomToken(), randomToken(), randomToken()];
     await this.#store.insertOidcFlow(sha256Hex(state), {
       providerId,
@@ -537,7 +537,7 @@ export class Accounts {
     const state = params.get("state") ?? "";
     const flow = state ? await this.#store.takeOidcFlow(sha256Hex(state), this.#iso()) : undefined;
     return this.#audited(flow ? `oidc:${flow.providerId}` : "(none)", "auth.oidc", async () => {
-      const failed = (why: string) => new HangarError("unauthorized", `the sign-in did not complete: ${why}; start again from the sign-in page`);
+      const failed = (why: string) => new IsletError("unauthorized", `the sign-in did not complete: ${why}; start again from the sign-in page`);
       if (!flow) throw failed("it is unknown, already used or expired");
       if (!browserNonce || sha256Hex(browserNonce) !== flow.browserHash) throw failed("it was started in another browser");
       const error = params.get("error");
@@ -556,22 +556,22 @@ export class Accounts {
   async createInvite(user: Principal, body: unknown): Promise<Invite> {
     const request = parseOrThrow(CreateInviteRequest, body, "invite");
     return this.#audited(user.id, `auth.invite:${request.user}`, async () => {
-      if (!user.admin) throw new HangarError("forbidden", "only admins invite people");
+      if (!user.admin) throw new IsletError("forbidden", "only admins invite people");
       const provider = this.#providers.find((p) => p.kind === "password");
-      if (!provider) throw new HangarError("not_found", "local accounts are not enabled: add a password sign-in provider to auth.providers");
+      if (!provider) throw new IsletError("not_found", "local accounts are not enabled: add a password sign-in provider to auth.providers");
       // An existing user (from LDAP or OIDC) gets a local password only by an admin's choice: this invite is that choice.
       // An org's slug is never a user's id, nor a static token's user anyone's but that token's.
-      if (this.#staticUsers.has(request.user) || (await this.#store.orgBySlug(request.user))) throw new HangarError("conflict", `${request.user} is taken; choose another id`, { path: "user" });
+      if (this.#staticUsers.has(request.user) || (await this.#store.orgBySlug(request.user))) throw new IsletError("conflict", `${request.user} is taken; choose another id`, { path: "user" });
       const token = newSecret("hgi_");
       const expiresAt = this.#iso(request.expiresInHours * 3_600_000);
       // An existing account's invite is a reset: always for a local one; for one that signs in elsewhere only when the
       // admin says so, since whoever signs in there keeps the account too.
       const existing = await this.#store.getUser(request.user);
-      if (!existing && request.reset) throw new HangarError("not_found", `there is no account ${request.user} to reset; leave out reset to invite someone new`, { path: "reset" });
+      if (!existing && request.reset) throw new IsletError("not_found", `there is no account ${request.user} to reset; leave out reset to invite someone new`, { path: "reset" });
       const elsewhere = existing ? (await this.#store.identityProvidersOf(request.user)).filter((id) => id !== provider.id) : [];
       if (elsewhere.length && !request.reset) {
         const labels = [...new Set(elsewhere.map((id) => this.#providers.find((p) => p.id === id)?.label ?? id))].join(" and ");
-        throw new HangarError("conflict", `${request.user} is an existing account that signs in with ${labels}: an invite for it resets its password, and whoever signs in there keeps the account; send reset: true if that is meant, or invite another id`, { path: "reset" });
+        throw new IsletError("conflict", `${request.user} is an existing account that signs in with ${labels}: an invite for it resets its password, and whoever signs in there keeps the account; send reset: true if that is meant, or invite another id`, { path: "reset" });
       }
       const reset = !!existing;
       await this.#store.insertInvite(sha256Hex(token), { userId: request.user, name: request.name, email: request.email, admin: request.admin, createdBy: user.id, expiresAt, keepTokens: request.keepTokens, reset });
@@ -584,18 +584,18 @@ export class Accounts {
     const request = parseOrThrow(AcceptInviteRequest, body, "invite");
     const peeked = await this.#store.peekInvite(sha256Hex(request.token), this.#iso());
     return this.#audited(peeked?.userId ?? "(none)", "auth.invite.accept", async () => {
-      const unknown = () => new HangarError("unauthorized", "this invite link is unknown, already used or expired; ask for a new one");
+      const unknown = () => new IsletError("unauthorized", "this invite link is unknown, already used or expired; ask for a new one");
       if (!peeked) throw unknown();
       const provider = this.#providers.find((p) => p.kind === "password");
-      if (!provider) throw new HangarError("not_found", "local accounts are not enabled on this broker");
+      if (!provider) throw new IsletError("not_found", "local accounts are not enabled on this broker");
       // A password that will be refused leaves the invite to try again with; only one that is set uses it up.
       checkNewPassword(peeked.userId, request.password);
       // An org may have taken the id since the invite was made.
-      if (await this.#store.orgBySlug(peeked.userId)) throw new HangarError("conflict", `${peeked.userId} has since been taken; ask for an invite with another id`);
+      if (await this.#store.orgBySlug(peeked.userId)) throw new IsletError("conflict", `${peeked.userId} has since been taken; ask for an invite with another id`);
       // An invite for a new account never hands over one that someone signs in to elsewhere (an identity provider,
       // the directory) and that came to hold the id since; an admin's invite made for that account is a reset of it.
       if (!peeked.reset && (await this.#store.identityProvidersOf(peeked.userId)).some((id) => id !== provider.id)) {
-        throw new HangarError("conflict", `${peeked.userId} has since become an account that signs in elsewhere; ask an admin for a new invite (made now, it resets that account's password) or for one with another id`);
+        throw new IsletError("conflict", `${peeked.userId} has since become an account that signs in elsewhere; ask an admin for a new invite (made now, it resets that account's password) or for one with another id`);
       }
       const invite = await this.#store.takeInvite(sha256Hex(request.token), this.#iso());
       if (!invite) throw unknown();
@@ -618,13 +618,13 @@ export class Accounts {
     await this.#audited(user.id, "auth.password", async () => {
       const provider = this.#providers.find((p) => p.kind === "password");
       const hash = await this.#store.passwordHash(user.id);
-      if (!provider || !hash) throw new HangarError("not_found", "this account has no Hangar password: it signs in through its directory or identity provider");
+      if (!provider || !hash) throw new IsletError("not_found", "this account has no Islet password: it signs in through its directory or identity provider");
       // The current password is a password check like a sign-in's, and counts against the same limits.
       const retryAfterSeconds = await this.#limiter.reserve(user.id, clientAddress);
       if (retryAfterSeconds > 0) {
-        throw Object.assign(new HangarError("quota_exceeded", `too many wrong passwords; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
+        throw Object.assign(new IsletError("quota_exceeded", `too many wrong passwords; try again in ${retryAfterSeconds}s`, { retryable: true }), { retryAfterSeconds });
       }
-      if (!(await Bun.password.verify(request.current, hash).catch(() => false))) throw new HangarError("unauthorized", "the current password is wrong");
+      if (!(await Bun.password.verify(request.current, hash).catch(() => false))) throw new IsletError("unauthorized", "the current password is wrong");
       await this.#limiter.succeeded(user.id, clientAddress);
       checkNewPassword(user.id, request.password);
       await this.#store.setPasswordHash(user.id, await hashPassword(request.password));
@@ -665,7 +665,7 @@ export class Accounts {
       // Every token expires: policy's longest when none is asked for, and never later.
       const maxDays = Math.floor(parseDuration(this.#policy().tokens.maxExpiry) / 86_400_000);
       if (request.expiresInDays !== undefined && request.expiresInDays > maxDays) {
-        throw new HangarError("policy_denied", `tokens expire within ${maxDays} days here (policy tokens.maxExpiry)`, { path: "expiresInDays" });
+        throw new IsletError("policy_denied", `tokens expire within ${maxDays} days here (policy tokens.maxExpiry)`, { path: "expiresInDays" });
       }
       const days = request.expiresInDays ?? maxDays;
       // Session and API-token users already have a row; static-token and OIDC users get one now.
@@ -682,7 +682,7 @@ export class Accounts {
 
   async deleteToken(user: Principal, id: string): Promise<void> {
     await this.#audited(user.id, `tokens.delete:${id}`, async () => {
-      if (!(await this.#store.deleteApiToken(user.id, id))) throw new HangarError("not_found", `token ${id} not found`);
+      if (!(await this.#store.deleteApiToken(user.id, id))) throw new IsletError("not_found", `token ${id} not found`);
     });
   }
 

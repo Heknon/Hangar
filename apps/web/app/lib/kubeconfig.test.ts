@@ -14,7 +14,7 @@ clusters:
     cluster:
       server: https://dev.example:6443
 users:
-  - name: hangar-sa
+  - name: islet-sa
     user:
       token: eyJhbGciOi
   - name: me-oidc
@@ -30,8 +30,8 @@ contexts:
   - name: prod
     context:
       cluster: prod-cluster
-      user: hangar-sa
-      namespace: hangar-envs
+      user: islet-sa
+      namespace: islet-envs
   - name: dev
     context:
       cluster: dev-cluster
@@ -47,7 +47,7 @@ describe("kubeconfig contexts", () => {
     const parsed = parseKubeconfig(KUBECONFIG);
     expect(parsed.currentContext).toBe("prod");
     expect(parsed.contexts).toEqual([
-      { name: "prod", cluster: "prod-cluster", user: "hangar-sa", namespace: "hangar-envs", server: "https://api.prod.example:6443", userAuth: "token" },
+      { name: "prod", cluster: "prod-cluster", user: "islet-sa", namespace: "islet-envs", server: "https://api.prod.example:6443", userAuth: "token" },
       { name: "dev", cluster: "dev-cluster", user: "me-oidc", server: "https://dev.example:6443", userAuth: "exec" },
       { name: "dev-cert", cluster: "dev-cluster", user: "cert-user", server: "https://dev.example:6443", userAuth: "clientCertificate" },
     ]);

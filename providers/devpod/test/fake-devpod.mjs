@@ -42,8 +42,8 @@ switch (verb) {
     if (!ws) fail(`workspace ${target} doesn't exist`);
     if (ws.state !== "Running") fail("workspace is not running");
     const command = flag("--command");
-    if (command.includes("cat > /run/hangar/.inputs.tmp")) ws.run.inputs = JSON.parse(stdin());
-    else if (command.includes("cat /run/hangar/bootstrap.json") && ws.run.inputs) {
+    if (command.includes("cat > /run/islet/.inputs.tmp")) ws.run.inputs = JSON.parse(stdin());
+    else if (command.includes("cat /run/islet/bootstrap.json") && ws.run.inputs) {
       process.stdout.write(JSON.stringify({ state: "ready", log: [], runtimes: [{ name: "t3-server", version: "0.0.40", kind: "ws", port: 8080, healthy: true }], updatedAt: "now" }));
     }
     save(state);

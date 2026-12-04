@@ -1,5 +1,5 @@
 /*
- * Hangar's site and docs. The tokens above are the console's own (apps/web/app/styles.css), copied at build
+ * Islet's site and docs. The tokens above are the console's own (apps/web/app/styles.css), copied at build
  * time; this file only lays out pages that are read rather than worked in: wider measure, larger prose, the
  * same hairlines, radii (4/6/8), spacing (4 8 12 16 24 32 48) and one accent for the primary action and focus.
  */
@@ -186,7 +186,7 @@ kbd {
   font-size: 15px;
   text-decoration: none;
 }
-.logo-door {
+.logo-sea {
   stroke: var(--accent);
 }
 .brand-sub {

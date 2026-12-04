@@ -5,7 +5,7 @@ import { PrometheusExporter } from "@opentelemetry/exporter-prometheus";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { MeterProvider, PeriodicExportingMetricReader, type MetricReader } from "@opentelemetry/sdk-metrics";
 import { metricLabels } from "./redact.ts";
-import { HANGAR_VERSION } from "./tracing.ts";
+import { ISLET_VERSION } from "./tracing.ts";
 
 export type Labels = Record<string, string | number | boolean | undefined>;
 
@@ -62,10 +62,10 @@ export function createMetrics(options: MetricsOptions): Metrics {
   const otlpUrl = options.otlpEndpoint ? `${options.otlpEndpoint.replace(/\/$/, "")}/v1/metrics` : (env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT ?? (otlpBase ? `${otlpBase.replace(/\/$/, "")}/v1/metrics` : undefined));
   if (otlpUrl) readers.push(new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter({ url: otlpUrl }), exportIntervalMillis: options.otlpIntervalMs ?? 30_000 }));
   const provider = new MeterProvider({
-    resource: resourceFromAttributes({ "service.name": options.service, "service.version": options.version ?? HANGAR_VERSION }),
+    resource: resourceFromAttributes({ "service.name": options.service, "service.version": options.version ?? ISLET_VERSION }),
     readers,
   });
-  const meter: Meter = provider.getMeter("hangar", HANGAR_VERSION);
+  const meter: Meter = provider.getMeter("islet", ISLET_VERSION);
   const unitOf = (unit: string | undefined) => (unit ? { unit } : {});
   return {
     counter(name, description, unit) {

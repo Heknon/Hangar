@@ -1,4 +1,4 @@
-// Package provider is the hangar/hangar Terraform provider: Hangar's templates, providers, tokens, shares,
+// Package provider is the islet/islet Terraform provider: Islet's templates, providers, tokens, shares,
 // orgs and their members, webhooks and gateways as resources, and a few things to read as data sources.
 package provider
 
@@ -6,15 +6,15 @@ import (
 	"context"
 	"os"
 
-	"github.com/hangar/terraform-provider-hangar/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/islet/terraform-provider-islet/internal/client"
 )
 
-type hangarProvider struct {
+type isletProvider struct {
 	version string
 }
 
@@ -25,24 +25,24 @@ type providerModel struct {
 
 // New answers the provider, for providerserver.
 func New(version string) func() provider.Provider {
-	return func() provider.Provider { return &hangarProvider{version: version} }
+	return func() provider.Provider { return &isletProvider{version: version} }
 }
 
-func (p *hangarProvider) Metadata(_ context.Context, _ provider.MetadataRequest, resp *provider.MetadataResponse) {
-	resp.TypeName = "hangar"
+func (p *isletProvider) Metadata(_ context.Context, _ provider.MetadataRequest, resp *provider.MetadataResponse) {
+	resp.TypeName = "islet"
 	resp.Version = p.version
 }
 
-func (p *hangarProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
+func (p *isletProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Manage a Hangar broker: templates, providers, tokens, shares, orgs, webhooks and gateways.",
+		Description: "Manage an Islet broker: templates, providers, tokens, shares, orgs, webhooks and gateways.",
 		Attributes: map[string]schema.Attribute{
 			"url": schema.StringAttribute{
-				Description: "The broker's URL, like https://hangar.example.com. Defaults to HANGAR_URL.",
+				Description: "The broker's URL, like https://islet.example.com. Defaults to ISLET_URL.",
 				Optional:    true,
 			},
 			"token": schema.StringAttribute{
-				Description: "An API token (hangar token create, or Account in the console). Defaults to HANGAR_TOKEN.",
+				Description: "An API token (islet token create, or Account in the console). Defaults to ISLET_TOKEN.",
 				Optional:    true,
 				Sensitive:   true,
 			},
@@ -50,13 +50,13 @@ func (p *hangarProvider) Schema(_ context.Context, _ provider.SchemaRequest, res
 	}
 }
 
-func (p *hangarProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
+func (p *isletProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
 	var config providerModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	url, token := os.Getenv("HANGAR_URL"), os.Getenv("HANGAR_TOKEN")
+	url, token := os.Getenv("ISLET_URL"), os.Getenv("ISLET_TOKEN")
 	if !config.URL.IsNull() && !config.URL.IsUnknown() {
 		url = config.URL.ValueString()
 	}
@@ -64,10 +64,10 @@ func (p *hangarProvider) Configure(ctx context.Context, req provider.ConfigureRe
 		token = config.Token.ValueString()
 	}
 	if url == "" {
-		resp.Diagnostics.AddError("No broker URL", "Set url in the provider block, or HANGAR_URL.")
+		resp.Diagnostics.AddError("No broker URL", "Set url in the provider block, or ISLET_URL.")
 	}
 	if token == "" {
-		resp.Diagnostics.AddError("No API token", "Set token in the provider block, or HANGAR_TOKEN. Create one with hangar token create.")
+		resp.Diagnostics.AddError("No API token", "Set token in the provider block, or ISLET_TOKEN. Create one with islet token create.")
 	}
 	if resp.Diagnostics.HasError() {
 		return
@@ -77,7 +77,7 @@ func (p *hangarProvider) Configure(ctx context.Context, req provider.ConfigureRe
 	resp.DataSourceData = c
 }
 
-func (p *hangarProvider) Resources(context.Context) []func() resource.Resource {
+func (p *isletProvider) Resources(context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
 		newTemplateResource,
 		newProviderResource,
@@ -90,7 +90,7 @@ func (p *hangarProvider) Resources(context.Context) []func() resource.Resource {
 	}
 }
 
-func (p *hangarProvider) DataSources(context.Context) []func() datasource.DataSource {
+func (p *isletProvider) DataSources(context.Context) []func() datasource.DataSource {
 	return []func() datasource.DataSource{
 		newEnvironmentDataSource,
 		newTemplateDataSource,

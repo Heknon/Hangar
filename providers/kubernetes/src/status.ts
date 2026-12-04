@@ -1,10 +1,10 @@
-import type { BootstrapReport, Problem, State } from "@hangar/protocol";
-import { bootstrapProblem, problem, readyStatus } from "@hangar/provider-kit";
+import type { BootstrapReport, Problem, State } from "@islet/protocol";
+import { bootstrapProblem, problem, readyStatus } from "@islet/provider-kit";
 import type { KubeObject } from "./kube.ts";
 import { ANNOTATION, MAIN, PROBE } from "./manifests.ts";
 
-/** Hangar runs /bin/sh in the image (the probe, hangar environment boot, hooks), so an image without one cannot work. */
-export const NO_SHELL = "the environment image has no /bin/sh, which Hangar needs to probe it and to boot it";
+/** Islet runs /bin/sh in the image (the probe, islet environment boot, hooks), so an image without one cannot work. */
+export const NO_SHELL = "the environment image has no /bin/sh, which Islet needs to probe it and to boot it";
 
 interface Condition {
   type: string;
@@ -35,7 +35,7 @@ const condition = (object: KubeObject | undefined, type: string) => conditions(o
 /** Pull problems that need an operator rather than more time. */
 const FATAL_WAITING = new Set(["InvalidImageName", "ErrImageNeverPull", "CreateContainerConfigError", "CreateContainerError", "RunContainerError"]);
 
-/** Map the anchor's desired state and the pod's status to a Hangar state, before looking inside the container. */
+/** Map the anchor's desired state and the pod's status to an Islet state, before looking inside the container. */
 export function observe(anchor: KubeObject, pod: KubeObject | undefined, warm: boolean): Observed {
   if (anchor.metadata.deletionTimestamp) return { state: "deleted" };
   if (anchor.metadata.annotations?.[ANNOTATION.desired] === "paused") return pod ? { state: "pausing" } : { state: "paused" };
@@ -70,14 +70,14 @@ export function observe(anchor: KubeObject, pod: KubeObject | undefined, warm: b
   const main = status.containerStatuses?.find((c) => c.name === MAIN);
   const w = waiting(main);
   if (w?.reason === "CrashLoopBackOff") {
-    return { state: "failed", phase: "init", message: `hangar environment boot exited ${main?.lastState?.terminated?.exitCode ?? "?"} (restarting)` };
+    return { state: "failed", phase: "init", message: `islet environment boot exited ${main?.lastState?.terminated?.exitCode ?? "?"} (restarting)` };
   }
   if (w?.reason && FATAL_WAITING.has(w.reason)) return { state: "failed", phase: "image", message: `${w.reason}: ${w.message ?? ""}`.trim() };
   if (!main?.state?.running) return { state: "provisioning", phase: "image", ...(w?.reason && w.reason !== "ContainerCreating" ? { message: w.reason } : {}) };
   return { state: "bootstrapping", phase: "init", readBootstrap: true };
 }
 
-/** Refine a running container's state with /run/hangar/bootstrap.json (undefined: not written yet). */
+/** Refine a running container's state with /run/islet/bootstrap.json (undefined: not written yet). */
 export function withBootstrap(observed: Observed, report: BootstrapReport | undefined, warm: boolean): Observed {
   const probedReady = observed.state === "ready";
   if (!report) return probedReady ? { state: "ready" } : { state: "bootstrapping", phase: "inputs" };

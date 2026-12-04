@@ -1,21 +1,21 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { GatewayRequest, HangarError, type GatewayCreated, type GatewayView } from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
-import { addSecrets } from "@hangar/telemetry";
+import { GatewayRequest, IsletError, type GatewayCreated, type GatewayView } from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
+import { addSecrets } from "@islet/telemetry";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import type { Signer } from "./keys.ts";
 import { orgOwner, orgSlugOf, type Orgs } from "./orgs.ts";
 import type { GatewayRow, Store } from "./store.ts";
-import type { Logger } from "@hangar/telemetry";
+import type { Logger } from "@islet/telemetry";
 import { allowList, checkedGet, OutboundRefused } from "./outbound.ts";
 
 /** What a registered gateway's activity token starts with, so it is never taken for a user's API token. */
 export const GATEWAY_TOKEN_PREFIX = "hgw_";
 /** The audience of the broker's check token: never an envId, so it opens no environment. */
-export const CHECK_AUDIENCE = "hangar-gateway-check";
+export const CHECK_AUDIENCE = "islet-gateway-check";
 /** Where a gateway answers the broker's check. */
-export const CHECK_PATH = "/.hangar/check";
+export const CHECK_PATH = "/.islet/check";
 
 const sha256Hex = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -34,7 +34,7 @@ export const GATEWAY_CHECK_FAILED =
   "the gateway did not pass the check: start it with this registration's token, at this address, reachable from the broker at a public address (or one broker.yaml's gateways.allowPrivate allows), then check again";
 
 /** The gateway's answer to a check: the nonce, keyed by (the hash of) its token, which only it and the broker hold. */
-export const checkProof = (tokenHash: string, nonce: string) => createHmac("sha256", tokenHash).update(`hangar gateway check\0${nonce}`).digest("base64url");
+export const checkProof = (tokenHash: string, nonce: string) => createHmac("sha256", tokenHash).update(`islet gateway check\0${nonce}`).digest("base64url");
 
 /**
  * Gateways people run themselves (next.md section 11, bring-your-own gateway): registered to a user or an
@@ -72,7 +72,7 @@ export class Gateways {
         createdBy: user.id,
       });
       const broker = this.#o.publicUrl.replace(/\/$/, "");
-      return { ...view(row), token, command: `HANGAR_GATEWAY_TOKEN=<token> hangar gateway start --broker ${broker} --listen 0.0.0.0:8081` };
+      return { ...view(row), token, command: `ISLET_GATEWAY_TOKEN=<token> islet gateway start --broker ${broker} --listen 0.0.0.0:8081` };
     }, () => owner);
   }
 
@@ -132,7 +132,7 @@ export class Gateways {
   async byToken(authorization: string | undefined): Promise<GatewayRow> {
     const token = /^Bearer\s+(hgw_\S+)$/i.exec(authorization ?? "")?.[1];
     const row = token ? await this.#o.store.gatewayByTokenHash(sha256Hex(token)) : undefined;
-    if (!row) throw new HangarError("unauthorized", "invalid gateway token");
+    if (!row) throw new IsletError("unauthorized", "invalid gateway token");
     return row;
   }
 
@@ -150,7 +150,7 @@ export class Gateways {
    */
   async attachable(user: Principal, id: string): Promise<void> {
     const row = await this.#o.store.getGateway(id);
-    if (!row || !(await this.#mayUse(user.id, row))) throw new HangarError("invalid_spec", `no gateway ${id} you can attach; register one with POST /v1/gateways`, { path: "gateway" });
+    if (!row || !(await this.#mayUse(user.id, row))) throw new IsletError("invalid_spec", `no gateway ${id} you can attach; register one with POST /v1/gateways`, { path: "gateway" });
   }
 
   /** Whether `owner`'s providers may go through gateway `row`: their own, or an org's they administer now. */
@@ -167,10 +167,10 @@ export class Gateways {
    */
   async usable(id: string, provider: string, owner: string): Promise<GatewayRow> {
     const row = await this.#o.store.getGateway(id);
-    if (!row) throw new HangarError("backend_unavailable", `provider ${provider} names gateway ${id}, which is gone; attach another or none`);
-    if (!(await this.#mayUse(owner, row))) throw new HangarError("backend_unavailable", `provider ${provider} names gateway ${id}, which you may no longer use; attach another or none`);
-    if (!row.verifiedAt) throw new HangarError("backend_unavailable", `gateway ${id} has not passed a check yet; start it, then check it (POST /v1/gateways/${id}:check)`);
-    if (row.lastError) throw new HangarError("backend_unavailable", `gateway ${id} failed its last check (${row.lastError}); fix it, then check it again`);
+    if (!row) throw new IsletError("backend_unavailable", `provider ${provider} names gateway ${id}, which is gone; attach another or none`);
+    if (!(await this.#mayUse(owner, row))) throw new IsletError("backend_unavailable", `provider ${provider} names gateway ${id}, which you may no longer use; attach another or none`);
+    if (!row.verifiedAt) throw new IsletError("backend_unavailable", `gateway ${id} has not passed a check yet; start it, then check it (POST /v1/gateways/${id}:check)`);
+    if (row.lastError) throw new IsletError("backend_unavailable", `gateway ${id} failed its last check (${row.lastError}); fix it, then check it again`);
     return row;
   }
 
@@ -188,7 +188,7 @@ export class Gateways {
       await this.#o.orgs.require(user, slug, "admin");
       return row;
     }
-    throw new HangarError("not_found", `no gateway ${id}`);
+    throw new IsletError("not_found", `no gateway ${id}`);
   }
 }
 

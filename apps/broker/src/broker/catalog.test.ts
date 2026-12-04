@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import type { Environment, ImageView, SpecPreviewResponse, TemplateView, VerbRequest } from "@hangar/protocol";
-import { defineProvider, inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import type { Environment, ImageView, SpecPreviewResponse, TemplateView, VerbRequest } from "@islet/protocol";
+import { defineProvider, inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { readAudit, spyClient, testBroker, TOKENS } from "../testkit.ts";
 import { copyName } from "./catalog.ts";
 
@@ -16,7 +16,7 @@ async function setup() {
   const memory = memoryProvider({ readyAfterMs: 0 });
   const local = spyClient(inProcessClient(memory));
   // A provider that refuses everything beyond the required fields minus `remoteUser`.
-  const narrow = inProcessClient(defineProvider("narrow", { ...memory, capabilities: async () => ({ ...(await memory.capabilities({ protocol: "hangar/1" })), supportedFields: ["image", "customizations"] }) }));
+  const narrow = inProcessClient(defineProvider("narrow", { ...memory, capabilities: async () => ({ ...(await memory.capabilities({ protocol: "islet/1" })), supportedFields: ["image", "customizations"] }) }));
   const t = await testBroker({
     providers: { local, narrow },
     config: { images: [{ ref: "registry.internal/base:1", label: "Base", defaultUser: "dev" }] },
@@ -47,7 +47,7 @@ describe("templates", () => {
     expect(env.body.template).toBe("alice/python");
     const createCall = t.local.calls.find((c) => c.verb === "create")!.request as VerbRequest<"create">;
     expect(createCall.spec.image).toBe("registry.internal/go:1.23");
-    expect(createCall.spec.customizations?.hangar?.lifecycle).toEqual({ idleTimeout: "1h" });
+    expect(createCall.spec.customizations?.islet?.lifecycle).toEqual({ idleTimeout: "1h" });
     expect((await t.alice<TemplateView>("GET", "/v1/templates/python")).body.uses).toBe(1);
 
     const invalid = await t.alice("PUT", "/v1/templates/python", { source: `{ "image": 3 }` });
@@ -126,7 +126,7 @@ describe("base images", () => {
 describe("spec preview", () => {
   it("resolves over operator defaults and overrides, and reports problems with their path", async () => {
     const t = await setup();
-    await t.alice("PUT", "/v1/me/overrides", { customizations: { hangar: { mcp: { docs: { type: "http", url: "https://mcp.internal/docs" } } } } });
+    await t.alice("PUT", "/v1/me/overrides", { customizations: { islet: { mcp: { docs: { type: "http", url: "https://mcp.internal/docs" } } } } });
     const ok = await t.alice<SpecPreviewResponse>("POST", "/v1/specs:preview", { source: SOURCE });
     expect(ok.status).toBe(200);
     expect(ok.body).toMatchObject({ ok: true, specHash: expect.stringMatching(/^sha256:/), unsupported: [] });
@@ -134,15 +134,15 @@ describe("spec preview", () => {
       image: "registry.internal/go:1.23",
       remoteUser: "dev",
       workspaceFolder: "/workspace",
-      customizations: { hangar: { lifecycle: { idleTimeout: "1h" }, network: "restricted", mcp: { docs: { url: "https://mcp.internal/docs" } } } },
+      customizations: { islet: { lifecycle: { idleTimeout: "1h" }, network: "restricted", mcp: { docs: { url: "https://mcp.internal/docs" } } } },
     });
-    expect((ok.body.resolved as { customizations: { hangar: Record<string, unknown> } }).customizations.hangar.template).toBeUndefined();
+    expect((ok.body.resolved as { customizations: { islet: Record<string, unknown> } }).customizations.islet.template).toBeUndefined();
 
     const cases: [string, Record<string, unknown>][] = [
       ["{ nope", { code: "invalid_spec" }],
       [`{ "image": "docker.io/evil:1" }`, { code: "policy_denied", path: "image" }],
-      [`{ "image": "registry.internal/x:1", "customizations": { "hangar": { "bogus": 1 } } }`, { code: "invalid_spec", path: "customizations.hangar.bogus" }],
-      [`{ "image": "registry.internal/x:1", "customizations": { "hangar": { "runtimes": ["nope"] } } }`, { code: "invalid_spec", path: "runtimes" }],
+      [`{ "image": "registry.internal/x:1", "customizations": { "islet": { "bogus": 1 } } }`, { code: "invalid_spec", path: "customizations.islet.bogus" }],
+      [`{ "image": "registry.internal/x:1", "customizations": { "islet": { "runtimes": ["nope"] } } }`, { code: "invalid_spec", path: "runtimes" }],
     ];
     for (const [source, error] of cases) {
       const response = await t.alice<SpecPreviewResponse>("POST", "/v1/specs:preview", { source });

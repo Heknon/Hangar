@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type EnvironmentPage } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { Policy, type Environment, type EnvironmentPage } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { api, principal, readAudit, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS, shareEnv } from "../testkit.ts";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 
 let running: RunningBroker[] = [];
 afterEach(async () => {
@@ -118,7 +118,7 @@ describe("recently deleted", () => {
   it("lists the owner's deletions newest first with who deleted them, until retention prunes the rows", async () => {
     const t = await setup();
     const byUser = await t.create(alice);
-    const byTtl = await t.create(alice, { spec: { customizations: { hangar: { lifecycle: { idleTimeout: "1h", ttl: "1d" } } } } });
+    const byTtl = await t.create(alice, { spec: { customizations: { islet: { lifecycle: { idleTimeout: "1h", ttl: "1d" } } } } });
     const shared = await t.create(alice);
     await shareEnv(t.broker.store, shared, ["bob"]);
     await t.broker.delete(alice, byUser);
@@ -167,12 +167,12 @@ describe("recently deleted", () => {
     const t = await setup({ policy });
     const spec = {
       customizations: {
-        hangar: { instructions: "Run the tests with make.", packages: { pypi: { default: "pypi-team" } }, lifecycle: { idleTimeout: "2h" } },
+        islet: { instructions: "Run the tests with make.", packages: { pypi: { default: "pypi-team" } }, lifecycle: { idleTimeout: "2h" } },
       },
     };
     const original = (await t.broker.create(alice, { spec, runtimes: ["echo"], labels: { team: "core" } })).envId;
     const before = (await t.broker.store.getEnv(original))!;
-    expect(before.spec.customizations.hangar.instructions).toContain("Operator notes v1.");
+    expect(before.spec.customizations.islet.instructions).toContain("Operator notes v1.");
     await t.broker.delete(alice, original);
 
     policy.instructions = "Operator notes v2.";
@@ -181,10 +181,10 @@ describe("recently deleted", () => {
     expect(recreated.envId).not.toBe(original);
     expect(recreated).toMatchObject({ owner: "alice", labels: { team: "core" }, runtimes: [{ name: "control" }, { name: "echo" }] });
     const row = (await t.broker.store.getEnv(recreated.envId))!;
-    const hangar = row.spec.customizations.hangar;
-    expect(hangar.instructions).toBe("## From your operator\n\nOperator notes v2.\n\n## From the repository\n\nRun the tests with make.");
-    expect(hangar.operator?.artifactory?.ecosystems.pypi).toEqual({ default: "pypi-team" });
-    expect(hangar.lifecycle).toEqual({ idleTimeout: "2h" });
+    const islet = row.spec.customizations.islet;
+    expect(islet.instructions).toBe("## From your operator\n\nOperator notes v2.\n\n## From the repository\n\nRun the tests with make.");
+    expect(islet.operator?.artifactory?.ecosystems.pypi).toEqual({ default: "pypi-team" });
+    expect(islet.lifecycle).toEqual({ idleTimeout: "2h" });
     expect(row.idleTimeout).toBe("2h");
     const created = t.provider.calls.filter((c) => c.verb === "create");
     expect(created).toHaveLength(2);
@@ -211,7 +211,7 @@ describe("recently deleted", () => {
 describe("reaper and recovery candidates", () => {
   it("ask the provider only about environments past a deadline, or meant to be running", async () => {
     const t = await setup();
-    const lifecycle = (idleTimeout: string, ttl?: string) => ({ spec: { customizations: { hangar: { lifecycle: { idleTimeout, ...(ttl ? { ttl } : {}) } } } } });
+    const lifecycle = (idleTimeout: string, ttl?: string) => ({ spec: { customizations: { islet: { lifecycle: { idleTimeout, ...(ttl ? { ttl } : {}) } } } } });
     const soon = await t.create(alice, lifecycle("1h"));
     const later = await t.create(alice, lifecycle("1d"));
     const stopped = await t.create(alice, lifecycle("1h", "7d"));

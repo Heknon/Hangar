@@ -20,7 +20,7 @@ export type AuthProviderInfo = z.infer<typeof AuthProviderInfo>;
 /**
  * POST /v1/auth/session: the console's sign-in with a username and password (LDAP or local accounts). The
  * session is an HttpOnly cookie, never in the body, so a script on the page cannot read it; `csrf` goes in
- * the `X-Hangar-CSRF` header of every request that changes something.
+ * the `X-Islet-CSRF` header of every request that changes something.
  */
 export const SessionRequest = z.object({
   /** The provider's id from GET /v1/auth/providers; omitted: the only one that takes passwords. */
@@ -150,7 +150,7 @@ export const RetentionView = z.object({
 });
 export type RetentionView = z.infer<typeof RetentionView>;
 
-/** POST /v1/gateways: a gateway someone runs (`hangar gateway start --broker <url>`), registered to them or their org. */
+/** POST /v1/gateways: a gateway someone runs (`islet gateway start --broker <url>`), registered to them or their org. */
 export const GatewayRequest = z.object({
   /** Where it listens: an address and a path, nothing the broker's check could append to (no query, fragment or credentials). */
   url: z.url({ protocol: /^(https?|wss?)$/ }).refine((value) => {

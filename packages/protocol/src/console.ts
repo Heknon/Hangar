@@ -128,8 +128,8 @@ export type AwsAuth = z.infer<typeof AwsAuth>;
 
 /** The settings of the `aws` kind: the role to assume, where environments run, and how they are reached. */
 export const AwsProviderSettings = z.object({
-  /** arn:aws:iam::123456789012:role/hangar, made by the hangar-aws Terraform module or CloudFormation stack. */
-  roleArn: z.string().regex(/^arn:aws[a-z-]*:iam::\d{12}:role\/[\w+=,.@/-]{1,512}$/, "a role ARN, like arn:aws:iam::123456789012:role/hangar"),
+  /** arn:aws:iam::123456789012:role/islet, made by the islet-aws Terraform module or CloudFormation stack. */
+  roleArn: z.string().regex(/^arn:aws[a-z-]*:iam::\d{12}:role\/[\w+=,.@/-]{1,512}$/, "a role ARN, like arn:aws:iam::123456789012:role/islet"),
   /** The ExternalId the role's trust policy requires: minted by the broker for this user, never chosen. */
   externalId: z.string().regex(/^[A-Za-z0-9+=,.@:/-]{16,128}$/, "the ExternalId the broker gave"),
   /** An AWS region, like eu-central-1. */
@@ -159,7 +159,7 @@ export const HETZNER_NETWORK_ZONES = ["eu-central", "us-east", "us-west", "ap-so
 
 /**
  * How the broker signs in to Hetzner Cloud: a project API token (read and write), stored encrypted and never
- * returned. Hetzner has no IAM, so the token reaches the whole project: the setup asks for a project of Hangar's
+ * returned. Hetzner has no IAM, so the token reaches the whole project: the setup asks for a project of Islet's
  * own. The S3 keys are Hetzner Object Storage's (or any S3-compatible store's), for the snapshot bucket only.
  */
 export const HetznerAuth = z.discriminatedUnion("method", [
@@ -180,7 +180,7 @@ export const HetznerProviderSettings = z.object({
   networkZone: z.enum(HETZNER_NETWORK_ZONES).default("eu-central"),
   /** Only these locations of the zone; empty: any of them. */
   locations: z.array(z.enum(HETZNER_LOCATIONS)).max(6).default([]),
-  /** Where Hangar's broker and gateways connect from: the firewall admits SSH and the published ports from these only. */
+  /** Where Islet's broker and gateways connect from: the firewall admits SSH and the published ports from these only. */
   allowFrom: z.array(Cidr).min(1).max(32),
   /**
    * `ipv4`: a public IPv4 per server (released when it is parked). `ipv6`: IPv6 only, in a private network whose
@@ -200,14 +200,14 @@ export type HetznerProviderSettings = z.infer<typeof HetznerProviderSettings>;
 
 /** POST /v1/providers; PUT /v1/providers/{name} (auth optional on PUT: omitted keeps the stored credential). */
 /**
- * A name people give a provider or template: never shaped like an id Hangar gives (env-, snap-, z-), so
+ * A name people give a provider or template: never shaped like an id Islet gives (env-, snap-, z-), so
  * ids and names never look alike. Names stored before this rule are still read (and kept out of telemetry).
  */
 export const ChosenName = z
   .string()
   .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "lowercase letters, digits and dashes")
   .max(40)
-  .refine((name) => !/^(env|snap|z)-/.test(name), "a name cannot start with env-, snap- or z-: those are Hangar's ids");
+  .refine((name) => !/^(env|snap|z)-/.test(name), "a name cannot start with env-, snap- or z-: those are Islet's ids");
 
 /**
  * Any kind's input: the name, kind, description and gateway every provider has, then the kind's own settings

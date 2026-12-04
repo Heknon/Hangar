@@ -7,7 +7,7 @@ import { CODE_SERVER, coreSizes, FORGE_CLIS, imagePlan, localT3Archive, PYTHON, 
 
 describe("forge CLIs", () => {
   it("the example release manifest pins the same archives the bundle build verifies", () => {
-    const example = readFileSync(join(import.meta.dirname, "..", "..", "..", "examples", "release", "hangar-release.yaml"), "utf8");
+    const example = readFileSync(join(import.meta.dirname, "..", "..", "..", "examples", "release", "islet-release.yaml"), "utf8");
     for (const cli of Object.values(FORGE_CLIS)) {
       expect(example).toContain(`ref: ${cli.base(cli.version)}/${cli.archive(cli.version)}`);
       expect(example).toContain(`digest: sha256:${cli.sha256}`);
@@ -38,7 +38,7 @@ describe("the runtimes the bundle describes", () => {
 
 describe("a local T3 Code archive", () => {
   const archive = (name: string, sums?: (sha: string) => string) => {
-    const dir = mkdtempSync(join(tmpdir(), "hangar-t3-archive-"));
+    const dir = mkdtempSync(join(tmpdir(), "islet-t3-archive-"));
     writeFileSync(join(dir, name), "archive bytes");
     const sha = createHash("sha256").update("archive bytes").digest("hex");
     if (sums) writeFileSync(join(dir, "SHA256SUMS"), sums(sha));

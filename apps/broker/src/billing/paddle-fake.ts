@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 
 /**
- * A fake of the parts of Paddle Billing's API (v2, `Paddle-Version: 1`) Hangar uses, written from Paddle's public
+ * A fake of the parts of Paddle Billing's API (v2, `Paddle-Version: 1`) Islet uses, written from Paddle's public
  * API reference: transactions (a checkout and its link, invoices and their PDFs), subscriptions (list, get, a
  * quantity change), customer portal sessions, and signed webhooks to a notification destination. What a buyer
  * does in Paddle's own pages (paying at checkout, a card that fails, cancelling in the portal) is a method here,
@@ -70,7 +70,7 @@ interface Transaction {
   payments: { status: string; method_details: { type: string; card: { type: string; last4: string; expiry_month: number; expiry_year: number; cardholder_name: string } } | null }[];
 }
 
-/** The buyer a completed checkout records: what Paddle's own checkout page collects, which Hangar never sees in its API calls. */
+/** The buyer a completed checkout records: what Paddle's own checkout page collects, which Islet never sees in its API calls. */
 export interface Buyer {
   email: string;
   name: string;
@@ -491,7 +491,7 @@ export class FakePaddle {
     await this.emit("adjustment.updated", adjustment);
   }
 
-  /** A customer's details change in Paddle: an event Hangar receives and has no use for. */
+  /** A customer's details change in Paddle: an event Islet receives and has no use for. */
   async updateCustomer(customerId: string, buyer: Partial<Buyer>): Promise<void> {
     const customer = this.customers.get(customerId)!;
     Object.assign(customer, { ...(buyer.email ? { email: buyer.email } : {}), ...(buyer.name ? { name: buyer.name } : {}), updated_at: this.#now() });

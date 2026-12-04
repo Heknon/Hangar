@@ -3,8 +3,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { ComponentName, type ComponentStatus, type HangarCustomizations } from "@hangar/protocol";
-import { COMPONENT_COMMANDS } from "@hangar/core";
+import { ComponentName, type ComponentStatus, type IsletCustomizations } from "@islet/protocol";
+import { COMPONENT_COMMANDS } from "@islet/core";
 import type { Identity } from "./proc.ts";
 import { satisfies } from "./runtimes/semver.ts";
 
@@ -75,7 +75,7 @@ export function selectComponents(options: {
   needed: readonly ComponentName[];
   bundle: readonly BundleComponent[];
   image: Map<string, Found>;
-  tools?: HangarCustomizations["tools"];
+  tools?: IsletCustomizations["tools"];
   ranges?: Partial<Record<ComponentName, string>>;
 }): Choice[] {
   return options.needed.map((name): Choice => {
@@ -95,8 +95,8 @@ export function selectComponents(options: {
       ...(note ? { note } : {}),
     });
     const compatible = !!found && (range === "*" || (!!found.version && satisfies(found.version, range)));
-    if (force === "bundle" && bundled) return fromBundle("forced by customizations.hangar.tools");
-    if (found && (compatible || force === "image")) return fromImage(compatible ? undefined : `forced by customizations.hangar.tools; ${range} is expected`);
+    if (force === "bundle" && bundled) return fromBundle("forced by customizations.islet.tools");
+    if (found && (compatible || force === "image")) return fromImage(compatible ? undefined : `forced by customizations.islet.tools; ${range} is expected`);
     if (bundled) {
       const shadow = found && bundled.carried.bin ? `the image's ${found.version ?? "unknown version"} at ${found.path} is earlier on PATH (${range} is expected)` : undefined;
       return fromBundle(shadow);

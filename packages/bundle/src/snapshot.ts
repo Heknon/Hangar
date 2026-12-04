@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import { chownSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { HangarError, type HangarAccess, type RuntimeManifest } from "@hangar/protocol";
-import { parseSize } from "@hangar/core";
+import { IsletError, type IsletAccess, type RuntimeManifest } from "@islet/protocol";
+import { parseSize } from "@islet/core";
 import { extractTar } from "./materialize/tar.ts";
 
 /**
@@ -11,7 +11,7 @@ import { extractTar } from "./materialize/tar.ts";
  * databases, sessions) and uncommitted work in the repo, as a git bundle. A deleted environment is
  * resumed by creating a new one and restoring its newest snapshot before anything else starts.
  *
- * Archive layout (tar.gz): `hangar-snapshot.json`, `home/<path under ~>`, `abs/<absolute path>`, and
+ * Archive layout (tar.gz): `islet-snapshot.json`, `home/<path under ~>`, `abs/<absolute path>`, and
  * `git/wip.bundle`.
  */
 
@@ -22,7 +22,7 @@ export const AGENT_STATE: Record<string, string[]> = {
   opencode: ["~/.local/share/opencode"],
 };
 
-export const SNAPSHOT_MANIFEST = "hangar-snapshot.json";
+export const SNAPSHOT_MANIFEST = "islet-snapshot.json";
 
 export interface SnapshotManifest {
   version: 1;
@@ -34,14 +34,14 @@ export interface SnapshotManifest {
 }
 
 export interface StateSources {
-  spec: { customizations?: { hangar?: { agents?: string[]; state?: string[] } } };
+  spec: { customizations?: { islet?: { agents?: string[]; state?: string[] } } };
   runtimes: Pick<RuntimeManifest, "state">[];
 }
 
 /** Every path a snapshot of this environment keeps, deduplicated, in declaration order. */
 export function statePaths(sources: StateSources): string[] {
-  const hangar = sources.spec.customizations?.hangar ?? {};
-  return [...new Set([...sources.runtimes.flatMap((r) => r.state ?? []), ...(hangar.agents ?? []).flatMap((a) => AGENT_STATE[a] ?? []), ...(hangar.state ?? [])])];
+  const islet = sources.spec.customizations?.islet ?? {};
+  return [...new Set([...sources.runtimes.flatMap((r) => r.state ?? []), ...(islet.agents ?? []).flatMap((a) => AGENT_STATE[a] ?? []), ...(islet.state ?? [])])];
 }
 
 const expand = (path: string, home: string) => (path === "~" ? home : path.startsWith("~/") ? join(home, path.slice(2)) : path);
@@ -105,7 +105,7 @@ function collect(source: string, prefix: string, budget: { left: number; limit: 
     for (const name of readdirSync(source).sort()) collect(join(source, name), join(prefix, name), budget, out);
   } else if (stat.isFile()) {
     budget.left -= stat.size;
-    if (budget.left < 0) throw new HangarError("quota_exceeded", `the snapshot is larger than ${budget.limit} (policy snapshots.maxSize); not taken`);
+    if (budget.left < 0) throw new IsletError("quota_exceeded", `the snapshot is larger than ${budget.limit} (policy snapshots.maxSize); not taken`);
     out.push({ name: prefix, type: "file", mode: stat.mode, mtime: stat.mtimeMs, body: readFileSync(source) });
   }
 }
@@ -138,12 +138,12 @@ function git(ctx: GitContext, args: string[], extraEnv: Record<string, string> =
 
 const must = async (ctx: GitContext, args: string[], extraEnv: Record<string, string> = {}) => {
   const result = await git(ctx, args, extraEnv);
-  if (result.code !== 0) throw new HangarError("internal", `git ${args[0]} failed: ${result.stderr || result.stdout}`);
+  if (result.code !== 0) throw new IsletError("internal", `git ${args[0]} failed: ${result.stderr || result.stdout}`);
   return result.stdout;
 };
 
-const WIP_REF = "refs/hangar/wip";
-const IDENTITY = { GIT_AUTHOR_NAME: "Hangar", GIT_AUTHOR_EMAIL: "hangar@localhost", GIT_COMMITTER_NAME: "Hangar", GIT_COMMITTER_EMAIL: "hangar@localhost" };
+const WIP_REF = "refs/islet/wip";
+const IDENTITY = { GIT_AUTHOR_NAME: "Islet", GIT_AUTHOR_EMAIL: "islet@localhost", GIT_COMMITTER_NAME: "Islet", GIT_COMMITTER_EMAIL: "islet@localhost" };
 
 /**
  * Uncommitted work and local commits, without touching the user's index or branches: the working tree
@@ -162,7 +162,7 @@ export async function captureWip(ctx: GitContext, scratch: string): Promise<{ bu
     await must(ctx, ["read-tree", "HEAD"], env);
     await must(ctx, ["add", "-A"], env);
     const tree = await must(ctx, ["write-tree"], env);
-    const wip = await must(ctx, ["commit-tree", tree, "-p", head.stdout, "-m", "hangar: uncommitted work at snapshot"], IDENTITY);
+    const wip = await must(ctx, ["commit-tree", tree, "-p", head.stdout, "-m", "islet: uncommitted work at snapshot"], IDENTITY);
     await must(ctx, ["update-ref", WIP_REF, wip]);
     await must(ctx, ["bundle", "create", file, WIP_REF, "--not", "--remotes"]);
     return { bundle: readFileSync(file), ...(branch ? { branch } : {}), head: head.stdout };
@@ -240,7 +240,7 @@ export async function takeSnapshot(ctx: SnapshotContext): Promise<{ archive: Buf
   }
   if (wip) {
     budget.left -= wip.bundle.length;
-    if (budget.left < 0) throw new HangarError("quota_exceeded", `the snapshot is larger than ${ctx.maxSize} (policy snapshots.maxSize); not taken`);
+    if (budget.left < 0) throw new IsletError("quota_exceeded", `the snapshot is larger than ${ctx.maxSize} (policy snapshots.maxSize); not taken`);
     entries.push({ name: "git/wip.bundle", type: "file", mode: 0o600, mtime: Date.now(), body: wip.bundle });
   }
   const manifest: SnapshotManifest = {
@@ -287,7 +287,7 @@ export async function applySnapshot(archive: Buffer, options: ApplyOptions): Pro
   try {
     extractTar(archive, dir);
     const manifestFile = join(dir, SNAPSHOT_MANIFEST);
-    if (!existsSync(manifestFile)) throw new HangarError("invalid_spec", "not a Hangar snapshot: no manifest");
+    if (!existsSync(manifestFile)) throw new IsletError("invalid_spec", "not an Islet snapshot: no manifest");
     const manifest = JSON.parse(readFileSync(manifestFile, "utf8")) as SnapshotManifest;
     const allowed = new Set(options.paths);
     const restored: string[] = [];
@@ -311,7 +311,7 @@ export async function applySnapshot(archive: Buffer, options: ApplyOptions): Pro
     if (manifest.git && existsSync(bundle) && options.git) {
       if (options.owner) chownTree(bundle, options.owner.uid, options.owner.gid);
       if (options.owner) chownSync(dir, options.owner.uid, options.owner.gid);
-      wip = await restoreWip(options.git, bundle, manifest.git, join(options.home, ".local", "state", "hangar", "unrestored-wip.bundle"), options.log);
+      wip = await restoreWip(options.git, bundle, manifest.git, join(options.home, ".local", "state", "islet", "unrestored-wip.bundle"), options.log);
     }
     return { paths: restored, wip };
   } finally {
@@ -321,17 +321,17 @@ export async function applySnapshot(archive: Buffer, options: ApplyOptions): Pro
 
 // ---- the broker ----
 
-const base = (access: HangarAccess) => access.url.replace(/\/$/, "");
+const base = (access: IsletAccess) => access.url.replace(/\/$/, "");
 
 /** Uploads an archive; the broker answers with the snapshot it stored (its id). */
-export async function uploadSnapshot(access: HangarAccess, archive: Buffer, reason: "pause" | "periodic" | "manual", fetchImpl: typeof fetch = fetch): Promise<{ id?: string }> {
+export async function uploadSnapshot(access: IsletAccess, archive: Buffer, reason: "pause" | "periodic" | "manual", fetchImpl: typeof fetch = fetch): Promise<{ id?: string }> {
   const response = await fetchImpl(`${base(access)}/v1/environment/snapshot?reason=${reason}`, {
     method: "PUT",
     headers: { authorization: `Bearer ${access.token}`, "content-type": "application/gzip" },
     body: new Uint8Array(archive),
     signal: AbortSignal.timeout(60_000),
   });
-  if (!response.ok) throw new HangarError(response.status === 413 ? "quota_exceeded" : "backend_unavailable", `uploading the snapshot failed: ${response.status} ${(await response.text()).slice(0, 200)}`);
+  if (!response.ok) throw new IsletError(response.status === 413 ? "quota_exceeded" : "backend_unavailable", `uploading the snapshot failed: ${response.status} ${(await response.text()).slice(0, 200)}`);
   const stored = (await response.json().catch(() => ({}))) as { id?: unknown };
   return typeof stored.id === "string" ? { id: stored.id } : {};
 }
@@ -358,7 +358,7 @@ export const RESTORE_WAIT_MS = 120_000;
  * 410 is the broker saying it will never come (the snapshot was deleted): it fails at once, in the broker's words.
  */
 export async function downloadSnapshot(
-  access: HangarAccess & { restore?: boolean | undefined },
+  access: IsletAccess & { restore?: boolean | undefined },
   fetchImpl: typeof fetch = fetch,
   options: { waitMs?: number; pollMs?: number } = {},
 ): Promise<Buffer | undefined> {
@@ -367,14 +367,14 @@ export async function downloadSnapshot(
     const response = await fetchImpl(`${base(access)}/v1/environment/snapshot`, { headers: { authorization: `Bearer ${access.token}` }, signal: AbortSignal.timeout(120_000) });
     const early = response.status === 204 || response.status === 404 || response.status === 401;
     if (access.restore && early) {
-      if (Date.now() >= deadline) throw new HangarError("backend_unavailable", `the snapshot to restore was not there within ${Math.round((options.waitMs ?? RESTORE_WAIT_MS) / 1000)} s (last answer ${response.status})`);
+      if (Date.now() >= deadline) throw new IsletError("backend_unavailable", `the snapshot to restore was not there within ${Math.round((options.waitMs ?? RESTORE_WAIT_MS) / 1000)} s (last answer ${response.status})`);
       await response.arrayBuffer().catch(() => undefined);
       await new Promise((resolve) => setTimeout(resolve, options.pollMs ?? 2000));
       continue;
     }
     if (response.status === 204 || response.status === 404) return undefined;
-    if (response.status === 410) throw new HangarError("not_found", await brokerSaid(response), { retryable: false });
-    if (!response.ok) throw new HangarError("backend_unavailable", `downloading the snapshot failed: ${response.status} ${await brokerSaid(response)}`);
+    if (response.status === 410) throw new IsletError("not_found", await brokerSaid(response), { retryable: false });
+    if (!response.ok) throw new IsletError("backend_unavailable", `downloading the snapshot failed: ${response.status} ${await brokerSaid(response)}`);
     return Buffer.from(await response.arrayBuffer());
   }
 }

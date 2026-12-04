@@ -1,9 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { memoryTracing } from "@hangar/telemetry/testing";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { memoryTracing } from "@islet/telemetry/testing";
 import { rawRequest, testBroker, TOKENS } from "../testkit.ts";
-import { HangarError, ZoneDeploy } from "@hangar/protocol";
+import { IsletError, ZoneDeploy } from "@islet/protocol";
 import { JSON_BODY_LIMIT, pathNames, ZONE_DEPLOY_BODY_LIMIT } from "./http.ts";
 
 describe("broker HTTP robustness", () => {
@@ -33,7 +33,7 @@ describe("broker HTTP robustness", () => {
   it("refuses a malformed escape in the OAuth cookie with 400, before sign-in", async () => {
     const t = await testBroker();
     try {
-      const response = await rawRequest(`${t.url}/v1/oauth/callback?code=x&state=y`, { headers: { cookie: "__Host-hangar_oauth=%E0" } });
+      const response = await rawRequest(`${t.url}/v1/oauth/callback?code=x&state=y`, { headers: { cookie: "__Host-islet_oauth=%E0" } });
       expect(response.status).toBe(400);
       expect(response.body).toContain("malformed percent-escape");
     } finally {
@@ -42,10 +42,10 @@ describe("broker HTTP robustness", () => {
   });
 
   it("caps a JSON body, and a sign-in's password, before anything holds them (round 3, D1)", async () => {
-    const t = await testBroker({ config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "password", label: "Hangar account" }] } } });
+    const t = await testBroker({ config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "password", label: "Islet account" }] } } });
     try {
       const post = (path: string, password: string) =>
-        fetch(`${t.url}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: "https://hangar.test" }, body: JSON.stringify({ provider: "password", username: "ada", password }) });
+        fetch(`${t.url}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: "https://islet.test" }, body: JSON.stringify({ provider: "password", username: "ada", password }) });
       for (const path of ["/v1/auth/login", "/v1/auth/session", "/v1/auth/invites:accept"]) {
         // Past a mebibyte: 413, unread.
         const huge = await post(path, "x".repeat(2 * 1024 * 1024));
@@ -70,7 +70,7 @@ describe("broker HTTP robustness", () => {
       // What reaches the zone is the point here, not the zone: the deploy answers with what it parsed.
       t.broker.zones.deploy = async (_env, _zone, body) => {
         const parsed = ZoneDeploy.safeParse(body);
-        if (!parsed.success) throw new HangarError("invalid_spec", "deploy: the manifest is too long");
+        if (!parsed.success) throw new IsletError("invalid_spec", "deploy: the manifest is too long");
         return { length: parsed.data.manifest.length } as never;
       };
       const deploy = (body: string) => fetch(`${t.url}/v1/environments/${envId}/zones/z-1a2b/apps`, { method: "POST", headers: { authorization: `Bearer ${TOKENS.alice}`, "content-type": "application/json" }, body });
@@ -96,7 +96,7 @@ describe("broker HTTP robustness", () => {
   });
 
   it("names a method the API does not use OTHER in its span", async () => {
-    const tracing = memoryTracing("hangar-broker");
+    const tracing = memoryTracing("islet-broker");
     const t = await testBroker();
     try {
       // Node parses any registered method (PROPFIND, MKCOL, …): those are not the API's, so spans say OTHER.
@@ -129,7 +129,7 @@ describe("broker HTTP robustness", () => {
 });
 
 describe("names in request paths", () => {
-  it("are what a user chose, never Hangar's own ids or route words, and both parts of an encoded owner/name", () => {
+  it("are what a user chose, never Islet's own ids or route words, and both parts of an encoded owner/name", () => {
     expect(pathNames("/v1/environments/env-abc123:pause")).toEqual([]);
     expect(pathNames("/v1/environments/env-abc123/snapshots/snap-9f2")).toEqual([]);
     expect(pathNames("/v1/environments/env-abc123/zones/z-1a2b/apps")).toEqual([]);

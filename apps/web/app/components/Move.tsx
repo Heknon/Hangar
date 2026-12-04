@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import { envIdAdoptable, type MoveResult, type ProviderView } from "@hangar/protocol";
+import { envIdAdoptable, type MoveResult, type ProviderView } from "@islet/protocol";
 import { api, describeError } from "../lib/api.ts";
 import { useResource } from "../lib/hooks.ts";
 import { Button, Callout, Loading, Select, TextInput, useToast } from "./ui.tsx";

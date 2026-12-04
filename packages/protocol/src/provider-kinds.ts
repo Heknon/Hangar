@@ -3,7 +3,7 @@ import { z } from "zod";
 /**
  * Provider kinds as data (next.md section 9): each kind of user provider says what its settings are, how to
  * set its backend up and what access it needs, and clients render that. The console's wizard and
- * `hangar provider add` know no kind: a new kind is a new entry the broker serves, with no client change.
+ * `islet provider add` know no kind: a new kind is a new entry the broker serves, with no client change.
  *
  * GET /v1/provider-kinds → { items: ProviderKindView[] }
  */
@@ -62,7 +62,7 @@ export const ProviderPermission = z.object({
   why: z.string(),
   /**
    * `namespace`: granted by a Role in the provider's namespace; `cluster`: by a ClusterRole (reads only).
-   * Clouds: `tagged`, granted only on resources tagged `hangar-managed=true` (an IAM condition); `account`, on the
+   * Clouds: `tagged`, granted only on resources tagged `islet-managed=true` (an IAM condition); `account`, on the
    * whole account, for actions IAM cannot scope by tag (Describe, Pricing, Cost Explorer).
    */
   scope: z.enum(["namespace", "cluster", "tagged", "account"]),

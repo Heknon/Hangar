@@ -1,11 +1,11 @@
 import { parse as parseYaml, stringify as toYaml } from "yaml";
-import { computeSize, HangarError, type ParsedRequest, type VerbResponseInput, type ZoneApp } from "@hangar/protocol";
-import { parseSize } from "@hangar/core";
+import { computeSize, IsletError, type ParsedRequest, type VerbResponseInput, type ZoneApp } from "@islet/protocol";
+import { parseSize } from "@islet/core";
 import type { RunResult } from "./runner.ts";
 
 /**
  * `compose` zones: a Docker network of the zone's own, the environment's container joined to it, and apps
- * that are compose projects Hangar brings up on it. Hangar is the only writer: an app is one compose
+ * that are compose projects Islet brings up on it. Islet is the only writer: an app is one compose
  * project (`<prefix>-z-<id>-<app>`), and removing it is `compose down -v` of exactly that project.
  *
  * Compose files are checked before anything runs: services may not publish ports, mount the host, run
@@ -20,10 +20,10 @@ export interface ComposeZoneDeps {
   now: () => number;
 }
 
-const ZONE = "dev.hangar.zone";
-const ZONE_ENV = "dev.hangar.zone-env";
-const ZONE_SIZE = "dev.hangar.zone-size";
-const APP = "dev.hangar.app";
+const ZONE = "dev.islet.zone";
+const ZONE_ENV = "dev.islet.zone-env";
+const ZONE_SIZE = "dev.islet.zone-size";
+const APP = "dev.islet.app";
 
 /** Service keys a zone app may use; anything else (ports, privileged, network_mode, devices, build…) is refused. */
 const SERVICE_KEYS = new Set([
@@ -51,7 +51,7 @@ export function composeFootprint(prepared: string): { cpus: number; memory: numb
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const refuse = (message: string): never => {
-  throw new HangarError("policy_denied", message, { path: "manifest" });
+  throw new IsletError("policy_denied", message, { path: "manifest" });
 };
 
 /** Check a compose file and rewrite it for the zone: its network, labels and limits. */
@@ -60,16 +60,16 @@ export function prepareCompose(manifest: string, zone: { zoneId: string; envId: 
   try {
     doc = parseYaml(manifest);
   } catch (error) {
-    throw new HangarError("invalid_spec", `compose file: ${(error as Error).message.split("\n")[0]}`, { path: "manifest" });
+    throw new IsletError("invalid_spec", `compose file: ${(error as Error).message.split("\n")[0]}`, { path: "manifest" });
   }
-  if (!isObject(doc) || !isObject(doc.services) || !Object.keys(doc.services).length) throw new HangarError("invalid_spec", "a compose file needs services", { path: "manifest" });
-  for (const key of Object.keys(doc)) if (!TOP_KEYS.has(key) && !key.startsWith("x-")) refuse(`compose key ${key} is not allowed in a zone (networks and host access are Hangar's)`);
+  if (!isObject(doc) || !isObject(doc.services) || !Object.keys(doc.services).length) throw new IsletError("invalid_spec", "a compose file needs services", { path: "manifest" });
+  for (const key of Object.keys(doc)) if (!TOP_KEYS.has(key) && !key.startsWith("x-")) refuse(`compose key ${key} is not allowed in a zone (networks and host access are Islet's)`);
   const memoryBytes = parseSize(zone.memory);
   const services: Record<string, unknown> = {};
   for (const [name, raw] of Object.entries(doc.services)) {
-    if (!isObject(raw)) throw new HangarError("invalid_spec", `service ${name} is not a mapping`, { path: "manifest" });
+    if (!isObject(raw)) throw new IsletError("invalid_spec", `service ${name} is not a mapping`, { path: "manifest" });
     for (const key of Object.keys(raw)) if (!SERVICE_KEYS.has(key)) refuse(`service ${name}: ${key} is not allowed in a zone`);
-    if (typeof raw.image !== "string") throw new HangarError("invalid_spec", `service ${name} needs an image (zones do not build)`, { path: "manifest" });
+    if (typeof raw.image !== "string") throw new IsletError("invalid_spec", `service ${name} needs an image (zones do not build)`, { path: "manifest" });
     for (const volume of (raw.volumes as unknown[] | undefined) ?? []) {
       const source = typeof volume === "string" ? volume.split(":")[0]! : isObject(volume) ? (volume.type === "volume" || volume.type === undefined ? String(volume.source ?? "") : "") : "";
       if (!source || /[/.~]/.test(source[0]!) || source.includes("/")) refuse(`service ${name}: only named volumes, not host paths (${typeof volume === "string" ? volume : JSON.stringify(volume)})`);
@@ -105,7 +105,7 @@ export function composeZoneHandlers({ run, prefix, containerName, now }: Compose
   const project = (zoneId: string, app: string) => `${network(zoneId)}-${app}`;
   const must = async (what: string, argv: string[], opts: { stdin?: string; timeoutMs?: number } = {}) => {
     const r = await run(argv, opts);
-    if (r.code !== 0) throw new HangarError("backend_unavailable", `${what}: ${(r.stderr.trim() || r.stdout.trim()).split("\n").slice(-3).join(" | ")}`);
+    if (r.code !== 0) throw new IsletError("backend_unavailable", `${what}: ${(r.stderr.trim() || r.stdout.trim()).split("\n").slice(-3).join(" | ")}`);
     return r.stdout;
   };
 
@@ -118,7 +118,7 @@ export function composeZoneHandlers({ run, prefix, containerName, now }: Compose
   };
   const mustZone = async (zoneId: string) => {
     const zone = await inspectZone(zoneId);
-    if (!zone) throw new HangarError("not_found", `zone ${zoneId} not found`);
+    if (!zone) throw new IsletError("not_found", `zone ${zoneId} not found`);
     return zone;
   };
 
@@ -156,7 +156,7 @@ export function composeZoneHandlers({ run, prefix, containerName, now }: Compose
 
   return {
     async zoneCreate({ zoneId, envId, target, size }: ParsedRequest<"zoneCreate">): Promise<VerbResponseInput<"zoneCreate">> {
-      if (target.mode !== "dynamic") throw new HangarError("unsupported_field", "compose zones are always a network of their own (no fixed target)", { path: "zones" });
+      if (target.mode !== "dynamic") throw new IsletError("unsupported_field", "compose zones are always a network of their own (no fixed target)", { path: "zones" });
       computeSize(size, "compose");
       const name = network(zoneId);
       if (!(await inspectZone(zoneId))) {
@@ -171,7 +171,7 @@ export function composeZoneHandlers({ run, prefix, containerName, now }: Compose
     async zoneResize({ zoneId, size }: ParsedRequest<"zoneResize">): Promise<VerbResponseInput<"zoneResize">> {
       await mustZone(zoneId);
       // Docker cannot relabel a network; the size applies to the next deploy of each app.
-      throw new HangarError("unsupported_field", `compose zones cannot be resized in place; release ${zoneId} and request one with ${size.cpus} CPUs and ${size.memory}`, { path: "size" });
+      throw new IsletError("unsupported_field", `compose zones cannot be resized in place; release ${zoneId} and request one with ${size.cpus} CPUs and ${size.memory}`, { path: "size" });
     },
 
     async zoneDelete({ zoneId }: ParsedRequest<"zoneDelete">): Promise<VerbResponseInput<"zoneDelete">> {
@@ -196,20 +196,20 @@ export function composeZoneHandlers({ run, prefix, containerName, now }: Compose
       return {
         kind: "network",
         network: network(zoneId),
-        message: `This environment is on the zone's network ${network(zoneId)}: reach each service by its name (e.g. http://api:8080). Use hangar zone apps and logs to see them.`,
+        message: `This environment is on the zone's network ${network(zoneId)}: reach each service by its name (e.g. http://api:8080). Use islet zone apps and logs to see them.`,
       };
     },
 
     async zoneDeploy({ zoneId, app, manifest }: ParsedRequest<"zoneDeploy">): Promise<VerbResponseInput<"zoneDeploy">> {
       const zone = await mustZone(zoneId);
       const file = prepareCompose(manifest, { zoneId, envId: zone.envId, network: network(zoneId), cpus: zone.cpus, memory: zone.memory }, app);
-      // Hangar is the only writer, so it holds the zone to its size: this app plus every other app's containers.
+      // Islet is the only writer, so it holds the zone to its size: this app plus every other app's containers.
       const mine = composeFootprint(file);
       const ids = (await must("docker ps", ["ps", "-aq", "--filter", `label=${ZONE}=${zoneId}`])).split("\n").filter(Boolean);
       let cpus = mine.cpus;
       let memory = mine.memory;
       if (ids.length) {
-        const rows = (await must("docker inspect", ["inspect", "-f", '{{index .Config.Labels "dev.hangar.app"}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}', ...ids])).split("\n").filter(Boolean);
+        const rows = (await must("docker inspect", ["inspect", "-f", '{{index .Config.Labels "dev.islet.app"}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}', ...ids])).split("\n").filter(Boolean);
         for (const row of rows) {
           const [owner, nano, bytes] = row.trim().split(" ");
           if (owner === app) continue;
@@ -219,7 +219,7 @@ export function composeZoneHandlers({ run, prefix, containerName, now }: Compose
       }
       cpus = Math.round(cpus * 1000) / 1000;
       if (cpus > zone.cpus || memory > parseSize(zone.memory)) {
-        throw new HangarError("quota_exceeded", `the zone holds ${zone.cpus} CPUs and ${zone.memory}; with this app its apps would need ${cpus} CPUs and ${Math.ceil(memory / 1e6)}MB. Lower cpus/mem_limit or replicas, or request a bigger zone`, { path: "manifest" });
+        throw new IsletError("quota_exceeded", `the zone holds ${zone.cpus} CPUs and ${zone.memory}; with this app its apps would need ${cpus} CPUs and ${Math.ceil(memory / 1e6)}MB. Lower cpus/mem_limit or replicas, or request a bigger zone`, { path: "manifest" });
       }
       await must("docker compose up", ["compose", "-p", project(zoneId, app), "-f", "-", "up", "-d", "--remove-orphans", "--quiet-pull"], { stdin: file, timeoutMs: 10 * 60_000 });
       return view(zoneId, app);

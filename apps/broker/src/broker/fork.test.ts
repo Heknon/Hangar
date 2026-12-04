@@ -1,17 +1,17 @@
 import { mkdtempSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
 import { GatewayFileConfig } from "../config.ts";
-import { HangarError, Policy, type Environment, type ForkResponse, type ProviderView, type Snapshot, type VerbRequest } from "@hangar/protocol";
-import { inProcessClient, type Provider } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { silentLogger } from "@hangar/telemetry";
+import { IsletError, Policy, type Environment, type ForkResponse, type ProviderView, type Snapshot, type VerbRequest } from "@islet/protocol";
+import { inProcessClient, type Provider } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { silentLogger } from "@islet/telemetry";
 import { assertionVerifier, startControl, type ControlServer } from "../../../../packages/bundle/src/control/server.ts";
 import { serveSnapshotRequests } from "../../../../packages/bundle/src/snapshot-requests.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../server.ts";
 import { api, GATEWAY_SECRET, readAudit, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+import { unusedPort } from "@islet/core/test-ports";
 
 /**
  * Named snapshots and fork end to end without a container: the broker, a real gateway, and for each
@@ -24,15 +24,6 @@ const DAY = 86_400_000;
 const CAROL = "carol-token-0123456789a";
 const DAVE = "dave-token-0123456789ab";
 
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const probe = createServer();
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as AddressInfo;
-      probe.close(() => resolve(port));
-    });
-  });
-
 let cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const step of cleanup.reverse()) await step();
@@ -44,7 +35,7 @@ const hooks = { slowProbe: false, failCreate: false, failStatus: false, failRest
 
 async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-snapshot")[]; snapshots?: boolean }; named?: { max: number; maxBytes: string }; snapshots?: boolean; keep?: number } = {}) {
   Object.assign(hooks, { slowProbe: false, failCreate: false, failStatus: false, failRestore: false, failResume: false, diskSize: undefined, diskPending: false, diskStatus: undefined });
-  const dir = mkdtempSync(join(tmpdir(), "hangar-fork-"));
+  const dir = mkdtempSync(join(tmpdir(), "islet-fork-"));
   const memory = memoryProvider({ readyAfterMs: 0, ...(options.disk ? { disk: options.disk } : {}) });
   const controls = new Map<string, { server: ControlServer; stop: () => void }>();
   /** Each environment's credential, from its create, and the archives it uploaded. */
@@ -60,7 +51,7 @@ async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-sna
         const server = startControl({
           port: 0,
           hostname: "127.0.0.1",
-          verify: assertionVerifier({ issuer: "https://hangar.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
+          verify: assertionVerifier({ issuer: "https://islet.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
           env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir },
           cwd: dir,
           shell: "/bin/sh",
@@ -90,20 +81,20 @@ async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-sna
     async call(verb: Parameters<typeof provider.call>[0], request: Parameters<typeof provider.call>[1]) {
       if (verb === "create" && hooks.failCreate) throw new Error("the provider is out of capacity");
       if (verb === "probe" && hooks.slowProbe) await new Promise((resolve) => setTimeout(resolve, 200));
-      if (verb === "status" && hooks.failStatus) throw new HangarError("backend_unavailable", "the provider's API is not answering");
-      if (verb === "snapshotRestore" && hooks.failRestore) throw new HangarError("backend_unavailable", "the volume snapshot is not ready");
-      if (verb === "resume" && hooks.failResume) throw new HangarError("backend_unavailable", "no node has room");
+      if (verb === "status" && hooks.failStatus) throw new IsletError("backend_unavailable", "the provider's API is not answering");
+      if (verb === "snapshotRestore" && hooks.failRestore) throw new IsletError("backend_unavailable", "the volume snapshot is not ready");
+      if (verb === "resume" && hooks.failResume) throw new IsletError("backend_unavailable", "no node has room");
       if (verb === "snapshotStatus" && hooks.diskStatus) return hooks.diskStatus as never;
       let out = await provider.call(verb, request);
       if (verb === "snapshotCreate") out = { ...(out as object), ...(hooks.diskSize !== undefined ? { size: hooks.diskSize } : {}), ...(hooks.diskPending ? { state: "pending" } : {}) } as typeof out;
       if (verb === "create") {
         const create = request as VerbRequest<"create">;
-        if (create.hangar) tokens.set((out as { envId: string }).envId, create.hangar.token);
+        if (create.islet) tokens.set((out as { envId: string }).envId, create.islet.token);
       }
       return out;
     },
   } as typeof provider;
-  const gatewayPort = await freePort();
+  const gatewayPort = await unusedPort();
   // The real clock (the gateway checks token expiry against it), moved on by `advance`.
   let offset = 0;
   const policy = Policy.parse({
@@ -122,7 +113,7 @@ async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-sna
     now: () => Date.now() + offset,
   });
   const gateway: RunningGateway = await startGateway(
-    GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }),
+    GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }),
     { logger: silentLogger },
   );
   cleanup.push(async () => {
@@ -246,7 +237,7 @@ describe("named snapshots", () => {
     // One name per environment.
     const again = await t.alice("POST", "/v1/environments/app/snapshots", { name: "before-migration" });
     expect([again.status, again.body.error?.code]).toEqual([409, "conflict"]);
-    expect(again.body.error?.message).toContain("hangar snapshot delete app before-migration");
+    expect(again.body.error?.message).toContain("islet snapshot delete app before-migration");
     // Names look like names, never like ids.
     expect((await t.alice("POST", "/v1/environments/app/snapshots", { name: "snap-1" })).status).toBe(400);
 
@@ -296,7 +287,7 @@ describe("named snapshots", () => {
     expect((await t.alice("POST", "/v1/environments/app:pause", {})).status).toBe(202);
     const none = await t.alice("POST", "/v1/environments/app/snapshots", { name: "kept" });
     expect([none.status, none.body.error?.code]).toEqual([409, "conflict"]);
-    expect(none.body.error?.message).toContain("hangar resume app");
+    expect(none.body.error?.message).toContain("islet resume app");
     // The snapshot the environment took as it paused.
     await fetch(`${t.url}/v1/environment/snapshot?reason=pause`, { method: "PUT", headers: { authorization: `Bearer ${t.tokens.get(env.envId)}` }, body: "paused state" });
     const saved = await t.alice<Snapshot>("POST", "/v1/environments/app/snapshots", { name: "kept" });
@@ -320,7 +311,7 @@ describe("named snapshots", () => {
     expect(await t.restoreFor(env.envId)).toBe(`archive of ${env.envId} #1`);
     expect(saved.id).toMatch(/^snap-/);
     const missing = await t.alice("POST", "/v1/environments/app:restore", { snapshot: "nope" });
-    expect([missing.status, missing.body.error?.message]).toEqual([404, "app has no snapshot nope; hangar snapshot list app shows its snapshots"]);
+    expect([missing.status, missing.body.error?.message]).toEqual([404, "app has no snapshot nope; islet snapshot list app shows its snapshots"]);
   });
 
   it("disk ones the provider was still taking are settled by the reaper: ready, failed, or failed for taking too long", async () => {
@@ -351,7 +342,7 @@ describe("named snapshots", () => {
     // A failed one is not restored or forked from.
     const refused = await t.alice("POST", "/v1/environments/app:restore", { snapshot: "broken" });
     expect([refused.status, refused.body.error?.code]).toEqual([409, "conflict"]);
-    expect(refused.body.error?.message).toContain("hangar snapshot delete app broken");
+    expect(refused.body.error?.message).toContain("islet snapshot delete app broken");
     // Failed is not final for a day: a passing error that clears makes it ready after all (asked hourly).
     statuses.broken = { state: "ready", size: 4096 };
     await t.broker.reap();
@@ -414,7 +405,7 @@ describe("named snapshots", () => {
     hooks.diskPending = false;
     const real = t.provider.call.bind(t.provider);
     t.provider.call = (async (verb: string, request: unknown) => {
-      if (verb === "snapshotStatus") throw new HangarError("unsupported", "this provider does not implement snapshotStatus", { retryable: false });
+      if (verb === "snapshotStatus") throw new IsletError("unsupported", "this provider does not implement snapshotStatus", { retryable: false });
       return real(verb as never, request as never);
     }) as typeof t.provider.call;
     const one = async () => (await t.alice<Items<Snapshot>>("GET", "/v1/environments/app/snapshots")).body.items.find((s) => s.name === "d")!;
@@ -433,7 +424,7 @@ describe("named snapshots", () => {
     hooks.failCreate = true;
     const failed = await t.alice("POST", "/v1/environments/app:restore", { snapshot: "good" });
     expect(failed.status).toBe(500);
-    expect(failed.body.error?.message).toContain("hangar resume app");
+    expect(failed.body.error?.message).toContain("islet resume app");
     hooks.failCreate = false;
     // Never deleted: paused at archive, holding the snapshot it was restoring, so nothing is lost.
     const after = await t.alice<Environment>("GET", "/v1/environments/app");
@@ -555,7 +546,7 @@ describe("named snapshots", () => {
     // Nor can it start it again: it is recorded stopped, as it is, and the error says how to start it.
     hooks.failResume = true;
     const stopped = await t.alice("POST", "/v1/environments/app:restore", { snapshot: "d" });
-    expect([stopped.status, stopped.body.error?.message]).toEqual([503, "the volume snapshot is not ready; app is stopped on the disk it had: hangar resume app starts it"]);
+    expect([stopped.status, stopped.body.error?.message]).toEqual([503, "the volume snapshot is not ready; app is stopped on the disk it had: islet resume app starts it"]);
     const after = (await t.alice<Environment>("GET", "/v1/environments/app")).body;
     expect([after.state, after.pause?.level]).toEqual(["paused", "stop"]);
     // Paused before the restore, and the restore fails with failResume off: it stays paused, not started.
@@ -600,7 +591,7 @@ describe("named snapshots", () => {
     await light.create("plain");
     const refused = await light.alice("POST", "/v1/environments/plain/snapshots", { name: "d", kind: "disk" });
     expect([refused.status, refused.body.error?.code]).toEqual([501, "unsupported"]);
-    expect(refused.body.error?.message).toBe("plain cannot take a disk snapshot: its provider does not take disk snapshots. A light snapshot keeps the workspace and agent history: hangar snapshot save plain d");
+    expect(refused.body.error?.message).toBe("plain cannot take a disk snapshot: its provider does not take disk snapshots. A light snapshot keeps the workspace and agent history: islet snapshot save plain d");
   });
 });
 
@@ -677,7 +668,7 @@ describe("fork", () => {
     expect((await t.alice("DELETE", `/v1/snapshots/${base.id}`)).status).toBeLessThan(300);
     expect(await t.restoreFor(fromNamed.envId!)).toBe(`archive of ${source.envId} #2`);
     // Each fork's environment is told a snapshot is coming, so it waits for its credential and its copy.
-    expect(t.creates().slice(-2).map((c) => c.hangar?.restore)).toEqual([true, true]);
+    expect(t.creates().slice(-2).map((c) => c.islet?.restore)).toEqual([true, true]);
     // The fork's copy is its own: listed under it, unnamed, so its own retention removes it in time.
     const forkSnapshots = async () => (await t.alice<Items<Snapshot>>("GET", `/v1/environments/${forked.envId}/snapshots`)).body.items;
     const copy = (await forkSnapshots())[0]!;
@@ -799,16 +790,16 @@ describe("fork", () => {
     const stored = await t.broker.probes.get({ providerScope: "shared", providerOwner: "", provider: "local" });
     expect(stored?.results["fork.volume-clone"]).toEqual({ available: true });
     // Then RBAC is revoked: the stored result is stale.
-    t.memory.revoke("fork.volume-clone", "RBAC: cannot create persistentvolumeclaims with a dataSource in hangar-alice");
-    t.memory.revoke("fork.volume-snapshot", "RBAC: cannot create volumesnapshots in hangar-alice");
+    t.memory.revoke("fork.volume-clone", "RBAC: cannot create persistentvolumeclaims with a dataSource in islet-alice");
+    t.memory.revoke("fork.volume-snapshot", "RBAC: cannot create volumesnapshots in islet-alice");
     t.advance(1000);
     const forked = await t.alice<ForkResponse>("POST", "/v1/environments/app:fork", { name: "copy" });
     expect(forked.status).toBe(202);
     expect(forked.body).toMatchObject({
       method: "light",
       skipped: [
-        { method: "volume-clone", reason: "RBAC: cannot create persistentvolumeclaims with a dataSource in hangar-alice" },
-        { method: "volume-snapshot", reason: "RBAC: cannot create volumesnapshots in hangar-alice" },
+        { method: "volume-clone", reason: "RBAC: cannot create persistentvolumeclaims with a dataSource in islet-alice" },
+        { method: "volume-snapshot", reason: "RBAC: cannot create volumesnapshots in islet-alice" },
       ],
     });
     expect(forked.body.environment?.name).toBe("copy");
@@ -819,7 +810,7 @@ describe("fork", () => {
     const again = await t.broker.probes.get({ providerScope: "shared", providerOwner: "", provider: "local" });
     expect(again?.stale).toBe(false);
     expect(Date.parse(again!.checkedAt)).toBeGreaterThanOrEqual(Date.parse(stored!.checkedAt));
-    expect(again?.results["fork.volume-snapshot"]).toEqual({ available: false, reason: "RBAC: cannot create volumesnapshots in hangar-alice" });
+    expect(again?.results["fork.volume-snapshot"]).toEqual({ available: false, reason: "RBAC: cannot create volumesnapshots in islet-alice" });
     // The next fork goes straight to light.
     const before = t.creates().length;
     expect((await t.alice<ForkResponse>("POST", "/v1/environments/app:fork", { name: "copy-two" })).body.method).toBe("light");

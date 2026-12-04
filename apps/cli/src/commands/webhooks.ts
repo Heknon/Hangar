@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Webhook, WebhookCreated, WebhookDelivery, WEBHOOK_EVENTS } from "@hangar/protocol";
+import { Webhook, WebhookCreated, WebhookDelivery, WEBHOOK_EVENTS } from "@islet/protocol";
 import { clientFor } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { age, fields, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
@@ -10,7 +10,7 @@ const hookPath = (id: string, suffix = "") => `/v1/webhooks/${encodeURIComponent
 const Webhooks = z.object({ items: z.array(Webhook.loose()) });
 const Deliveries = z.object({ items: z.array(WebhookDelivery.loose()) });
 
-/** `--events a,b --events c` into a list, each one an event Hangar sends. */
+/** `--events a,b --events c` into a list, each one an event Islet sends. */
 function events(values: string[] | undefined, usage: string): string[] {
   const list = (values ?? []).flatMap((value) => value.split(",")).map((value) => value.trim()).filter(Boolean);
   if (!list.length) throw new UsageError("missing --events (env.ready, env.failed, ...)", usage);
@@ -38,7 +38,7 @@ function wrap(text: string, width: number, indent: string): string {
   return [...lines, line].map((each) => `${indent}${each}`).join("\n");
 }
 
-const addUsage = `usage: hangar webhook add <url> --events <event,...> [options]
+const addUsage = `usage: islet webhook add <url> --events <event,...> [options]
 
 Send events to a URL. Each delivery is signed with the webhook's secret
 (printed once, now) and retried with backoff for about a day.
@@ -73,14 +73,14 @@ async function add(argv: string[], ctx: Ctx): Promise<number> {
     ctx.out(
       `webhook ${hook.id} sends ${hook.events.join(", ")} to ${hook.url}\n` +
         `secret ${hook.secret}\n` +
-        `This secret is shown once. Your receiver checks X-Hangar-Signature with it.\n` +
-        next(`hangar webhook test ${hook.id}`),
+        `This secret is shown once. Your receiver checks X-Islet-Signature with it.\n` +
+        next(`islet webhook test ${hook.id}`),
     );
   }
   return 0;
 }
 
-const listUsage = `usage: hangar webhook list [--json]
+const listUsage = `usage: islet webhook list [--json]
 
 Your webhooks, and those of the orgs you administer, with how each one's
 latest delivery went.
@@ -91,7 +91,7 @@ async function list(argv: string[], ctx: Ctx): Promise<number> {
   positionals(rest, [], listUsage);
   const { items } = await clientFor(ctx).json(Webhooks, "GET", "/v1/webhooks");
   if (values.json) ctx.out(json({ items }));
-  else if (!items.length) ctx.err(`you have no webhooks\n${next("hangar webhook add <url> --events env.ready,env.failed")}`);
+  else if (!items.length) ctx.err(`you have no webhooks\n${next("islet webhook add <url> --events env.ready,env.failed")}`);
   else {
     ctx.out(
       table(
@@ -109,7 +109,7 @@ async function list(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-const testUsage = `usage: hangar webhook test <id> [--json]
+const testUsage = `usage: islet webhook test <id> [--json]
 
 Send a webhook.test event now, once, and print what the receiver answered.
 Exits 1 when it was not delivered.
@@ -127,13 +127,13 @@ async function test(argv: string[], ctx: Ctx): Promise<number> {
         ["delivery", delivery.id],
         ["result", outcome(delivery)],
         ["took", delivery.durationMs === undefined ? undefined : `${delivery.durationMs} ms`],
-      ]) + (ok ? "" : next(delivery.error === "refused" ? "the URL must be a public address" : `check the receiver, then hangar webhook test ${id}`)),
+      ]) + (ok ? "" : next(delivery.error === "refused" ? "the URL must be a public address" : `check the receiver, then islet webhook test ${id}`)),
     );
   }
   return ok ? 0 : 1;
 }
 
-const deliveriesUsage = `usage: hangar webhook deliveries <id> [--json]
+const deliveriesUsage = `usage: islet webhook deliveries <id> [--json]
 
 A webhook's recent deliveries, newest first: each event, its attempts, and
 how the last one went. Kept for 30 days.
@@ -144,18 +144,18 @@ async function deliveries(argv: string[], ctx: Ctx): Promise<number> {
   const [id] = positionals(rest, ["id"], deliveriesUsage);
   const { items } = await clientFor(ctx).json(Deliveries, "GET", hookPath(id!, "/deliveries"));
   if (values.json) ctx.out(json({ items }));
-  else if (!items.length) ctx.err(`${id} has no deliveries yet\n${next(`hangar webhook test ${id}`)}`);
+  else if (!items.length) ctx.err(`${id} has no deliveries yet\n${next(`islet webhook test ${id}`)}`);
   else {
     ctx.out(table(["delivery", "event", "attempts", "result", "when"], items.map((each) => [each.id, each.type, String(each.attempts), outcome(each), `${age(each.lastAttemptAt ?? each.createdAt)} ago`])));
     // An event's delivery is sent again; a test is not (the broker refuses), a new one is sent instead.
     const stuck = items.find((each) => each.state !== "delivered" && each.type !== "webhook.test");
-    if (stuck) ctx.out(next(`hangar webhook redeliver ${id} ${stuck.id}`));
-    else if (items[0]?.state === "failed") ctx.out(next(`hangar webhook test ${id}`));
+    if (stuck) ctx.out(next(`islet webhook redeliver ${id} ${stuck.id}`));
+    else if (items[0]?.state === "failed") ctx.out(next(`islet webhook test ${id}`));
   }
   return 0;
 }
 
-const redeliverUsage = `usage: hangar webhook redeliver <id> <delivery> [--json]
+const redeliverUsage = `usage: islet webhook redeliver <id> <delivery> [--json]
 
 Send a failed or waiting delivery again now. Exits 1 when it was not
 delivered (a waiting one keeps retrying).
@@ -169,7 +169,7 @@ async function redeliver(argv: string[], ctx: Ctx): Promise<number> {
   return sent.state === "delivered" ? 0 : 1;
 }
 
-const rotateUsage = `usage: hangar webhook rotate <id> [--json]
+const rotateUsage = `usage: islet webhook rotate <id> [--json]
 
 Replace the webhook's signing secret. Deliveries from now on are signed with
 the new one, printed once; give it to your receiver first.
@@ -183,7 +183,7 @@ async function rotate(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-const removeUsage = `usage: hangar webhook remove <id> [-y] [--json]
+const removeUsage = `usage: islet webhook remove <id> [-y] [--json]
 
 Delete a webhook and its delivery log. Deliveries waiting to be retried are
 dropped.
@@ -199,7 +199,7 @@ async function remove(argv: string[], ctx: Ctx): Promise<number> {
     const hook = await client.json(Webhook.loose(), "GET", hookPath(id!));
     ctx.err(`This deletes the webhook to ${hook.url} (${hook.events.join(", ")}) and its delivery log.\n`);
   }
-  await confirmByName(ctx, id!, values.yes, removeUsage, `hangar webhook remove ${id}`);
+  await confirmByName(ctx, id!, values.yes, removeUsage, `islet webhook remove ${id}`);
   await client.json(z.unknown(), "DELETE", hookPath(id!));
   ctx.out(values.json ? json({ id, removed: true }) : `webhook ${id} removed\n`);
   return 0;

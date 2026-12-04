@@ -1,5 +1,5 @@
-import type { DiagnosticEvent, Diagnostics, PodSummary, ProblemCode } from "@hangar/protocol";
-import { problem } from "@hangar/provider-kit";
+import type { DiagnosticEvent, Diagnostics, PodSummary, ProblemCode } from "@islet/protocol";
+import { problem } from "@islet/provider-kit";
 import type { KubeObject } from "./kube.ts";
 import { MAIN, PROBE } from "./manifests.ts";
 import { NO_SHELL, type Observed } from "./status.ts";
@@ -241,7 +241,7 @@ export function explain(observed: Observed, gathered: Gathered): Observed {
         const message = `the image probe exited ${code} (restarting)${noShell ? `: ${NO_SHELL}` : lastLine ? `: ${lastLine}` : ""}`;
         return keep("bundle", message, noShell ? "bootstrap_failed" : "environment_crashed", "image", { hard: true, detail: last?.reason ?? "CrashLoopBackOff" });
       }
-      const who = c.name === MAIN ? "hangar environment boot" : c.name;
+      const who = c.name === MAIN ? "islet environment boot" : c.name;
       return keep(init ? "bundle" : "crash-loop", `${who} exited ${code} (restarting)${lastLine ? `: ${lastLine}` : ""}`, "environment_crashed", "running", { hard: true, detail: "CrashLoopBackOff" });
     }
     if (waiting?.reason === "ContainerCreating" || waiting?.reason === "PodInitializing") {

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
-import { HangarError } from "@hangar/protocol";
+import { IsletError } from "@islet/protocol";
 import { pullOci, type OciRef } from "./oci.ts";
 
 export type SkillSource =
@@ -9,10 +9,10 @@ export type SkillSource =
   | { kind: "git"; url: string; ref: string; path: string }
   | { kind: "file"; path: string };
 
-const invalid = (source: string, why: string) => new HangarError("invalid_spec", `skill source ${source}: ${why}`, { path: "customizations.hangar.skills" });
+const invalid = (source: string, why: string) => new IsletError("invalid_spec", `skill source ${source}: ${why}`, { path: "customizations.islet.skills" });
 
 /** `oci://registry/repo:tag|@sha256:…`, `git+https://host/repo.git#<ref>/<path>`, `file://<path>` (relative to the bundle root). */
-export function parseSkillSource(source: string, bundleHome = "/opt/hangar"): SkillSource {
+export function parseSkillSource(source: string, bundleHome = "/opt/islet"): SkillSource {
   if (source.startsWith("oci://")) {
     const rest = source.slice("oci://".length);
     const slash = rest.indexOf("/");
@@ -61,7 +61,7 @@ export interface FetchContext {
 /** Fetch a source into a local directory and return it. File sources are read in place. */
 export async function fetchSkillSource(source: SkillSource, dest: string, context: FetchContext): Promise<string> {
   if (source.kind === "file") {
-    if (!existsSync(source.path)) throw new HangarError("not_found", `skill path ${source.path} does not exist`);
+    if (!existsSync(source.path)) throw new IsletError("not_found", `skill path ${source.path} does not exist`);
     return source.path;
   }
   mkdirSync(dest, { recursive: true });
@@ -77,11 +77,11 @@ export async function fetchSkillSource(source: SkillSource, dest: string, contex
   for (const argv of steps) {
     const code = await context.runGit(argv, context.tmp);
     const verb = argv.find((arg) => arg === "init" || arg === "fetch" || arg === "checkout");
-    if (code === 127) throw new HangarError("invalid_spec", `git is not installed in the image; it is needed for skill ${source.url}`);
-    if (code !== 0) throw new HangarError("backend_unavailable", `git ${verb} of ${source.url}#${source.ref} exited with ${code}`);
+    if (code === 127) throw new IsletError("invalid_spec", `git is not installed in the image; it is needed for skill ${source.url}`);
+    if (code !== 0) throw new IsletError("backend_unavailable", `git ${verb} of ${source.url}#${source.ref} exited with ${code}`);
   }
   const root = join(dest, source.path);
-  if (!existsSync(root)) throw new HangarError("not_found", `${source.path} does not exist in ${source.url}@${source.ref}`);
+  if (!existsSync(root)) throw new IsletError("not_found", `${source.path} does not exist in ${source.url}@${source.ref}`);
   return root;
 }
 

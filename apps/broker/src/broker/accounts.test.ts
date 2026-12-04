@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { HangarError, type ApiToken, type LoginResponse, type Me } from "@hangar/protocol";
+import { IsletError, type ApiToken, type LoginResponse, type Me } from "@islet/protocol";
 import { readAudit, tempDir, testBroker, testConfig, TOKENS } from "../testkit.ts";
 import type { IncomingMessage } from "node:http";
 import { LoginLimiter, safeReturnPath } from "./accounts.ts";
@@ -22,7 +22,7 @@ const fakeDirectory = (): PasswordBackend & { calls: number; delayMs: number } =
       // As LDAP does: case, width and insignificant spaces do not tell two names apart.
       username = username.normalize("NFKC").trim().toLowerCase();
       const user = USERS[username];
-      if (!user || user.password !== password) throw new HangarError("unauthorized", INVALID_LOGIN);
+      if (!user || user.password !== password) throw new IsletError("unauthorized", INVALID_LOGIN);
       return { id: username, name: user.name, email: user.email, admin: user.admin ?? false };
     },
   };
@@ -44,7 +44,7 @@ async function setup(options: Parameters<typeof testBroker>[0] = {}) {
 describe("sign-in and sessions", () => {
   it("logs in with a password, authenticates the session everywhere, and logs out", async () => {
     const t = await setup();
-    const wellKnown = await t.anon<{ auth: { kind: string; password: boolean } }>("GET", "/.well-known/hangar");
+    const wellKnown = await t.anon<{ auth: { kind: string; password: boolean } }>("GET", "/.well-known/islet");
     expect(wellKnown.body.auth).toEqual({ kind: "token", password: true });
 
     const login = await t.anon<LoginResponse>("POST", "/v1/auth/login", { username: "carol", password: "carol-pass" });
@@ -124,16 +124,16 @@ describe("sign-in and sessions", () => {
     closers.push(plain.close);
     const off = await plain.as(undefined)("POST", "/v1/auth/login", { username: "carol", password: "carol-pass" });
     expect([off.status, off.body.error?.code]).toEqual([404, "not_found"]);
-    expect((await plain.as(undefined)<{ auth: { password: boolean } }>("GET", "/.well-known/hangar")).body.auth.password).toBe(false);
+    expect((await plain.as(undefined)<{ auth: { password: boolean } }>("GET", "/.well-known/islet")).body.auth.password).toBe(false);
   });
 });
 
 describe("the path to go back to after signing in", () => {
-  const PUBLIC = "https://hangar.test";
+  const PUBLIC = "https://islet.test";
   /** Where a browser goes from a redirect to `location`, from any page of the console: this origin, or it is not safe. */
   const staysHome = (location: string) => {
     if (location.startsWith("//") || location.startsWith("/\\")) return false;
-    return ["https://hangar.test/", "https://hangar.test/a/b/", "https://hangar.test/v1/auth/oidc/callback?x=1"].every((from) => new URL(location, from).origin === PUBLIC);
+    return ["https://islet.test/", "https://islet.test/a/b/", "https://islet.test/v1/auth/oidc/callback?x=1"].every((from) => new URL(location, from).origin === PUBLIC);
   };
 
   it("is never another origin after dot segments are resolved (round 2, R3)", () => {
@@ -169,7 +169,7 @@ describe("static tokens", () => {
 
 describe("a directory's email addresses", () => {
   const ldap = (extra: Record<string, unknown> = {}) => ({
-    config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "ldap", id: "ldap", url: "ldap://directory.test", bindDN: "cn=hangar", bindPassword: "x", userSearchBase: "dc=test", ...extra }] } },
+    config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "ldap", id: "ldap", url: "ldap://directory.test", bindDN: "cn=islet", bindPassword: "x", userSearchBase: "dc=test", ...extra }] } },
   });
   const verified = async (t: Awaited<ReturnType<typeof setup>>) => (await t.broker.store.db.query<{ email_verified: boolean }>("select email_verified from users where id = 'carol'")).rows[0]?.email_verified;
 

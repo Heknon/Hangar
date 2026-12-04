@@ -1,4 +1,4 @@
-import type { ProviderPermission } from "@hangar/protocol";
+import type { ProviderPermission } from "@islet/protocol";
 
 /**
  * Everything the kubernetes provider may do, as data (next.md section 18): the probe checks each entry with an
@@ -69,7 +69,7 @@ export const WITHOUT: Record<Exclude<Permission["need"], "required">, string> = 
 const rule = (p: Permission) => `  - apiGroups: ["${p.group}"]\n    resources: ["${rbacResource(p)}"]\n    verbs: [${p.verbs.map((v) => `"${v}"`).join(", ")}]`;
 
 /** A Role granting exactly the namespaced PERMISSIONS, for operators to apply (the console shows it too). */
-export function roleYaml(namespace: string, name = "hangar-provider"): string {
+export function roleYaml(namespace: string, name = "islet-provider"): string {
   const rules = PERMISSIONS.filter((p) => p.scope === "namespace").map(rule);
   return `apiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata:\n  name: ${name}\n  namespace: ${namespace}\nrules:\n${rules.join("\n")}\n`;
 }

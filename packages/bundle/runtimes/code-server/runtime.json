@@ -5,7 +5,7 @@
   "kind": "ws",
   "port": 13337,
   "start": {
-    "command": ["${HANGAR_CODE_SERVER}", "--bind-addr", "${HOST}:${PORT}", "--auth", "none", "--disable-telemetry", "--disable-update-check", "--disable-workspace-trust", "."]
+    "command": ["${ISLET_CODE_SERVER}", "--bind-addr", "${HOST}:${PORT}", "--auth", "none", "--disable-telemetry", "--disable-update-check", "--disable-workspace-trust", "."]
   },
   "health": { "http": "/healthz" },
   "state": ["~/.local/share/code-server/User"]

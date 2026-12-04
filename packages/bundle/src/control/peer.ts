@@ -1,5 +1,5 @@
 import type { Socket } from "node:net";
-import { PEER_FRAME } from "@hangar/protocol";
+import { PEER_FRAME } from "@islet/protocol";
 import { NOISE_MAX_MESSAGE, type KeyPair, type Transport } from "./noise.ts";
 
 /** What the answering side needs to know about its network: its own key, its peers', and what each may reach. */
@@ -16,7 +16,7 @@ export interface PeerDirectory {
 }
 
 /** Bound into every peer handshake: the protocol and the session, so a handshake cannot be moved to another. */
-export const peerPrologue = (session: string) => Buffer.from(`hangar peer 1\0${session}`);
+export const peerPrologue = (session: string) => Buffer.from(`islet peer 1\0${session}`);
 
 /** The first handshake message's payload (encrypted, so the path never sees the port) and the answer's. */
 export type PeerHello = { port: number };
@@ -44,7 +44,7 @@ const HIGH_WATER = 4 << 20;
 const LOW_WATER = 1 << 20;
 /** Acknowledgements' nonces: far above any data frame's sequence number, so the two never meet. */
 const ACK_NONCE_BASE = 1n << 62n;
-const ACK_AD = Buffer.from("hangar peer ack");
+const ACK_AD = Buffer.from("islet peer ack");
 /** Acknowledge after this many frames, or this long, whichever first. */
 const ACK_EVERY = 16;
 const ACK_DELAY_MS = 100;

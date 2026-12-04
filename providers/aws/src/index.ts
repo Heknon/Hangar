@@ -1,13 +1,13 @@
 import { createHash, createHmac } from "node:crypto";
-import { type AwsClient, awsClient, type Transport, isAwsError } from "@hangar/aws";
-import { parseSize, placementFor } from "@hangar/core";
-import { AWS_SKUS, bundledSheet, cloudEstimate, type LivePricing, pickSku, sizeOf } from "@hangar/pricing";
+import { type AwsClient, awsClient, type Transport, isAwsError } from "@islet/aws";
+import { parseSize, placementFor } from "@islet/core";
+import { AWS_SKUS, bundledSheet, cloudEstimate, type LivePricing, pickSku, sizeOf } from "@islet/pricing";
 import {
   type Capabilities,
   type Capacity,
   CONTROL_RUNTIME,
   envIdAdoptable,
-  HangarError,
+  IsletError,
   type ParsedRequest,
   type PauseDescriptor,
   type Placement,
@@ -18,10 +18,10 @@ import {
   type RuntimeRequest,
   type Spec,
   Status,
-} from "@hangar/protocol";
-import { defineProvider, pauseLevel, type Provider, refuseSharedVolume, refuseUnmet } from "@hangar/provider-kit";
-import { dockerProvider } from "@hangar/provider-docker";
-import { createLogger, type Logger } from "@hangar/telemetry";
+} from "@islet/protocol";
+import { defineProvider, pauseLevel, type Provider, refuseSharedVolume, refuseUnmet } from "@islet/provider-kit";
+import { dockerProvider } from "@islet/provider-docker";
+import { createLogger, type Logger } from "@islet/telemetry";
 import { type AwsApi, awsApi, type CredentialSource, type Instance, roleCredentials, type Snapshot, type Volume, webIdentityCredentials } from "./api.ts";
 import { type AwsConfig, type AwsConfigInput, offeredRegions, parseConfig } from "./config.ts";
 import { awsLivePricing } from "./pricing.ts";
@@ -42,33 +42,33 @@ export * from "./ssm-runner.ts";
  * The AWS provider (next.md section 9, "AWS (EC2 + EBS)"): one EC2 instance per environment, running the bundle in
  * rootless Podman, driven by the docker provider over SSM (ssm-runner.ts), with the environment's disk on its own
  * encrypted gp3 volume that outlives the instance. Every instance, volume, network interface and snapshot is tagged
- * when it is made (hangar-managed, hangar-env, hangar-owner, hangar-template), so Cost Explorer splits the bill and
- * the role's permissions stop at Hangar's own resources.
+ * when it is made (islet-managed, islet-env, islet-owner, islet-template), so Cost Explorer splits the bill and
+ * the role's permissions stop at Islet's own resources.
  *
  * What survives where: the environment's definition (owner, labels, its volume, where it runs) is a SecureString in
- * Parameter Store under /hangar/<prefix>/env/<envId>; its spec and runtimes are also on its volume, so a replacement
+ * Parameter Store under /islet/<prefix>/env/<envId>; its spec and runtimes are also on its volume, so a replacement
  * instance recreates the container. Secrets are never stored: they reach the container on create and resume,
  * sealed, over SSM.
  */
 
 export const TAG = {
-  managed: "hangar-managed",
-  env: "hangar-env",
-  owner: "hangar-owner",
-  template: "hangar-template",
+  managed: "islet-managed",
+  env: "islet-env",
+  owner: "islet-owner",
+  template: "islet-template",
   /** The provider's name prefix, so two providers in one account leave each other's resources alone. */
-  provider: "hangar-provider",
+  provider: "islet-provider",
   /** A snapshot made for a fork, deleted once the fork's volume exists. */
-  temp: "hangar-temp",
+  temp: "islet-temp",
   /** The broker's snapshot id, on a disk snapshot. */
-  snapshot: "hangar-snapshot",
+  snapshot: "islet-snapshot",
   /** The request a fork's snapshot was made for (CreateSnapshot takes no idempotency token). */
-  request: "hangar-request",
+  request: "islet-request",
   /**
    * A hash of the create request an instance or volume was made for: one made for an earlier request of the same
    * envId (a create a delete stopped, in a process that died) is not this environment's, however it is tagged.
    */
-  made: "hangar-made-for",
+  made: "islet-made-for",
 } as const;
 
 export const AWS_PAUSE: PauseDescriptor[] = [
@@ -97,7 +97,7 @@ export const AWS_PAUSE: PauseDescriptor[] = [
   },
 ];
 
-/** The sizes Hangar picks from (pricing's table), offered on EC2. */
+/** The sizes Islet picks from (pricing's table), offered on EC2. */
 const TYPES = AWS_SKUS.map((sku) => sku.name);
 /** Codes AWS answers when there is no capacity for a launch: a spot-with-fallback launch tries on-demand then. */
 const NO_CAPACITY = ["InsufficientInstanceCapacity", "InsufficientCapacity", "SpotMaxPriceTooLow", "MaxSpotInstanceCountExceeded", "InsufficientFreeAddressesInSubnet"];
@@ -115,8 +115,8 @@ const TOMBSTONE_MS = 6 * 3600_000;
 
 /** An error whose cause names the problem status reports (an insufficient-capacity launch, a volume that will not mount). */
 const fault = (problem: ProblemCode, message: string, options: { retryable?: boolean } = {}) =>
-  new HangarError(problem === "quota_exceeded" ? "quota_exceeded" : "backend_unavailable", message, { retryable: options.retryable ?? PROBLEM_RETRYABLE[problem], cause: { problem } });
-const problemOf = (error: HangarError): ProblemCode =>
+  new IsletError(problem === "quota_exceeded" ? "quota_exceeded" : "backend_unavailable", message, { retryable: options.retryable ?? PROBLEM_RETRYABLE[problem], cause: { problem } });
+const problemOf = (error: IsletError): ProblemCode =>
   (error.cause as { problem?: ProblemCode } | undefined)?.problem ?? (error.code === "quota_exceeded" ? "quota_exceeded" : error.code === "backend_unavailable" ? "backend_unavailable" : "unknown");
 
 /** What Parameter Store keeps about an environment: no secrets, and nothing it does not need to answer status. */
@@ -133,7 +133,7 @@ export interface EnvMeta {
   /** What the spec asked for (or the provider's default): spot-with-fallback launches spot first each time. */
   capacity: Capacity;
   arch: "amd64" | "arm64";
-  /** The hangar-template tag's value (an opaque id for a user's template). */
+  /** The islet-template tag's value (an opaque id for a user's template). */
   template: string;
   instanceType: string;
   az: string;
@@ -207,31 +207,31 @@ export interface AwsProviderOptions {
   sleep?: (ms: number) => Promise<void>;
 }
 
-export const metaName = (prefix: string, envId: string) => `/hangar/${prefix}/env/${envId}`;
+export const metaName = (prefix: string, envId: string) => `/islet/${prefix}/env/${envId}`;
 /**
  * A delete's tombstone, one per deleted request: a delete is final, so work still running for that request (in
  * this process or another) stops, and never writes the definition back.
  */
-export const tombstoneName = (prefix: string, envId: string, requestId: string) => `/hangar/${prefix}/deleted/${envId}/${createHash("sha256").update(requestId).digest("hex").slice(0, 16)}`;
+export const tombstoneName = (prefix: string, envId: string, requestId: string) => `/islet/${prefix}/deleted/${envId}/${createHash("sha256").update(requestId).digest("hex").slice(0, 16)}`;
 
 const noCredentials: CredentialSource = () => {
-  throw new HangarError("invalid_spec", "the provider has no AWS credentials: give it base credentials or keyless sign-in");
+  throw new IsletError("invalid_spec", "the provider has no AWS credentials: give it base credentials or keyless sign-in");
 };
 
 export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOptions): Provider & { reap(): Promise<number>; settled(): Promise<void>; api: AwsApi } {
   const config: AwsConfig = parseConfig(configInput);
-  if (!options.tagKey || !options.tagKey.length) throw new HangarError("invalid_spec", "the AWS provider needs a tag key (HANGAR_AWS_TAG_KEY) to key its owner tags", { path: "tagKey" });
+  if (!options.tagKey || !options.tagKey.length) throw new IsletError("invalid_spec", "the AWS provider needs a tag key (ISLET_AWS_TAG_KEY) to key its owner tags", { path: "tagKey" });
   const tagKey = options.tagKey;
   const name = options.name ?? "aws";
-  const logger = options.logger ?? createLogger({ service: `hangar-provider-${name}` });
+  const logger = options.logger ?? createLogger({ service: `islet-provider-${name}` });
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const clientOptions = { ...(options.transport ? { transport: options.transport } : {}), endpoints: config.endpoints };
-  const sessionName = `hangar-${config.namePrefix}`;
+  const sessionName = `islet-${config.namePrefix}`;
   const credentials = options.webIdentity
     ? webIdentityCredentials({ token: options.webIdentity, region: config.region, roleArn: config.roleArn ?? "", sessionName, client: clientOptions, now })
     : roleCredentials({ base: options.credentials ?? noCredentials, region: config.region, roleArn: config.roleArn, externalId: config.externalId, sessionName, client: clientOptions, now });
-  if (options.webIdentity && !config.roleArn) throw new HangarError("invalid_spec", "keyless sign-in needs the role to assume (roleArn)", { path: "roleArn" });
+  if (options.webIdentity && !config.roleArn) throw new IsletError("invalid_spec", "keyless sign-in needs the role to assume (roleArn)", { path: "roleArn" });
   const client: AwsClient = awsClient({ ...clientOptions, region: config.region, credentials });
   const api = awsApi(client);
   const live = options.livePricing === false ? undefined : (options.livePricing ?? awsLivePricing({ credentials, ...(options.transport ? { transport: options.transport } : {}), endpoints: config.endpoints, now }));
@@ -251,7 +251,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
   const iso = () => new Date(now()).toISOString();
   /** An operator's shared template keeps its name; a user's (owner/name) is a keyed hash, like the owner. */
   const templateTag = (spec: Spec) => {
-    const ref = (spec.customizations?.hangar as { template?: unknown } | undefined)?.template;
+    const ref = (spec.customizations?.islet as { template?: unknown } | undefined)?.template;
     return typeof ref !== "string" || !ref ? "none" : ref.includes("/") ? opaque("t", ref) : ref.slice(0, 200);
   };
   /** The made-for tag of a definition's request (TAG.made). */
@@ -288,15 +288,15 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       return { at: "", kept: false };
     }
   };
-  const notFound = (envId: string) => new HangarError("not_found", `environment ${envId} not found`);
+  const notFound = (envId: string) => new IsletError("not_found", `environment ${envId} not found`);
   /** The definition of an environment that exists: what every verb but create starts from. */
   const liveMeta = async (envId: string): Promise<EnvMeta> => {
     const meta = await getMeta(envId);
     if (!meta || meta.phase === "deleted") throw notFound(envId);
     return meta;
   };
-  const deletedError = () => new HangarError("conflict", "the environment was deleted while this ran", { cause: { deleted: true } });
-  const isDeleted = (error: unknown) => error instanceof HangarError && (error.cause as { deleted?: boolean } | undefined)?.deleted === true;
+  const deletedError = () => new IsletError("conflict", "the environment was deleted while this ran", { cause: { deleted: true } });
+  const isDeleted = (error: unknown) => error instanceof IsletError && (error.cause as { deleted?: boolean } | undefined)?.deleted === true;
   const busyRecent = (meta: EnvMeta) => !!meta.busy && now() - Date.parse(meta.busy.at) < BUSY_MS;
   const writes = new Map<string, Promise<void>>();
   /**
@@ -326,17 +326,17 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
   };
   /** Refuses a verb while other work runs on the environment, here or (by its definition's heartbeat) elsewhere. */
   const refuseBusy = (meta: EnvMeta) => {
-    if (pending.has(meta.envId) || busyRecent(meta)) throw new HangarError("conflict", `environment ${meta.envId} is busy (${meta.busy?.verb ?? "provisioning, pausing or resuming"}); try again shortly`, { retryable: true });
+    if (pending.has(meta.envId) || busyRecent(meta)) throw new IsletError("conflict", `environment ${meta.envId} is busy (${meta.busy?.verb ?? "provisioning, pausing or resuming"}); try again shortly`, { retryable: true });
   };
 
   // ---- waits ----
   const until = async <T>(what: string, check: () => Promise<T | undefined>, timeoutMs: number, cancelled?: () => boolean): Promise<T> => {
     const deadline = now() + timeoutMs;
     for (;;) {
-      if (cancelled?.()) throw new HangarError("conflict", "cancelled by a delete");
+      if (cancelled?.()) throw new IsletError("conflict", "cancelled by a delete");
       const value = await check();
       if (value !== undefined) return value;
-      if (now() > deadline) throw new HangarError("backend_unavailable", `${what} did not happen in time`, { retryable: true });
+      if (now() > deadline) throw new IsletError("backend_unavailable", `${what} did not happen in time`, { retryable: true });
       await sleep(config.pollMs);
     }
   };
@@ -352,7 +352,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
   const dockerOn = (instanceId: string, meta: Pick<EnvMeta, "arch" | "placement">, volumeRoot?: string) =>
     dockerProvider(
       {
-        bin: "hangar-docker",
+        bin: "islet-docker",
         namePrefix: config.namePrefix,
         ...(config.bundleImage ? { bundleImage: config.bundleImage } : { bundleDir: config.bundleDir }),
         publishHost: "0.0.0.0",
@@ -370,16 +370,16 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
    * or not), not the container's.
    */
   const containerSpec = (spec: Spec): Spec => {
-    const hangar = spec.customizations?.hangar as Record<string, unknown> | undefined;
-    if (!hangar || !("capacity" in hangar)) return spec;
-    const { capacity: _capacity, ...rest } = hangar;
-    return { ...spec, customizations: { ...spec.customizations, hangar: rest as never } };
+    const islet = spec.customizations?.islet as Record<string, unknown> | undefined;
+    if (!islet || !("capacity" in islet)) return spec;
+    const { capacity: _capacity, ...rest } = islet;
+    return { ...spec, customizations: { ...spec.customizations, islet: rest as never } };
   };
 
   // ---- placement ----
   const capabilities = async (): Promise<Capabilities> => ({
     provider: { name, version: "0.1.0" },
-    protocols: ["hangar/1"],
+    protocols: ["islet/1"],
     supportedFields: [...REQUIRED_FIELDS, "forwardPorts"],
     connectKinds: ["ws"],
     maxResources: { cpus: 16, memory: "64gb", storage: "16384gb", gpu: false },
@@ -399,7 +399,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
   });
 
   const defaults = () => ({ cpus: 2, memory: "4gb", disk: `${config.diskGb}gb` });
-  /** The instance type: the cheapest of Hangar's sizes that fits, as the estimate prices it. */
+  /** The instance type: the cheapest of Islet's sizes that fits, as the estimate prices it. */
   const instanceType = (spec: Spec, arch: "amd64" | "arm64") => {
     const sheet = bundledSheet("aws", config.region) ?? bundledSheet("aws", "us-east-1")!;
     return pickSku("aws", sizeOf(spec, defaults()).size, arch, sheet).name;
@@ -410,7 +410,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     const held = amis.get(arch);
     if (held) return held;
     const id = await api.getParameter(UBUNTU(arch), false);
-    if (!id) throw new HangarError("backend_unavailable", "the Ubuntu AMI id could not be read");
+    if (!id) throw new IsletError("backend_unavailable", "the Ubuntu AMI id could not be read");
     amis.set(arch, id);
     return id;
   };
@@ -427,7 +427,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
   const subnetIn = async (az: string): Promise<string | undefined> => {
     if (!config.subnetIds.length) return undefined;
     const subnet = (await api.subnets(config.subnetIds)).find((s) => s.az === az);
-    if (!subnet) throw new HangarError("backend_unavailable", `the provider has no subnet in ${az}, where the environment's volume is`, { retryable: false });
+    if (!subnet) throw new IsletError("backend_unavailable", `the provider has no subnet in ${az}, where the environment's volume is`, { retryable: false });
     return subnet.subnetId;
   };
   const canHibernate = async (type: string) => {
@@ -477,7 +477,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     }
   };
   const launchError = (error: unknown): unknown => {
-    if (isAwsError(error, ...OVER_QUOTA)) return new HangarError("quota_exceeded", `AWS refused the launch: the account's vCPU quota is used up (${error.code})`);
+    if (isAwsError(error, ...OVER_QUOTA)) return new IsletError("quota_exceeded", `AWS refused the launch: the account's vCPU quota is used up (${error.code})`);
     if (isAwsError(error, ...NO_CAPACITY)) return fault("insufficient_resources", `AWS has no capacity for this instance type in the zone (${error.code})`, { retryable: true });
     return error;
   };
@@ -502,8 +502,8 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       `the volume becoming ${states.join(" or ")}`,
       async () => {
         const volume = await api.volume(volumeId);
-        if (!volume || volume.state === "deleted" || volume.state === "deleting") throw new HangarError("not_found", "the environment's volume is gone");
-        if (volume.state === "error") throw new HangarError("backend_unavailable", "the volume failed", { retryable: false });
+        if (!volume || volume.state === "deleted" || volume.state === "deleting") throw new IsletError("not_found", "the environment's volume is gone");
+        if (volume.state === "error") throw new IsletError("backend_unavailable", "the volume failed", { retryable: false });
         return states.includes(volume.state) ? volume : undefined;
       },
       timeoutMs,
@@ -526,7 +526,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
           await runner.publicKey();
           return true;
         } catch (error) {
-          if (error instanceof HangarError && error.code === "backend_unavailable") return undefined;
+          if (error instanceof IsletError && error.code === "backend_unavailable") return undefined;
           throw error;
         }
       },
@@ -534,7 +534,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       cancelled,
     );
     phase("disk");
-    const mounted = await runner(["hangar-disk", "attach", meta.volumeId!, meta.envId], { timeoutMs: 5 * 60_000 });
+    const mounted = await runner(["islet-disk", "attach", meta.volumeId!, meta.envId], { timeoutMs: 5 * 60_000 });
     if (mounted.code !== 0) throw fault("disk_unavailable", "the data volume could not be mounted on the instance", { retryable: true });
     return mounted.stdout.trim();
   };
@@ -609,10 +609,10 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       } catch (error) {
         if (entry.cancelled || isDeleted(error)) {
           entry.cancelled = true;
-          await undo(entry, meta).catch((e: unknown) => logger.warn("Undoing work a delete stopped failed; the reaper retries", { env_id: envId, error: HangarError.wrap(e).message }));
+          await undo(entry, meta).catch((e: unknown) => logger.warn("Undoing work a delete stopped failed; the reaper retries", { env_id: envId, error: IsletError.wrap(e).message }));
           throw deletedError();
         }
-        const wrapped = HangarError.wrap(error);
+        const wrapped = IsletError.wrap(error);
         logger.warn("An environment's operation on AWS failed; its status shows why", { env_id: envId, error: wrapped.message });
         // Cleaned up first, then failed: status says failed once nothing it made still runs.
         await options.fail?.(entry, error).catch(() => undefined);
@@ -682,7 +682,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       try {
         instance = await launch(meta, entry);
       } catch (error) {
-        if (kept || z + 1 >= zones.length || !(error instanceof HangarError && problemOf(error) === "insufficient_resources")) throw error;
+        if (kept || z + 1 >= zones.length || !(error instanceof IsletError && problemOf(error) === "insufficient_resources")) throw error;
         logger.info("No capacity for the instance in its zone; trying the next zone", { env_id: meta.envId });
         const doomed = volume.volumeId;
         await api.deleteVolume(doomed);
@@ -713,11 +713,11 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     if (meta.volumeId && empty.includes(meta.volumeId)) delete meta.volumeId;
   };
   const writeEnvFile = async (instanceId: string, file: EnvFile) => {
-    const r = await runnerFor(instanceId)(["hangar-disk", "write-env", file.envId], { stdin: JSON.stringify(file), timeoutMs: 60_000 });
+    const r = await runnerFor(instanceId)(["islet-disk", "write-env", file.envId], { stdin: JSON.stringify(file), timeoutMs: 60_000 });
     if (r.code !== 0) throw fault("disk_unavailable", "the environment's definition could not be written to its volume", { retryable: true });
   };
   const readEnvFile = async (instanceId: string, envId: string): Promise<EnvFile> => {
-    const r = await runnerFor(instanceId)(["hangar-disk", "read-env", envId], { timeoutMs: 60_000 });
+    const r = await runnerFor(instanceId)(["islet-disk", "read-env", envId], { timeoutMs: 60_000 });
     if (r.code !== 0) throw fault("disk_unavailable", "the environment's definition is not on its volume", { retryable: false });
     return JSON.parse(r.stdout) as EnvFile;
   };
@@ -750,7 +750,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       secrets: request.secrets ?? {},
       ...(request.assertion ? { assertion: request.assertion } : {}),
       ...(request.git ? { git: request.git } : {}),
-      ...(request.hangar ? { hangar: request.hangar } : {}),
+      ...(request.islet ? { islet: request.islet } : {}),
       ...(request.telemetry ? { telemetry: request.telemetry } : {}),
       ...(Object.keys(context).length ? { context } : {}),
     } as ParsedRequest<"create">);
@@ -775,7 +775,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     await attach(meta, instanceId, cancelled);
   };
 
-  const declared = (spec: Spec) => spec.customizations?.hangar?.secrets ?? [];
+  const declared = (spec: Spec) => spec.customizations?.islet?.secrets ?? [];
 
   const statusOf = async (envId: string): Promise<Status> => {
     const entry = pending.get(envId);
@@ -815,11 +815,11 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
         return { ...statusBase(meta), state: "paused" };
     }
     try {
-      const inner = Status.parse(await dockerOn(instance.instanceId, meta).status({ protocol: "hangar/1", envId }));
+      const inner = Status.parse(await dockerOn(instance.instanceId, meta).status({ protocol: "islet/1", envId }));
       return { ...inner, envId, owner: meta.owner, specHash: meta.specHash, labels: meta.labels, runtimes: meta.runtimes, placement: meta.placement, createdAt: meta.createdAt };
     } catch (error) {
-      if (error instanceof HangarError && error.code === "not_found") return failed(meta, "node_lost", "the environment's container is not on its instance");
-      if (error instanceof HangarError && error.code === "backend_unavailable") return { ...statusBase(meta), state: "bootstrapping", phase: "agent" };
+      if (error instanceof IsletError && error.code === "not_found") return failed(meta, "node_lost", "the environment's container is not on its instance");
+      if (error instanceof IsletError && error.code === "backend_unavailable") return { ...statusBase(meta), state: "bootstrapping", phase: "agent" };
       throw error;
     }
   };
@@ -836,7 +836,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     lastReap = now();
     let removed = 0;
     const metas = new Map<string, EnvMeta>();
-    for (const { value } of await api.parametersByPath(`/hangar/${config.namePrefix}/env/`)) {
+    for (const { value } of await api.parametersByPath(`/islet/${config.namePrefix}/env/`)) {
       try {
         const meta = JSON.parse(value) as EnvMeta;
         metas.set(meta.envId, meta);
@@ -847,7 +847,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     // Tombstones: a definition whose request was deleted is deleted, whatever it says (a create that died
     // between writing it back and noticing the delete); old tombstones go.
     const buried = new Map<string, { kept: boolean }>();
-    for (const { name: path, value } of await api.parametersByPath(`/hangar/${config.namePrefix}/deleted/`)) {
+    for (const { name: path, value } of await api.parametersByPath(`/islet/${config.namePrefix}/deleted/`)) {
       const [envId, hash] = path.split("/").slice(-2);
       let stone: { at?: string; kept?: boolean } = {};
       try {
@@ -942,18 +942,18 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     }
     return removed;
   };
-  const reapSoon = () => void reap().catch((error: unknown) => logger.warn("The reaper pass failed; the next one retries", { error: HangarError.wrap(error).message }));
+  const reapSoon = () => void reap().catch((error: unknown) => logger.warn("The reaper pass failed; the next one retries", { error: IsletError.wrap(error).message }));
 
   /**
    * A fork's source, checked in create (so a bad one is refused at once): a snapshot the broker named, or the
    * volume of a live environment, snapshotted later inside the tracked provision (an EBS snapshot takes minutes).
    */
   const forkPlan = async (source: NonNullable<ParsedRequest<"create">["source"]>): Promise<ForkPlan> => {
-    if (source.method !== "volume-snapshot") throw new HangarError("unsupported", `the ${name} provider forks by volume-snapshot only`);
+    if (source.method !== "volume-snapshot") throw new IsletError("unsupported", `the ${name} provider forks by volume-snapshot only`);
     if (source.handle) {
       const snapshot = await api.snapshot(source.handle);
-      if (!snapshot || snapshot.tags[TAG.provider] !== config.namePrefix) throw new HangarError("not_found", "the snapshot to fork from is not this provider's");
-      if (snapshot.state !== "completed") throw new HangarError("conflict", "the snapshot to fork from is not finished yet");
+      if (!snapshot || snapshot.tags[TAG.provider] !== config.namePrefix) throw new IsletError("not_found", "the snapshot to fork from is not this provider's");
+      if (snapshot.state !== "completed") throw new IsletError("conflict", "the snapshot to fork from is not finished yet");
       return { snapshotId: snapshot.snapshotId };
     }
     const from = await liveMeta(source.envId!);
@@ -1003,23 +1003,23 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     create: async (request) => {
       const { requestId, owner, spec } = request;
       refuseSharedVolume(spec, name);
-      if (request.envId !== undefined && !envIdAdoptable(ENV_IDS, request.envId)) throw new HangarError("invalid_spec", `envId ${request.envId} is not one this provider takes`, { path: "envId" });
+      if (request.envId !== undefined && !envIdAdoptable(ENV_IDS, request.envId)) throw new IsletError("invalid_spec", `envId ${request.envId} is not one this provider takes`, { path: "envId" });
       const envId = request.envId ?? `env-${createHash("sha256").update(`${owner}\0${requestId}`).digest("hex").slice(0, 12)}`;
       const inFlight = pending.get(envId);
       if (inFlight && !inFlight.cancelled) return { envId, state: (await statusOf(envId)).state };
       const existing = await getMeta(envId);
       if (existing && existing.phase !== "deleted") {
         if (existing.requestId === requestId && existing.owner === owner) return { envId, state: (await statusOf(envId)).state };
-        throw new HangarError("conflict", `environment ${envId} still exists`);
+        throw new IsletError("conflict", `environment ${envId} still exists`);
       }
       // A delete is final: the request it deleted does not come back (a create with a new request id does).
-      if (await tombstone(envId, requestId)) throw new HangarError("conflict", `environment ${envId} was deleted; create it again with a new request`);
+      if (await tombstone(envId, requestId)) throw new IsletError("conflict", `environment ${envId} was deleted; create it again with a new request`);
       const offered = await capabilities();
       refuseUnmet(spec, offered);
       const missing = declared(spec).filter((secret) => !Object.hasOwn(request.secrets, secret));
-      if (missing.length) throw new HangarError("invalid_spec", `secrets declared by the spec were not provided: ${missing.join(", ")}`, { path: "secrets" });
-      const hangar = (spec.customizations?.hangar ?? {}) as { arch?: "amd64" | "arm64"; capacity?: Capacity };
-      const arch = hangar.arch ?? "amd64";
+      if (missing.length) throw new IsletError("invalid_spec", `secrets declared by the spec were not provided: ${missing.join(", ")}`, { path: "secrets" });
+      const islet = (spec.customizations?.islet ?? {}) as { arch?: "amd64" | "arm64"; capacity?: Capacity };
+      const arch = islet.arch ?? "amd64";
       const type = instanceType(spec, arch);
       const placement = placementFor(spec, offered);
       // A volume kept by a delete with keepDisk comes back with its envId (a move back, an archive restored).
@@ -1039,7 +1039,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
         runtimes: request.runtimes,
         createdAt,
         placement: { ...placement, arch },
-        capacity: hangar.capacity ?? config.capacity,
+        capacity: islet.capacity ?? config.capacity,
         arch,
         template: templateTag(spec),
         instanceType: type,
@@ -1061,11 +1061,11 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       const { envId } = request;
       const meta = await liveMeta(envId);
       refuseBusy(meta);
-      if (!meta.volumeId) throw new HangarError("conflict", `environment ${envId} never finished its create; delete it and create it again`);
+      if (!meta.volumeId) throw new IsletError("conflict", `environment ${envId} never finished its create; delete it and create it again`);
       const [instance] = await liveInstances(envId, meta);
       if (instance?.state === "running") {
         const docker = dockerOn(instance.instanceId, meta);
-        const inner = await Promise.resolve(docker.status({ protocol: "hangar/1", envId })).catch(() => undefined);
+        const inner = await Promise.resolve(docker.status({ protocol: "islet/1", envId })).catch(() => undefined);
         if (inner && inner.state !== "paused") return { state: inner.state };
         track(meta, "resume", { ...statusBase(meta), state: "bootstrapping" }, async (entry) => {
           const root = await ready(meta, instance.instanceId, phaseOf(entry, meta), () => !!entry.cancelled);
@@ -1076,7 +1076,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
         });
         return { state: "bootstrapping" as const };
       }
-      if (instance && instance.state !== "stopped") throw new HangarError("conflict", `environment ${envId} is ${instance.state === "pending" ? "starting" : "stopping"}; try again shortly`);
+      if (instance && instance.state !== "stopped") throw new IsletError("conflict", `environment ${envId} is ${instance.state === "pending" ? "starting" : "stopping"}; try again shortly`);
       delete meta.failure;
       track(meta, "resume", { ...statusBase(meta), state: "provisioning", phase: instance ? "instance" : "volume" }, async (entry) => {
         if (!instance) return replace(entry, meta, request);
@@ -1103,7 +1103,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       const [instance] = await liveInstances(envId, meta);
       const hibernate = descriptor.level === "suspend";
       if (hibernate && instance && (instance.spot || !instance.hibernation)) {
-        throw new HangarError("unsupported_field", instance.spot ? "a spot environment cannot hibernate; stop it instead" : `this environment's instance (${instance.instanceType}) was not launched with hibernation; stop it instead`, { path: "level" });
+        throw new IsletError("unsupported_field", instance.spot ? "a spot environment cannot hibernate; stop it instead" : `this environment's instance (${instance.instanceType}) was not launched with hibernation; stop it instead`, { path: "level" });
       }
       if (!instance || instance.state === "stopped") {
         // Nothing runs (a stopped instance, or none after an interruption): it is paused as it is.
@@ -1115,11 +1115,11 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
         });
         return { state: "paused" as const };
       }
-      if (instance.state !== "running") throw new HangarError("conflict", `environment ${envId} is ${instance.state === "pending" ? "starting" : "stopping"}; try again shortly`);
+      if (instance.state !== "running") throw new IsletError("conflict", `environment ${envId} is ${instance.state === "pending" ? "starting" : "stopping"}; try again shortly`);
       track(meta, "pause", { ...statusBase(meta), state: "pausing" }, async (entry) => {
         if (!hibernate) {
           // The container stops first, so the environment's own shutdown (a snapshot, a flush) runs.
-          await Promise.resolve(dockerOn(instance.instanceId, meta).pause({ protocol: "hangar/1", envId })).catch((error: unknown) => logger.warn("Stopping the container failed; stopping the instance anyway", { env_id: envId, error: HangarError.wrap(error).message }));
+          await Promise.resolve(dockerOn(instance.instanceId, meta).pause({ protocol: "islet/1", envId })).catch((error: unknown) => logger.warn("Stopping the container failed; stopping the instance anyway", { env_id: envId, error: IsletError.wrap(error).message }));
         }
         if (entry.cancelled) throw deletedError();
         meta.phase = "paused";
@@ -1166,7 +1166,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
           if (!current || current.phase === "deleted" || current.volumeId !== volumeId) await api.deleteVolume(volumeId);
         }
         await reap();
-      })().catch((error: unknown) => logger.warn("Finishing a delete failed; the reaper retries", { env_id: envId, error: HangarError.wrap(error).message }));
+      })().catch((error: unknown) => logger.warn("Finishing a delete failed; the reaper retries", { env_id: envId, error: IsletError.wrap(error).message }));
       return { state: "deleted" as const };
     },
 
@@ -1175,11 +1175,11 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     connect: async ({ envId }) => {
       const meta = await liveMeta(envId);
       const [instance] = await liveInstances(envId, meta);
-      if (!instance || instance.state !== "running") throw new HangarError("conflict", `environment ${envId} is not running`);
+      if (!instance || instance.state !== "running") throw new IsletError("conflict", `environment ${envId} is not running`);
       const address = addressOf(instance);
-      if (!address) throw new HangarError("backend_unavailable", "the instance has no address the broker can reach");
+      if (!address) throw new IsletError("backend_unavailable", "the instance has no address the broker can reach");
       const host = address.includes(":") ? `[${address}]` : address;
-      const { endpoints } = await dockerOn(instance.instanceId, meta).connect({ protocol: "hangar/1", envId });
+      const { endpoints } = await dockerOn(instance.instanceId, meta).connect({ protocol: "islet/1", envId });
       return {
         endpoints: endpoints.map((endpoint) => {
           if (endpoint.kind !== "ws") return endpoint;
@@ -1195,7 +1195,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
 
     list: async ({ owner, labels }) => {
       if (now() - lastReap > 10 * 60_000) reapSoon();
-      const metas = (await api.parametersByPath(`/hangar/${config.namePrefix}/env/`))
+      const metas = (await api.parametersByPath(`/islet/${config.namePrefix}/env/`))
         .map(({ value }) => {
           try {
             return JSON.parse(value) as EnvMeta;
@@ -1223,13 +1223,13 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
         const byArch = (arch: string) => offered.filter((o) => AWS_SKUS.find((s) => s.name === o.type)?.arch === arch).map((o) => o.type);
         const amd = [...new Set(byArch("amd64"))];
         const arm = [...new Set(byArch("arm64"))];
-        results["instance-types"] = { available: amd.length + arm.length > 0, reason: `${az ?? config.region} offers ${amd.length} of Hangar's amd64 sizes and ${arm.length} arm64 sizes`, amd64: amd, arm64: arm };
+        results["instance-types"] = { available: amd.length + arm.length > 0, reason: `${az ?? config.region} offers ${amd.length} of Islet's amd64 sizes and ${arm.length} arm64 sizes`, amd64: amd, arm64: arm };
       } catch (error) {
         results["instance-types"] = { available: false, reason: denied(error, "describe instance type offerings") };
       }
       try {
         const types = await api.hibernationTypes(TYPES);
-        results["pause.suspend"] = { available: types.size > 0, reason: types.size ? `hibernation works on ${types.size} of Hangar's sizes, on demand only` : "none of Hangar's sizes supports hibernation here" };
+        results["pause.suspend"] = { available: types.size > 0, reason: types.size ? `hibernation works on ${types.size} of Islet's sizes, on demand only` : "none of Islet's sizes supports hibernation here" };
       } catch (error) {
         results["pause.suspend"] = { available: false, reason: denied(error, "describe instance types") };
       }
@@ -1254,9 +1254,9 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
 
     estimate: async ({ spec, sources }) => {
       // Priced where it runs: this provider's region, whatever portable name the spec used for it.
-      const hangar = spec.customizations?.hangar as Record<string, unknown> | undefined;
-      const { region: _region, ...rest } = hangar ?? {};
-      const priced = hangar ? { ...spec, customizations: { ...spec.customizations, hangar: rest as never } } : spec;
+      const islet = spec.customizations?.islet as Record<string, unknown> | undefined;
+      const { region: _region, ...rest } = islet ?? {};
+      const priced = islet ? { ...spec, customizations: { ...spec.customizations, islet: rest as never } } : spec;
       return cloudEstimate({ cloud: "aws", spec: priced, region: config.region, sources, live, levels: AWS_PAUSE, defaults: defaults(), now });
     },
 
@@ -1269,7 +1269,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     },
     snapshotStatus: async ({ handle }) => {
       const snapshot = await ownSnapshot(handle);
-      if (!snapshot) throw new HangarError("not_found", "no such snapshot");
+      if (!snapshot) throw new IsletError("not_found", "no such snapshot");
       if (snapshot.state === "completed") return { state: "ready" as const, size: snapshot.sizeGb * GB };
       if (snapshot.state === "error") return { state: "failed" as const, reason: snapshot.message ?? "EBS could not take the snapshot" };
       return { state: "pending" as const };
@@ -1287,11 +1287,11 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       const meta = await liveMeta(envId);
       if (!meta.volumeId) throw notFound(envId);
       const snapshot = await ownSnapshot(handle);
-      if (!snapshot || snapshot.state !== "completed") throw new HangarError("not_found", "no finished snapshot by that handle");
+      if (!snapshot || snapshot.state !== "completed") throw new IsletError("not_found", "no finished snapshot by that handle");
       refuseBusy(meta);
       const [instance] = await liveInstances(envId, meta);
-      if (instance && instance.state !== "stopped") throw new HangarError("conflict", `pause environment ${envId} before restoring its disk`);
-      if (meta.pause?.level === "suspend") throw new HangarError("conflict", "a hibernated environment's memory belongs to its disk as it is: resume it, then stop it, before restoring");
+      if (instance && instance.state !== "stopped") throw new IsletError("conflict", `pause environment ${envId} before restoring its disk`);
+      if (meta.pause?.level === "suspend") throw new IsletError("conflict", "a hibernated environment's memory belongs to its disk as it is: resume it, then stop it, before restoring");
       const old = meta.volumeId;
       const { finished } = track(
         meta,

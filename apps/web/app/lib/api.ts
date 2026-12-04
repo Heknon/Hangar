@@ -77,7 +77,7 @@ import {
   WebhookDelivery,
   type WebhookRequest,
   type WebhookUpdate,
-} from "@hangar/protocol";
+} from "@islet/protocol";
 import { csrfToken } from "./session.ts";
 
 const PortItems = z.object({ items: z.array(z.number().int()) });
@@ -188,7 +188,7 @@ export function createClient(options: ClientOptions = {}) {
     const value = anonymous ? undefined : token();
     if (value) out.authorization = `Bearer ${value}`;
     const check = method === "GET" || method === "HEAD" ? undefined : csrf();
-    if (check) out["x-hangar-csrf"] = check;
+    if (check) out["x-islet-csrf"] = check;
     return out;
   }
 
@@ -244,7 +244,7 @@ export function createClient(options: ClientOptions = {}) {
 
   return {
     call,
-    wellKnown: () => call("GET", "/.well-known/hangar", { schema: WellKnown, anonymous: true }),
+    wellKnown: () => call("GET", "/.well-known/islet", { schema: WellKnown, anonymous: true }),
     /** The sign-in methods this broker offers. */
     signInProviders: () => call("GET", "/v1/auth/providers", { schema: list(AuthProviderInfo), anonymous: true }).then((r) => r.items),
     /** Signs in with a password (LDAP or a local account): the broker sets the session cookie and answers with the CSRF token. */
@@ -263,7 +263,7 @@ export function createClient(options: ClientOptions = {}) {
     me: () => call("GET", "/v1/me", { schema: Me }),
     hello: (runtimes: string[] = []) =>
       call("POST", "/v1/hello", {
-        body: { client: { name: "hangar-console", version: "0.1.0" }, protocols: ["hangar/1"], runtimes },
+        body: { client: { name: "islet-console", version: "0.1.0" }, protocols: ["islet/1"], runtimes },
         schema: HelloResponse,
       }),
 

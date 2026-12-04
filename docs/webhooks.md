@@ -1,19 +1,19 @@
 # Webhooks
 
-A webhook sends Hangar's events to a URL of yours as signed HTTP POSTs: when an environment is ready, paused or deleted, when a zone is requested or approved, when a budget passes a threshold. Use them to post to chat, update a dashboard or start the next step of a pipeline.
+A webhook sends Islet's events to a URL of yours as signed HTTP POSTs: when an environment is ready, paused or deleted, when a zone is requested or approved, when a budget passes a threshold. Use them to post to chat, update a dashboard or start the next step of a pipeline.
 
 ## Add a webhook
 
 ```sh
-hangar webhook add https://hooks.example.com/hangar --events env.ready,env.failed,budget.warning
+islet webhook add https://hooks.example.com/islet --events env.ready,env.failed,budget.warning
 ```
 
-Hangar prints the webhook's secret once. Store it where your receiver can read it; you need it to check signatures. An org's admins add a webhook for the org's events with `--org <slug>`.
+Islet prints the webhook's secret once. Store it where your receiver can read it; you need it to check signatures. An org's admins add a webhook for the org's events with `--org <slug>`.
 
 Send a test delivery to check your receiver:
 
 ```sh
-hangar webhook test <webhook>
+islet webhook test <webhook>
 ```
 
 The console has the same under **Webhooks**, with each webhook's recent deliveries.
@@ -59,10 +59,10 @@ Every delivery is a JSON object:
 
 ## Check the signature
 
-Every delivery carries an `X-Hangar-Signature` header:
+Every delivery carries an `X-Islet-Signature` header:
 
 ```text
-X-Hangar-Signature: t=1763630042,v1=5f2b9c...
+X-Islet-Signature: t=1763630042,v1=5f2b9c...
 ```
 
 `t` is when it was signed, in Unix seconds. `v1` is the hex HMAC-SHA256 of `<t>.<raw body>`, keyed with the webhook's secret. To accept a delivery:
@@ -74,40 +74,40 @@ X-Hangar-Signature: t=1763630042,v1=5f2b9c...
 The SDKs do all three:
 
 ```ts
-import { verifyWebhook } from "@hangar/sdk";
+import { verifyWebhook } from "@islet/sdk";
 
-const event = verifyWebhook({ secret: process.env.HANGAR_WEBHOOK_SECRET!, signature: request.headers.get("x-hangar-signature"), body: await request.text() });
+const event = verifyWebhook({ secret: process.env.ISLET_WEBHOOK_SECRET!, signature: request.headers.get("x-islet-signature"), body: await request.text() });
 ```
 
 ```python
-from hangar_sdk import verify_webhook
+from islet_sdk import verify_webhook
 
-event = verify_webhook(os.environ["HANGAR_WEBHOOK_SECRET"], request.headers.get("X-Hangar-Signature"), request.body)
+event = verify_webhook(os.environ["ISLET_WEBHOOK_SECRET"], request.headers.get("X-Islet-Signature"), request.body)
 ```
 
 Both raise an error when the signature does not match or is too old. The repository has complete receivers with nothing but the standard library in TypeScript, Python and Go, in `examples/webhooks`.
 
-Answer with any 2xx status as soon as the signature checks out, and do slow work afterwards. Hangar reads only the status code.
+Answer with any 2xx status as soon as the signature checks out, and do slow work afterwards. Islet reads only the status code.
 
 ## Retries and failures
 
 A delivery that gets anything but a 2xx, or no answer in time, is retried after 30 seconds, then after twice as long each time up to six hours, for 14 attempts in all. A webhook's deliveries go one at a time and in order, so a slow receiver delays only its own events.
 
-After three events in a row fail every attempt, Hangar pauses the webhook and says why in the console. Enable it again once your receiver works. See what happened to each delivery, and send one again:
+After three events in a row fail every attempt, Islet pauses the webhook and says why in the console. Enable it again once your receiver works. See what happened to each delivery, and send one again:
 
 ```sh
-hangar webhook deliveries <webhook>
-hangar webhook redeliver <webhook> <delivery>
+islet webhook deliveries <webhook>
+islet webhook redeliver <webhook> <delivery>
 ```
 
 ## Rotate the secret
 
 ```sh
-hangar webhook rotate <webhook>
+islet webhook rotate <webhook>
 ```
 
 The old secret keeps signing beside the new one for 24 hours, so you can update your receiver without refusing a delivery.
 
 ## Limits
 
-You can have 25 webhooks, one per URL. Hangar sends only to public addresses unless the operator allows private ones (`webhooks.allowPrivate` in `broker.yaml`), and it does not follow redirects.
+You can have 25 webhooks, one per URL. Islet sends only to public addresses unless the operator allows private ones (`webhooks.allowPrivate` in `broker.yaml`), and it does not follow redirects.

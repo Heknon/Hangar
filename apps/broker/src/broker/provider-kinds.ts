@@ -1,10 +1,10 @@
-import type { Logger } from "@hangar/telemetry";
+import type { Logger } from "@islet/telemetry";
 import { X509Certificate } from "node:crypto";
 import { parse as parseYaml } from "yaml";
-import { ClusterAuth, fieldShown, HangarError, KubernetesProviderSettings, type ProviderFormField, type ProviderKindView, type ProviderTestResult } from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
-import type { Provider } from "@hangar/provider-kit";
-import { clusterRoleYaml, kubeAuthFromValues, kubernetesProvider, OPENSHIFT_DEFAULTS, permissionViews, roleYaml, type KubeAuth, type KubeClient } from "@hangar/provider-kubernetes";
+import { ClusterAuth, fieldShown, IsletError, KubernetesProviderSettings, type ProviderFormField, type ProviderKindView, type ProviderTestResult } from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
+import type { Provider } from "@islet/provider-kit";
+import { clusterRoleYaml, kubeAuthFromValues, kubernetesProvider, OPENSHIFT_DEFAULTS, permissionViews, roleYaml, type KubeAuth, type KubeClient } from "@islet/provider-kubernetes";
 import type { BrokerConfig } from "../config.ts";
 import { awsKind } from "./aws-kind.ts";
 import { hetznerKind } from "./hetzner-kind.ts";
@@ -45,7 +45,7 @@ export interface ProviderKindDefinition {
   /**
    * Checks the kind's own fields of an input (everything but name, kind, description and gateway) and returns
    * what is stored: the settings, and the credentials (`auth`: the input's, or on an edit without one, the stored
-   * ones). Throws an `invalid_spec` HangarError naming the field (`path`) that is wrong.
+   * ones). Throws an `invalid_spec` IsletError naming the field (`path`) that is wrong.
    */
   define(input: Record<string, unknown>, auth: ProviderAuthRow | undefined, ctx: KindContext, owner: string): { settings: ProviderSettingsRow; auth: ProviderAuthRow };
   /**
@@ -99,7 +99,7 @@ export function checkInput(
   auth: Record<string, unknown> | undefined,
   typed: Record<string, unknown> | undefined,
 ): { settings: Record<string, unknown>; auth: Record<string, unknown> | undefined } {
-  const invalid = (path: string, message: string) => new HangarError("invalid_spec", message, { path });
+  const invalid = (path: string, message: string) => new IsletError("invalid_spec", message, { path });
   const value = (key: string) => (key.startsWith("auth.") ? auth?.[key.slice(5)] : input[key]);
   const values: Record<string, unknown> = {};
   for (const field of view.fields) values[field.key] = value(field.key) ?? field.default;
@@ -126,7 +126,7 @@ export function checkInput(
   return kept;
 }
 
-function checkValue(field: ProviderKindView["fields"][number], given: unknown, invalid: (path: string, message: string) => HangarError): void {
+function checkValue(field: ProviderKindView["fields"][number], given: unknown, invalid: (path: string, message: string) => IsletError): void {
   const max = FIELD_MAX[field.type];
   const matches = (text: string) => !field.pattern || new RegExp(field.pattern.regex).test(text);
   if (field.type === "boolean") {
@@ -280,7 +280,7 @@ function kubeFields(cli: "kubectl" | "oc"): ProviderKindView["fields"] {
       hint: `${cli} cluster-info shows it`,
       placeholder: "https://api.cluster.example:6443",
     },
-    { key: "namespace", label: "Namespace", type: "text", required: true, code: true, pattern: NAMESPACE, hint: "Environments, their secrets and disks live here", placeholder: "hangar-envs" },
+    { key: "namespace", label: "Namespace", type: "text", required: true, code: true, pattern: NAMESPACE, hint: "Environments, their secrets and disks live here", placeholder: "islet-envs" },
     { key: "caCertificate", label: "CA certificate", type: "multiline", code: true, file: true, hint: "For clusters with a private CA. Leave empty to use the system trust store (and the kubeconfig's CA, if any).", placeholder: "-----BEGIN CERTIFICATE-----" },
     {
       key: "insecureSkipTlsVerify",
@@ -295,8 +295,8 @@ function kubeFields(cli: "kubectl" | "oc"): ProviderKindView["fields"] {
       type: "text",
       code: true,
       advanced: true,
-      hint: "Where the cluster pulls Hangar's runtime bundle; defaults to the broker's. On an air-gapped cluster, mirror it into your own registry.",
-      placeholder: "registry.internal/hangar/bundle:0.1.0",
+      hint: "Where the cluster pulls Islet's runtime bundle; defaults to the broker's. On an air-gapped cluster, mirror it into your own registry.",
+      placeholder: "registry.internal/islet/bundle:0.1.0",
     },
     { key: "storageClass", label: "Storage class", type: "text", code: true, advanced: true, hint: "For persistent disks; the cluster's default when empty", placeholder: "gp3" },
     { key: "runtimeClassName", label: "Runtime class", type: "text", code: true, advanced: true, hint: "e.g. gvisor or kata for sandboxed isolation", placeholder: "gvisor" },
@@ -313,22 +313,22 @@ function kubeFields(cli: "kubectl" | "oc"): ProviderKindView["fields"] {
 }
 
 function kubeSetup(cli: "kubectl" | "oc"): NonNullable<ProviderKindView["setup"]> {
-  const account = `apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: hangar\n  namespace: {{namespace}}\n---\n`;
-  const binding = `---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: hangar\n  namespace: {{namespace}}\nsubjects:\n  - kind: ServiceAccount\n    name: hangar\n    namespace: {{namespace}}\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: Role\n  name: hangar\n`;
-  const reads = "hangar-{{namespace}}-reads";
-  const clusterBinding = `---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: ${reads}\nsubjects:\n  - kind: ServiceAccount\n    name: hangar\n    namespace: {{namespace}}\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: ${reads}\n`;
+  const account = `apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: islet\n  namespace: {{namespace}}\n---\n`;
+  const binding = `---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: islet\n  namespace: {{namespace}}\nsubjects:\n  - kind: ServiceAccount\n    name: islet\n    namespace: {{namespace}}\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: Role\n  name: islet\n`;
+  const reads = "islet-{{namespace}}-reads";
+  const clusterBinding = `---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: ${reads}\nsubjects:\n  - kind: ServiceAccount\n    name: islet\n    namespace: {{namespace}}\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: ${reads}\n`;
   return {
     title: "Create a service account",
-    defaults: { namespace: "hangar-envs" },
+    defaults: { namespace: "islet-envs" },
     steps: [
       {
-        text: "Hangar needs an identity of its own in one namespace, not yours. Save this as hangar-rbac.yaml: a service account, and a Role with exactly what Hangar uses there (pods, their disks, secrets, services and network policies, and exec into pods).",
-        code: `${account}${roleYaml("{{namespace}}", "hangar")}${binding}`,
+        text: "Islet needs an identity of its own in one namespace, not yours. Save this as islet-rbac.yaml: a service account, and a Role with exactly what Islet uses there (pods, their disks, secrets, services and network policies, and exec into pods).",
+        code: `${account}${roleYaml("{{namespace}}", "islet")}${binding}`,
         copy: "Copy YAML",
       },
       {
         text: "Then create the namespace, apply it, and mint a token to paste here:",
-        code: `${cli === "oc" ? "oc new-project {{namespace}}" : "kubectl create namespace {{namespace}}"}\n${cli} apply -f hangar-rbac.yaml\n${cli} create token hangar -n {{namespace}} --duration=8760h`,
+        code: `${cli === "oc" ? "oc new-project {{namespace}}" : "kubectl create namespace {{namespace}}"}\n${cli} apply -f islet-rbac.yaml\n${cli} create token islet -n {{namespace}} --duration=8760h`,
         copy: "Copy commands",
       },
       {
@@ -339,8 +339,8 @@ function kubeSetup(cli: "kubectl" | "oc"): NonNullable<ProviderKindView["setup"]
     ],
     note:
       cli === "oc"
-        ? "Nothing needs installing on the cluster. On OpenShift the default restricted-v2 SCC is enough. The Helm chart and Terraform module hangar-kubernetes create the same objects."
-        : "Nothing needs installing on the cluster and no cluster admin is needed for the Role. The Helm chart and Terraform module hangar-kubernetes create the same objects.",
+        ? "Nothing needs installing on the cluster. On OpenShift the default restricted-v2 SCC is enough. The Helm chart and Terraform module islet-kubernetes create the same objects."
+        : "Nothing needs installing on the cluster and no cluster admin is needed for the Role. The Helm chart and Terraform module islet-kubernetes create the same objects.",
   };
 }
 
@@ -362,14 +362,14 @@ function kubernetesKind(kind: "kubernetes" | "openshift"): ProviderKindDefinitio
     define(input, given, ctx) {
       const { allowInsecureTls } = ctx.config.userProviders;
       const s = parseOrThrow(KubernetesProviderSettings, input, "provider");
-      if (!given) throw new HangarError("invalid_spec", "a provider needs credentials (auth)", { path: "auth" });
+      if (!given) throw new IsletError("invalid_spec", "a provider needs credentials (auth)", { path: "auth" });
       const chosen = (given as { context?: unknown }).context;
       const auth = parseOrThrow(ClusterAuth, chosen === "" ? { ...given, context: undefined } : given, "auth");
       if (auth.method === "kubeconfig") {
         const context = resolvedContext(auth.kubeconfig, auth.context);
         if (context) (auth as { context?: string }).context = context;
       }
-      if (s.insecureSkipTlsVerify && !allowInsecureTls) throw new HangarError("invalid_spec", "this broker does not allow skipping TLS verification", { path: "insecureSkipTlsVerify" });
+      if (s.insecureSkipTlsVerify && !allowInsecureTls) throw new IsletError("invalid_spec", "this broker does not allow skipping TLS verification", { path: "insecureSkipTlsVerify" });
       const settings: ProviderSettingsRow = {
         namespace: s.namespace,
         insecureSkipTlsVerify: s.insecureSkipTlsVerify,
@@ -385,19 +385,19 @@ function kubernetesKind(kind: "kubernetes" | "openshift"): ProviderKindDefinitio
       try {
         resolved = kubeAuth(settings, auth);
       } catch (error) {
-        if (!(error instanceof HangarError)) throw error;
-        throw new HangarError("invalid_spec", error.message, { path: kubeconfig ? "auth.kubeconfig" : (error.path ?? "auth") });
+        if (!(error instanceof IsletError)) throw error;
+        throw new IsletError("invalid_spec", error.message, { path: kubeconfig ? "auth.kubeconfig" : (error.path ?? "auth") });
       }
       let url: URL;
       try {
         url = new URL(resolved.server);
       } catch {
-        throw new HangarError("invalid_spec", `${resolved.server} is not a URL`, { path: kubeconfig ? "auth.kubeconfig" : "apiServer" });
+        throw new IsletError("invalid_spec", `${resolved.server} is not a URL`, { path: kubeconfig ? "auth.kubeconfig" : "apiServer" });
       }
       if (url.protocol !== "https:" && !(allowInsecureTls && url.protocol === "http:")) {
-        throw new HangarError("invalid_spec", "the API server must be an https:// URL", { path: kubeconfig ? "auth.kubeconfig" : "apiServer" });
+        throw new IsletError("invalid_spec", "the API server must be an https:// URL", { path: kubeconfig ? "auth.kubeconfig" : "apiServer" });
       }
-      if (resolved.insecureSkipTlsVerify && !allowInsecureTls) throw new HangarError("invalid_spec", "this broker does not allow skipping TLS verification", { path: "auth.kubeconfig" });
+      if (resolved.insecureSkipTlsVerify && !allowInsecureTls) throw new IsletError("invalid_spec", "this broker does not allow skipping TLS verification", { path: "auth.kubeconfig" });
       if (kubeconfig) settings.apiServer = resolved.server;
       return { settings, auth };
     },

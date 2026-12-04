@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey, type JWK } from "jose";
-import type { EnvironmentNetwork, EnvironmentPeer } from "@hangar/protocol";
+import type { EnvironmentNetwork, EnvironmentPeer } from "@islet/protocol";
 import { hostsLines, startNetworkAgent, withPeerBlock, type NetworkAgent } from "./network.ts";
 import { assertionVerifier, startControl, type ControlServer } from "./server.ts";
 
@@ -15,8 +15,8 @@ import { assertionVerifier, startControl, type ControlServer } from "./server.ts
  * the relay; the relay sees only ciphertext; a connection outlives the relay restarting.
  */
 
-const ISSUER = "https://hangar.test";
-const dir = mkdtempSync(join(tmpdir(), "hangar-network-"));
+const ISSUER = "https://islet.test";
+const dir = mkdtempSync(join(tmpdir(), "islet-network-"));
 let key: CryptoKey;
 let jwk: JWK;
 const A = "env-neta";
@@ -35,12 +35,12 @@ function relay(port: number, upstreamOf: (envId: string) => string) {
     hostname: "127.0.0.1",
     fetch(request, srv) {
       const envId = new URL(request.url).pathname.split("/")[2]!;
-      const token = (request.headers.get("authorization") ?? "").replace(/^Bearer /, "") || (request.headers.get("x-hangar-token") ?? "");
+      const token = (request.headers.get("authorization") ?? "").replace(/^Bearer /, "") || (request.headers.get("x-islet-token") ?? "");
       return srv.upgrade(request, { data: { envId, token, queue: [] } }) ? undefined : new Response("no", { status: 400 });
     },
     websocket: {
       open(ws) {
-        const up = new WebSocket(upstreamOf(ws.data.envId), { headers: { "x-hangar-assertion": ws.data.token } } as never);
+        const up = new WebSocket(upstreamOf(ws.data.envId), { headers: { "x-islet-assertion": ws.data.token } } as never);
         up.binaryType = "arraybuffer";
         ws.data.up = up;
         up.onopen = () => {
@@ -103,7 +103,7 @@ async function networkFor(envId: string): Promise<EnvironmentNetwork> {
     peers.push({
       envId: other,
       network: "staging",
-      host: `${other}.staging.hangar`,
+      host: `${other}.staging.islet`,
       address: `127.77.${envId === A ? 1 : 2}.${++index}`,
       ports: published[other] ?? [],
       ...(allowedFor[envId] ? { allowed: allowedFor[envId] } : {}),
@@ -248,9 +248,9 @@ describe("environment networks between two control runtimes", () => {
     socket.destroy();
     await until("the path to be reported", () => reports.some((report) => report.envId === A));
     expect(sides.get(A)!.agent.paths()[B]).toBe("direct");
-    // Names: the hosts file HANGAR_PEERS names, and /etc/hosts' managed block when it may be written.
-    expect(readFileSync(sides.get(A)!.agent.hostsFile, "utf8")).toBe(`${peer.address}\t${B}.staging.hangar\n`);
-    expect(readFileSync(sides.get(A)!.hosts, "utf8")).toContain(`${peer.address}\t${B}.staging.hangar`);
+    // Names: the hosts file ISLET_PEERS names, and /etc/hosts' managed block when it may be written.
+    expect(readFileSync(sides.get(A)!.agent.hostsFile, "utf8")).toBe(`${peer.address}\t${B}.staging.islet\n`);
+    expect(readFileSync(sides.get(A)!.hosts, "utf8")).toContain(`${peer.address}\t${B}.staging.islet`);
     expect(readFileSync(sides.get(A)!.hosts, "utf8")).toStartWith("127.0.0.1\tlocalhost\n");
     // The identity token is kept fresh beside it.
     await until("the identity token", () => {
@@ -303,14 +303,14 @@ describe("environment networks between two control runtimes", () => {
     closed.destroy();
     // Not a member: B's runtime does not know C's key, so its handshake fails.
     const token = await sign(B, `env:${C}`);
-    const { openControl } = await import("@hangar/core");
+    const { openControl } = await import("@islet/core");
     const { generateKeys, Initiator } = await import("./noise.ts");
     const { helloFrame, peerPrologue } = await import("./peer.ts");
     let error = "";
     const session = "c".repeat(24);
     const conn = openControl({
       url: `ws://127.0.0.1:${sides.get(B)!.control.port}`,
-      headers: { "x-hangar-assertion": token },
+      headers: { "x-islet-assertion": token },
       open: { type: "peer", session },
       handlers: {
         opened: () => conn.write(helloFrame(new Initiator({ s: generateKeys(), rs: Buffer.from(keysSeen.get(B)!, "base64url"), prologue: peerPrologue(session) }).write(Buffer.from(JSON.stringify({ port: echoPort }))))),
@@ -321,20 +321,20 @@ describe("environment networks between two control runtimes", () => {
     expect(error).toContain("not in a network with this one");
     // A person's token opens no peer channel, and a peer's token nothing else.
     let refused = "";
-    const person = openControl({ url: `ws://127.0.0.1:${sides.get(B)!.control.port}`, headers: { "x-hangar-assertion": await sign(B, "alice", "") }, open: { type: "peer", session }, handlers: { error: (e) => (refused = e.message) } });
+    const person = openControl({ url: `ws://127.0.0.1:${sides.get(B)!.control.port}`, headers: { "x-islet-assertion": await sign(B, "alice", "") }, open: { type: "peer", session }, handlers: { error: (e) => (refused = e.message) } });
     await person.closed;
     expect(refused).not.toBe("");
     let shell = "";
-    const asPeer = openControl({ url: `ws://127.0.0.1:${sides.get(B)!.control.port}`, headers: { "x-hangar-assertion": await sign(B, `env:${A}`) }, open: { type: "shell" }, handlers: { error: (e) => (shell = e.message) } });
+    const asPeer = openControl({ url: `ws://127.0.0.1:${sides.get(B)!.control.port}`, headers: { "x-islet-assertion": await sign(B, `env:${A}`) }, open: { type: "shell" }, handlers: { error: (e) => (shell = e.message) } });
     await asPeer.closed;
     expect(shell).toContain("only open a peer channel");
   });
 
   it("keeps /etc/hosts' own lines and replaces only its block", () => {
-    const peers = [{ envId: B, network: "n", host: "b.n.hangar", address: "127.77.0.1", ports: [], direct: [] }];
+    const peers = [{ envId: B, network: "n", host: "b.n.islet", address: "127.77.0.1", ports: [], direct: [] }];
     const once = withPeerBlock("127.0.0.1 localhost\n", hostsLines(peers));
     const twice = withPeerBlock(`${once}10.0.0.1 other\n`, hostsLines([{ ...peers[0]!, address: "127.77.0.2" }]));
-    expect(twice).toBe("127.0.0.1 localhost\n10.0.0.1 other\n# hangar network peers: begin (written by Hangar's control runtime)\n127.77.0.2\tb.n.hangar\n# hangar network peers: end\n");
+    expect(twice).toBe("127.0.0.1 localhost\n10.0.0.1 other\n# islet network peers: begin (written by Islet's control runtime)\n127.77.0.2\tb.n.islet\n# islet network peers: end\n");
     expect(withPeerBlock(twice, [])).toBe("127.0.0.1 localhost\n10.0.0.1 other\n");
   });
 });
@@ -364,7 +364,7 @@ describe("what a peer channel holds to", () => {
   }, 30_000);
 
   it("refuses to resume a channel for an environment taken out while its socket was down (T5)", async () => {
-    const { openControl } = await import("@hangar/core");
+    const { openControl } = await import("@islet/core");
     const { Initiator, keysFromPrivate } = await import("./noise.ts");
     const { helloFrame, peerPrologue, parseFrame, PeerStream } = await import("./peer.ts");
     await until("peers again", () => sides.get(B)!.agent.peers().length === 1);
@@ -376,7 +376,7 @@ describe("what a peer channel holds to", () => {
     const got: string[] = [];
     let conn = openControl({
       url: `ws://127.0.0.1:${sides.get(B)!.control.port}`,
-      headers: { "x-hangar-assertion": token },
+      headers: { "x-islet-assertion": token },
       open: { type: "peer", session },
       handlers: {
         opened: () => conn.write(helloFrame(initiator.write(Buffer.from(JSON.stringify({ port: echoPort }))))),
@@ -404,7 +404,7 @@ describe("what a peer channel holds to", () => {
       let error = "";
       conn = openControl({
         url: `ws://127.0.0.1:${sides.get(B)!.control.port}`,
-        headers: { "x-hangar-assertion": token },
+        headers: { "x-islet-assertion": token },
         open: { type: "peer", session, received: stream!.received },
         handlers: { stdout: (payload) => void stream!.receive(payload), error: (e) => (error = e.message) },
       });
@@ -439,7 +439,7 @@ describe("what a peer channel holds to", () => {
   it("drops nothing for an acknowledgement the path made up (T3)", async () => {
     const { generateKeys, Initiator, Responder } = await import("./noise.ts");
     const { PeerStream } = await import("./peer.ts");
-    const { PEER_FRAME } = await import("@hangar/protocol");
+    const { PEER_FRAME } = await import("@islet/protocol");
     const ki = generateKeys();
     const kr = generateKeys();
     const i = new Initiator({ s: ki, rs: kr.publicKey, prologue: Buffer.from("p") });

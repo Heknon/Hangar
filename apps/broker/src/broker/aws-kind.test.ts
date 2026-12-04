@@ -1,12 +1,12 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
-import { fillSetup, ProviderKindList, type Environment, type ProviderTestResult, type ProviderView } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { fillSetup, ProviderKindList, type Environment, type ProviderTestResult, type ProviderView } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { decodeProtectedHeader, decodeJwt } from "jose";
-import { AWS_PERMISSIONS, TAG, WEB_IDENTITY_AUDIENCE, webIdentitySubject } from "@hangar/provider-aws";
-import { startFakeAws, type FakeAws } from "@hangar/provider-aws/testing";
-import { webIdentityTrust } from "@hangar/provider-aws/setup";
-import { startFakeKms } from "@hangar/aws/testing";
+import { AWS_PERMISSIONS, TAG, WEB_IDENTITY_AUDIENCE, webIdentitySubject } from "@islet/provider-aws";
+import { startFakeAws, type FakeAws } from "@islet/provider-aws/testing";
+import { webIdentityTrust } from "@islet/provider-aws/setup";
+import { startFakeKms } from "@islet/aws/testing";
 import { kmsKid } from "./identity-kms.ts";
 import { testBroker, TOKENS } from "../testkit.ts";
 import { awsKind, type AwsKindOptions } from "./aws-kind.ts";
@@ -56,7 +56,7 @@ describe("the aws provider kind", () => {
     const forBob = await t.view(t.bob);
     const aliceId = forAlice.fields.find((f) => f.key === "externalId")!.default as string;
     const bobId = forBob.fields.find((f) => f.key === "externalId")!.default as string;
-    expect(aliceId).toMatch(/^hangar-[0-9a-f]{32}$/);
+    expect(aliceId).toMatch(/^islet-[0-9a-f]{32}$/);
     expect(bobId).not.toBe(aliceId);
     // Stable: the same user is given the same one again.
     expect((await t.view(t.alice)).fields.find((f) => f.key === "externalId")!.default).toBe(aliceId);
@@ -79,7 +79,7 @@ describe("the aws provider kind", () => {
     expect(steps).toContain(`oidc_issuer     = "${t.broker.identity.issuer}"`);
     expect(steps).toContain(`subject provider:${aliceId}`);
     expect(steps).toContain("trusted_principal_arn");
-    // The test broker's issuer is https://hangar.test, a name that never resolves: AWS could not fetch its keys, and the setup says so.
+    // The test broker's issuer is https://islet.test, a name that never resolves: AWS could not fetch its keys, and the setup says so.
     expect(forAlice.setup!.note).toContain("public https");
     expect(forAlice.setup!.note).toContain("its host is not a public name");
   });
@@ -108,7 +108,7 @@ describe("the aws provider kind", () => {
   });
 
   it("opens CloudFormation's Quick-Create in the region the form names", async () => {
-    const t = await setup({}, { config: { userProviders: { enabled: true, aws: { templateUrl: "https://example.com/hangar-aws.json" } } } });
+    const t = await setup({}, { config: { userProviders: { enabled: true, aws: { templateUrl: "https://example.com/islet-aws.json" } } } });
     const setupView = (await t.view(t.alice)).setup!;
     const quick = setupView.steps.find((s) => s.text.startsWith("Quickest"))!;
     expect(fillSetup(quick.code!, {}, setupView.defaults)).toStartWith("https://eu-central-1.console.aws.amazon.com/cloudformation/home?region=eu-central-1#");
@@ -196,7 +196,7 @@ describe("the aws provider kind", () => {
     const tested = await t.alice<ProviderTestResult>("POST", "/v1/providers:test", input);
     expect(tested.body.checks.filter((c) => !c.ok && !c.warning)).toEqual([]);
     expect(tested.body.checks.find((c) => c.name === "identity issuer")).toMatchObject({ warning: true });
-    expect(tested.body.checks.find((c) => c.name === "assumes the role")!.message).toBe("Assumed the role with Hangar's identity token");
+    expect(tested.body.checks.find((c) => c.name === "assumes the role")!.message).toBe("Assumed the role with Islet's identity token");
 
     const created = await t.alice<ProviderView>("POST", "/v1/providers", input);
     expect(created.status).toBe(201);

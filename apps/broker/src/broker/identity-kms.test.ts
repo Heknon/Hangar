@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from "jose";
-import { awsClient } from "@hangar/aws";
-import { startFakeKms, type FakeKms } from "@hangar/aws/testing";
+import { awsClient } from "@islet/aws";
+import { startFakeKms, type FakeKms } from "@islet/aws/testing";
 import { IdentityIssuer } from "./identity.ts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,19 +20,19 @@ afterAll(async () => kms?.close());
 const signer = (allowPrivate = ["127.0.0.1/32"], credentials = () => kms.credentials) =>
   new KmsSigner(kms.keyArn, awsClient({ region: kmsRegion(kms.keyArn), credentials, endpoints: { kms: kms.url }, transport: guardedTransport(allowPrivate), backoffMs: [] }));
 // With KMS the store holds no key: the issuer never reads it.
-const issuerWith = (s: KmsSigner) => new IdentityIssuer({ store: {} as Store, issuer: "https://hangar.example.com", now: Date.now, kms: s });
+const issuerWith = (s: KmsSigner) => new IdentityIssuer({ store: {} as Store, issuer: "https://islet.example.com", now: Date.now, kms: s });
 
 describe("the identity issuer's key in KMS", () => {
   it("signs ES256 with the key ARN's hash as kid, and the JWKS from GetPublicKey verifies it", async () => {
     const issuer = issuerWith(signer());
     expect(issuer.discovery().id_token_signing_alg_values_supported).toEqual(["ES256"]);
-    const { token } = await issuer.mint({ sub: "provider:hangar-0123", env_id: "e1" }, "sts.amazonaws.com");
+    const { token } = await issuer.mint({ sub: "provider:islet-0123", env_id: "e1" }, "sts.amazonaws.com");
     expect(decodeProtectedHeader(token)).toEqual({ alg: "ES256", kid: kmsKid(kms.keyArn), typ: "JWT" });
     const jwks = await issuer.jwks();
     expect(jwks.keys).toEqual([expect.objectContaining({ kty: "EC", crv: "P-256", alg: "ES256", use: "sig", kid: kmsKid(kms.keyArn) })]);
     expect(jwks.keys[0]).not.toHaveProperty("d");
-    const { payload } = await jwtVerify(token, createLocalJWKSet(jwks), { issuer: "https://hangar.example.com", audience: "sts.amazonaws.com" });
-    expect(payload).toMatchObject({ sub: "provider:hangar-0123", env_id: "e1" });
+    const { payload } = await jwtVerify(token, createLocalJWKSet(jwks), { issuer: "https://islet.example.com", audience: "sts.amazonaws.com" });
+    expect(payload).toMatchObject({ sub: "provider:islet-0123", env_id: "e1" });
     // The kid names no account or key id.
     expect(kmsKid(kms.keyArn)).not.toContain("123456789012");
     expect(kms.calls).toContain("kms:Sign ok");
@@ -64,7 +64,7 @@ describe("the identity issuer's key in KMS", () => {
     expect(derToJose(short).toString("hex")).toBe("00".repeat(31) + "01" + "80".repeat(32));
     expect(() => derToJose(Buffer.from("00", "hex"))).toThrow();
     expect(kmsRegion("arn:aws:kms:eu-central-1:123456789012:key/0f0e")).toBe("eu-central-1");
-    expect(() => kmsRegion("arn:aws:kms:eu-central-1:123456789012:alias/hangar")).toThrow();
+    expect(() => kmsRegion("arn:aws:kms:eu-central-1:123456789012:alias/islet")).toThrow();
   });
 
   it("keeps a rotated-out key in the JWKS, so its tokens still verify; one KMS no longer answers for drops out", async () => {
@@ -72,17 +72,17 @@ describe("the identity issuer's key in KMS", () => {
     try {
       const old = signer();
       const fresh = new KmsSigner(next.keyArn, awsClient({ region: kmsRegion(next.keyArn), credentials: () => next.credentials, endpoints: { kms: next.url }, transport: guardedTransport(["127.0.0.1/32"]), backoffMs: [] }));
-      const before = await issuerWith(old).mint({ sub: "provider:hangar-0123" }, "sts.amazonaws.com");
-      const rotated = new IdentityIssuer({ store: {} as Store, issuer: "https://hangar.example.com", now: Date.now, kms: fresh, kmsPrevious: [old] });
+      const before = await issuerWith(old).mint({ sub: "provider:islet-0123" }, "sts.amazonaws.com");
+      const rotated = new IdentityIssuer({ store: {} as Store, issuer: "https://islet.example.com", now: Date.now, kms: fresh, kmsPrevious: [old] });
       const jwks = await rotated.jwks();
       expect(jwks.keys.map((k) => k.kid)).toEqual([kmsKid(next.keyArn), kmsKid(kms.keyArn)]);
       // A token the old key signed (in flight during the rotation) verifies; new ones are signed by the new key.
       await jwtVerify(before.token, createLocalJWKSet(jwks), { audience: "sts.amazonaws.com" });
-      const after = await rotated.mint({ sub: "provider:hangar-0123" }, "sts.amazonaws.com");
+      const after = await rotated.mint({ sub: "provider:islet-0123" }, "sts.amazonaws.com");
       expect(decodeProtectedHeader(after.token).kid).toBe(kmsKid(next.keyArn));
       kms.denied = true;
       try {
-        const gone = new IdentityIssuer({ store: {} as Store, issuer: "https://hangar.example.com", now: Date.now, kms: fresh, kmsPrevious: [signer()] });
+        const gone = new IdentityIssuer({ store: {} as Store, issuer: "https://islet.example.com", now: Date.now, kms: fresh, kmsPrevious: [signer()] });
         expect((await gone.jwks()).keys.map((k) => k.kid)).toEqual([kmsKid(next.keyArn)]);
       } finally {
         kms.denied = false;
@@ -117,18 +117,18 @@ describe("the broker's AWS credentials for KMS: AWS's default chain", () => {
       },
     });
     let clock = Date.parse("2026-12-01T00:00:00Z");
-    const dir = mkdtempSync(join(tmpdir(), "hangar-irsa-"));
+    const dir = mkdtempSync(join(tmpdir(), "islet-irsa-"));
     try {
       const file = join(dir, "token");
       writeFileSync(file, "token-one\n");
-      const env = { AWS_WEB_IDENTITY_TOKEN_FILE: file, AWS_ROLE_ARN: "arn:aws:iam::123456789012:role/hangar-broker" };
+      const env = { AWS_WEB_IDENTITY_TOKEN_FILE: file, AWS_ROLE_ARN: "arn:aws:iam::123456789012:role/islet-broker" };
       const chain = awsCredentialChain({ env, region: "eu-central-1", transport: loopback, imdsTransport: loopback, imdsUrl: "http://127.0.0.1:9", endpoints: { sts: `http://127.0.0.1:${sts.port}` }, now: () => clock });
       expect(await chain()).toEqual({ accessKeyId: "ASIAIRSA000000000001", secretAccessKey: "irsa-secret-1", sessionToken: "irsa-session-1" });
       expect(await chain()).toMatchObject({ accessKeyId: "ASIAIRSA000000000001" });
       writeFileSync(file, "token-two\n");
       clock += 3600_000;
       expect(await chain()).toMatchObject({ accessKeyId: "ASIAIRSA000000000002" });
-      expect(seen).toEqual(["AssumeRoleWithWebIdentity arn:aws:iam::123456789012:role/hangar-broker token-one unsigned", "AssumeRoleWithWebIdentity arn:aws:iam::123456789012:role/hangar-broker token-two unsigned"]);
+      expect(seen).toEqual(["AssumeRoleWithWebIdentity arn:aws:iam::123456789012:role/islet-broker token-one unsigned", "AssumeRoleWithWebIdentity arn:aws:iam::123456789012:role/islet-broker token-two unsigned"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
       sts.stop(true);
@@ -147,7 +147,7 @@ describe("the broker's AWS credentials for KMS: AWS's default chain", () => {
         asked.push(`${request.method} ${path}`);
         if (request.method === "PUT" && path === "/latest/api/token") return new Response("imds-session");
         if (request.headers.get("x-aws-ec2-metadata-token") !== "imds-session") return new Response("", { status: 401 });
-        if (path === "/latest/meta-data/iam/security-credentials/") return new Response("hangar-broker-role");
+        if (path === "/latest/meta-data/iam/security-credentials/") return new Response("islet-broker-role");
         issued++;
         return Response.json({ Code: "Success", AccessKeyId: `ASIAROLE00000000000${issued}`, SecretAccessKey: `role-secret-${issued}`, Token: `role-session-${issued}`, Expiration: new Date(clock + 3600_000).toISOString() });
       },
@@ -156,7 +156,7 @@ describe("the broker's AWS credentials for KMS: AWS's default chain", () => {
       const chain = awsCredentialChain({ env: {}, region: "eu-central-1", transport: loopback, imdsTransport: loopback, imdsUrl: `http://127.0.0.1:${imds.port}`, now: () => clock });
       expect(await chain()).toEqual({ accessKeyId: "ASIAROLE000000000001", secretAccessKey: "role-secret-1", sessionToken: "role-session-1" });
       expect(await chain()).toMatchObject({ accessKeyId: "ASIAROLE000000000001" });
-      expect(asked).toEqual(["PUT /latest/api/token", "GET /latest/meta-data/iam/security-credentials/", "GET /latest/meta-data/iam/security-credentials/hangar-broker-role"]);
+      expect(asked).toEqual(["PUT /latest/api/token", "GET /latest/meta-data/iam/security-credentials/", "GET /latest/meta-data/iam/security-credentials/islet-broker-role"]);
       clock += 56 * 60_000;
       expect(await chain()).toMatchObject({ accessKeyId: "ASIAROLE000000000002" });
       // Not through a guard that does not allow the metadata service's address.

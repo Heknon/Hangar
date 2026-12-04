@@ -22,7 +22,7 @@ it("reads the first devcontainer file at a ref with the git CLI", async () => {
   await expect(reader.read({ url: `file://${dir}`, ref: "nope" })).rejects.toMatchObject({
     code: "not_found",
     path: "repo.ref",
-    message: `Hangar could not read file://${dir}: it has no branch or tag nope. Check the ref, or leave it empty for the default branch.`,
+    message: `Islet could not read file://${dir}: it has no branch or tag nope. Check the ref, or leave it empty for the default branch.`,
   });
   await expect(reader.read({ url: `file://${dir}-missing` })).rejects.toMatchObject({ code: "not_found", path: "repo.url", message: expect.stringMatching(/there is no repository there\. Check the URL/) });
   await expect(reader.read({ url: "https://git.invalid/a/b.git" })).rejects.toMatchObject({ path: "repo.url", message: expect.not.stringMatching(/fatal:/) });
@@ -33,7 +33,7 @@ it("reads the first devcontainer file at a ref with the git CLI", async () => {
 it("says a clone that needs a sign-in needs one, and where to give it", () => {
   const error = cloneError("https://gitlab.internal/a/b.git", undefined, "fatal: could not read Username for 'https://gitlab.internal': terminal prompts disabled");
   expect([error.code, error.path]).toEqual(["forbidden", "repo.url"]);
-  expect(error.message).toBe("Hangar could not read https://gitlab.internal/a/b.git: it needs a sign-in Hangar does not have for that host. Connect your account for it under Account, or check that you can open the repository.");
+  expect(error.message).toBe("Islet could not read https://gitlab.internal/a/b.git: it needs a sign-in Islet does not have for that host. Connect your account for it under Account, or check that you can open the repository.");
 });
 
 it("never puts a credential from the URL into a clone error, and refuses a URL that carries one", () => {

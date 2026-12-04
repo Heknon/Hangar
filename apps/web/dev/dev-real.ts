@@ -1,17 +1,17 @@
 /**
- * `bun run --filter @hangar/web dev:real`: the real broker (embedded Postgres, the memory provider, with
- * HANGAR_DEV_KUBECONFIG a real cluster too, and with HANGAR_DEV_USER_PROVIDERS=1 users' own clusters) behind
+ * `bun run --filter @islet/web dev:real`: the real broker (embedded Postgres, the memory provider, with
+ * ISLET_DEV_KUBECONFIG a real cluster too, and with ISLET_DEV_USER_PROVIDERS=1 users' own clusters) behind
  * Vite, seeded with environments, zones, apps, approvals and snapshots. Sign in as alice, bob (an approver)
- * or root (admin); the password is `hangar`. `local` and `eu-small` price from AWS's bundled sheet (Costs), with
- * a month of ledger and a budget past its 80% threshold; `us-arm` prices nothing. HANGAR_DEV_COSTS=empty seeds
- * no ledger history or budget (the Costs page's empty state). HANGAR_DEV_BILLING=beta or =paddle
- * runs it in cloud mode (dev/billing.ts). With HANGAR_DEV_HOSTED=1 it runs as the hosted service does (cloud
+ * or root (admin); the password is `islet`. `local` and `eu-small` price from AWS's bundled sheet (Costs), with
+ * a month of ledger and a budget past its 80% threshold; `us-arm` prices nothing. ISLET_DEV_COSTS=empty seeds
+ * no ledger history or budget (the Costs page's empty state). ISLET_DEV_BILLING=beta or =paddle
+ * runs it in cloud mode (dev/billing.ts). With ISLET_DEV_HOSTED=1 it runs as the hosted service does (cloud
  * mode), its snapshots in a hosted store with a 500 kB quota, so the Storage page shows the quota bar.
  */
 import { existsSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "vite";
-import { Policy, type Template, type VerbRequest } from "@hangar/protocol";
+import { Policy, type Template, type VerbRequest } from "@islet/protocol";
 import { inProcessClient, type ProviderClient } from "../../../packages/provider-kit/src/index.ts";
 import { memoryProvider } from "../../../providers/memory/src/index.ts";
 import { kubernetesProvider } from "../../../providers/kubernetes/src/index.ts";
@@ -31,8 +31,8 @@ const capture = (inner: ProviderClient, records: boolean): ProviderClient => ({
   description: inner.description,
   async call(verb, request) {
     const response = await inner.call(verb, request);
-    if (verb === "create") tokens.set((response as { envId: string }).envId, (request as VerbRequest<"create">).hangar?.token ?? "");
-    if (verb === "resume" && (request as VerbRequest<"resume">).hangar) tokens.set((request as VerbRequest<"resume">).envId, (request as VerbRequest<"resume">).hangar!.token);
+    if (verb === "create") tokens.set((response as { envId: string }).envId, (request as VerbRequest<"create">).islet?.token ?? "");
+    if (verb === "resume" && (request as VerbRequest<"resume">).islet) tokens.set((request as VerbRequest<"resume">).envId, (request as VerbRequest<"resume">).islet!.token);
     // A memory environment has no bundle to take the snapshot a pause takes: upload one for it, as a
     // real one would on its way down, so archives finish here too.
     const token = verb === "pause" && records ? tokens.get((request as VerbRequest<"pause">).envId) : undefined;
@@ -55,17 +55,17 @@ const providers: Record<string, ProviderClient> = {
   // Its environments run as a regular user, as on restricted Kubernetes: sshd cannot start there.
   "us-arm": capture(inProcessClient(memoryProvider({ readyAfterMs: 1500, regions: ["us-east"], arch: ["arm64"], root: false })), true),
 };
-if (process.env.HANGAR_DEV_KUBECONFIG) {
+if (process.env.ISLET_DEV_KUBECONFIG) {
   providers.k3s = capture(
     inProcessClient(
       kubernetesProvider({
         config: {
-          kubeconfig: process.env.HANGAR_DEV_KUBECONFIG,
-          namespace: process.env.HANGAR_DEV_NAMESPACE ?? "hangar-test",
-          bundleImage: "hangar-bundle:dev",
+          kubeconfig: process.env.ISLET_DEV_KUBECONFIG,
+          namespace: process.env.ISLET_DEV_NAMESPACE ?? "islet-test",
+          bundleImage: "islet-bundle:dev",
           networkProfiles: { open: { egress: ["0.0.0.0/0"] } },
           defaultNetworkProfile: "open",
-          gateway: { podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
+          gateway: { podSelector: { "app.kubernetes.io/name": "islet-gateway" } },
         },
       }),
     ),
@@ -73,9 +73,9 @@ if (process.env.HANGAR_DEV_KUBECONFIG) {
   );
 }
 
-// With HANGAR_DEV_DOCKER=1, a real Docker provider too: real environments and real compose zones.
-if (process.env.HANGAR_DEV_DOCKER) {
-  providers.docker = capture(inProcessClient(dockerProvider({ namePrefix: "hangar-dev", bundleImage: "hangar-bundle:dev", networks: { restricted: "bridge" } }, { logger: silentLogger })), false);
+// With ISLET_DEV_DOCKER=1, a real Docker provider too: real environments and real compose zones.
+if (process.env.ISLET_DEV_DOCKER) {
+  providers.docker = capture(inProcessClient(dockerProvider({ namePrefix: "islet-dev", bundleImage: "islet-bundle:dev", networks: { restricted: "bridge" } }, { logger: silentLogger })), false);
 }
 
 const policy = Policy.parse({
@@ -97,38 +97,38 @@ const policy = Policy.parse({
   },
 });
 const templates = new Map<string, Template>([
-  ["arm-build", { name: "arm-build", description: "Builds arm64 images natively", spec: { image: "registry.internal/base:1", customizations: { hangar: { arch: "arm64", region: "us" } } } }],
-  ["default", { name: "default", description: "Debian with git", spec: { image: "registry.internal/base:1", customizations: { hangar: { lifecycle: { idleTimeout: "2h" } } } } }],
-  ["t3-code", { name: "t3-code", description: "Debian with T3 Code", spec: { image: "registry.internal/base:1", customizations: { hangar: { runtimes: ["t3-server"] } } } }],
-  ["kiosk", { name: "kiosk", description: "VS Code only, set by the operator", spec: { image: "registry.internal/base:1", customizations: { hangar: { runtimes: ["code-server"], locked: ["runtimes"] } } } }],
+  ["arm-build", { name: "arm-build", description: "Builds arm64 images natively", spec: { image: "registry.internal/base:1", customizations: { islet: { arch: "arm64", region: "us" } } } }],
+  ["default", { name: "default", description: "Debian with git", spec: { image: "registry.internal/base:1", customizations: { islet: { lifecycle: { idleTimeout: "2h" } } } } }],
+  ["t3-code", { name: "t3-code", description: "Debian with T3 Code", spec: { image: "registry.internal/base:1", customizations: { islet: { runtimes: ["t3-server"] } } } }],
+  ["kiosk", { name: "kiosk", description: "VS Code only, set by the operator", spec: { image: "registry.internal/base:1", customizations: { islet: { runtimes: ["code-server"], locked: ["runtimes"] } } } }],
   [
     "perf",
     {
       name: "perf",
       description: "Can deploy and load-test in zones",
-      spec: { image: "registry.internal/base:1", customizations: { hangar: { agents: ["claude-code"], zones: { kinds: ["namespace", "compose"], max: { cpus: 16, memory: "32gb", count: 2 } } } } },
+      spec: { image: "registry.internal/base:1", customizations: { islet: { agents: ["claude-code"], zones: { kinds: ["namespace", "compose"], max: { cpus: 16, memory: "32gb", count: 2 } } } } },
     },
   ],
 ]);
 
 // Environments reach the broker from their containers: Docker's bridge gateway, when Docker is in play.
-const envBroker = process.env.HANGAR_DEV_DOCKER ? `http://172.17.0.1:${port}` : `http://127.0.0.1:${port}`;
+const envBroker = process.env.ISLET_DEV_DOCKER ? `http://172.17.0.1:${port}` : `http://127.0.0.1:${port}`;
 // The runtimes, with their sizes, of the bundle built here (bun packages/bundle/src/build.ts), when there is one.
 const bundleManifest = new URL("../../../packages/bundle/dist/manifest.json", import.meta.url).pathname;
 // Previews on hostnames of their own (gatewayHostSuffix), so share links can be made.
-const config = testConfig(tempDir(), { ...(existsSync(bundleManifest) ? { bundleManifest } : {}), gatewayHostSuffix: "preview.hangar.test", listen: { host: process.env.HANGAR_DEV_DOCKER ? "0.0.0.0" : "127.0.0.1", port }, publicUrl: `http://127.0.0.1:${port}`, corsOrigins: ["*", `http://127.0.0.1:${process.env.PORT ?? 5173}`], environmentBrokerUrl: envBroker, providers: Object.fromEntries(Object.keys(providers).map((name) => [name, { cli: ["unused"] }])) });
-// With HANGAR_DEV_USER_PROVIDERS=1, users can add their own clusters (Providers): a cluster's probe shows there.
-// With HANGAR_DEV_BILLING=beta or =paddle, cloud mode: the free beta, or payments against the fake of Paddle's API.
+const config = testConfig(tempDir(), { ...(existsSync(bundleManifest) ? { bundleManifest } : {}), gatewayHostSuffix: "preview.islet.test", listen: { host: process.env.ISLET_DEV_DOCKER ? "0.0.0.0" : "127.0.0.1", port }, publicUrl: `http://127.0.0.1:${port}`, corsOrigins: ["*", `http://127.0.0.1:${process.env.PORT ?? 5173}`], environmentBrokerUrl: envBroker, providers: Object.fromEntries(Object.keys(providers).map((name) => [name, { cli: ["unused"] }])) });
+// With ISLET_DEV_USER_PROVIDERS=1, users can add their own clusters (Providers): a cluster's probe shows there.
+// With ISLET_DEV_BILLING=beta or =paddle, cloud mode: the free beta, or payments against the fake of Paddle's API.
 const paddle = await billingConfig(config, port);
-if (process.env.HANGAR_DEV_USER_PROVIDERS) config.userProviders = { ...config.userProviders, enabled: true, bundleImage: "hangar-bundle:dev" };
+if (process.env.ISLET_DEV_USER_PROVIDERS) config.userProviders = { ...config.userProviders, enabled: true, bundleImage: "islet-bundle:dev" };
 // Webhooks go to a receiver on this machine (below): one path takes them, the other answers 503.
 config.webhooks = { ...config.webhooks, allowPrivate: ["127.0.0.1/32"] };
-// With HANGAR_DEV_HOSTED=1, the hosted service's snapshot store: a quota of 500 kB, which the seeded snapshots pass 80% of.
-const hosted = process.env.HANGAR_DEV_HOSTED ? { ...filesystemStore(tempDir()), kind: "hosted" } : undefined;
+// With ISLET_DEV_HOSTED=1, the hosted service's snapshot store: a quota of 500 kB, which the seeded snapshots pass 80% of.
+const hosted = process.env.ISLET_DEV_HOSTED ? { ...filesystemStore(tempDir()), kind: "hosted" } : undefined;
 if (hosted) config.mode = "cloud";
 const passwordBackend = {
   async verify(username: string, password: string) {
-    if (password !== "hangar" || !["alice", "bob", "root"].includes(username)) throw Object.assign(new Error("invalid username or password"), { code: "unauthorized" });
+    if (password !== "islet" || !["alice", "bob", "root"].includes(username)) throw Object.assign(new Error("invalid username or password"), { code: "unauthorized" });
     return { id: username, name: username[0]!.toUpperCase() + username.slice(1), email: `${username}@example.test`, admin: username === "root" };
   },
 };
@@ -138,7 +138,7 @@ let pinned: number | undefined;
 const reaperConfig = { ...config, background: { ...config.background, reapSeconds: 15 } };
 const broker = await startBroker(reaperConfig, { db: testDb(), providers, policy, templates, passwordBackend: passwordBackend as never, eventPollMs: 500, now: () => pinned ?? Date.now(), ...(hosted ? { hostedStore: hosted, hostedLimit: async () => 500_000 } : {}) });
 uploadPauseSnapshot = (token) => broker.broker.snapshots.upload(`Bearer ${token}`, "pause", Buffer.from("a memory environment's disk"));
-console.log(`real broker on http://127.0.0.1:${port} (alice, bob or root; password hangar)`);
+console.log(`real broker on http://127.0.0.1:${port} (alice, bob or root; password islet)`);
 
 // ---- seed ----
 const alice = { id: "alice", admin: false, via: "token" } as never;
@@ -198,7 +198,7 @@ await new Promise((r) => setTimeout(r, 1000));
 await b.reap();
 // One with a generated name, as a create without one gets; it runs the default set (the agent CLIs).
 await b.create(alice, { requestId: "seed-plain", template: "default" });
-// Control alone: nothing to connect to, reached with hangar shell.
+// Control alone: nothing to connect to, reached with islet shell.
 await b.create(alice, { requestId: "seed-bare", name: "shell-only", template: "default", runtimes: ["control"] });
 // VS Code in the browser, beside the agent CLIs.
 // code-server only when the bundle built here has it (an offline build leaves it out).
@@ -222,7 +222,7 @@ await b.create(alice, { requestId: "seed-small", name: "payments-spike", templat
   const chat = await b.webhooks.create(alice, { url: `${at}/chat`, events: ["env.failed", "zone.requested", "zone.approved", "budget.warning", "budget.exceeded"], description: "Team chat" });
   await b.webhooks.test(alice, chat.id);
   await b.webhooks.test(alice, chat.id);
-  const audit = await b.webhooks.create(alice, { url: "https://audit.example.com/hangar/events", events: ["env.deleted"], enabled: false });
+  const audit = await b.webhooks.create(alice, { url: "https://audit.example.com/islet/events", events: ["env.deleted"], enabled: false });
   void audit;
 }
 
@@ -232,7 +232,7 @@ await linkIdentities(b.store, "ldap", ["alice", "bob", "root"].map((id) => ({ id
 
 // Cost: the ledger as if these had run since early in the month (each a few days apart), and a budget of
 // alice's past its 80% threshold, so Costs and the banner on Environments have something to show.
-if (process.env.HANGAR_DEV_COSTS !== "empty") {
+if (process.env.ISLET_DEV_COSTS !== "empty") {
   const { rows } = await b.store.db.query<{ env_id: string }>("select distinct env_id from cost_ledger order by env_id");
   for (const [i, { env_id }] of rows.entries()) {
     await b.store.db.query(
@@ -246,10 +246,10 @@ if (process.env.HANGAR_DEV_COSTS !== "empty") {
   await b.create(alice, { requestId: "seed-org", name: "acme-api", template: "default", org: "acme", runtimes: ["t3-server"] } as never);
 }
 
-// Billing (HANGAR_DEV_BILLING): its orgs, acme included, and their subscriptions at the fake Paddle.
+// Billing (ISLET_DEV_BILLING): its orgs, acme included, and their subscriptions at the fake Paddle.
 await seedBilling(b, paddle);
 
-process.env.HANGAR_BROKER_URL = `http://127.0.0.1:${port}`;
+process.env.ISLET_BROKER_URL = `http://127.0.0.1:${port}`;
 const vite = await createServer({ configFile: new URL("../vite.config.ts", import.meta.url).pathname, server: { port: Number(process.env.PORT ?? 5173), host: "127.0.0.1" } });
 await vite.listen();
 vite.printUrls();

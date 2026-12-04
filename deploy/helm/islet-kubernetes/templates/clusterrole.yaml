@@ -1,0 +1,41 @@
+# Generated from providers/kubernetes/src/access.ts by `bun run generate`. Do not edit: change the permission list instead.
+{{- if .Values.permissions.reads }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: islet-{{ include "islet.namespace" . }}-{{ .Values.serviceAccount.name }}-reads
+  labels:
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/name: islet-kubernetes
+    islet-managed: "true"
+rules:
+  # storageclasses: Lets the probe read the storage class and its driver. Without it, the probe tries a test clone instead, which can take a minute.
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get", "list"]
+  # csidrivers: Lets the probe tell whether the storage class's driver can clone disks (only CSI drivers can).
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["csidrivers"]
+    verbs: ["get"]
+  # volumesnapshotclasses: Lets the probe find the VolumeSnapshotClass for the storage class's driver.
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshotclasses"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: islet-{{ include "islet.namespace" . }}-{{ .Values.serviceAccount.name }}-reads
+  labels:
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/name: islet-kubernetes
+    islet-managed: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: islet-{{ include "islet.namespace" . }}-{{ .Values.serviceAccount.name }}-reads
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.serviceAccount.name }}
+    namespace: {{ include "islet.namespace" . }}
+{{- end }}

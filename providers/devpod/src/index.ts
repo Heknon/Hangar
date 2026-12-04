@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { BootstrapReport, envIdAdoptable, HangarError, REQUIRED_FIELDS, type Capabilities, type EnvironmentContext, type EnvironmentTelemetry, type PauseDescriptor, type HangarAccess, type Problem, type ResolvedSpec, type RuntimeRequest, type State, type Status } from "@hangar/protocol";
-import { sha256 } from "@hangar/core";
-import { bootstrapProblem, defineProvider, inputsContext, inputsTelemetry, isolatedCommand, latest, pauseLevel, problem, readyStatus, refuseSharedVolume, refuseUnmet, type Provider } from "@hangar/provider-kit";
+import { BootstrapReport, envIdAdoptable, IsletError, REQUIRED_FIELDS, type Capabilities, type EnvironmentContext, type EnvironmentTelemetry, type PauseDescriptor, type IsletAccess, type Problem, type ResolvedSpec, type RuntimeRequest, type State, type Status } from "@islet/protocol";
+import { sha256 } from "@islet/core";
+import { bootstrapProblem, defineProvider, inputsContext, inputsTelemetry, isolatedCommand, latest, pauseLevel, problem, readyStatus, refuseSharedVolume, refuseUnmet, type Provider } from "@islet/provider-kit";
 import { parseConfig, type DevpodConfig, type DevpodConfigInput } from "./config.ts";
 import { devcontainerFor, FEATURE_DIR, isLocalFeature } from "./devcontainer.ts";
 import { invocation, lastLines, READ_BOOTSTRAP, runDevpod, sshArgs } from "./devpod.ts";
@@ -13,14 +13,14 @@ export { parseConfig, loadConfig, type DevpodConfig } from "./config.ts";
 export { devcontainerFor } from "./devcontainer.ts";
 
 const VERSION = "0.1.0";
-const PREFIX = "hangar-";
+const PREFIX = "islet-";
 /**
  * The envIds it takes: its own, and the ssh provider's `env-<host>-<id>` (a move from ssh keeps one), no longer than
  * its own have been (36), so its workspace names stay as long as they have always been.
  */
 const ENV_IDS = { hosted: true, maxLength: 36 } as const;
 const SUPPORTED = [...REQUIRED_FIELDS, "features", "mounts", "runArgs", "forwardPorts"];
-/** The worker from source; the hangar binary passes `worker` (itself, as `hangar provider worker devpod`) instead. */
+/** The worker from source; the islet binary passes `worker` (itself, as `islet provider worker devpod`) instead. */
 const OP_SCRIPT = join(import.meta.dirname, "op-main.ts");
 const PAUSE: PauseDescriptor[] = [
   {
@@ -71,10 +71,10 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       return undefined;
     }
   };
-  const sidecarOf = (envId: string) => (envIdAdoptable(ENV_IDS, envId) ? readJson<Sidecar>(join(envDir(envId), "hangar.json")) : undefined);
+  const sidecarOf = (envId: string) => (envIdAdoptable(ENV_IDS, envId) ? readJson<Sidecar>(join(envDir(envId), "islet.json")) : undefined);
   const mustSidecar = (envId: string) => {
     const sidecar = sidecarOf(envId);
-    if (!sidecar) throw new HangarError("not_found", `environment ${envId} not found`);
+    if (!sidecar) throw new IsletError("not_found", `environment ${envId} not found`);
     return sidecar;
   };
   const opOf = (envId: string) => readJson<OpRecord>(join(envDir(envId), "op.json"));
@@ -89,12 +89,12 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
   const running = (op: OpRecord | undefined) => !!op && !op.finishedAt && alive(op.pid);
 
   /** Run `devpod up` and the inputs delivery in a detached worker, so create and start return at once. */
-  const launchUp = (sidecar: Sidecar, upArgs: string[], secrets: Record<string, string>, hangar: HangarAccess | undefined, telemetry: EnvironmentTelemetry | undefined, context: EnvironmentContext | undefined) => {
+  const launchUp = (sidecar: Sidecar, upArgs: string[], secrets: Record<string, string>, islet: IsletAccess | undefined, telemetry: EnvironmentTelemetry | undefined, context: EnvironmentContext | undefined) => {
     const trace = inputsTelemetry(telemetry);
     // DevPod's own provider decides where the machine runs, so there is no region to tell the environment.
     const about = inputsContext(context, undefined);
     const opFile = join(envDir(sidecar.envId), "op.json");
-    const inputs = JSON.stringify({ envId: sidecar.envId, owner: sidecar.owner, spec: sidecar.spec, runtimes: sidecar.runtimes, secrets, ...(hangar ? { hangar } : {}), ...(trace ? { telemetry: trace } : {}), ...(about ? { context: about } : {}) });
+    const inputs = JSON.stringify({ envId: sidecar.envId, owner: sidecar.owner, spec: sidecar.spec, runtimes: sidecar.runtimes, secrets, ...(islet ? { islet } : {}), ...(trace ? { telemetry: trace } : {}), ...(about ? { context: about } : {}) });
     const request: OpRequest = { invocation: inv, ...ctx, upArgs, workspace: workspaceOf(sidecar.envId), user: config.adminUser, inputs, opFile, timeoutMs: 30 * 60_000 };
     const [runtime, ...script] = isolatedCommand(options.worker ?? [process.execPath, OP_SCRIPT]);
     const child = spawn(runtime!, script, { detached: true, stdio: ["pipe", "ignore", "ignore"] });
@@ -107,7 +107,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
 
   const readBootstrap = async (envId: string): Promise<BootstrapReport | undefined> => {
     const result = await devpod(sshArgs(workspaceOf(envId), config.adminUser, READ_BOOTSTRAP));
-    if (result.code !== 0) throw new HangarError("backend_unavailable", `devpod ssh failed: ${lastLines(result.stderr)}`);
+    if (result.code !== 0) throw new IsletError("backend_unavailable", `devpod ssh failed: ${lastLines(result.stderr)}`);
     const text = result.stdout.trim();
     if (!text) return undefined;
     try {
@@ -126,7 +126,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
     const result = await devpod(["status", workspaceOf(envId), "--output", "json"]);
     if (result.code !== 0) {
       if (/doesn't exist|not found/i.test(result.stderr)) return { state: "failed", message: "the DevPod workspace is gone", problem: problem("node_lost", "The DevPod workspace is gone", { retryable: false }) };
-      throw new HangarError("backend_unavailable", `devpod status failed: ${lastLines(result.stderr)}`);
+      throw new IsletError("backend_unavailable", `devpod status failed: ${lastLines(result.stderr)}`);
     }
     const state = (JSON.parse(result.stdout) as { state?: string }).state;
     if (state === "Stopped") return { state: "paused" };
@@ -166,7 +166,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
   // Where and on what a workspace runs is the DevPod provider's to decide, so devpod promises no region or architecture.
   const capabilities = (): Capabilities => ({
     provider: { name: "devpod", version: VERSION },
-    protocols: ["hangar/1"],
+    protocols: ["islet/1"],
     supportedFields: SUPPORTED,
     connectKinds: ["ssh"],
     maxResources: {},
@@ -183,17 +183,17 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
   return defineProvider("devpod", {
     capabilities,
 
-    async create({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, secrets, hangar, telemetry, context }) {
+    async create({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, secrets, islet, telemetry, context }) {
       const resolved = spec as ResolvedSpec;
-      if (!resolved.customizations?.hangar) throw new HangarError("invalid_spec", "create needs a resolved spec with customizations.hangar");
+      if (!resolved.customizations?.islet) throw new IsletError("invalid_spec", "create needs a resolved spec with customizations.islet");
       refuseUnmet(resolved, capabilities());
       refuseSharedVolume(resolved, "devpod");
       const devcontainer = devcontainerFor(resolved, config);
-      if (reuse !== undefined && !envIdAdoptable(ENV_IDS, reuse)) throw new HangarError("invalid_spec", `envId ${reuse} is not one this provider gives`, { path: "envId" });
+      if (reuse !== undefined && !envIdAdoptable(ENV_IDS, reuse)) throw new IsletError("invalid_spec", `envId ${reuse} is not one this provider gives`, { path: "envId" });
       const envId = reuse ?? `env-${sha256(`${owner}\n${requestId}`).slice(0, 12)}`;
       const existing = sidecarOf(envId);
       if (existing) {
-        if (existing.requestId !== requestId) throw new HangarError("conflict", `${envId} belongs to another request`);
+        if (existing.requestId !== requestId) throw new IsletError("conflict", `${envId} belongs to another request`);
         return { envId, state: (await observe(envId)).state };
       }
       const dir = envDir(envId);
@@ -212,18 +212,18 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
         ...(resolved.remoteUser ? { remoteUser: resolved.remoteUser } : {}),
         spec: resolved,
       };
-      writeFileSync(join(dir, "hangar.json"), JSON.stringify(sidecar, null, 2));
+      writeFileSync(join(dir, "islet.json"), JSON.stringify(sidecar, null, 2));
       const providerOptions = Object.entries(config.providerOptions).flatMap(([k, v]) => ["--provider-option", `${k}=${v}`]);
-      launchUp(sidecar, ["up", join(dir, "workspace"), "--id", workspaceOf(envId), "--ide", "none", "--provider", config.provider, "--configure-ssh=false", ...providerOptions], secrets, hangar, telemetry, context);
+      launchUp(sidecar, ["up", join(dir, "workspace"), "--id", workspaceOf(envId), "--ide", "none", "--provider", config.provider, "--configure-ssh=false", ...providerOptions], secrets, islet, telemetry, context);
       return { envId, state: "pending" };
     },
 
-    async resume({ envId, secrets, hangar, telemetry, context }) {
+    async resume({ envId, secrets, islet, telemetry, context }) {
       const sidecar = mustSidecar(envId);
       const current = await observe(envId);
       if (current.state === "ready" || current.state === "bootstrapping" || current.state === "provisioning") return { state: current.state };
       // DevPod keeps no copy of the secrets; a start without them delivers none.
-      launchUp(sidecar, ["up", workspaceOf(envId), "--ide", "none", "--configure-ssh=false"], secrets ?? {}, hangar, telemetry, context);
+      launchUp(sidecar, ["up", workspaceOf(envId), "--ide", "none", "--configure-ssh=false"], secrets ?? {}, islet, telemetry, context);
       return { state: "provisioning" };
     },
 
@@ -231,10 +231,10 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       pauseLevel(level, PAUSE, "devpod");
       mustSidecar(envId);
       const op = opOf(envId);
-      if (running(op)) throw new HangarError("conflict", `environment ${envId} is still starting`);
+      if (running(op)) throw new IsletError("conflict", `environment ${envId} is still starting`);
       rmSync(join(envDir(envId), "op.json"), { force: true });
       const result = await devpod(["stop", workspaceOf(envId)]);
-      if (result.code !== 0) throw new HangarError("backend_unavailable", `devpod stop failed: ${lastLines(result.stderr)}`);
+      if (result.code !== 0) throw new IsletError("backend_unavailable", `devpod stop failed: ${lastLines(result.stderr)}`);
       return { state: (await observe(envId)).state };
     },
 
@@ -244,7 +244,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       if (op && running(op)) process.kill(op.pid);
       const result = await devpod(["delete", workspaceOf(envId), "--force"]);
       if (result.code !== 0 && !/doesn't exist|not found/i.test(result.stderr)) {
-        throw new HangarError("backend_unavailable", `devpod delete failed: ${lastLines(result.stderr)}`);
+        throw new IsletError("backend_unavailable", `devpod delete failed: ${lastLines(result.stderr)}`);
       }
       rmSync(envDir(envId), { recursive: true, force: true });
       return { state: "deleted" as const };
@@ -255,7 +255,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
     async connect({ envId }) {
       const sidecar = mustSidecar(envId);
       const { state } = await observe(envId);
-      if (state !== "ready") throw new HangarError("conflict", `environment ${envId} is ${state}, not ready`);
+      if (state !== "ready") throw new IsletError("conflict", `environment ${envId} is ${state}, not ready`);
       const workspace = workspaceOf(envId);
       const user = sidecar.remoteUser ?? "root";
       // DevPod authenticates the tunnel itself; clients reach the host through `devpod ssh --stdio` as ProxyCommand.
@@ -269,7 +269,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
 
     async list({ owner, labels }) {
       const result = await devpod(["list", "--output", "json"]);
-      if (result.code !== 0) throw new HangarError("backend_unavailable", `devpod list failed: ${lastLines(result.stderr)}`);
+      if (result.code !== 0) throw new IsletError("backend_unavailable", `devpod list failed: ${lastLines(result.stderr)}`);
       const fromDevpod = (JSON.parse(result.stdout || "[]") as { id: string }[]).map((w) => w.id).filter((id) => id.startsWith(`${PREFIX}env-`)).map((id) => id.slice(PREFIX.length));
       // Creates whose `devpod up` has not registered the workspace yet exist only as sidecars.
       const pending = existsSync(config.stateDir) ? readdirSync(config.stateDir).sort().filter((envId) => running(opOf(envId))) : [];

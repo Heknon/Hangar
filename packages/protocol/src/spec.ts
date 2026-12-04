@@ -103,7 +103,7 @@ export const ResolvedSnapshots = z.strictObject({
 });
 export type ResolvedSnapshots = z.infer<typeof ResolvedSnapshots>;
 
-export const HangarCustomizations = z.strictObject({
+export const IsletCustomizations = z.strictObject({
   schemaVersion: z.literal(1).optional(),
   template: z.string().optional(),
   repo: z.strictObject({ url: z.string().min(1), ref: z.string().optional() }).optional(),
@@ -155,7 +155,7 @@ export const HangarCustomizations = z.strictObject({
   operator: OperatorEnvironment.optional(),
   locked: z.array(z.string()).optional(),
 });
-export type HangarCustomizations = z.infer<typeof HangarCustomizations>;
+export type IsletCustomizations = z.infer<typeof IsletCustomizations>;
 
 const Size = z.string().regex(/^\d+(\.\d+)?\s*(kb|mb|gb|tb)$/i, "expected a size like 8gb");
 
@@ -209,12 +209,12 @@ export const Spec = z.looseObject({
   workspaceFolder: z.string().optional(),
   remoteUser: z.string().optional(),
   customizations: z
-    .looseObject({ hangar: HangarCustomizations.optional() })
+    .looseObject({ islet: IsletCustomizations.optional() })
     .optional(),
 });
 export type Spec = z.infer<typeof Spec>;
 
-/** A spec after resolution: the image and Hangar settings are always present. */
+/** A spec after resolution: the image and Islet settings are always present. */
 export type ResolvedSpec = Spec & {
-  customizations: { hangar: HangarCustomizations } & Record<string, unknown>;
+  customizations: { islet: IsletCustomizations } & Record<string, unknown>;
 };

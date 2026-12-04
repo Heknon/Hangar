@@ -1,5 +1,5 @@
 {
-  "name": "@hangar/pricing",
+  "name": "@islet/pricing",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -8,8 +8,8 @@
     "./testing": "./src/testing.ts"
   },
   "dependencies": {
-    "@hangar/protocol": "workspace:*",
-    "@hangar/core": "workspace:*",
+    "@islet/protocol": "workspace:*",
+    "@islet/core": "workspace:*",
     "zod": "^4.1.12"
   }
 }

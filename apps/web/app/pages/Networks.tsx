@@ -1,5 +1,5 @@
 import { useId, useState, type FormEvent } from "react";
-import { NetworkName, type Network, type NetworkMember, type NetworkPair } from "@hangar/protocol";
+import { NetworkName, type Network, type NetworkMember, type NetworkPair } from "@islet/protocol";
 import { api, describeError, isApiError, type ApiError } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";
@@ -8,8 +8,8 @@ import { Badge, Button, Callout, Dialog, Empty, ErrorState, Field, Loading, Page
 
 /**
  * Environment networks (next.md section 19): environments on any providers that reach each other by name
- * (`<env>.<network>.hangar`), only on the ports each one exposes, end to end encrypted, directly where two
- * providers share a private network and through Hangar's gateway otherwise.
+ * (`<env>.<network>.islet`), only on the ports each one exposes, end to end encrypted, directly where two
+ * providers share a private network and through Islet's gateway otherwise.
  */
 export function NetworksPage({ network }: { network?: string }) {
   return network ? <NetworkDetail reference={network} /> : <NetworkList />;
@@ -39,7 +39,7 @@ function NetworkList() {
       ) : list.data.length === 0 ? (
         <Empty title="No networks yet">
           <p>
-            Make one when an app in one environment needs a database or a service in another: <span className="mono">api</span> reaches <span className="mono">db.staging.hangar:5432</span>, even when one runs on Docker and the other on Kubernetes.
+            Make one when an app in one environment needs a database or a service in another: <span className="mono">api</span> reaches <span className="mono">db.staging.islet:5432</span>, even when one runs on Docker and the other on Kubernetes.
           </p>
         </Empty>
       ) : (
@@ -124,7 +124,7 @@ function CreateNetworkDialog({ open, onClose, onCreated }: { open: boolean; onCl
       }
     >
       <form onSubmit={submit} className="stack-sm">
-        <Field label="Name" htmlFor={`${id}-n`} hint={`Members are reached as <env>.${name || "name"}.hangar.`} error={error && error.path !== "org" ? error.message : live}>
+        <Field label="Name" htmlFor={`${id}-n`} hint={`Members are reached as <env>.${name || "name"}.islet.`} error={error && error.path !== "org" ? error.message : live}>
           <TextInput id={`${id}-n`} className="mono" value={name} onChange={(e) => (setName(e.target.value.toLowerCase()), setError(undefined))} placeholder="staging" maxLength={39} autoFocus invalid={!!error || !!live} />
         </Field>
         {managed.length > 0 && (
@@ -145,7 +145,7 @@ function CreateNetworkDialog({ open, onClose, onCreated }: { open: boolean; onCl
 }
 
 /** How a member's names reach its programs. */
-const NAMES_TEXT = { hosts: "/etc/hosts", file: "HANGAR_PEERS only" } as const;
+const NAMES_TEXT = { hosts: "/etc/hosts", file: "ISLET_PEERS only" } as const;
 
 function NetworkDetail({ reference }: { reference: string }) {
   const network = useResource(() => api.networks.get(reference), [reference]);
@@ -184,7 +184,7 @@ function NetworkDetail({ reference }: { reference: string }) {
         title={<span className="mono">{n.name}</span>}
         description={
           <>
-            {ownerText(n)}'s network, made {relativeTime(n.createdAt, now)}. Members reach each other as <span className="mono">{`<env>.${n.name}.hangar`}</span>.
+            {ownerText(n)}'s network, made {relativeTime(n.createdAt, now)}. Members reach each other as <span className="mono">{`<env>.${n.name}.islet`}</span>.
           </>
         }
         actions={
@@ -226,7 +226,7 @@ function NetworkDetail({ reference }: { reference: string }) {
                       Not joined yet
                     </Badge>
                   )}
-                  {m.names === "file" && <span className="muted small">names in HANGAR_PEERS</span>}
+                  {m.names === "file" && <span className="muted small">names in ISLET_PEERS</span>}
                 </div>
                 <div className="net-member-ports">
                   <span className="muted small">Exposed</span>
@@ -246,7 +246,7 @@ function NetworkDetail({ reference }: { reference: string }) {
             <h2 id="net-paths-title" className="section-title">
               Paths
             </h2>
-            <p className="muted small">How each pair that has talked reaches the other: directly, where both providers share a private network, or relayed through Hangar's gateway. Encrypted end to end either way.</p>
+            <p className="muted small">How each pair that has talked reaches the other: directly, where both providers share a private network, or relayed through Islet's gateway. Encrypted end to end either way.</p>
           </div>
         </header>
         <Pairs network={n} pairs={n.pairs ?? []} now={now} />

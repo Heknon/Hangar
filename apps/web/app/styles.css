@@ -1,5 +1,5 @@
 /*
- * Hangar console. One stylesheet, CSS variables, light and dark from prefers-color-scheme.
+ * Islet console. One stylesheet, CSS variables, light and dark from prefers-color-scheme.
  *
  * System: neutral greys with real contrast; one accent (signal orange) for the primary action on a
  * page and for focus; ok/warn/bad/progress only on state. Flat surfaces: hairlines and spacing
@@ -3541,7 +3541,7 @@ a.cell-main:hover {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
-/* Why Hangar paused a webhook: the people who manage it read this before enabling it again. */
+/* Why Islet paused a webhook: the people who manage it read this before enabling it again. */
 .webhook-paused {
   color: var(--warn);
   max-width: 60ch;

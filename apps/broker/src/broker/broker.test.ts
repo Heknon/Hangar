@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { decodeJwt } from "jose";
-import type { ConnectResponse, Environment, HelloResponse, Spec, Template, VerbRequest } from "@hangar/protocol";
-import { cliClient, inProcessClient, type ProviderClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import type { ConnectResponse, Environment, HelloResponse, Spec, Template, VerbRequest } from "@islet/protocol";
+import { cliClient, inProcessClient, type ProviderClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { api, fakeRepoReader, principal, readAudit, readEvents, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS, type ApiBody, shareEnv } from "../testkit.ts";
 import { join } from "node:path";
@@ -12,7 +12,7 @@ const REPO = "https://gitlab.internal/acme/app.git";
 const REPO_FILE = `// the repo's own config
 {
   "postCreateCommand": "make setup",
-  "customizations": { "hangar": { "template": "python", "agents": ["claude-code"] } },
+  "customizations": { "islet": { "template": "python", "agents": ["claude-code"] } },
 }`;
 
 type Items<T> = { items: T[] };
@@ -45,7 +45,7 @@ async function setup(
 
 async function lifecycle(provider?: ProviderClient) {
   const t = await setup(provider ? { provider } : {});
-  const override: Spec = { customizations: { hangar: { mcp: { docs: { type: "http", url: "https://mcp.internal/docs" } } } } };
+  const override: Spec = { customizations: { islet: { mcp: { docs: { type: "http", url: "https://mcp.internal/docs" } } } } };
   expect((await t.alice("PUT", "/v1/me/overrides", override)).status).toBe(200);
   expect((await t.alice("PUT", "/v1/me/credentials/gitlab", { value: "glpat-secret" })).status).toBe(200);
   expect((await t.alice("PUT", "/v1/me/credentials/gitlab.internal", { value: "git-token" })).status).toBe(200);
@@ -58,16 +58,16 @@ async function lifecycle(provider?: ProviderClient) {
   expect(t.repoReader.credentials).toEqual(["git-token"]);
 
   const createCall = t.provider.calls.find((c) => c.verb === "create")!.request as VerbRequest<"create">;
-  expect(createCall.secrets).toEqual({ "gitlab-token": "glpat-secret", "hangar-git": "git-token" });
-  expect(createCall.git).toEqual({ username: "oauth2", secret: "hangar-git" });
+  expect(createCall.secrets).toEqual({ "gitlab-token": "glpat-secret", "islet-git": "git-token" });
+  expect(createCall.git).toEqual({ username: "oauth2", secret: "islet-git" });
   expect(createCall.assertion).toEqual({ issuer: t.broker.issuer, jwksUrl: t.broker.jwksUrl, keys: t.broker.signer.jwks.keys });
   // Every environment gets the control runtime, first; its record keeps what was asked for.
   expect(createCall.runtimes?.[0]).toEqual({ name: "control" });
-  const hangar = createCall.spec.customizations!.hangar!;
+  const islet = createCall.spec.customizations!.islet!;
   expect(createCall.spec.image).toBe("registry.internal/python:3.12");
   expect(createCall.spec.postCreateCommand).toEqual({ "1-template": "uv sync", "2-repo": "make setup" });
-  expect(hangar).toMatchObject({ repo: { url: REPO, ref: "main" }, network: "restricted", agents: ["claude-code"], template: "python" });
-  expect(Object.keys(hangar.mcp ?? {})).toEqual(["docs"]);
+  expect(islet).toMatchObject({ repo: { url: REPO, ref: "main" }, network: "restricted", agents: ["claude-code"], template: "python" });
+  expect(Object.keys(islet.mcp ?? {})).toEqual(["docs"]);
   expect(createCall.specHash).toBe(env.specHash);
 
   const again = await t.alice<Environment>("POST", "/v1/environments", { requestId: "r1", repo: { url: REPO } });
@@ -83,7 +83,7 @@ async function lifecycle(provider?: ProviderClient) {
   const endpoint = connected.body.endpoints[0]!;
   expect(endpoint).toMatchObject({ runtime: "echo", kind: "ws", url: `wss://envs.test/e/${env.envId}/echo/` });
   const claims = decodeJwt(endpoint.kind === "ws" ? endpoint.token! : "");
-  expect(claims).toMatchObject({ iss: "https://hangar.test", aud: env.envId, sub: "alice", runtime: "echo" });
+  expect(claims).toMatchObject({ iss: "https://islet.test", aud: env.envId, sub: "alice", runtime: "echo" });
   expect(claims.upstream).toMatch(/^ws:\/\//);
   expect(claims.exp! - claims.iat!).toBe(15 * 60);
 
@@ -91,7 +91,7 @@ async function lifecycle(provider?: ProviderClient) {
   await readEvents(`${t.url}/v1/environments/${env.envId}/events`, TOKENS.alice, (e) => e.state === "paused");
   expect((await t.alice<Environment>("POST", `/v1/environments/${env.envId}:resume`)).status).toBe(202);
   const startCall = t.provider.calls.find((c) => c.verb === "resume")!.request as VerbRequest<"resume">;
-  expect(startCall.secrets).toEqual({ "gitlab-token": "glpat-secret", "hangar-git": "git-token" });
+  expect(startCall.secrets).toEqual({ "gitlab-token": "glpat-secret", "islet-git": "git-token" });
   await readEvents(`${t.url}/v1/environments/${env.envId}/events`, TOKENS.alice, (e) => e.state === "ready");
 
   const deleted = await t.alice<Environment>("DELETE", `/v1/environments/${env.envId}`);
@@ -110,7 +110,7 @@ describe("broker over HTTP", () => {
   it("runs the full lifecycle against the memory provider CLI", () =>
     lifecycle(
       cliClient([process.execPath, fileURLToPath(new URL("../../../cli/src/bin.ts", import.meta.url)), "provider", "serve", "memory"], {
-        env: { ...process.env, HANGAR_MEMORY_STATE: join(tempDir(), "memory.json") },
+        env: { ...process.env, ISLET_MEMORY_STATE: join(tempDir(), "memory.json") },
       }),
     ));
 
@@ -142,7 +142,7 @@ describe("broker over HTTP", () => {
     });
     running.push(broker);
     const port = new URL(broker.url).port;
-    expect((await fetch(`http://127.0.0.2:${port}/.well-known/hangar`)).status).toBe(200);
+    expect((await fetch(`http://127.0.0.2:${port}/.well-known/islet`)).status).toBe(200);
   });
 
   it("answers CORS preflights so browser harnesses can call the API", async () => {
@@ -155,7 +155,7 @@ describe("broker over HTTP", () => {
     expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
     expect(preflight.headers.get("access-control-allow-headers")).toContain("authorization");
     // Harnesses add tracing headers (T3 Code's client sends traceparent); the preflight allows what is asked.
-    const traced = await fetch(`${t.url}/.well-known/hangar`, {
+    const traced = await fetch(`${t.url}/.well-known/islet`, {
       method: "OPTIONS",
       headers: { origin: "https://app.example", "access-control-request-method": "GET", "access-control-request-headers": "traceparent, b3" },
     });
@@ -167,20 +167,20 @@ describe("broker over HTTP", () => {
 
   it("serves discovery, JWKS, hello and templates", async () => {
     const t = await setup();
-    const wellKnown = await api(t.url, undefined)("GET", "/.well-known/hangar");
-    expect(wellKnown.body).toMatchObject({ name: "hangar", instanceName: "test", protocols: ["hangar/1"], auth: { kind: "token" } });
+    const wellKnown = await api(t.url, undefined)("GET", "/.well-known/islet");
+    expect(wellKnown.body).toMatchObject({ name: "islet", instanceName: "test", protocols: ["islet/1"], auth: { kind: "token" } });
     const jwks = await api(t.url, undefined)<{ keys: { kty: string; kid: string; d?: string }[] }>("GET", "/.well-known/jwks.json");
     expect(jwks.body.keys[0]).toMatchObject({ kty: "EC", alg: "ES256" });
     expect(jwks.body.keys[0]!.d).toBeUndefined();
 
-    const hello = await t.alice<HelloResponse>("POST", "/v1/hello", { client: { name: "t", version: "1" }, protocols: ["hangar/1"], runtimes: ["t3-server@>=0.0.40", "nope"] });
+    const hello = await t.alice<HelloResponse>("POST", "/v1/hello", { client: { name: "t", version: "1" }, protocols: ["islet/1"], runtimes: ["t3-server@>=0.0.40", "nope"] });
     expect(hello.body).toEqual({
-      protocol: "hangar/1",
+      protocol: "islet/1",
       user: { id: "alice" },
       quotas: { running: 2, total: 3, used: { running: 0, total: 0 } },
       runtimes: [{ name: "t3-server", version: "0.1.13", kind: "ws", description: "T3 Code's server: connect from the T3 Code app.", requires: ["agents"] }],
     });
-    const bad = await t.alice("POST", "/v1/hello", { client: { name: "t", version: "1" }, protocols: ["hangar/2"] });
+    const bad = await t.alice("POST", "/v1/hello", { client: { name: "t", version: "1" }, protocols: ["islet/2"] });
     expect([bad.status, bad.body.error?.code]).toEqual([400, "unsupported_protocol"]);
 
     const templates = await t.alice<Items<Template>>("GET", "/v1/templates");
@@ -226,18 +226,18 @@ describe("broker over HTTP", () => {
   });
 
   it("surfaces locked_field, policy_denied, forbidden overrides and quota_exceeded with their HTTP status", async () => {
-    const locked = `{ "customizations": { "hangar": { "template": "python", "network": "open" } } }`;
+    const locked = `{ "customizations": { "islet": { "template": "python", "network": "open" } } }`;
     const t = await setup({ files: { [REPO]: locked }, limits: { running: 1, total: 2 } });
 
     const lockedRes = await t.alice("POST", "/v1/environments", { repo: { url: REPO } });
-    expect([lockedRes.status, lockedRes.body.error?.code, lockedRes.body.error?.path]).toEqual([400, "locked_field", "customizations.hangar.network"]);
+    expect([lockedRes.status, lockedRes.body.error?.code, lockedRes.body.error?.path]).toEqual([400, "locked_field", "customizations.islet.network"]);
 
     const denied = await t.alice("POST", "/v1/environments", { spec: { image: "docker.io/evil:latest" } });
     expect([denied.status, denied.body.error?.code, denied.body.error?.path]).toEqual([403, "policy_denied", "image"]);
 
     const badOverride = await t.alice("PUT", "/v1/me/overrides", { image: "registry.internal/other:1" });
     expect([badOverride.status, badOverride.body.error?.code]).toEqual([403, "forbidden"]);
-    const invalid = await t.alice("PUT", "/v1/me/overrides", { customizations: { hangar: { bogus: true } } });
+    const invalid = await t.alice("PUT", "/v1/me/overrides", { customizations: { islet: { bogus: true } } });
     expect([invalid.status, invalid.body.error?.code]).toEqual([400, "invalid_spec"]);
 
     const missingSecret = await t.alice("POST", "/v1/environments", { template: "python" });
@@ -272,8 +272,8 @@ describe("broker over HTTP", () => {
     const { body: env } = await alice<Environment>("POST", "/v1/environments", { runtimes: ["echo"] });
     const { body } = await alice<ConnectResponse>("POST", `/v1/environments/${env.envId}:connect`);
     expect(body.endpoints[0]).toMatchObject({ url: `wss://${env.envId}--echo.envs.test:8443/` });
-    expect(broker.broker.issuer).toBe("https://hangar.test");
-    expect(broker.broker.jwksUrl).toBe("https://hangar.test/.well-known/jwks.json");
+    expect(broker.broker.issuer).toBe("https://islet.test");
+    expect(broker.broker.jwksUrl).toBe("https://islet.test/.well-known/jwks.json");
   });
 
   it("hands environments the JWKS on the broker URL they reach, keeping the public issuer", async () => {
@@ -285,7 +285,7 @@ describe("broker over HTTP", () => {
       reaper: false,
     });
     running.push(broker);
-    expect(broker.broker.issuer).toBe("https://hangar.test");
+    expect(broker.broker.issuer).toBe("https://islet.test");
     expect(broker.broker.jwksUrl).toBe("http://172.17.0.1:8080/.well-known/jwks.json");
   });
 
@@ -294,7 +294,7 @@ describe("broker over HTTP", () => {
     const t = await setup({ now: () => clock, limits: { running: 5, total: 5 } });
     const { body: idle } = await t.alice<Environment>("POST", "/v1/environments", {});
     const { body: busy } = await t.alice<Environment>("POST", "/v1/environments", {});
-    const { body: forever } = await t.alice<Environment>("POST", "/v1/environments", { spec: { customizations: { hangar: { lifecycle: { idleTimeout: "7d" } } } } });
+    const { body: forever } = await t.alice<Environment>("POST", "/v1/environments", { spec: { customizations: { islet: { lifecycle: { idleTimeout: "7d" } } } } });
 
     clock += 50 * 60_000;
     const activity = await api(t.url, "gateway-secret-0123456789")<ApiBody>("POST", "/v1/internal/activity", { envIds: [busy.envId] });
@@ -350,7 +350,7 @@ describe("broker over HTTP", () => {
     const { memory, client } = reaperProvider();
     const t = await setup({ provider: client, now: () => clock, limits: { running: 5, total: 5 } });
     const lifecycle = { idleTimeout: "2h", ttl: "14d" };
-    const create = async () => (await t.alice<Environment>("POST", "/v1/environments", { spec: { customizations: { hangar: { lifecycle } } } })).body;
+    const create = async () => (await t.alice<Environment>("POST", "/v1/environments", { spec: { customizations: { islet: { lifecycle } } } })).body;
     const [gone, used, unreachable] = [await create(), await create(), await create()];
     expect((await t.broker.store.getEnv(gone.envId))!.ttl).toBe("14d");
 

@@ -1,4 +1,4 @@
-import { capabilityLabel, EnvironmentName, type ForkResponse } from "@hangar/protocol";
+import { capabilityLabel, EnvironmentName, type ForkResponse } from "@islet/protocol";
 import { useEffect, useId, useState } from "react";
 import { api, describeError, isApiError } from "../lib/api.ts";
 import { useDebounced } from "../lib/hooks.ts";

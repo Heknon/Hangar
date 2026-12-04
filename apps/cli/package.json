@@ -1,5 +1,5 @@
 {
-  "name": "@hangar/cli",
+  "name": "@islet/cli",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -7,31 +7,31 @@
     ".": "./src/index.ts"
   },
   "bin": {
-    "hangar": "./src/bin.ts"
+    "islet": "./src/bin.ts"
   },
   "scripts": {
     "build": "bun src/build.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.1",
-    "@hangar/broker": "workspace:*",
-    "@hangar/bundle": "workspace:*",
-    "@hangar/core": "workspace:*",
-    "@hangar/protocol": "workspace:*",
-    "@hangar/provider-aws": "workspace:*",
-    "@hangar/provider-devpod": "workspace:*",
-    "@hangar/provider-docker": "workspace:*",
-    "@hangar/provider-hetzner": "workspace:*",
-    "@hangar/provider-kit": "workspace:*",
-    "@hangar/provider-kubernetes": "workspace:*",
-    "@hangar/provider-memory": "workspace:*",
-    "@hangar/provider-ssh": "workspace:*",
-    "@hangar/telemetry": "workspace:*",
+    "@islet/broker": "workspace:*",
+    "@islet/bundle": "workspace:*",
+    "@islet/core": "workspace:*",
+    "@islet/protocol": "workspace:*",
+    "@islet/provider-aws": "workspace:*",
+    "@islet/provider-devpod": "workspace:*",
+    "@islet/provider-docker": "workspace:*",
+    "@islet/provider-hetzner": "workspace:*",
+    "@islet/provider-kit": "workspace:*",
+    "@islet/provider-kubernetes": "workspace:*",
+    "@islet/provider-memory": "workspace:*",
+    "@islet/provider-ssh": "workspace:*",
+    "@islet/telemetry": "workspace:*",
     "yaml": "^2.8.1",
     "zod": "^4.1.12"
   },
   "devDependencies": {
-    "@hangar/provider-memory": "workspace:*",
-    "@hangar/telemetry": "workspace:*"
+    "@islet/provider-memory": "workspace:*",
+    "@islet/telemetry": "workspace:*"
   }
 }

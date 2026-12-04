@@ -2,7 +2,7 @@ import { z } from "zod";
 
 /**
  * Webhooks (next.md section 12): a URL the broker POSTs events to, for a user (personal) or an org. Each delivery
- * is signed with the webhook's secret, `X-Hangar-Signature: t=<unix seconds>,v1=<hex hmac-sha256(secret, "<t>.<body>")>`,
+ * is signed with the webhook's secret, `X-Islet-Signature: t=<unix seconds>,v1=<hex hmac-sha256(secret, "<t>.<body>")>`,
  * and retried with exponential backoff for a day.
  */
 
@@ -34,7 +34,7 @@ export type WebhookEventType = z.infer<typeof WebhookEventType>;
 export const WEBHOOK_TEST_EVENT = "webhook.test";
 
 /** The header a delivery's signature is in, and how old a signature a receiver should still take (seconds). */
-export const WEBHOOK_SIGNATURE_HEADER = "X-Hangar-Signature";
+export const WEBHOOK_SIGNATURE_HEADER = "X-Islet-Signature";
 export const WEBHOOK_TOLERANCE_SECONDS = 300;
 
 /** Where a webhook is delivered: http or https, without credentials or a fragment (a query is the receiver's). */
@@ -73,7 +73,7 @@ export const WebhookDeliveryState = z.enum(["pending", "delivered", "failed"]);
 export type WebhookDeliveryState = z.infer<typeof WebhookDeliveryState>;
 
 /**
- * Why Hangar paused a webhook (not someone who manages it): the person who made an org's webhook left the org
+ * Why Islet paused a webhook (not someone who manages it): the person who made an org's webhook left the org
  * (`maker_left`) or is no longer one of its admins (`maker_not_admin`), or its deliveries kept failing (`failing`).
  */
 export const WebhookPauseReason = z.enum(["maker_left", "maker_not_admin", "failing"]);
@@ -91,7 +91,7 @@ export const Webhook = z.object({
   enabled: z.boolean(),
   /** Who made it: for an org's webhook, the admin whose URL it is. */
   createdBy: z.string().optional(),
-  /** Set when Hangar paused it, and why; enabling it again clears it. */
+  /** Set when Islet paused it, and why; enabling it again clears it. */
   paused: z.object({ reason: WebhookPauseReason, at: z.string(), message: z.string() }).optional(),
   /** After a rotation: until when deliveries are signed with the old secret too (a second `v1=`), for receivers to switch. */
   previousSecretExpiresAt: z.string().optional(),

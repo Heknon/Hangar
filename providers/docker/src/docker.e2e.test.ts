@@ -2,19 +2,19 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, setDefaultTimeout } from "bun:test";
-import { resolveSpec } from "@hangar/core";
-import { cliClient, inProcessClient, runConformance, runCrossProviderConformance, waitForState, type ProviderClient } from "@hangar/provider-kit";
+import { resolveSpec } from "@islet/core";
+import { cliClient, inProcessClient, runConformance, runCrossProviderConformance, waitForState, type ProviderClient } from "@islet/provider-kit";
 import { memoryProvider } from "../../memory/src/index.ts";
-import type { VerbResponse } from "@hangar/protocol";
+import type { VerbResponse } from "@islet/protocol";
 import { dockerProvider } from "./index.ts";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 
 const dockerAvailable = spawnSync("docker", ["info", "--format", "{{.ServerVersion}}"], { encoding: "utf8" }).status === 0;
 if (!dockerAvailable) console.warn("skipping docker provider e2e tests: `docker info` failed (no docker daemon)");
 
 const IMAGE = "mirror.gcr.io/library/busybox";
 const bundleDir = join(import.meta.dirname, "..", "test", "fixture-bundle");
-const prefix = `hangar-test-docker-${randomBytes(3).toString("hex")}`;
+const prefix = `islet-test-docker-${randomBytes(3).toString("hex")}`;
 const { spec } = resolveSpec({ defaults: { image: IMAGE } });
 const runtimes = [{ name: "echo" }];
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
@@ -47,7 +47,7 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", () => {
 
   it("passes conformance over the CLI transport", async () => {
     const bin = join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts");
-    const env = { ...process.env, HANGAR_DOCKER_BUNDLE_DIR: bundleDir, HANGAR_DOCKER_NAME_PREFIX: prefix };
+    const env = { ...process.env, ISLET_DOCKER_BUNDLE_DIR: bundleDir, ISLET_DOCKER_NAME_PREFIX: prefix };
     await expectConformant(cliClient([process.execPath, bin, "provider", "serve", "docker"], { env, timeoutMs: 120_000 }));
   });
 
@@ -57,13 +57,13 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", () => {
 
   it("keeps the workspace across stop/start and never leaks secrets into Docker metadata", async () => {
     const client = inProcessClient(dockerProvider({ bundleDir, namePrefix: prefix }, { logger }));
-    const secretSpec = { ...spec, customizations: { hangar: { ...spec.customizations.hangar, secrets: ["llm-key"] } } };
+    const secretSpec = { ...spec, customizations: { islet: { ...spec.customizations.islet, secrets: ["llm-key"] } } };
     const { envId } = await client.call("create", request({ spec: secretSpec, secrets: { "llm-key": "sk-e2e-never-in-labels" } }));
     const name = `${prefix}-${envId}`;
     await waitForState(client, envId, ["ready"], { timeoutMs: 30_000 });
     expect(docker("inspect", name)).not.toContain("sk-e2e-never-in-labels");
-    expect(docker("exec", name, "cat", "/run/hangar/secrets/inputs")).toContain("sk-e2e-never-in-labels");
-    expect(docker("exec", name, "stat", "-c", "%a", "/run/hangar/secrets/inputs")).toBe("400");
+    expect(docker("exec", name, "cat", "/run/islet/secrets/inputs")).toContain("sk-e2e-never-in-labels");
+    expect(docker("exec", name, "stat", "-c", "%a", "/run/islet/secrets/inputs")).toBe("400");
 
     docker("exec", name, "sh", "-c", "echo persisted > /workspace/file.txt && echo home > /root/file.txt");
     await client.call("pause", { envId });
@@ -72,7 +72,7 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", () => {
     await client.call("resume", { envId, secrets: { "llm-key": "sk-e2e-never-in-labels" } });
     await waitForState(client, envId, ["ready"], { timeoutMs: 30_000 });
     expect(docker("exec", name, "cat", "/workspace/file.txt", "/root/file.txt")).toBe("persisted\nhome");
-    expect(docker("exec", name, "ls", "/run/hangar")).not.toContain("file.txt");
+    expect(docker("exec", name, "ls", "/run/islet")).not.toContain("file.txt");
 
     await client.call("delete", { envId, keepDisk: true });
     expect(docker("volume", "ls", "-q", "--filter", `name=${name}`)).toContain(`${name}-workspace`);
@@ -82,7 +82,7 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", () => {
 
   it("reports bootstrap failures and unexpected exits as failed", async () => {
     const client = inProcessClient(dockerProvider({ bundleDir, namePrefix: prefix }, { logger }));
-    const failing = { ...spec, containerEnv: { HANGAR_FIXTURE_FAIL: "yes" } };
+    const failing = { ...spec, containerEnv: { ISLET_FIXTURE_FAIL: "yes" } };
     const { envId } = await client.call("create", request({ spec: failing }));
     const failed = await waitForState(client, envId, ["failed"], { timeoutMs: 30_000 });
     expect(failed).toMatchObject({ state: "failed", phase: "clone", message: expect.stringContaining("fixture asked to fail") });
@@ -97,7 +97,7 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", () => {
   });
 
   it("passes cross-provider conformance: two docker providers on one bridge reach each other's direct address, and moves", async () => {
-    // Two providers on one daemon, as two Hangar providers would be: each its own prefix, the same bridge.
+    // Two providers on one daemon, as two Islet providers would be: each its own prefix, the same bridge.
     const a = inProcessClient(dockerProvider({ bundleDir, namePrefix: `${prefix}-a`, directNetwork: "e2e-bridge" }, { logger }));
     const b = inProcessClient(dockerProvider({ bundleDir, namePrefix: `${prefix}-b`, directNetwork: "e2e-bridge" }, { logger }));
     const results = await runCrossProviderConformance(a, b, {
@@ -126,7 +126,7 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", () => {
 
   it("copies a bundle image into a shared volume once", async () => {
     const bundleImage = `${prefix}-bundle:1`;
-    execFileSync("docker", ["build", "-q", "-t", bundleImage, "-f", "-", bundleDir], { input: `FROM ${IMAGE}\nCOPY . /opt/hangar\n` });
+    execFileSync("docker", ["build", "-q", "-t", bundleImage, "-f", "-", bundleDir], { input: `FROM ${IMAGE}\nCOPY . /opt/islet\n` });
     const client = inProcessClient(dockerProvider({ bundleImage, namePrefix: prefix }, { logger }));
     const { envId } = await client.call("create", request());
     await waitForState(client, envId, ["ready"], { timeoutMs: 30_000 });

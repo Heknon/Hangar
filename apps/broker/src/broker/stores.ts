@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { randomBytes } from "node:crypto";
-import { HangarError, sortStorage, StorageSort, storeLabel, StoreInput, StoreUpdate, type StorageItem, type StorageQuota, type StorageUsage, type StoreTestResult, type StoreView } from "@hangar/protocol";
-import { parseOrThrow, parseSize } from "@hangar/core";
-import { addPersonal, addSecrets } from "@hangar/telemetry";
+import { IsletError, sortStorage, StorageSort, storeLabel, StoreInput, StoreUpdate, type StorageItem, type StorageQuota, type StorageUsage, type StoreTestResult, type StoreView } from "@islet/protocol";
+import { parseOrThrow, parseSize } from "@islet/core";
+import { addPersonal, addSecrets } from "@islet/telemetry";
 import type { BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
@@ -143,7 +143,7 @@ export class SnapshotStores {
   /** Whether a provider's buckets still hold snapshots (it cannot be deleted then), and forgets the empty ones. */
   async providerDeleting(owner: string, provider: string): Promise<void> {
     const held = await this.#o.store.snapshotsInProviderStores(owner, provider);
-    if (held) throw new HangarError("conflict", `provider ${provider}'s bucket still holds ${held} snapshot${held === 1 ? "" : "s"}; delete them (Storage page) first`, { retryable: false });
+    if (held) throw new IsletError("conflict", `provider ${provider}'s bucket still holds ${held} snapshot${held === 1 ? "" : "s"}; delete them (Storage page) first`, { retryable: false });
     await this.#o.store.deleteProviderStores(owner, provider);
   }
 
@@ -153,7 +153,7 @@ export class SnapshotStores {
 
   /** A person's bucket, reached through the outbound checks; what names it is kept out of telemetry by whoever uses it. */
   #s3(options: Omit<S3StoreOptions, "fetch" | "now">, row?: Pick<SnapshotStoreRow, "owner" | "name">): SnapshotStore {
-    if (options.prefix?.split("/").some((part) => part === "." || part === "..")) throw new HangarError("invalid_spec", "a bucket's prefix cannot hold . or .. folders", { path: "prefix" });
+    if (options.prefix?.split("/").some((part) => part === "." || part === "..")) throw new IsletError("invalid_spec", "a bucket's prefix cannot hold . or .. folders", { path: "prefix" });
     const credentials = options.credentials();
     const names = [options.bucket, options.endpoint, new URL(options.endpoint).host, ...(options.prefix ? [options.prefix] : []), ...(row ? [row.owner, row.name] : [])];
     addPersonal(names);
@@ -205,7 +205,7 @@ export class SnapshotStores {
     const quota = await this.quota(owner);
     if (!quota || (quota.level !== "full" && quota.usedBytes + bytes <= quota.limitBytes)) return;
     const over = quota.usedBytes + bytes - quota.limitBytes;
-    throw new HangarError(
+    throw new IsletError(
       "quota_exceeded",
       `${what} needs ${bytes ? `${gb(bytes)} of ` : ""}hosted snapshot storage, and it is ${quota.level === "full" ? "full" : "too full"}: ${gb(quota.usedBytes)} of ${gb(quota.limitBytes)} used. Free at least ${gb(Math.max(1, over || 1))} on the Storage page (/storage), or add a bucket of your own.`,
       { retryable: false },
@@ -217,7 +217,7 @@ export class SnapshotStores {
     if (ref !== HOSTED) return;
     const quota = await this.quota(owner);
     if (!quota || quota.usedBytes <= quota.limitBytes) return;
-    throw new HangarError("quota_exceeded", `${what} would take hosted snapshot storage past its quota: ${gb(quota.usedBytes)} of ${gb(quota.limitBytes)}. Free at least ${gb(quota.usedBytes - quota.limitBytes)} on the Storage page (/storage), or add a bucket of your own.`, { retryable: false });
+    throw new IsletError("quota_exceeded", `${what} would take hosted snapshot storage past its quota: ${gb(quota.usedBytes)} of ${gb(quota.limitBytes)}. Free at least ${gb(quota.usedBytes - quota.limitBytes)} on the Storage page (/storage), or add a bucket of your own.`, { retryable: false });
   }
 
   readonly #saving = new Map<string, Promise<unknown>>();
@@ -244,11 +244,11 @@ export class SnapshotStores {
 
   /** Whose stores `user` may change: their own, and with `org`, that org's when they administer it. */
   async #owner(user: Principal, org: string | undefined): Promise<string> {
-    if (!this.#o.config.snapshots.stores.enabled) throw new HangarError("forbidden", "this broker does not take buckets of your own (snapshots.stores.enabled)");
+    if (!this.#o.config.snapshots.stores.enabled) throw new IsletError("forbidden", "this broker does not take buckets of your own (snapshots.stores.enabled)");
     if (!org) return user.id;
     const role = user.admin ? "owner" : (await this.#o.memberships(user.id)).get(org);
-    if (!role) throw new HangarError("not_found", `no org ${org}`, { path: "org" });
-    if (role === "member") throw new HangarError("forbidden", `only an admin of ${org} can change its buckets`, { path: "org" });
+    if (!role) throw new IsletError("not_found", `no org ${org}`, { path: "org" });
+    if (role === "member") throw new IsletError("forbidden", `only an admin of ${org} can change its buckets`, { path: "org" });
     return `org:${org}`;
   }
 
@@ -273,9 +273,9 @@ export class SnapshotStores {
     return this.#o.audited(user.id, `stores.create:${input.name}`, async () => {
       const owner = await this.#owner(user, input.org);
       const [existing] = await this.#o.store.listSnapshotStores([owner]);
-      if (existing) throw new HangarError("conflict", `${owner === user.id ? "you" : input.org} already ${owner === user.id ? "have" : "has"} bucket ${existing.name}; remove it first`, { path: "name", retryable: false });
+      if (existing) throw new IsletError("conflict", `${owner === user.id ? "you" : input.org} already ${owner === user.id ? "have" : "has"} bucket ${existing.name}; remove it first`, { path: "name", retryable: false });
       const result = await this.#test(input);
-      if (!result.ok) throw new HangarError("invalid_spec", `the bucket did not work: ${result.checks.find((c) => !c.ok)?.message ?? "a check failed"}`, { path: "bucket" });
+      if (!result.ok) throw new IsletError("invalid_spec", `the bucket did not work: ${result.checks.find((c) => !c.ok)?.message ?? "a check failed"}`, { path: "bucket" });
       const row = await this.#o.store.insertSnapshotStore({
         owner,
         name: input.name,
@@ -298,7 +298,7 @@ export class SnapshotStores {
     return this.#o.audited(user.id, `stores.update:${name}`, async () => {
       const owner = await this.#owner(user, org);
       const row = await this.#o.store.getSnapshotStore(owner, name);
-      if (!row) throw new HangarError("not_found", `no bucket ${name}`);
+      if (!row) throw new IsletError("not_found", `no bucket ${name}`);
       const settings = {
         endpoint: (input.endpoint ?? row.settings.endpoint).replace(/\/$/, ""),
         region: input.region ?? row.settings.region,
@@ -311,14 +311,14 @@ export class SnapshotStores {
       // and again under a lock on its row as it is saved.
       const moved = PLACE.find((key) => settings[key] !== row.settings[key]);
       const holds = (count: number) => {
-        if (count && moved) throw new HangarError("conflict", `bucket ${name} holds ${count} snapshot${count === 1 ? "" : "s"}, so where it is (endpoint, region, bucket, folder, path style) stays; delete them first, or add the new place as another owner's bucket`, { path: moved, retryable: false });
+        if (count && moved) throw new IsletError("conflict", `bucket ${name} holds ${count} snapshot${count === 1 ? "" : "s"}, so where it is (endpoint, region, bucket, folder, path style) stays; delete them first, or add the new place as another owner's bucket`, { path: moved, retryable: false });
       };
       holds((await this.#o.store.snapshotsInStores([bucketRef(row.id)])).get(bucketRef(row.id))?.snapshots ?? 0);
       const result = await this.#test({ ...settings, ...credentials });
-      if (!result.ok) throw new HangarError("invalid_spec", `the bucket did not work, so nothing changed: ${result.checks.find((c) => !c.ok)?.message ?? "a check failed"}`, { path: "bucket" });
+      if (!result.ok) throw new IsletError("invalid_spec", `the bucket did not work, so nothing changed: ${result.checks.find((c) => !c.ok)?.message ?? "a check failed"}`, { path: "bucket" });
       const updated = await this.#o.store.updateSnapshotStore(row.id, row.settings, settings, credentials, holds);
-      if (!updated) throw new HangarError("not_found", `no bucket ${name}`);
-      if (updated === "changed") throw new HangarError("conflict", `bucket ${name} was changed by someone else meanwhile; nothing changed: try again`, { retryable: true });
+      if (!updated) throw new IsletError("not_found", `no bucket ${name}`);
+      if (updated === "changed") throw new IsletError("conflict", `bucket ${name} was changed by someone else meanwhile; nothing changed: try again`, { retryable: true });
       await this.#o.store.clearUnreachable(bucketRef(row.id));
       return this.#view(updated, (await this.#o.store.snapshotsInStores([bucketRef(row.id)])).get(bucketRef(row.id)));
     });
@@ -329,18 +329,18 @@ export class SnapshotStores {
     await this.#o.audited(user.id, `stores.delete:${name}`, async () => {
       const owner = await this.#owner(user, org);
       const row = await this.#o.store.getSnapshotStore(owner, name);
-      if (!row) throw new HangarError("not_found", `no bucket ${name}`);
+      if (!row) throw new IsletError("not_found", `no bucket ${name}`);
       // Counted under a lock on its row: a snapshot being recorded in it now is either counted or refused.
       const held = await this.#o.store.deleteSnapshotStore(row.id);
-      if (held) throw new HangarError("conflict", `bucket ${name} still holds ${held} snapshot${held === 1 ? "" : "s"}; delete them (Storage page) first`, { retryable: false });
+      if (held) throw new IsletError("conflict", `bucket ${name} still holds ${held} snapshot${held === 1 ? "" : "s"}; delete them (Storage page) first`, { retryable: false });
     });
   }
 
   async #test(input: Pick<ReturnType<typeof StoreInput.parse>, "endpoint" | "region" | "bucket" | "prefix" | "forcePathStyle" | "accessKeyId" | "secretAccessKey">): Promise<StoreTestResult> {
     // Its test object is small: so is all it reads.
     const store = this.#s3({ endpoint: input.endpoint, region: input.region, bucket: input.bucket, prefix: input.prefix, forcePathStyle: input.forcePathStyle, maxBytes: SMALL_ANSWER, credentials: () => ({ accessKeyId: input.accessKeyId, secretAccessKey: input.secretAccessKey }) });
-    const key = `.hangar-check/${randomBytes(6).toString("hex")}`;
-    const body = Buffer.from("hangar store check");
+    const key = `.islet-check/${randomBytes(6).toString("hex")}`;
+    const body = Buffer.from("islet store check");
     const checks: StoreTestResult["checks"] = [];
     const step = async (name: string, ok: string, run: () => Promise<boolean | void>) => {
       if (checks.some((c) => !c.ok)) return checks.push({ name, ok: false, message: "skipped: an earlier step failed" });
@@ -348,7 +348,7 @@ export class SnapshotStores {
         const passed = (await run()) !== false;
         checks.push({ name, ok: passed, message: passed ? ok : "the object read back differs from the one written" });
       } catch (error) {
-        checks.push({ name, ok: false, message: HangarError.wrap(error).message });
+        checks.push({ name, ok: false, message: IsletError.wrap(error).message });
       }
     };
     await step("write", "wrote a test object", () => store.put(key, body));
@@ -432,7 +432,7 @@ function decodeCursor(text: string | undefined, sort: StorageSort): StorageItem 
   } catch {
     parsed = undefined;
   }
-  if (!parsed || parsed.s !== sort) throw new HangarError("invalid_spec", "cursor must be the nextCursor of an earlier answer with the same sort", { path: "cursor" });
+  if (!parsed || parsed.s !== sort) throw new IsletError("invalid_spec", "cursor must be the nextCursor of an earlier answer with the same sort", { path: "cursor" });
   return { envId: parsed.e, name: parsed.n, owner: "", state: "", snapshots: parsed.c, diskSnapshots: 0, bytes: parsed.b, stores: [], ...(parsed.l ? { lastSnapshotAt: parsed.l } : {}) };
 }
 

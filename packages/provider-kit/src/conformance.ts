@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { HangarError, PROTOCOL, type ResolvedSpec, type RuntimeRequest, type VerbResponse } from "@hangar/protocol";
-import { specHash } from "@hangar/core";
+import { IsletError, PROTOCOL, type ResolvedSpec, type RuntimeRequest, type VerbResponse } from "@islet/protocol";
+import { specHash } from "@islet/core";
 import { waitForState, type ProviderClient } from "./client.ts";
 
 export interface ConformanceOptions {
@@ -23,8 +23,8 @@ async function expectError(code: string, fn: () => Promise<unknown>): Promise<vo
   try {
     await fn();
   } catch (error) {
-    if (error instanceof HangarError && error.code === code) return;
-    throw new Error(`expected ${code}, got ${error instanceof HangarError ? error.code : String(error)}`);
+    if (error instanceof IsletError && error.code === code) return;
+    throw new Error(`expected ${code}, got ${error instanceof IsletError ? error.code : String(error)}`);
   }
   throw new Error(`expected ${code}, got success`);
 }
@@ -65,15 +65,15 @@ export async function runConformance(client: ProviderClient, options: Conformanc
     owner: "conformance",
     spec: options.spec,
     specHash: specHash(options.spec),
-    labels: { "hangar.dev/conformance": "true" },
+    labels: { "islet.dev/conformance": "true" },
     runtimes: options.runtimes ?? [],
   };
 
-  await step("capabilities speaks hangar/1", async () => {
+  await step("capabilities speaks islet/1", async () => {
     if (!capabilities.protocols.includes(PROTOCOL)) throw new Error(`protocols: ${capabilities.protocols.join(", ")}`);
   });
   await step("refuses an unknown protocol major", () =>
-    expectError("unsupported_protocol", () => client.call("status", { protocol: "hangar/2", envId: "x" })),
+    expectError("unsupported_protocol", () => client.call("status", { protocol: "islet/2", envId: "x" })),
   );
   await step("capabilities describes its pause levels", async () => {
     if (!capabilities.pause.length) throw new Error("capabilities.pause is empty: every provider has at least one pause level");
@@ -111,7 +111,7 @@ export async function runConformance(client: ProviderClient, options: Conformanc
     if (status.owner !== "conformance") throw new Error(`owner ${status.owner}`);
   });
   await step("list finds it by owner and label", async () => {
-    const { items } = await client.call("list", { owner: "conformance", labels: { "hangar.dev/conformance": "true" } });
+    const { items } = await client.call("list", { owner: "conformance", labels: { "islet.dev/conformance": "true" } });
     if (!items.some((item) => item.envId === envId)) throw new Error("not listed");
   });
   await step("connect returns declared endpoint kinds", async () => {
@@ -149,7 +149,7 @@ export async function runConformance(client: ProviderClient, options: Conformanc
       const status = await client.call("status", { envId });
       if (status.state !== "deleted") throw new Error(`state after delete: ${status.state}`);
     } catch (error) {
-      if (!(error instanceof HangarError && error.code === "not_found")) throw error;
+      if (!(error instanceof IsletError && error.code === "not_found")) throw error;
     }
   });
   // Resuming an archived environment creates it again under its own id.

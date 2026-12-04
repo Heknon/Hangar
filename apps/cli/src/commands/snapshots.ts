@@ -1,4 +1,4 @@
-import { capabilityLabel, HangarError, SnapshotName, type ForkPlan, type Snapshot } from "@hangar/protocol";
+import { capabilityLabel, IsletError, SnapshotName, type ForkPlan, type Snapshot } from "@islet/protocol";
 import { clientFor, environments, type Environments } from "../api.ts";
 import { parse, parseSeconds, positionals } from "../args.ts";
 import { age, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
@@ -19,11 +19,11 @@ function checkSnapshotName(name: string, usage: string): void {
 /** One of an environment's snapshots, by name or id. */
 async function findSnapshot(api: Environments, ref: string, wanted: string): Promise<Snapshot> {
   const found = (await api.snapshots(ref)).find((s) => s.name === wanted || s.id === wanted);
-  if (!found) throw new HangarError("not_found", `${ref} has no snapshot ${wanted}; hangar snapshot list ${ref} shows its snapshots`);
+  if (!found) throw new IsletError("not_found", `${ref} has no snapshot ${wanted}; islet snapshot list ${ref} shows its snapshots`);
   return found;
 }
 
-const snapshotListUsage = `usage: hangar snapshot list [<env>] [--json]
+const snapshotListUsage = `usage: islet snapshot list [<env>] [--json]
 
 The snapshots of an environment, newest first: the ones you saved by name,
 and the automatic ones taken when it pauses and, when policy sets it, on a
@@ -37,26 +37,26 @@ async function snapshotList(argv: string[], ctx: Ctx): Promise<number> {
   const ref = await envArg(ctx, given, snapshotListUsage, api);
   const items = await api.snapshots(ref);
   if (values.json) ctx.out(json({ items }));
-  else if (!items.length) ctx.err(`${ref} has no snapshots\n${next(`hangar snapshot save ${ref} <name>`)}`);
+  else if (!items.length) ctx.err(`${ref} has no snapshots\n${next(`islet snapshot save ${ref} <name>`)}`);
   else {
     const kind = (s: (typeof items)[number]) => `${s.kind ?? "light"}${s.pending ? " (saving)" : s.failed ? " (failed)" : s.unreachable ? " (store unreachable)" : ""}`;
     const rows = items.map((s) => [s.name ?? "-", kind(s), `${age(s.createdAt)} ago`, s.kind === "disk" && !s.size ? "-" : size(s.size), WHY[s.reason] ?? s.reason, s.id]);
-    const failed = items.filter((s) => s.failed).map((s) => `${s.name ?? s.id} failed: ${s.failed}; delete it: hangar snapshot delete ${ref} ${s.name ?? s.id}\n`);
+    const failed = items.filter((s) => s.failed).map((s) => `${s.name ?? s.id} failed: ${s.failed}; delete it: islet snapshot delete ${ref} ${s.name ?? s.id}\n`);
     // Kept because its store could not be reached to delete it: fix the store, or forget it.
     for (const s of items.filter((each) => each.unreachable && !each.failed))
-      failed.push(`${s.name ?? s.id} is kept: its store could not be reached to delete it (${s.unreachable}); fix the bucket's keys (hangar bucket update) and delete it again, or forget it: hangar snapshot delete ${ref} ${s.name ?? s.id} --forget\n`);
+      failed.push(`${s.name ?? s.id} is kept: its store could not be reached to delete it (${s.unreachable}); fix the bucket's keys (islet bucket update) and delete it again, or forget it: islet snapshot delete ${ref} ${s.name ?? s.id} --forget\n`);
     const named = items.find((s) => s.name && !s.failed);
-    ctx.out(table(["name", "kind", "taken", "size", "why", "id"], rows) + failed.join("") + next(named ? `hangar snapshot restore ${ref} ${named.name}` : `hangar snapshot save ${ref} <name>`));
+    ctx.out(table(["name", "kind", "taken", "size", "why", "id"], rows) + failed.join("") + next(named ? `islet snapshot restore ${ref} ${named.name}` : `islet snapshot save ${ref} <name>`));
   }
   return 0;
 }
 
-const snapshotSaveUsage = `usage: hangar snapshot save [<env>] <name> [--disk] [--json]
+const snapshotSaveUsage = `usage: islet snapshot save [<env>] <name> [--disk] [--json]
 
 Save a named snapshot of an environment, kept until you delete it. A light
 snapshot (the default) keeps the repository's files, uncommitted work
 included, and agent history; it works on every provider. --disk keeps the
-whole disk, where the provider can (hangar provider list says which can).
+whole disk, where the provider can (islet provider list says which can).
 A disk snapshot of a running environment is taken as the disk is, like
 pulling the plug: what programs had not written yet is not in it. Pause
 the environment first for a clean one.
@@ -68,7 +68,7 @@ the environment first for a clean one.
 async function snapshotSave(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { disk: { type: "boolean" }, json: { type: "boolean" } }, snapshotSaveUsage);
   // One argument is the name: of this environment inside one.
-  if (rest.length === 1 && ctx.env.HANGAR_ENV_ID) rest.unshift(ctx.env.HANGAR_ENV_ID);
+  if (rest.length === 1 && ctx.env.ISLET_ENV_ID) rest.unshift(ctx.env.ISLET_ENV_ID);
   const [ref, name] = positionals(rest, ["env", "name"], snapshotSaveUsage);
   checkSnapshotName(name!, snapshotSaveUsage);
   const api = environments(clientFor(ctx));
@@ -76,14 +76,14 @@ async function snapshotSave(argv: string[], ctx: Ctx): Promise<number> {
   if (!values.json) ctx.err(`saving ${kind} snapshot ${name} of ${ref}…\n`);
   const saved = await api.saveSnapshot(ref!, name!, kind);
   if (values.json) ctx.out(json(saved));
-  else ctx.out(`saved ${name} of ${ref}: ${KEEPS[saved.kind ?? "light"]}${saved.size ? `, ${size(saved.size)}` : ""}\n${next(`hangar snapshot restore ${ref} ${name}, to go back to it`, `hangar fork ${ref} <new-name> --from ${name}, to try something beside it`)}`);
+  else ctx.out(`saved ${name} of ${ref}: ${KEEPS[saved.kind ?? "light"]}${saved.size ? `, ${size(saved.size)}` : ""}\n${next(`islet snapshot restore ${ref} ${name}, to go back to it`, `islet fork ${ref} <new-name> --from ${name}, to try something beside it`)}`);
   return 0;
 }
 
-const snapshotRestoreUsage = `usage: hangar snapshot restore [<env>] <snapshot> [options]
+const snapshotRestoreUsage = `usage: islet snapshot restore [<env>] <snapshot> [options]
 
 Put an environment back the way it was in one of its snapshots (a name or an
-id from hangar snapshot list). What it has now is replaced: it asks you to
+id from islet snapshot list). What it has now is replaced: it asks you to
 type the environment's name first.
 
   --no-wait             return once the restore has started
@@ -94,7 +94,7 @@ type the environment's name first.
 
 async function snapshotRestore(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { "no-wait": { type: "boolean" }, timeout: { type: "string" }, yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, snapshotRestoreUsage);
-  if (rest.length === 1 && ctx.env.HANGAR_ENV_ID) rest.unshift(ctx.env.HANGAR_ENV_ID);
+  if (rest.length === 1 && ctx.env.ISLET_ENV_ID) rest.unshift(ctx.env.ISLET_ENV_ID);
   const [ref, wanted] = positionals(rest, ["env", "snapshot"], snapshotRestoreUsage);
   const timeoutMs = parseSeconds(values.timeout, 600, "timeout");
   const api = environments(clientFor(ctx));
@@ -111,14 +111,14 @@ async function snapshotRestore(argv: string[], ctx: Ctx): Promise<number> {
       ].join("\n"),
     );
   }
-  await confirmByName(ctx, env.name, values.yes, snapshotRestoreUsage, `hangar snapshot restore ${env.name}`);
+  await confirmByName(ctx, env.name, values.yes, snapshotRestoreUsage, `islet snapshot restore ${env.name}`);
   let restored = await api.restore(env.envId, snapshot.id);
   if (!values["no-wait"]) restored = await waitFor(ctx, api, restored.envId, ["ready"], `restoring ${env.name}`, timeoutMs);
-  ctx.out(values.json ? json(restored) : `${restored.state === "ready" ? `${env.name} is back to ${snapshot.name ?? snapshot.id}` : describe(restored)}\n${next(restored.state === "ready" ? await workNext(restored, api.client) : `hangar status ${env.name} --watch`)}`);
+  ctx.out(values.json ? json(restored) : `${restored.state === "ready" ? `${env.name} is back to ${snapshot.name ?? snapshot.id}` : describe(restored)}\n${next(restored.state === "ready" ? await workNext(restored, api.client) : `islet status ${env.name} --watch`)}`);
   return 0;
 }
 
-const snapshotDeleteUsage = `usage: hangar snapshot delete [<env>] <snapshot> [--forget] [-y] [--json]
+const snapshotDeleteUsage = `usage: islet snapshot delete [<env>] <snapshot> [--forget] [-y] [--json]
 
 Delete one of an environment's snapshots, by name or id. It asks you to type
 the snapshot's name first.
@@ -132,7 +132,7 @@ the snapshot's name first.
 
 async function snapshotDelete(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { forget: { type: "boolean" }, yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, snapshotDeleteUsage);
-  if (rest.length === 1 && ctx.env.HANGAR_ENV_ID) rest.unshift(ctx.env.HANGAR_ENV_ID);
+  if (rest.length === 1 && ctx.env.ISLET_ENV_ID) rest.unshift(ctx.env.ISLET_ENV_ID);
   const [ref, wanted] = positionals(rest, ["env", "snapshot"], snapshotDeleteUsage);
   const api = environments(clientFor(ctx));
   const snapshot = await findSnapshot(api, ref!, wanted!);
@@ -140,25 +140,25 @@ async function snapshotDelete(argv: string[], ctx: Ctx): Promise<number> {
   if (!values.yes && interactive(ctx))
     ctx.err(
       values.forget
-        ? `This forgets snapshot ${label} of ${ref}, taken ${age(snapshot.createdAt)} ago, without reaching its store: Hangar no longer lists it, and its archive may remain in that store for you to delete there.\n`
+        ? `This forgets snapshot ${label} of ${ref}, taken ${age(snapshot.createdAt)} ago, without reaching its store: Islet no longer lists it, and its archive may remain in that store for you to delete there.\n`
         : `This deletes snapshot ${label} of ${ref}, taken ${age(snapshot.createdAt)} ago; it cannot be restored or forked from after.\n`,
     );
-  await confirmByName(ctx, label, values.yes, snapshotDeleteUsage, `hangar snapshot delete ${ref} ${label}${values.forget ? " --forget" : ""}`);
+  await confirmByName(ctx, label, values.yes, snapshotDeleteUsage, `islet snapshot delete ${ref} ${label}${values.forget ? " --forget" : ""}`);
   const done = await api.deleteSnapshot(snapshot.id, { forget: values.forget }).catch((error: unknown) => {
     // Its store refused or could not be reached: the broker keeps it, marked; say what can be done.
-    if (!values.forget && error instanceof HangarError && (error.code === "forbidden" || error.code === "backend_unavailable"))
-      ctx.err(`snapshot ${label} is kept: its store could not delete it\n${next(`fix the bucket's keys (hangar bucket update <bucket>) and delete it again, or forget it: hangar snapshot delete ${ref} ${label} --forget`)}`);
+    if (!values.forget && error instanceof IsletError && (error.code === "forbidden" || error.code === "backend_unavailable"))
+      ctx.err(`snapshot ${label} is kept: its store could not delete it\n${next(`fix the bucket's keys (islet bucket update <bucket>) and delete it again, or forget it: islet snapshot delete ${ref} ${label} --forget`)}`);
     throw error;
   });
   if (values.json) ctx.out(json({ ...snapshot, ...(values.forget ? { forgotten: true, message: done.message } : { deleted: true }) }));
-  else ctx.out(`${values.forget ? (done.message ?? `forgot snapshot ${label}`) : `deleted snapshot ${label}`} of ${ref}\n${next(`hangar snapshot list ${ref}`)}`);
+  else ctx.out(`${values.forget ? (done.message ?? `forgot snapshot ${label}`) : `deleted snapshot ${label}`} of ${ref}\n${next(`islet snapshot list ${ref}`)}`);
   return 0;
 }
 
-const forkUsage = `usage: hangar fork [<env>] <new-name> [options]
+const forkUsage = `usage: islet fork [<env>] <new-name> [options]
 
 A new environment with the same files and agent history as <env>, to try
-something without touching it. Hangar copies the whole disk where the
+something without touching it. Islet copies the whole disk where the
 provider can; elsewhere it copies the repository's files, uncommitted work
 included, and agent history, and says so before it starts. Running programs
 are not copied: the new environment starts its own.
@@ -193,7 +193,7 @@ async function forkCommand(argv: string[], ctx: Ctx): Promise<number> {
     { from: { type: "string" }, personal: { type: "boolean" }, provider: { type: "string" }, region: { type: "string" }, "no-wait": { type: "boolean" }, timeout: { type: "string" }, json: { type: "boolean" } },
     forkUsage,
   );
-  if (rest.length === 1 && ctx.env.HANGAR_ENV_ID) rest.unshift(ctx.env.HANGAR_ENV_ID);
+  if (rest.length === 1 && ctx.env.ISLET_ENV_ID) rest.unshift(ctx.env.ISLET_ENV_ID);
   const [ref, name] = positionals(rest, ["env", "new-name"], forkUsage);
   const timeoutMs = parseSeconds(values.timeout, 600, "timeout");
   const api = environments(clientFor(ctx));
@@ -215,7 +215,7 @@ async function forkCommand(argv: string[], ctx: Ctx): Promise<number> {
   }
   const how = forked.fidelity === "disk" ? "with the whole disk" : "with its files and agent history";
   const head = env?.state === "ready" ? `${name} is ready, forked from ${source} ${how}` : env ? describe(env) : `${name} is being forked from ${source}`;
-  ctx.out(`${head}\n${next(env?.state === "ready" ? await workNext(env, api.client) : `hangar status ${name} --watch`)}`);
+  ctx.out(`${head}\n${next(env?.state === "ready" ? await workNext(env, api.client) : `islet status ${name} --watch`)}`);
   return 0;
 }
 

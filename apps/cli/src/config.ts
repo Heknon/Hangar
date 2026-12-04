@@ -2,13 +2,13 @@ import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, rm
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { HangarError } from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
+import { IsletError } from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
 
-/** One Hangar instance this CLI knows: its URL and, while signed in, its tokens. */
+/** One Islet instance this CLI knows: its URL and, while signed in, its tokens. */
 export const InstanceEntry = z.object({
   url: z.string(),
-  /** Absent after `hangar logout`: the instance stays known, signed out. */
+  /** Absent after `islet logout`: the instance stays known, signed out. */
   token: z.string().optional(),
   refreshToken: z.string().optional(),
   /** ISO time the access token expires; refreshed shortly before. */
@@ -48,9 +48,9 @@ export const Config = z
 export type Config = z.infer<typeof Config>;
 
 export function configPath(env: Record<string, string | undefined>): string {
-  if (env.HANGAR_CONFIG) return env.HANGAR_CONFIG;
+  if (env.ISLET_CONFIG) return env.ISLET_CONFIG;
   const base = env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config");
-  return join(base, "hangar", "config.json");
+  return join(base, "islet", "config.json");
 }
 
 /** Read the file. `warn` hears about what is kept but not used (an old `servers` entry that is not an instance). */
@@ -66,7 +66,7 @@ export function loadConfig(path: string, warn: (message: string) => void = (mess
   try {
     value = JSON.parse(text);
   } catch {
-    throw new HangarError("invalid_spec", `${path} is not valid JSON`);
+    throw new IsletError("invalid_spec", `${path} is not valid JSON`);
   }
   const config = parseOrThrow(Config, value, path);
   const kept = (config as { servers?: unknown }).servers;
@@ -111,7 +111,7 @@ export function updateConfig<T>(path: string, change: (config: Config) => T): T 
         continue;
       }
       if (age > 10_000) rmSync(lock, { force: true });
-      else if (waited > 15_000) throw new HangarError("conflict", `${path} is locked by another hangar (${lock}); try again`);
+      else if (waited > 15_000) throw new IsletError("conflict", `${path} is locked by another islet (${lock}); try again`);
       else pause(10);
     }
   }
@@ -133,26 +133,26 @@ export interface SelectedInstance {
 }
 
 /**
- * `--instance` names an instance from the config file and always wins. Without it, `HANGAR_URL` and
- * `HANGAR_TOKEN`, both set, bypass the file (CI); otherwise `HANGAR_INSTANCE`, then `current`.
- * `HANGAR_URL` alone does not: every environment sets it (the contract), and a user signed in there
+ * `--instance` names an instance from the config file and always wins. Without it, `ISLET_URL` and
+ * `ISLET_TOKEN`, both set, bypass the file (CI); otherwise `ISLET_INSTANCE`, then `current`.
+ * `ISLET_URL` alone does not: every environment sets it (the contract), and a user signed in there
  * keeps their config.
  */
 export function selectInstance(env: Record<string, string | undefined>, name: string | undefined): SelectedInstance {
-  if (name === undefined && env.HANGAR_URL && env.HANGAR_TOKEN) {
-    return { name: "env", entry: { url: env.HANGAR_URL, token: env.HANGAR_TOKEN }, save: () => {} };
+  if (name === undefined && env.ISLET_URL && env.ISLET_TOKEN) {
+    return { name: "env", entry: { url: env.ISLET_URL, token: env.ISLET_TOKEN }, save: () => {} };
   }
   const path = configPath(env);
   const config = loadConfig(path);
-  const selected = name ?? env.HANGAR_INSTANCE ?? config.current;
+  const selected = name ?? env.ISLET_INSTANCE ?? config.current;
   const entry = selected === undefined ? undefined : config.instances[selected];
   if (!selected || !entry) {
-    throw new HangarError(
+    throw new IsletError(
       "unauthorized",
-      selected ? `this CLI knows no instance named ${selected}; hangar instance list shows the ones it knows` : "not signed in to any Hangar instance; run hangar login <url>",
+      selected ? `this CLI knows no instance named ${selected}; islet instance list shows the ones it knows` : "not signed in to any Islet instance; run islet login <url>",
     );
   }
-  if (!entry.token) throw new HangarError("unauthorized", `signed out of ${selected}; run hangar login to sign in again`);
+  if (!entry.token) throw new IsletError("unauthorized", `signed out of ${selected}; run islet login to sign in again`);
   return {
     name: selected,
     entry,

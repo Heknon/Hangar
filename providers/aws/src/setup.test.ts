@@ -14,7 +14,7 @@ afterAll(() => {
   for (const copy of copies.splice(0)) rmSync(copy, { recursive: true, force: true });
 });
 const copyOf = (edit?: (path: string, text: string) => string) => {
-  const copy = mkdtempSync(join(tmpdir(), "hangar-aws-setup-"));
+  const copy = mkdtempSync(join(tmpdir(), "islet-aws-setup-"));
   copies.push(copy);
   for (const [name, text] of Object.entries(setupFiles())) {
     mkdirSync(dirname(join(copy, name)), { recursive: true });
@@ -23,25 +23,25 @@ const copyOf = (edit?: (path: string, text: string) => string) => {
   return copy;
 };
 
-describe("AWS setup artifacts (deploy/terraform/hangar-aws and the CloudFormation template)", () => {
+describe("AWS setup artifacts (deploy/terraform/islet-aws and the CloudFormation template)", () => {
   it("are what the permission list generates: run `bun run generate` after changing it", () => {
     expect(staleSetupFiles(), "stale or missing generated files; run `bun run generate`").toEqual([]);
   });
 
   it("find a hand edit and a hand-added file", () => {
-    const main = "deploy/terraform/hangar-aws/main.tf";
+    const main = "deploy/terraform/islet-aws/main.tf";
     const edited = copyOf((path, text) => (path === main ? text.replace('"ec2:TerminateInstances"', '"ec2:TerminateInstances",\n          "iam:CreateUser"') : text));
     expect(staleSetupFiles(edited)).toEqual([main]);
     const added = copyOf();
-    writeFileSync(join(added, "deploy/cloudformation/hangar-aws/admin.json"), "{}");
-    expect(staleSetupFiles(added)).toEqual(["deploy/cloudformation/hangar-aws/admin.json"]);
+    writeFileSync(join(added, "deploy/cloudformation/islet-aws/admin.json"), "{}");
+    expect(staleSetupFiles(added)).toEqual(["deploy/cloudformation/islet-aws/admin.json"]);
   });
 
   it("the module and the template each grant every listed action, and nothing else", () => {
     const files = setupFiles();
     const granted = (text: string) => new Set([...text.matchAll(/"((?:ec2|ssm|iam|sts|s3|pricing|servicequotas|ce):[A-Za-z0-9]+)"(?!\s*[:=])/g)].map((m) => m[1]!));
     const listed = new Set(allActions());
-    const module = granted(files["deploy/terraform/hangar-aws/main.tf"]!);
+    const module = granted(files["deploy/terraform/islet-aws/main.tf"]!);
     const template = granted(files[CLOUDFORMATION_PATH]!);
     // The trust policy's sts:AssumeRole and the instance role's policy are the setup's own, not the role's grants.
     const instance = INSTANCE_POLICY.Statement.flatMap((s) => s.Action);
@@ -54,7 +54,7 @@ describe("AWS setup artifacts (deploy/terraform/hangar-aws and the CloudFormatio
 
   it("the instances' role is the SSM agent's minimum: no AWS managed policy, no Parameter Store, no S3", () => {
     const files = setupFiles();
-    for (const text of [files["deploy/terraform/hangar-aws/main.tf"]!, files[CLOUDFORMATION_PATH]!]) {
+    for (const text of [files["deploy/terraform/islet-aws/main.tf"]!, files[CLOUDFORMATION_PATH]!]) {
       expect(text).not.toContain("policy/AmazonSSMManagedInstanceCore");
       expect(text).toContain('"ec2messages:GetMessages"');
     }
@@ -66,7 +66,7 @@ describe("AWS setup artifacts (deploy/terraform/hangar-aws and the CloudFormatio
   });
 
   it("launches only from Amazon's, Canonical's or tagged images, into tagged or listed subnets and security groups", () => {
-    const statements = (cloudFormationTemplate() as { Resources: { HangarRole: { Properties: { Policies: { PolicyDocument: { Statement: { Sid: string; Action: string[]; Resource: unknown; Condition?: unknown }[] } }[] } } } }).Resources.HangarRole.Properties.Policies[0]!.PolicyDocument.Statement;
+    const statements = (cloudFormationTemplate() as { Resources: { IsletRole: { Properties: { Policies: { PolicyDocument: { Statement: { Sid: string; Action: string[]; Resource: unknown; Condition?: unknown }[] } }[] } } } }).Resources.IsletRole.Properties.Policies[0]!.PolicyDocument.Statement;
     const launching = statements.filter((s) => s.Action.includes("ec2:RunInstances") && JSON.stringify(s.Resource).match(/image|subnet|security-group|key-pair/));
     expect(launching.map((s) => s.Sid)).toEqual(["LaunchFromImages", "LaunchFromOwnImages", "LaunchIntoTagged", "LaunchIntoListed"]);
     // Every one is conditioned, or names the listed ids: none takes any image, subnet or group.
@@ -74,13 +74,13 @@ describe("AWS setup artifacts (deploy/terraform/hangar-aws and the CloudFormatio
     expect(launching[0]!.Condition).toEqual({ StringEquals: { "ec2:Owner": ["amazon", "099720109477"] } });
     expect(JSON.stringify(launching[3]!.Resource)).toContain('"Ref":"SubnetIds"');
     expect(JSON.stringify(launching[3]!.Resource)).toContain('"Ref":"SecurityGroupIds"');
-    const tf = setupFiles()["deploy/terraform/hangar-aws/main.tf"]!;
+    const tf = setupFiles()["deploy/terraform/islet-aws/main.tf"]!;
     expect(tf).toContain('"Resource": local.launch_into');
     expect(tf).not.toContain("key-pair");
   });
 
   it("can make EC2 Spot's service-linked role, off by default", () => {
-    const tf = setupFiles()["deploy/terraform/hangar-aws/main.tf"]!;
+    const tf = setupFiles()["deploy/terraform/islet-aws/main.tf"]!;
     expect(tf).toContain('resource "aws_iam_service_linked_role" "spot"');
     expect(tf).toContain('aws_service_name = "spot.amazonaws.com"');
     const cf = cloudFormationTemplate() as { Parameters: Record<string, { Default?: string }>; Resources: Record<string, { Type: string; Condition?: string }> };
@@ -136,27 +136,27 @@ describe("AWS setup artifacts (deploy/terraform/hangar-aws and the CloudFormatio
   });
 
   it("keyless: both trust the issuer as an OIDC provider, pinning the audience and the user's subject, and nothing else", () => {
-    const template = cloudFormationTemplate() as { Resources: { HangarRole: { Properties: { AssumeRolePolicyDocument: { "Fn::If": [string, { "Fn::Sub": [string, unknown] }, unknown] } } }; OidcProvider: { Properties: { ClientIdList: string[] } } } };
-    const [condition, keyless] = template.Resources.HangarRole.Properties.AssumeRolePolicyDocument["Fn::If"];
+    const template = cloudFormationTemplate() as { Resources: { IsletRole: { Properties: { AssumeRolePolicyDocument: { "Fn::If": [string, { "Fn::Sub": [string, unknown] }, unknown] } } }; OidcProvider: { Properties: { ClientIdList: string[] } } } };
+    const [condition, keyless] = template.Resources.IsletRole.Properties.AssumeRolePolicyDocument["Fn::If"];
     expect(condition).toBe("Keyless");
-    const filled = keyless["Fn::Sub"][0].replaceAll("${Federated}", "arn:aws:iam::1:oidc-provider/hangar.example.com").replaceAll("${Host}", "hangar.example.com").replaceAll("${ExternalId}", "hangar-0123456789abcdef");
-    const expected = webIdentityTrust({ federated: "arn:aws:iam::1:oidc-provider/hangar.example.com", host: "hangar.example.com", externalId: "hangar-0123456789abcdef" });
+    const filled = keyless["Fn::Sub"][0].replaceAll("${Federated}", "arn:aws:iam::1:oidc-provider/islet.example.com").replaceAll("${Host}", "islet.example.com").replaceAll("${ExternalId}", "islet-0123456789abcdef");
+    const expected = webIdentityTrust({ federated: "arn:aws:iam::1:oidc-provider/islet.example.com", host: "islet.example.com", externalId: "islet-0123456789abcdef" });
     expect(JSON.parse(filled)).toEqual(expected);
-    expect(expected.Statement[0]!.Condition.StringEquals).toEqual({ "hangar.example.com:aud": "sts.amazonaws.com", "hangar.example.com:sub": "provider:hangar-0123456789abcdef" });
+    expect(expected.Statement[0]!.Condition.StringEquals).toEqual({ "islet.example.com:aud": "sts.amazonaws.com", "islet.example.com:sub": "provider:islet-0123456789abcdef" });
     expect(template.Resources.OidcProvider.Properties.ClientIdList).toEqual(["sts.amazonaws.com"]);
-    const main = setupFiles()["deploy/terraform/hangar-aws/main.tf"]!;
+    const main = setupFiles()["deploy/terraform/islet-aws/main.tf"]!;
     expect(main).toContain('"${local.oidc_host}:sub": "provider:${var.external_id}"');
     expect(main).toContain('"${local.oidc_host}:aud": "sts.amazonaws.com"');
     expect(main).toContain('client_id_list = ["sts.amazonaws.com"]');
-    const link = new URL(quickCreateLink({ region: "eu-central-1", templateUrl: "https://bucket.s3.amazonaws.com/hangar-aws.json", externalId: "hangar-0123456789abcdef", oidcIssuer: "https://hangar.example.com" }));
-    expect(new URLSearchParams(link.hash.slice(link.hash.indexOf("?") + 1)).get("param_OidcIssuer")).toBe("https://hangar.example.com");
+    const link = new URL(quickCreateLink({ region: "eu-central-1", templateUrl: "https://bucket.s3.amazonaws.com/islet-aws.json", externalId: "islet-0123456789abcdef", oidcIssuer: "https://islet.example.com" }));
+    expect(new URLSearchParams(link.hash.slice(link.hash.indexOf("?") + 1)).get("param_OidcIssuer")).toBe("https://islet.example.com");
   });
 
   it("a Quick-Create link fills in the ExternalId and the trusted principal", () => {
-    const link = new URL(quickCreateLink({ region: "eu-central-1", templateUrl: "https://bucket.s3.amazonaws.com/hangar-aws.json", externalId: "hx-0123456789abcdef", trustedPrincipalArn: "arn:aws:iam::111122223333:user/hangar-broker" }));
+    const link = new URL(quickCreateLink({ region: "eu-central-1", templateUrl: "https://bucket.s3.amazonaws.com/islet-aws.json", externalId: "hx-0123456789abcdef", trustedPrincipalArn: "arn:aws:iam::111122223333:user/islet-broker" }));
     expect(link.host).toBe("eu-central-1.console.aws.amazon.com");
     const params = new URLSearchParams(link.hash.slice(link.hash.indexOf("?") + 1));
     expect(link.hash.startsWith("#/stacks/quickcreate?")).toBe(true);
-    expect(Object.fromEntries(params)).toEqual({ templateURL: "https://bucket.s3.amazonaws.com/hangar-aws.json", stackName: "hangar", param_ExternalId: "hx-0123456789abcdef", param_TrustedPrincipalArn: "arn:aws:iam::111122223333:user/hangar-broker" });
+    expect(Object.fromEntries(params)).toEqual({ templateURL: "https://bucket.s3.amazonaws.com/islet-aws.json", stackName: "islet", param_ExternalId: "hx-0123456789abcdef", param_TrustedPrincipalArn: "arn:aws:iam::111122223333:user/islet-broker" });
   });
 });

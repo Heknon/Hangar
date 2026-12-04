@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { CONTROL_PORT, type ExposedPort, type PreviewLink } from "@hangar/protocol";
+import { CONTROL_PORT, type ExposedPort, type PreviewLink } from "@islet/protocol";
 import { api, describeError } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";
@@ -50,7 +50,7 @@ export function PortsSection({ envId, name, active, access }: { envId: string; n
     event.preventDefault();
     const port = Number(adding);
     if (!/^\d+$/.test(adding.trim()) || port < 1 || port > 65_535) return setAddError("A port is a number from 1 to 65535.");
-    if (port === CONTROL_PORT) return setAddError(`Port ${CONTROL_PORT} is Hangar's own (the control runtime). Expose the port your app listens on.`);
+    if (port === CONTROL_PORT) return setAddError(`Port ${CONTROL_PORT} is Islet's own (the control runtime). Expose the port your app listens on.`);
     setAddError(undefined);
     setBusy("add");
     try {
@@ -81,7 +81,7 @@ export function PortsSection({ envId, name, active, access }: { envId: string; n
         <h3 className="section-title" id="ports-title">
           Ports
         </h3>
-        <span className="muted small">Web apps running inside, previewed through Hangar</span>
+        <span className="muted small">Web apps running inside, previewed through Islet</span>
       </div>
       {ports.error !== undefined && !ports.data ? (
         <ErrorState error={ports.error} onRetry={ports.reload} />
@@ -163,7 +163,7 @@ export function PortsSection({ envId, name, active, access }: { envId: string; n
               <p className={addError ? "field-error" : "field-hint"} id={`expose-${envId}-hint`} role={addError ? "alert" : undefined}>
                 {addError ?? (
                   <>
-                    Only people who may connect to {name} can open it. The app must listen on 127.0.0.1 or 0.0.0.0. From a terminal: <code>hangar port forward {name} &lt;port&gt;</code>.
+                    Only people who may connect to {name} can open it. The app must listen on 127.0.0.1 or 0.0.0.0. From a terminal: <code>islet port forward {name} &lt;port&gt;</code>.
                   </>
                 )}
               </p>

@@ -1,6 +1,6 @@
 import { chownSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HangarError } from "@hangar/protocol";
+import { IsletError } from "@islet/protocol";
 import { appendLog } from "./step-log.ts";
 import { run, type Identity } from "./proc.ts";
 
@@ -19,8 +19,8 @@ export interface CloneOptions extends Identity {
 
 export const ASKPASS = `#!/bin/sh
 case "$1" in
-  Username*) printf '%s\\n' "$HANGAR_GIT_USERNAME" ;;
-  *) cat "$HANGAR_GIT_SECRET_FILE" ;;
+  Username*) printf '%s\\n' "$ISLET_GIT_USERNAME" ;;
+  *) cat "$ISLET_GIT_SECRET_FILE" ;;
 esac
 `;
 
@@ -44,7 +44,7 @@ export async function cloneRepo(options: CloneOptions): Promise<"cloned" | "pres
   const common = { env: options.env, cwd: "/", logPath: options.logPath, uid: options.uid, gid: options.gid };
   const hasGit = await run({ ...common, argv: ["/bin/sh", "-c", "command -v git"] });
   if (hasGit !== 0) {
-    throw new HangarError(
+    throw new IsletError(
       "invalid_spec",
       "git is not installed in the image, so the repo cannot be cloned; add git to the image or pre-populate workspaceFolder",
     );
@@ -56,15 +56,15 @@ export async function cloneRepo(options: CloneOptions): Promise<"cloned" | "pres
     if (options.uid !== undefined) chownSync(askpass, options.uid, options.gid ?? options.uid);
     Object.assign(env, {
       GIT_ASKPASS: askpass,
-      HANGAR_GIT_USERNAME: options.credential.username,
-      HANGAR_GIT_SECRET_FILE: options.credential.secretFile,
+      ISLET_GIT_USERNAME: options.credential.username,
+      ISLET_GIT_SECRET_FILE: options.credential.secretFile,
     });
   }
   try {
     for (const argv of cloneCommands(options.url, options.ref, options.dir, options.helper)) {
       appendLog(options.logPath, `$ ${argv.join(" ")}`);
       const code = await run({ ...common, env, argv });
-      if (code !== 0) throw new HangarError("internal", `${argv.includes("clone") ? `git clone ${options.url}` : `git checkout ${options.ref}`} exited with ${code}`);
+      if (code !== 0) throw new IsletError("internal", `${argv.includes("clone") ? `git clone ${options.url}` : `git checkout ${options.ref}`} exited with ${code}`);
     }
   } finally {
     rmSync(askpass, { force: true });

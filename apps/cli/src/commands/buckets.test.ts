@@ -2,16 +2,16 @@ import { writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type ProviderKindView, type Snapshot } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { Policy, type Environment, type ProviderKindView, type Snapshot } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../../../broker/src/server.ts";
 import { api, sandboxKind, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../../../broker/src/testkit.ts";
 import type { ProviderKindDefinition } from "../../../broker/src/broker/provider-kinds.ts";
 import { cli } from "../test-helpers.ts";
 
 /**
- * Review 6a: hangar bucket update (B1), snapshot delete --forget (B1), storage following its pages (S5), and
+ * Review 6a: islet bucket update (B1), snapshot delete --forget (B1), storage following its pages (S5), and
  * provider add's switches, @files and --setup --json (S9, nits), against a real broker and an S3 server on loopback.
  */
 
@@ -23,7 +23,7 @@ let endpoint = "";
 let acceptedKey = "AKIAFIRSTKEY00000001";
 const objects = new Map<string, Buffer>();
 const tokens = new Map<string, string>();
-const as = (token: string) => ({ env: { HANGAR_URL: t.url, HANGAR_TOKEN: token } });
+const as = (token: string) => ({ env: { ISLET_URL: t.url, ISLET_TOKEN: token } });
 
 /** A kind with a switch whose default is on (S9). */
 const seen: Record<string, unknown>[] = [];
@@ -80,7 +80,7 @@ afterAll(async () => {
   s3.close();
 });
 
-describe("hangar bucket update, and snapshots its bucket could not delete", () => {
+describe("islet bucket update, and snapshots its bucket could not delete", () => {
   it("rotates a bucket's keys after it is tested, then deletes or forgets what was kept", async () => {
     const alice = api(t.url, TOKENS.alice);
     expect((await alice("POST", "/v1/providers", { name: "lab", kind: "sandbox", region: "lab-1", auth: { accessKey: KEY } })).status).toBe(201);
@@ -98,13 +98,13 @@ describe("hangar bucket update, and snapshots its bucket could not delete", () =
     // The keys are revoked at the bucket: a delete keeps the snapshot, saying so.
     acceptedKey = "AKIASECONDKEY0000002";
     const refused = await cli(["snapshot", "delete", "kept", first, "-y"], as(TOKENS.alice));
-    expect([refused.code, refused.err]).toEqual([4, expect.stringContaining(`hangar snapshot delete kept ${first} --forget`)]);
+    expect([refused.code, refused.err]).toEqual([4, expect.stringContaining(`islet snapshot delete kept ${first} --forget`)]);
     const listed = await cli(["snapshot", "list", "kept"], as(TOKENS.alice));
     expect(listed.out).toContain("light (store unreachable)");
-    expect(listed.out).toContain(`hangar snapshot delete kept ${first} --forget`);
+    expect(listed.out).toContain(`islet snapshot delete kept ${first} --forget`);
     const storage = await cli(["storage"], as(TOKENS.alice));
     expect(storage.out).toMatch(/kept\s+\w+\s+2 \(1 unreachable\)/);
-    expect(storage.out).toContain("next: hangar bucket update <bucket> with keys that work");
+    expect(storage.out).toContain("next: islet bucket update <bucket> with keys that work");
 
     // Updating it: nothing to change, a secret on the command line, and keys that do not work are each refused.
     expect(await cli(["bucket", "update", "mine"], as(TOKENS.alice))).toMatchObject({ code: 2, err: expect.stringContaining("nothing to change") });
@@ -134,11 +134,11 @@ describe("hangar bucket update, and snapshots its bucket could not delete", () =
     // Without a terminal, forgetting asks for --yes like a delete (the keys that work again, to save one).
     acceptedKey = "AKIASECONDKEY0000002";
     const third = await put();
-    expect(await cli(["snapshot", "delete", "kept", third, "--forget"], as(TOKENS.alice))).toMatchObject({ code: 2, err: expect.stringContaining(`hangar snapshot delete kept ${third} --forget asks you to confirm`) });
+    expect(await cli(["snapshot", "delete", "kept", third, "--forget"], as(TOKENS.alice))).toMatchObject({ code: 2, err: expect.stringContaining(`islet snapshot delete kept ${third} --forget asks you to confirm`) });
   });
 });
 
-describe("hangar storage, a page at a time", () => {
+describe("islet storage, a page at a time", () => {
   it("follows nextCursor until the last page", async () => {
     const pages: string[] = [];
     const fake = createServer((req, res) => {
@@ -151,7 +151,7 @@ describe("hangar storage, a page at a time", () => {
     await new Promise<void>((resolve) => fake.listen(0, "127.0.0.1", resolve));
     try {
       const url = `http://127.0.0.1:${(fake.address() as { port: number }).port}`;
-      const listed = await cli(["storage", "--json"], { env: { HANGAR_URL: url, HANGAR_TOKEN: TOKENS.alice } });
+      const listed = await cli(["storage", "--json"], { env: { ISLET_URL: url, ISLET_TOKEN: TOKENS.alice } });
       expect(listed.err).toBe("");
       expect(listed.code).toBe(0);
       expect(JSON.parse(listed.out).items.map((i: { name: string }) => i.name)).toEqual(["first", "second", "third"]);
@@ -162,7 +162,7 @@ describe("hangar storage, a page at a time", () => {
   });
 });
 
-describe("hangar provider add, switches and files", () => {
+describe("islet provider add, switches and files", () => {
   it("reads a switch typed as text, takes its default when unset or left empty at the prompt", async () => {
     const add = (name: string, ...rest: string[]) => cli(["provider", "add", "flags", name, "-y", "--set", "region=r1", "--set", "auth.keys=k1,k2", ...rest], as(TOKENS.bob));
     expect((await add("f1", "--set", "verify=false")).code).toBe(0);

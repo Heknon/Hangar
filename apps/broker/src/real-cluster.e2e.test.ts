@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type EnvironmentCostDetail, type Snapshot, type Template, type Zone } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { kubeClient, kubernetesProvider, loadKubeAuth } from "@hangar/provider-kubernetes";
+import { Policy, type Environment, type EnvironmentCostDetail, type Snapshot, type Template, type Zone } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { kubeClient, kubernetesProvider, loadKubeAuth } from "@islet/provider-kubernetes";
 import { startBroker, type RunningBroker } from "./server.ts";
 import { api, tempDir, testConfig, testDb, testPolicy, TOKENS } from "./testkit.ts";
 import { assertFreshBundleImage } from "../../../packages/bundle/src/source.ts";
@@ -9,16 +9,16 @@ import { assertFreshBundleImage } from "../../../packages/bundle/src/source.ts";
 /**
  * Everything together on a real cluster: the broker, the kubernetes provider as a namespace-only admin,
  * and the real bundle in the pods. Snapshots on stop and resume after delete; zones driven from inside an
- * environment with hangar zone; cost from the operator's rate card, its ledger following the states. Needs a cluster whose pods reach this machine at HANGAR_E2E_NODE_IP:
- *   HANGAR_K8S_REAL_KUBECONFIG=… HANGAR_E2E_NODE_IP=192.0.2.2 HANGAR_K8S_REAL_FIXED_NAMESPACE=team-perf \
- *   HANGAR_K8S_REAL_CA="$(cat ca.pem)" bun test apps/broker/src/real-cluster.e2e.test.ts
- * HANGAR_TEST_BUNDLE_IMAGE names another bundle image than hangar-bundle:dev, so a branch can test its own.
+ * environment with islet zone; cost from the operator's rate card, its ledger following the states. Needs a cluster whose pods reach this machine at ISLET_E2E_NODE_IP:
+ *   ISLET_K8S_REAL_KUBECONFIG=… ISLET_E2E_NODE_IP=192.0.2.2 ISLET_K8S_REAL_FIXED_NAMESPACE=team-perf \
+ *   ISLET_K8S_REAL_CA="$(cat ca.pem)" bun test apps/broker/src/real-cluster.e2e.test.ts
+ * ISLET_TEST_BUNDLE_IMAGE names another bundle image than islet-bundle:dev, so a branch can test its own.
  */
-const kubeconfig = process.env.HANGAR_K8S_REAL_KUBECONFIG;
-const nodeIp = process.env.HANGAR_E2E_NODE_IP;
-const fixed = process.env.HANGAR_K8S_REAL_FIXED_NAMESPACE ?? "team-perf";
-const namespace = process.env.HANGAR_K8S_REAL_NAMESPACE ?? "hangar-test";
-const bundleImage = process.env.HANGAR_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev";
+const kubeconfig = process.env.ISLET_K8S_REAL_KUBECONFIG;
+const nodeIp = process.env.ISLET_E2E_NODE_IP;
+const fixed = process.env.ISLET_K8S_REAL_FIXED_NAMESPACE ?? "team-perf";
+const namespace = process.env.ISLET_K8S_REAL_NAMESPACE ?? "islet-test";
+const bundleImage = process.env.ISLET_TEST_BUNDLE_IMAGE ?? "islet-bundle:dev";
 const PORT = 18765;
 
 describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", () => {
@@ -26,7 +26,7 @@ describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", ()
   afterAll(() => broker?.close());
   const kube = kubeClient(() => loadKubeAuth({ kubeconfig: kubeconfig! }));
   const sh = async (envId: string, script: string) => {
-    const pods = await kube.request("GET", `/api/v1/namespaces/${namespace}/pods?labelSelector=${encodeURIComponent(`hangar.dev/env-id=${envId}`)}`);
+    const pods = await kube.request("GET", `/api/v1/namespaces/${namespace}/pods?labelSelector=${encodeURIComponent(`islet.dev/env-id=${envId}`)}`);
     const pod = pods.items?.find((p) => !p.metadata.deletionTimestamp);
     if (!pod) throw new Error(`no pod for ${envId}`);
     return kube.exec(namespace, pod.metadata.name, "workspace", ["/bin/sh", "-c", script]);
@@ -50,9 +50,9 @@ describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", ()
         bundleImage,
         networkProfiles: { open: { egress: ["0.0.0.0/0"] } },
         defaultNetworkProfile: "open",
-        gateway: { podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
+        gateway: { podSelector: { "app.kubernetes.io/name": "islet-gateway" } },
         brokerEgress: [{ cidr: `${nodeIp}/32`, ports: [PORT] }],
-        zones: { fixedNamespaces: [fixed], apiServer: "https://kubernetes.default.svc", apiServerCa: process.env.HANGAR_K8S_REAL_CA!, apiServerEgress: [{ cidr: "10.0.0.0/8", ports: [443, 6443] }, { cidr: `${nodeIp}/32`, ports: [6443] }] },
+        zones: { fixedNamespaces: [fixed], apiServer: "https://kubernetes.default.svc", apiServerCa: process.env.ISLET_K8S_REAL_CA!, apiServerEgress: [{ cidr: "10.0.0.0/8", ports: [443, 6443] }, { cidr: `${nodeIp}/32`, ports: [6443] }] },
       },
       client: kube,
     });
@@ -72,7 +72,7 @@ describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", ()
           spec: {
             image: "mirror.gcr.io/library/debian:bookworm-slim",
             hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" },
-            customizations: { hangar: { state: ["~/notes"], zones: { kinds: ["namespace"], max: { cpus: 2, memory: "2gb", count: 1 } } } },
+            customizations: { islet: { state: ["~/notes"], zones: { kinds: ["namespace"], max: { cpus: 2, memory: "2gb", count: 1 } } } },
           },
         },
       ],
@@ -93,8 +93,8 @@ describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", ()
     expect(priced.cost).toMatchObject({ currency: "USD", pricingSource: "ratecard", label: "Platform chargeback" });
     expect(priced.cost!.hourly).toBeCloseTo(0.5 * 0.03 + 0.512 * 0.004 + 0.1 / 730, 4);
 
-    // The agent, from inside the environment: a zone, an app deployed through Hangar, reached from the environment.
-    const zone = JSON.parse((await sh(env.envId, "/opt/hangar/bin/hangar zone request --cpus 1 --memory 512mb --namespace " + fixed + " --reason 'e2e load test'")).stdout) as Zone;
+    // The agent, from inside the environment: a zone, an app deployed through Islet, reached from the environment.
+    const zone = JSON.parse((await sh(env.envId, "/opt/islet/bin/islet zone request --cpus 1 --memory 512mb --namespace " + fixed + " --reason 'e2e load test'")).stdout) as Zone;
     expect(zone).toMatchObject({ state: "ready", kind: "namespace", handle: fixed });
     const manifest = `apiVersion: apps/v1
 kind: Deployment
@@ -111,10 +111,10 @@ kind: Service
 metadata: { name: web }
 spec: { selector: { app: web }, ports: [{ port: 8080 }] }
 `;
-    const deployed = await sh(env.envId, `cat <<'EOF' | /opt/hangar/bin/hangar zone deploy ${zone.zoneId} site --file -\n${manifest}EOF`);
+    const deployed = await sh(env.envId, `cat <<'EOF' | /opt/islet/bin/islet zone deploy ${zone.zoneId} site --file -\n${manifest}EOF`);
     expect(deployed.exitCode).toBe(0);
     await until("the app ready", async () => {
-      const apps = JSON.parse((await sh(env.envId, `/opt/hangar/bin/hangar zone apps ${zone.zoneId}`)).stdout) as { state: string }[];
+      const apps = JSON.parse((await sh(env.envId, `/opt/islet/bin/islet zone apps ${zone.zoneId}`)).stdout) as { state: string }[];
       return apps[0]?.state === "ready" ? true : undefined;
     });
     const reached = await until("the environment reaching the zone's service", async () => {
@@ -150,7 +150,7 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
     expect(resumed.envId).not.toBe(env.envId);
     await until("the resumed environment ready", async () => ((await alice<Environment>("GET", `/v1/environments/${resumed.envId}`)).body.state === "ready" ? true : undefined));
     expect((await sh(resumed.envId, "cat ~/notes/todo.txt")).stdout.trim()).toBe("remember the cache key");
-    const restoreLog = (await sh(resumed.envId, "cat /run/hangar/logs/restore.log")).stdout;
+    const restoreLog = (await sh(resumed.envId, "cat /run/islet/logs/restore.log")).stdout;
     expect(restoreLog).toContain("restored ~/notes");
     await alice("DELETE", `/v1/environments/${resumed.envId}`);
   }, 900_000);

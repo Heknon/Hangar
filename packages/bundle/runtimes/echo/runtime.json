@@ -4,6 +4,6 @@
   "description": "HTTP + WebSocket echo server for end-to-end tests.",
   "kind": "ws",
   "port": 8080,
-  "start": { "command": ["${HANGAR_HOME}/lib/hangar", "environment", "echo"] },
+  "start": { "command": ["${ISLET_HOME}/lib/islet", "environment", "echo"] },
   "health": { "http": "/healthz" }
 }

@@ -2,8 +2,8 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
-import { resolveSpec } from "@hangar/core";
-import { cliClient, inProcessClient, runConformance, waitForState } from "@hangar/provider-kit";
+import { resolveSpec } from "@islet/core";
+import { cliClient, inProcessClient, runConformance, waitForState } from "@islet/provider-kit";
 import { devcontainerFor, devpodProvider, parseConfig } from "./index.ts";
 
 const FAKE = join(import.meta.dirname, "..", "test", "fake-devpod.mjs");
@@ -16,7 +16,7 @@ const spec = resolveSpec({
     remoteEnv: { EDITOR: "vi" },
     postCreateCommand: "make setup",
     features: { "ghcr.io/devcontainers/features/node:1": { version: "22" } },
-    customizations: { vscode: { extensions: ["x"] }, hangar: { secrets: ["llm-key"], lifecycle: { persistent: true } } },
+    customizations: { vscode: { extensions: ["x"] }, islet: { secrets: ["llm-key"], lifecycle: { persistent: true } } },
   },
 }).spec;
 
@@ -24,28 +24,28 @@ const dirs: string[] = [];
 afterAll(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
 function fakeEnv() {
-  const dir = mkdtempSync(join(tmpdir(), "hangar-test-devpod-"));
+  const dir = mkdtempSync(join(tmpdir(), "islet-test-devpod-"));
   dirs.push(dir);
   const env = { FAKE_DEVPOD_STATE: join(dir, "devpod.json"), FAKE_DEVPOD_LOG: join(dir, "argv.jsonl") };
   Object.assign(process.env, env);
-  const config = { binary: [process.execPath, FAKE], provider: "docker", providerOptions: { DOCKER_PATH: "docker" }, bundleFeature: "registry.internal/hangar/features/hangar-agents:0.1", stateDir: join(dir, "state") };
+  const config = { binary: [process.execPath, FAKE], provider: "docker", providerOptions: { DOCKER_PATH: "docker" }, bundleFeature: "registry.internal/islet/features/islet-agents:0.1", stateDir: join(dir, "state") };
   const argv = () => readFileSync(env.FAKE_DEVPOD_LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[]);
   const devpodState = () => JSON.parse(readFileSync(env.FAKE_DEVPOD_STATE, "utf8")) as Record<string, { run: { inputs?: { secrets: object } } }>;
   return { dir, env, config, argv, devpodState };
 }
 
 describe("devcontainer generation", () => {
-  it("drops what bootstrap owns and injects the bundle Feature and /run/hangar tmpfs", () => {
-    const config = parseConfig({ provider: "docker", bundleFeature: "registry.internal/hangar/features/hangar-agents:0.1" });
+  it("drops what bootstrap owns and injects the bundle Feature and /run/islet tmpfs", () => {
+    const config = parseConfig({ provider: "docker", bundleFeature: "registry.internal/islet/features/islet-agents:0.1" });
     expect(devcontainerFor(spec, config)).toEqual({
       image: "mirror.gcr.io/library/alpine:3.20",
       containerEnv: { LANG: "C.UTF-8" },
       remoteEnv: { EDITOR: "vi" },
-      features: { "ghcr.io/devcontainers/features/node:1": { version: "22" }, "registry.internal/hangar/features/hangar-agents:0.1": {} },
-      mounts: ["type=tmpfs,target=/run/hangar"],
+      features: { "ghcr.io/devcontainers/features/node:1": { version: "22" }, "registry.internal/islet/features/islet-agents:0.1": {} },
+      mounts: ["type=tmpfs,target=/run/islet"],
       customizations: { vscode: { extensions: ["x"] } },
     });
-    expect(devcontainerFor(spec, parseConfig({ provider: "docker", bundleFeature: "/opt/feature" })).features).toHaveProperty(["./hangar-agents"]);
+    expect(devcontainerFor(spec, parseConfig({ provider: "docker", bundleFeature: "/opt/feature" })).features).toHaveProperty(["./islet-agents"]);
     expect(() => devcontainerFor({ ...spec, image: undefined, build: { dockerfile: "Dockerfile" } }, config)).toThrow(/build context/);
   });
 });
@@ -63,7 +63,7 @@ describe("devpod provider with a fake devpod CLI", () => {
       "up",
       expect.stringMatching(/state\/env-[0-9a-f]{12}\/workspace$/),
       "--id",
-      expect.stringMatching(/^hangar-env-[0-9a-f]{12}$/),
+      expect.stringMatching(/^islet-env-[0-9a-f]{12}$/),
       "--ide",
       "none",
       "--provider",
@@ -99,8 +99,8 @@ describe("devpod provider with a fake devpod CLI", () => {
     const client = inProcessClient(devpodProvider({ config: fake.config }));
     const { envId } = await client.call("create", { requestId: "r1", owner: "alice", spec, specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "s3cret" } });
     await waitForState(client, envId, ["ready"], { timeoutMs: 10_000 });
-    expect(fake.devpodState()[`hangar-${envId}`]!.run.inputs).toMatchObject({ envId, owner: "alice", secrets: { "llm-key": "s3cret" } });
-    const sidecar = readFileSync(join(fake.config.stateDir, envId, "hangar.json"), "utf8");
+    expect(fake.devpodState()[`islet-${envId}`]!.run.inputs).toMatchObject({ envId, owner: "alice", secrets: { "llm-key": "s3cret" } });
+    const sidecar = readFileSync(join(fake.config.stateDir, envId, "islet.json"), "utf8");
     expect(sidecar).not.toContain("s3cret");
     expect(JSON.parse(readFileSync(join(fake.config.stateDir, envId, "workspace", ".devcontainer", "devcontainer.json"), "utf8")).customizations).toEqual({ vscode: { extensions: ["x"] } });
 
@@ -108,10 +108,10 @@ describe("devpod provider with a fake devpod CLI", () => {
       {
         runtime: "t3-server",
         kind: "ssh",
-        host: `hangar-${envId}.devpod`,
+        host: `islet-${envId}.devpod`,
         port: 22,
         user: "root",
-        proxyCommand: `devpod ssh --stdio --user root hangar-${envId}`,
+        proxyCommand: `devpod ssh --stdio --user root islet-${envId}`,
         credential: { type: "none" },
       },
     ]);
@@ -119,7 +119,7 @@ describe("devpod provider with a fake devpod CLI", () => {
     await client.call("pause", { envId });
     await client.call("resume", { envId, secrets: { "llm-key": "rotated" } });
     await waitForState(client, envId, ["ready"], { timeoutMs: 10_000 });
-    expect(fake.devpodState()[`hangar-${envId}`]!.run.inputs).toMatchObject({ secrets: { "llm-key": "rotated" } });
+    expect(fake.devpodState()[`islet-${envId}`]!.run.inputs).toMatchObject({ secrets: { "llm-key": "rotated" } });
 
     process.env.FAKE_DEVPOD_FAIL_UP = "1";
     try {
@@ -141,21 +141,21 @@ describe("devpod provider with a fake devpod CLI", () => {
   });
 });
 
-/** HANGAR_DEVPOD_E2E_BINARY=/path/to/devpod (with its docker provider added) runs conformance for real. */
-const realBinary = process.env.HANGAR_DEVPOD_E2E_BINARY;
+/** ISLET_DEVPOD_E2E_BINARY=/path/to/devpod (with its docker provider added) runs conformance for real. */
+const realBinary = process.env.ISLET_DEVPOD_E2E_BINARY;
 describe.skipIf(!realBinary || !existsSync(realBinary))("devpod provider with the real devpod CLI", () => {
   it("passes conformance on the docker provider", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "hangar-test-devpod-e2e-"));
+    const dir = mkdtempSync(join(tmpdir(), "islet-test-devpod-e2e-"));
     dirs.push(dir);
     const config = {
       binary: realBinary!,
-      ...(process.env.HANGAR_DEVPOD_E2E_HOME ? { devpodHome: process.env.HANGAR_DEVPOD_E2E_HOME } : {}),
+      ...(process.env.ISLET_DEVPOD_E2E_HOME ? { devpodHome: process.env.ISLET_DEVPOD_E2E_HOME } : {}),
       provider: "docker",
       bundleFeature: FEATURE,
       stateDir: join(dir, "state"),
       timeoutMs: 120_000,
     };
-    const e2eSpec = resolveSpec({ defaults: { image: "mirror.gcr.io/library/alpine:3.20", customizations: { hangar: { lifecycle: { persistent: true } } } } }).spec;
+    const e2eSpec = resolveSpec({ defaults: { image: "mirror.gcr.io/library/alpine:3.20", customizations: { islet: { lifecycle: { persistent: true } } } } }).spec;
     const results = await runConformance(inProcessClient(devpodProvider({ config })), { spec: e2eSpec, runtimes: [{ name: "t3-server" }], timeoutMs: 300_000, log: console.log });
     expect(results.filter((r) => !r.ok)).toEqual([]);
   }, 600_000);

@@ -4,8 +4,8 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
-import { HangarError, Policy, type Environment, type ErrorBody, type Template, type Verb } from "@hangar/protocol";
-import type { ProviderClient } from "@hangar/provider-kit";
+import { IsletError, Policy, type Environment, type ErrorBody, type Template, type Verb } from "@islet/protocol";
+import type { ProviderClient } from "@islet/provider-kit";
 import { BrokerConfig } from "./config.ts";
 import { adaptPglite, postgresDb, type Db } from "./broker/db.ts";
 import { migrate } from "./broker/migrations.ts";
@@ -13,8 +13,8 @@ import type { RepoReader } from "./broker/repo.ts";
 import type { AuditEntry } from "./broker/audit.ts";
 import type { Principal } from "./broker/auth.ts";
 import { startBroker, type RunningBroker, type StartBrokerOptions } from "./server.ts";
-import { silentLogger } from "@hangar/telemetry";
-import { memoryProvider } from "@hangar/provider-memory";
+import { silentLogger } from "@islet/telemetry";
+import { memoryProvider } from "@islet/provider-memory";
 import type { ProviderKindDefinition } from "./broker/provider-kinds.ts";
 import type { S3StoreOptions } from "./broker/snapshot-store.ts";
 
@@ -43,13 +43,13 @@ export function testDb(): Db {
 export const principal = (id: string, extra: Partial<Principal> = {}): Principal => ({ id, admin: false, via: "static-token", ...extra });
 
 export function tempDir(): string {
-  return mkdtempSync(join(tmpdir(), "hangar-broker-test-"));
+  return mkdtempSync(join(tmpdir(), "islet-broker-test-"));
 }
 
 export function testConfig(dataDir: string, extra: Record<string, unknown> = {}): BrokerConfig {
   return BrokerConfig.parse({
     instanceName: "test",
-    publicUrl: "https://hangar.test",
+    publicUrl: "https://islet.test",
     gatewayUrl: "wss://envs.test",
     listen: { host: "127.0.0.1", port: 0 },
     dataDir,
@@ -72,7 +72,7 @@ export function testConfig(dataDir: string, extra: Record<string, unknown> = {})
 
 export const testPolicy = (limits = { running: 2, total: 3 }): Policy =>
   Policy.parse({
-    apiVersion: "hangar/1",
+    apiVersion: "islet/1",
     kind: "Policy",
     images: { allow: ["registry.internal/**"] },
     networkProfiles: { restricted: { egress: [], default: true }, open: { egress: ["**"] } },
@@ -84,13 +84,13 @@ export const testPolicy = (limits = { running: 2, total: 3 }): Policy =>
 
 export const testTemplates = (): Map<string, Template> =>
   new Map([
-    ["default", { name: "default", spec: { image: "registry.internal/base:1", customizations: { hangar: { lifecycle: { idleTimeout: "1h" } } } } }],
+    ["default", { name: "default", spec: { image: "registry.internal/base:1", customizations: { islet: { lifecycle: { idleTimeout: "1h" } } } } }],
     [
       "python",
       {
         name: "python",
         description: "Python 3.12",
-        spec: { image: "registry.internal/python:3.12", postCreateCommand: "uv sync", customizations: { hangar: { secrets: ["gitlab-token"] } } },
+        spec: { image: "registry.internal/python:3.12", postCreateCommand: "uv sync", customizations: { islet: { secrets: ["gitlab-token"] } } },
       },
     ],
   ]);
@@ -103,7 +103,7 @@ export function fakeRepoReader(files: Record<string, string>): RepoReader & { cr
     async read({ url }, credential) {
       credentials.push(credential);
       const text = files[url];
-      return text === undefined ? undefined : { path: ".hangar/devcontainer.json", text };
+      return text === undefined ? undefined : { path: ".islet/devcontainer.json", text };
     },
   };
 }
@@ -215,9 +215,9 @@ export function removeContainers(...names: string[]): void {
 export async function startPostgresContainer(name: string): Promise<string> {
   const docker = (...args: string[]) => spawnSync("docker", args, { encoding: "utf8" });
   removeContainers(name);
-  const run = docker("run", "-d", "--name", name, "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=hangar", "-e", "POSTGRES_DB=hangar", "mirror.gcr.io/library/postgres:16");
+  const run = docker("run", "-d", "--name", name, "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=islet", "-e", "POSTGRES_DB=islet", "mirror.gcr.io/library/postgres:16");
   if (run.status !== 0) throw new Error(`could not start postgres: ${run.stderr}`);
-  const url = `postgres://postgres:hangar@${docker("port", name, "5432").stdout.trim().split("\n")[0]}/hangar`;
+  const url = `postgres://postgres:islet@${docker("port", name, "5432").stdout.trim().split("\n")[0]}/islet`;
   for (let i = 0; i < 120; i++) {
     // The image runs a temporary server while it initializes; wait for the real one.
     const logs = docker("logs", name);
@@ -261,8 +261,8 @@ export function sandboxKind(
     },
     define(input, auth) {
       const region = typeof input.region === "string" ? input.region : "";
-      if (!/^[a-z]+-[0-9]$/.test(region)) throw new HangarError("invalid_spec", `region ${region || "(none)"} is not a region like lab-1`, { path: "region" });
-      if (typeof auth?.accessKey !== "string" || !auth.accessKey) throw new HangarError("invalid_spec", "an access key is needed", { path: "auth.accessKey" });
+      if (!/^[a-z]+-[0-9]$/.test(region)) throw new IsletError("invalid_spec", `region ${region || "(none)"} is not a region like lab-1`, { path: "region" });
+      if (typeof auth?.accessKey !== "string" || !auth.accessKey) throw new IsletError("invalid_spec", "an access key is needed", { path: "auth.accessKey" });
       return { settings: { region, zones: Array.isArray(input.zones) ? input.zones : [] }, auth: { accessKey: auth.accessKey } };
     },
     async test(definition) {
@@ -275,7 +275,7 @@ export function sandboxKind(
         ...memory,
         async create(request) {
           const out = await memory.create(request);
-          options.onCreate?.(out.envId, request.hangar?.token);
+          options.onCreate?.(out.envId, request.islet?.token);
           return out;
         },
       };

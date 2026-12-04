@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Attribute, Change, Client } from "ldapts";
-import type { LoginResponse } from "@hangar/protocol";
+import type { LoginResponse } from "@islet/protocol";
 import { LdapConfig } from "../config.ts";
 import { testBroker, TOKENS } from "../testkit.ts";
 import { escapeFilterValue, INVALID_LOGIN, ldapBackend, normalizeDn } from "./ldap.ts";
@@ -16,8 +16,8 @@ it("escapes filter values per RFC 4515", () => {
 });
 
 const IMAGE = "mirror.gcr.io/bitnamilegacy/openldap:2.6.10";
-const NAME = `hangar-test-broker-ldap-${process.pid}`;
-const BASE = "dc=hangar,dc=test";
+const NAME = `islet-test-broker-ldap-${process.pid}`;
+const BASE = "dc=islet,dc=test";
 const docker = (...args: string[]) => spawnSync("docker", args, { encoding: "utf8" });
 const dockerOk = docker("info").status === 0;
 if (!dockerOk) console.warn("ldap.test.ts: Docker is unavailable, skipping the OpenLDAP container tests");
@@ -54,21 +54,21 @@ async function seed(): Promise<void> {
 
   const admin = new Client({ url });
   await admin.bind(`cn=admin,${BASE}`, "adminpass");
-  await admin.add(BASE, { objectClass: ["dcObject", "organization"], dc: "hangar", o: "Hangar" });
+  await admin.add(BASE, { objectClass: ["dcObject", "organization"], dc: "islet", o: "Islet" });
   for (const ou of ["people", "contractors", "groups"]) await admin.add(`ou=${ou},${BASE}`, { objectClass: "organizationalUnit", ou });
   const person = (uid: string, ou = "people", extra: Record<string, string> = {}) =>
     admin.add(`uid=${uid},ou=${ou},${BASE}`, { objectClass: "inetOrgPerson", uid, cn: `${uid} person`, sn: uid, userPassword: `${uid}-pw`, ...extra });
-  await person("alice", "people", { mail: "alice@hangar.test" });
+  await person("alice", "people", { mail: "alice@islet.test" });
   await person("bob");
   await person("eve");
   await person("dup");
   await person("dup", "contractors");
-  await admin.add(`cn=hangar-users,ou=groups,${BASE}`, {
+  await admin.add(`cn=islet-users,ou=groups,${BASE}`, {
     objectClass: "groupOfNames",
-    cn: "hangar-users",
+    cn: "islet-users",
     member: [`uid=alice,ou=people,${BASE}`, `uid=bob,ou=people,${BASE}`, `uid=dup,ou=people,${BASE}`],
   });
-  await admin.add(`cn=hangar-admins,ou=groups,${BASE}`, { objectClass: "groupOfNames", cn: "hangar-admins", member: [`uid=alice,ou=people,${BASE}`] });
+  await admin.add(`cn=islet-admins,ou=groups,${BASE}`, { objectClass: "groupOfNames", cn: "islet-admins", member: [`uid=alice,ou=people,${BASE}`] });
   await admin.unbind();
 }
 
@@ -78,8 +78,8 @@ const ldapConfig = (extra: Record<string, unknown> = {}) =>
     bindDN: `cn=admin,${BASE}`,
     bindPasswordEnv: "TEST_LDAP_BIND_PASSWORD",
     userSearchBase: BASE,
-    requiredGroup: `cn=hangar-users,ou=groups,${BASE}`,
-    adminGroup: `CN=Hangar-Admins, ou=groups,${BASE}`,
+    requiredGroup: `cn=islet-users,ou=groups,${BASE}`,
+    adminGroup: `CN=Islet-Admins, ou=groups,${BASE}`,
     ...extra,
   });
 const env = { TEST_LDAP_BIND_PASSWORD: "adminpass" };
@@ -105,7 +105,7 @@ describe.skipIf(!dockerOk)("LDAP against a real OpenLDAP server", () => {
   for (const mode of ["memberOf", "group search"] as const) {
     it(`binds, finds exactly one user and checks groups (${mode})`, async () => {
       const backend = ldapBackend(ldapConfig(mode === "group search" ? { groupSearchBase: `ou=groups,${BASE}` } : {}), env);
-      expect(await backend.verify("alice", "alice-pw")).toEqual({ id: "alice", name: "alice person", email: "alice@hangar.test", admin: true });
+      expect(await backend.verify("alice", "alice-pw")).toEqual({ id: "alice", name: "alice person", email: "alice@islet.test", admin: true });
       expect(await backend.verify("bob", "bob-pw")).toEqual({ id: "bob", name: "bob person", email: undefined, admin: false });
       for (const [username, password] of [
         ["alice", "wrong"],
@@ -132,12 +132,12 @@ describe.skipIf(!dockerOk)("LDAP against a real OpenLDAP server", () => {
 
   it("signs in through the broker with an LDAP provider alongside static tokens", async () => {
     process.env.TEST_LDAP_BIND_PASSWORD = "adminpass";
-    const ldap = { kind: "ldap", id: "corp", url, bindDN: `cn=admin,${BASE}`, bindPasswordEnv: "TEST_LDAP_BIND_PASSWORD", userSearchBase: `ou=people,${BASE}`, adminGroup: `cn=hangar-admins,ou=groups,${BASE}` };
+    const ldap = { kind: "ldap", id: "corp", url, bindDN: `cn=admin,${BASE}`, bindPasswordEnv: "TEST_LDAP_BIND_PASSWORD", userSearchBase: `ou=people,${BASE}`, adminGroup: `cn=islet-admins,ou=groups,${BASE}` };
     const t = await testBroker({ config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [ldap] } }, env: process.env });
     try {
       const login = await t.as(undefined)<LoginResponse>("POST", "/v1/auth/login", { username: "alice", password: "alice-pw" });
       expect(login.status).toBe(200);
-      expect(login.body.user).toEqual({ id: "alice", name: "alice person", email: "alice@hangar.test", admin: true, via: "session" });
+      expect(login.body.user).toEqual({ id: "alice", name: "alice person", email: "alice@islet.test", admin: true, via: "session" });
       expect((await t.as(login.body.token)("GET", "/v1/environments")).status).toBe(200);
       expect((await t.as(TOKENS.root)("GET", "/v1/me")).status).toBe(200);
       expect((await t.as(undefined)("POST", "/v1/auth/login", { username: "alice", password: "nope" })).status).toBe(401);

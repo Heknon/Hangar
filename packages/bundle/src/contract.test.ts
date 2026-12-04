@@ -3,10 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { resolveSpec } from "@hangar/core";
-import { inProcessClient, insideByExec, runContractConformance, runCrossProviderConformance } from "@hangar/provider-kit";
-import { dockerProvider } from "@hangar/provider-docker";
-import { silentLogger } from "@hangar/telemetry";
+import { resolveSpec } from "@islet/core";
+import { inProcessClient, insideByExec, runContractConformance, runCrossProviderConformance } from "@islet/provider-kit";
+import { dockerProvider } from "@islet/provider-docker";
+import { silentLogger } from "@islet/telemetry";
 import { buildBundle } from "./build.ts";
 
 /**
@@ -16,8 +16,8 @@ import { buildBundle } from "./build.ts";
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 if (!dockerOk) console.warn("skipping the docker contract test: `docker info` failed");
 
-const bundleOut = mkdtempSync(join(tmpdir(), "hangar-test-contract-bundle-"));
-const prefix = `hangar-test-contract-${process.pid}`;
+const bundleOut = mkdtempSync(join(tmpdir(), "islet-test-contract-bundle-"));
+const prefix = `islet-test-contract-${process.pid}`;
 
 describe.skipIf(!dockerOk)("docker provider and the environment contract, from inside", () => {
   beforeAll(async () => {
@@ -32,7 +32,7 @@ describe.skipIf(!dockerOk)("docker provider and the environment contract, from i
   });
 
   it("meets every item of the contract", async () => {
-    const provider = dockerProvider({ bundleDir: join(bundleOut, "opt", "hangar"), namePrefix: prefix, region: "eu-de" }, { logger: silentLogger });
+    const provider = dockerProvider({ bundleDir: join(bundleOut, "opt", "islet"), namePrefix: prefix, region: "eu-de" }, { logger: silentLogger });
     const { spec } = resolveSpec({ defaults: { image: "mirror.gcr.io/library/debian:bookworm-slim", remoteUser: "dev" } });
     const exec = async (envId: string, argv: string[]) => {
       const r = spawnSync("docker", ["exec", `${prefix}-${envId}`, ...argv], { encoding: "utf8" });
@@ -44,7 +44,7 @@ describe.skipIf(!dockerOk)("docker provider and the environment contract, from i
   }, 300_000);
 
   it("is the same environment on two providers, and after a move from one to the other (review S10)", async () => {
-    const provider = (side: string) => dockerProvider({ bundleDir: join(bundleOut, "opt", "hangar"), namePrefix: `${prefix}-${side}` }, { logger: silentLogger });
+    const provider = (side: string) => dockerProvider({ bundleDir: join(bundleOut, "opt", "islet"), namePrefix: `${prefix}-${side}` }, { logger: silentLogger });
     const { spec } = resolveSpec({
       defaults: { image: "mirror.gcr.io/library/debian:bookworm-slim", remoteUser: "dev", containerEnv: { APP_MODE: "test" }, hostRequirements: { cpus: 1, memory: "512mb" } },
     });

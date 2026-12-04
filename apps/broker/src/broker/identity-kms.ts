@@ -1,8 +1,8 @@
 import { createHash, createPublicKey } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { exportJWK, type JWK } from "jose";
-import { type AwsClient, type AwsCredentials, type Transport } from "@hangar/aws";
-import { webIdentityCredentials } from "@hangar/provider-aws";
+import { type AwsClient, type AwsCredentials, type Transport } from "@islet/aws";
+import { webIdentityCredentials } from "@islet/provider-aws";
 import { allowList, checkedRequest } from "./outbound.ts";
 
 /**
@@ -62,7 +62,7 @@ export function awsCredentialChain(options: CredentialChainOptions): () => Promi
           token: async () => readFileSync(env.AWS_WEB_IDENTITY_TOKEN_FILE!, "utf8").trim(),
           region: options.region,
           roleArn: env.AWS_ROLE_ARN,
-          sessionName: env.AWS_ROLE_SESSION_NAME || "hangar-broker",
+          sessionName: env.AWS_ROLE_SESSION_NAME || "islet-broker",
           client: { transport: options.transport, ...(options.endpoints ? { endpoints: options.endpoints } : {}) },
           now,
         })

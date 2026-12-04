@@ -1,4 +1,4 @@
-import type { LifecycleCommand } from "@hangar/protocol";
+import type { LifecycleCommand } from "@islet/protocol";
 
 /**
  * Lifecycle hooks as argv lists. Object form runs sequentially in key order (numeric-aware), not in

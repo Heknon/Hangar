@@ -22,15 +22,15 @@ import {
   type ControlRun,
   type ControlShell,
   type ControlTcp,
-} from "@hangar/protocol";
-import { CONTROL_CLOSE, decodeFrame, decodeResize, encodeFrame } from "@hangar/core";
+} from "@islet/protocol";
+import { CONTROL_CLOSE, decodeFrame, decodeResize, encodeFrame } from "@islet/core";
 import { requestSnapshot } from "../snapshot-requests.ts";
 import { Responder } from "./noise.ts";
 import { deliver, helloFrame, parseFrame, peerPrologue, PeerStream, resumeFrame, type PeerAnswer, type PeerDirectory } from "./peer.ts";
 import { Ring } from "./ring.ts";
 
 /**
- * The control runtime: `hangar shell`, `hangar run` and `hangar ssh` on every provider, with no root and no
+ * The control runtime: `islet shell`, `islet run` and `islet ssh` on every provider, with no root and no
  * sshd. It listens on one port inside the environment, which the gateway proxies like any runtime, and
  * accepts only connections that carry the gateway's assertion (a broker-signed JWT for this environment and
  * this runtime). It runs as the environment's user, so everything it starts does too. The protocol is in
@@ -108,7 +108,7 @@ const SCOPES: readonly string[] = ["run", "context", "snapshot", PEER_CONTROL_SC
 export type Verifier = (token: string) => Promise<Caller>;
 
 /**
- * Checks the gateway's X-Hangar-Assertion: signed by the broker (its keys from inputs, else its JWKS URL),
+ * Checks the gateway's X-Islet-Assertion: signed by the broker (its keys from inputs, else its JWKS URL),
  * issued by it, for this environment, and for the control runtime.
  */
 export function assertionVerifier(options: { issuer: string; audience: string; jwksUrl?: string | undefined; keys?: JWK[] | undefined }): Verifier {
@@ -154,7 +154,7 @@ export interface ControlOptions {
   shell: string;
   /** `setsid`, so the shell gets the PTY as its controlling terminal; without it, no job control. */
   setsid?: string | undefined;
-  /** HANGAR_ACTIVITY_FILE: touched while a run runs, a shell is attached or a tcp channel moves bytes. */
+  /** ISLET_ACTIVITY_FILE: touched while a run runs, a shell is attached or a tcp channel moves bytes. */
   activityFile?: string | undefined;
   /** Where a rename pushed by the broker is written (`name`), for login shells started after it. */
   stateDir?: string | undefined;
@@ -192,7 +192,7 @@ const exitOf = (code: number | null, signal: NodeJS.Signals | string | number | 
   code !== null ? { code } : { code: 128 + signalNumber(String(signal).replace(/^SIG/, "")), ...(signal ? { signal: String(signal).replace(/^SIG/, "") } : {}) };
 
 /** Variables that are the control runtime's own, not the user's. */
-const OWN = ["PORT", "HOST", "HANGAR_RUNTIME", "HANGAR_ACTIVITY_FILE", "HANGAR_ASSERTION_KEYS"];
+const OWN = ["PORT", "HOST", "ISLET_RUNTIME", "ISLET_ACTIVITY_FILE", "ISLET_ASSERTION_KEYS"];
 /** Unanswered shell input past which Ctrl-C and Ctrl-Z skip the terminal's queue (a stuck paste ahead of them). */
 const BACKLOG_BYTES = 64 * 1024;
 /** termios c_lflag ISIG on Linux: the terminal turns its interrupt and suspend characters into signals. */
@@ -235,7 +235,7 @@ export function startControl(options: ControlOptions) {
     const env: Record<string, string> = { ...options.env };
     for (const name of OWN) delete env[name];
     const renamed = options.stateDir ? readName(options.stateDir) : undefined;
-    if (renamed) env.HANGAR_ENV_NAME = renamed;
+    if (renamed) env.ISLET_ENV_NAME = renamed;
     return { ...env, ...extra };
   };
 
@@ -244,7 +244,7 @@ export function startControl(options: ControlOptions) {
     try {
       writeFileSync(options.activityFile, `${new Date().toISOString()}\n`);
     } catch (error) {
-      log(`hangar: could not touch the activity file: ${(error as Error).message}`);
+      log(`islet: could not touch the activity file: ${(error as Error).message}`);
     }
   };
   const activity = setInterval(() => {
@@ -296,7 +296,7 @@ export function startControl(options: ControlOptions) {
       // Its own session and process group, so a signal or a timeout reaches everything it started.
       child = spawn(open.argv[0]!, open.argv.slice(1), { cwd, env: childEnv(open.env), stdio: ["pipe", "pipe", "pipe"], detached: true });
     } catch (error) {
-      output(ws, "stderr", new TextEncoder().encode(`hangar: cannot start ${open.argv[0]}: ${(error as Error).message}\n`));
+      output(ws, "stderr", new TextEncoder().encode(`islet: cannot start ${open.argv[0]}: ${(error as Error).message}\n`));
       finish(ws, { code: 127 });
       return undefined;
     }
@@ -314,7 +314,7 @@ export function startControl(options: ControlOptions) {
       live.delete(session);
       if (!client) return;
       if (spawnError) {
-        output(client, "stderr", new TextEncoder().encode(`hangar: cannot start ${open.argv[0]}: ${spawnError.message}\n`));
+        output(client, "stderr", new TextEncoder().encode(`islet: cannot start ${open.argv[0]}: ${spawnError.message}\n`));
         return finish(client, { code: (spawnError as NodeJS.ErrnoException).code === "ENOENT" ? 127 : 126 });
       }
       finish(client, { ...exitOf(code, signal), ...(timedOut ? { timedOut } : {}) });
@@ -456,7 +456,7 @@ export function startControl(options: ControlOptions) {
         if (this.backlog > limits.shellInputBytes) {
           if (++this.overBound >= 2) {
             // It never read what it was given, through another connection either: end it, and say why.
-            this.output(new TextEncoder().encode(`\r\n[hangar: the shell did not read ${limits.shellInputBytes >> 20} MiB of its input, across connections, so it was ended; hangar shell opens a new one]\r\n`));
+            this.output(new TextEncoder().encode(`\r\n[islet: the shell did not read ${limits.shellInputBytes >> 20} MiB of its input, across connections, so it was ended; islet shell opens a new one]\r\n`));
             this.hangUp();
             return;
           }
@@ -709,7 +709,7 @@ export function startControl(options: ControlOptions) {
       const allowed = Number.isInteger(port) && port !== server.port && (await directory.allows(this.envId, port));
       if (this.attached !== ws) return;
       if (!allowed) {
-        answer({ error: `port ${port} is not published to a network you share (hangar network expose)` });
+        answer({ error: `port ${port} is not published to a network you share (islet network expose)` });
         return this.end(ws);
       }
       const socket: Socket = connect({ host: "127.0.0.1", port });
@@ -931,14 +931,14 @@ export function startControl(options: ControlOptions) {
       const url = new URL(request.url);
       if (url.pathname === "/healthz") return new Response("ok\n");
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("the control runtime speaks WebSocket only\n", { status: 426 });
-      const assertion = request.headers.get("x-hangar-assertion");
+      const assertion = request.headers.get("x-islet-assertion");
       let caller: Caller;
       try {
         if (!assertion) throw new Error("no assertion");
         caller = await options.verify(assertion);
       } catch (error) {
-        log(`hangar: refused a connection without a valid gateway assertion (${(error as Error).name})`);
-        return new Response("the control runtime takes connections through Hangar's gateway only\n", { status: 401, headers: { [CONTROL_HEADER]: "assertion-rejected" } });
+        log(`islet: refused a connection without a valid gateway assertion (${(error as Error).name})`);
+        return new Response("the control runtime takes connections through Islet's gateway only\n", { status: 401, headers: { [CONTROL_HEADER]: "assertion-rejected" } });
       }
       if (pending >= limits.pending || (isLink(caller) && linkPending >= limits.linkPending)) {
         return new Response("too many connections are opening at once\n", { status: 503, headers: { [CONTROL_HEADER]: "busy" } });

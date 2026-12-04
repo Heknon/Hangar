@@ -1,12 +1,12 @@
 import { beforeAll, describe, expect, it } from "bun:test";
-import { pseudonym, telemetryKeyConfigured } from "@hangar/telemetry";
-import { capturingLogger, forgetTelemetryKey } from "@hangar/telemetry/testing";
+import { pseudonym, telemetryKeyConfigured } from "@islet/telemetry";
+import { capturingLogger, forgetTelemetryKey } from "@islet/telemetry/testing";
 import { GatewayFileConfig } from "./config.ts";
 import { startGateway } from "./server.ts";
 import { GATEWAY_SECRET, testBroker } from "./testkit.ts";
 
 const gatewayConfig = (hashKey?: string, brokerUrl = "http://127.0.0.1:9") =>
-  GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { brokerUrl, listen: { host: "127.0.0.1", port: 0 } }, ...(hashKey ? { telemetry: { hashKey } } : {}) });
+  GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { brokerUrl, listen: { host: "127.0.0.1", port: 0 } }, ...(hashKey ? { telemetry: { hashKey } } : {}) });
 
 // In order: the module-wide key is what these tests are about, so they start from none (another file in a
 // shared process may have set one).
@@ -14,9 +14,9 @@ beforeAll(() => forgetTelemetryKey());
 describe("telemetry keys", () => {
   it("a gateway without telemetry.hashKey that cannot ask the broker says its pseudonyms will not match the broker's", async () => {
     // Forgetting the key is a test helper only: the package itself offers no way to drop a configured key.
-    expect(Object.keys(await import("@hangar/telemetry"))).not.toContain("forgetTelemetryKey");
+    expect(Object.keys(await import("@islet/telemetry"))).not.toContain("forgetTelemetryKey");
     expect(telemetryKeyConfigured()).toBe(false);
-    const logger = capturingLogger("hangar-gateway");
+    const logger = capturingLogger("islet-gateway");
     const gateway = await startGateway(gatewayConfig(), { logger });
     await gateway.close();
     expect(logger.text()).toContain("could not get the deployment's telemetry key from the broker");

@@ -1,4 +1,4 @@
-import type { AccessRole, McpServer, Spec } from "@hangar/protocol";
+import type { AccessRole, McpServer, Spec } from "@islet/protocol";
 import { atLeast } from "./roles.ts";
 
 /** What a viewer sees in place of a value that may be a secret. */
@@ -28,12 +28,12 @@ function mcpServer(server: McpServer | null): McpServer | null {
 /**
  * The spec as a viewer sees it. A viewer runs nothing in the environment (roles.ts), so values that may be
  * secrets stay with those who do: env maps keep their names with each value hidden (containerEnv, remoteEnv,
- * Hangar's env, MCP servers' env and headers, build args, features' options), commands and runArgs are hidden
- * whole, and fields Hangar does not know (other tools' customizations, a devcontainer.json's own extras) are
+ * Islet's env, MCP servers' env and headers, build args, features' options), commands and runArgs are hidden
+ * whole, and fields Islet does not know (other tools' customizations, a devcontainer.json's own extras) are
  * left out. What it is made from (image, template, repo without credentials, runtimes, size, placement) stays.
  */
 export function viewerSpec<S extends Spec>(spec: S): S {
-  const hangar = spec.customizations?.hangar;
+  const islet = spec.customizations?.islet;
   const hidden: Spec = defined({
     name: spec.name,
     image: spec.image,
@@ -49,11 +49,11 @@ export function viewerSpec<S extends Spec>(spec: S): S {
     remoteUser: spec.remoteUser,
     forwardPorts: (spec as { forwardPorts?: unknown }).forwardPorts,
     runArgs: (spec as { runArgs?: unknown[] }).runArgs?.map(() => HIDDEN),
-    customizations: hangar && {
-      hangar: defined({
-        ...hangar,
-        env: names(hangar.env),
-        mcp: hangar.mcp && Object.fromEntries(Object.entries(hangar.mcp).map(([name, server]) => [name, mcpServer(server)])),
+    customizations: islet && {
+      islet: defined({
+        ...islet,
+        env: names(islet.env),
+        mcp: islet.mcp && Object.fromEntries(Object.entries(islet.mcp).map(([name, server]) => [name, mcpServer(server)])),
       }),
     },
   });

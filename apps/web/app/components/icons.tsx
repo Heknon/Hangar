@@ -68,12 +68,12 @@ export function Icon({ name, size = 16, ...rest }: { name: IconName; size?: numb
   );
 }
 
-/** A hangar seen from the front: a roof arch over an open door. Takes the text colour. */
+/** An islet: a small island rising from the water. Takes the text colour. */
 export function Logo({ size = 24 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={2} strokeLinejoin="round">
-      <path d="M2.5 20.5V11.5L12 4l9.5 7.5v9" />
-      <path d="M7 20.5v-6h10v6" />
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round">
+      <path d="M5 16.5c1.6-4.4 4.2-6.5 7-6.5s5.4 2.1 7 6.5" />
+      <path d="M2.5 20.5c1.6 0 2.4-1.2 4-1.2s2.4 1.2 4 1.2 2.4-1.2 4-1.2 2.4 1.2 4 1.2 2.4-1.2 3-1.2" />
     </svg>
   );
 }

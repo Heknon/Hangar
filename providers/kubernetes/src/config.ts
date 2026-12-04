@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { Arch, HangarError, Region } from "@hangar/protocol";
+import { Arch, IsletError, Region } from "@islet/protocol";
 
 const LabelMap = z.record(z.string(), z.string());
 const Selector = z.strictObject({ namespaceSelector: LabelMap.optional(), podSelector: LabelMap.optional() });
@@ -31,7 +31,7 @@ export const KubernetesConfig = z.strictObject({
   /** Kubeconfig path; omitted means the in-cluster service account, then $KUBECONFIG / ~/.kube/config. */
   kubeconfig: z.string().optional(),
   context: z.string().optional(),
-  namespace: z.string().default("hangar"),
+  namespace: z.string().default("islet"),
   /** Where the cluster is, as a portable region (`eu-de`); environments asking for another are refused. */
   region: Region.optional(),
   /**
@@ -50,8 +50,8 @@ export const KubernetesConfig = z.strictObject({
   bundleImage: z.string().min(1),
   bundleImagePullPolicy: z.enum(["Always", "IfNotPresent", "Never"]).default("IfNotPresent"),
   /**
-   * How the bundle init container copies the bundle into the shared emptyDir (mounted at /mnt/hangar).
-   * Default: the bundle's core plus only the components the image probe found missing (/mnt/hangar/.image).
+   * How the bundle init container copies the bundle into the shared emptyDir (mounted at /mnt/islet).
+   * Default: the bundle's core plus only the components the image probe found missing (/mnt/islet/.image).
    */
   bundleCopyCommand: z.array(z.string()).optional(),
   imagePullPolicy: z.enum(["Always", "IfNotPresent", "Never"]).default("IfNotPresent"),
@@ -69,7 +69,7 @@ export const KubernetesConfig = z.strictObject({
   isolation: z.enum(["standard", "sandboxed"]).default("standard"),
   runtimeClassName: z.string().default("gvisor"),
   gpuResource: z.string().default("nvidia.com/gpu"),
-  /** Hangar template name → warm pool size. Environments of those templates claim an idle pod (and its disk) when one is ready. */
+  /** Islet template name → warm pool size. Environments of those templates claim an idle pod (and its disk) when one is ready. */
   warmPools: z.record(z.string(), z.strictObject({ replicas: z.number().int().min(0) })).default({}),
   /** Network profile name → egress allowlist. DNS is always allowed. */
   networkProfiles: z.record(z.string(), z.strictObject({ egress: z.array(EgressRule).default([]) })).default({}),
@@ -77,8 +77,8 @@ export const KubernetesConfig = z.strictObject({
   defaultNetworkProfile: z.string().optional(),
   /** Who may reach environments (the gateway). */
   gateway: Selector.default({
-    namespaceSelector: { "kubernetes.io/metadata.name": "hangar" },
-    podSelector: { "app.kubernetes.io/name": "hangar-gateway" },
+    namespaceSelector: { "kubernetes.io/metadata.name": "islet" },
+    podSelector: { "app.kubernetes.io/name": "islet-gateway" },
   }),
   /** Where DNS lives; OpenShift: openshift-dns / dns.operator.openshift.io/daemonset-dns=default, port 5353. */
   dns: Selector.extend({ ports: z.array(z.number().int()).default([53]) }).default({
@@ -96,7 +96,7 @@ export const KubernetesConfig = z.strictObject({
     .strictObject({
       /** `namespace` needs a ClusterRole that creates namespaces and binds `dynamicRole` in them; `projectrequest` is OpenShift self-provisioning. */
       dynamic: z.enum(["off", "namespace", "projectrequest"]).default("off"),
-      namespacePrefix: z.string().regex(/^[a-z0-9-]*$/).default("hangar-z-"),
+      namespacePrefix: z.string().regex(/^[a-z0-9-]*$/).default("islet-z-"),
       /** Pre-existing namespaces zones may use (policy picks among them); the provider must be admin there. */
       fixedNamespaces: z.array(z.string()).default([]),
       /** Pod Security level for namespaces made for zones; `off` leaves it to the cluster. */
@@ -111,7 +111,7 @@ export const KubernetesConfig = z.strictObject({
       containerDefaults: z.strictObject({ cpu: z.string(), memory: z.string() }).default({ cpu: "250m", memory: "256Mi" }),
       tokenTtlSeconds: z.number().int().min(600).max(86_400).default(3600),
     })
-    .default({ dynamic: "off", namespacePrefix: "hangar-z-", fixedNamespaces: [], podSecurity: "baseline", apiServer: "https://kubernetes.default.svc", apiServerEgress: [], egress: [], containerDefaults: { cpu: "250m", memory: "256Mi" }, tokenTtlSeconds: 3600 }),
+    .default({ dynamic: "off", namespacePrefix: "islet-z-", fixedNamespaces: [], podSecurity: "baseline", apiServer: "https://kubernetes.default.svc", apiServerEgress: [], egress: [], containerDefaults: { cpu: "250m", memory: "256Mi" }, tokenTtlSeconds: 3600 }),
   /** Fallback ws ports by runtime name, used when bootstrap.json cannot be read. */
   runtimePorts: z.record(z.string(), z.number().int()).default({}),
 });
@@ -132,23 +132,23 @@ export function parseConfig(value: unknown, source = "kubernetes provider config
   const parsed = KubernetesConfig.safeParse(value);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;
-    throw new HangarError("invalid_spec", `${source}: ${issue.path.join(".") || "(root)"}: ${issue.message}`);
+    throw new IsletError("invalid_spec", `${source}: ${issue.path.join(".") || "(root)"}: ${issue.message}`);
   }
   return parsed.data;
 }
 
-/** YAML or JSON file; `HANGAR_K8S_*` env vars fill in the common fields. */
+/** YAML or JSON file; `ISLET_K8S_*` env vars fill in the common fields. */
 export function loadConfig(path: string | undefined, env: NodeJS.ProcessEnv = process.env): KubernetesConfig {
   const file = path ? (parseYaml(readFileSync(path, "utf8")) as Record<string, unknown>) : {};
   const fromEnv = Object.fromEntries(
     (
       [
-        ["kubeconfig", env.HANGAR_K8S_KUBECONFIG],
-        ["context", env.HANGAR_K8S_CONTEXT],
-        ["namespace", env.HANGAR_K8S_NAMESPACE],
-        ["bundleImage", env.HANGAR_K8S_BUNDLE_IMAGE],
-        ["storageClass", env.HANGAR_K8S_STORAGE_CLASS],
-        ["directNetwork", env.HANGAR_K8S_DIRECT_NETWORK],
+        ["kubeconfig", env.ISLET_K8S_KUBECONFIG],
+        ["context", env.ISLET_K8S_CONTEXT],
+        ["namespace", env.ISLET_K8S_NAMESPACE],
+        ["bundleImage", env.ISLET_K8S_BUNDLE_IMAGE],
+        ["storageClass", env.ISLET_K8S_STORAGE_CLASS],
+        ["directNetwork", env.ISLET_K8S_DIRECT_NETWORK],
       ] as const
     ).filter(([, v]) => v),
   );

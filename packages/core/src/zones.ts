@@ -1,4 +1,4 @@
-import { durationMs, HangarError, type Policy, type ZoneCeiling, type ZonePolicyTarget, type ZoneRule, type ZoneSize, type ZoneTarget } from "@hangar/protocol";
+import { durationMs, IsletError, type Policy, type ZoneCeiling, type ZonePolicyTarget, type ZoneRule, type ZoneSize, type ZoneTarget } from "@islet/protocol";
 import { globAny, parseSize } from "./util.ts";
 
 /** A zone counted against limits: the environment's own, a rule's budget, or a fixed namespace. */
@@ -13,7 +13,7 @@ export interface CountedZone {
 export interface ZoneContext {
   user: string;
   template: string | undefined;
-  /** The resolved spec's `customizations.hangar.zones`. */
+  /** The resolved spec's `customizations.islet.zones`. */
   ceiling: ZoneCeiling | undefined;
   /** The environment's live zones, the one being changed excluded. */
   envZones: CountedZone[];
@@ -118,7 +118,7 @@ const sameTarget = (a: ZoneTarget, b: ZoneTarget) => a.mode === b.mode && (a.mod
  * approver, or is denied. The template is a hard ceiling; policy's limits are where approval starts.
  */
 export function decideZone(policy: Policy, ctx: ZoneContext, ask: ZoneAsk): ZoneDecision {
-  const path = "customizations.hangar.zones";
+  const path = "customizations.islet.zones";
   if (!ctx.ceiling) return { decision: "deny", code: "policy_denied", reason: `this environment's template${ctx.template ? ` (${ctx.template})` : ""} does not allow zones`, path };
   const kinds = ctx.ceiling.kinds;
   if (kinds && !kinds.includes(ask.kind)) return { decision: "deny", code: "policy_denied", reason: `the template allows zones of kind ${kinds.join(", ")}, not ${ask.kind}`, path };
@@ -204,8 +204,8 @@ export function canApprove(policy: Policy, ruleName: string, user: string, admin
  */
 export function checkZoneNarrowing(templateCeiling: ZoneCeiling | undefined, resolved: ZoneCeiling | undefined): ZoneCeiling | undefined {
   if (!resolved) return undefined;
-  const path = "customizations.hangar.zones";
-  if (!templateCeiling) throw new HangarError("locked_field", "zones come from the template: this one allows none, and another layer cannot add them", { path });
+  const path = "customizations.islet.zones";
+  if (!templateCeiling) throw new IsletError("locked_field", "zones come from the template: this one allows none, and another layer cannot add them", { path });
   const outer = sizeDims(templateCeiling.max);
   const inner = sizeDims(resolved.max);
   const wider =
@@ -213,6 +213,6 @@ export function checkZoneNarrowing(templateCeiling: ZoneCeiling | undefined, res
     // Every dimension the template caps stays capped, at most as high.
     Object.entries(outer).some(([dim, max]) => inner[dim] === undefined || inner[dim]! > max) ||
     resolved.max.count > templateCeiling.max.count;
-  if (wider) throw new HangarError("locked_field", "a layer after the template can only narrow its zones (fewer kinds, lower maxima)", { path });
+  if (wider) throw new IsletError("locked_field", "a layer after the template can only narrow its zones (fewer kinds, lower maxima)", { path });
   return resolved;
 }

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type Template, type VerbRequest, type Zone, type ZoneApproval } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { Policy, type Environment, type Template, type VerbRequest, type Zone, type ZoneApproval } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,7 +41,7 @@ async function setup() {
   });
   const templates = new Map<string, Template>([
     ...testTemplates(),
-    ["perf", { name: "perf", spec: { image: "registry.internal/base:1", customizations: { hangar: { zones: { kinds: ["namespace"], max: { cpus: 32, memory: "64gb", count: 3 } } } } } }],
+    ["perf", { name: "perf", spec: { image: "registry.internal/base:1", customizations: { islet: { zones: { kinds: ["namespace"], max: { cpus: 32, memory: "64gb", count: 3 } } } } } }],
   ]);
   const broker = await startBroker(testConfig(dataDir), { db: testDb(), providers: { local: provider }, policy, templates, eventPollMs: 20, reaper: false, now: () => now });
   running.push(broker);
@@ -58,7 +58,7 @@ async function setup() {
   /** A perf environment and its agent's view of the zone API. */
   const perfEnv = async (template = "perf") => {
     const created = (await alice<Environment>("POST", "/v1/environments", { template })).body;
-    const access = creates().at(-1)!.hangar!;
+    const access = creates().at(-1)!.islet!;
     return { envId: created.envId, agent: env(access.token), access };
   };
   return { ...broker, dataDir, provider, alice, bob: api(broker.url, TOKENS.bob), perfEnv, advance: (ms: number) => (now += ms), now: () => now };
@@ -79,9 +79,9 @@ describe("zones", () => {
       target: { mode: "dynamic" },
       state: "ready",
       rule: "payments",
-      handle: expect.stringMatching(/^hangar-z-/),
+      handle: expect.stringMatching(/^islet-z-/),
       expiresAt: new Date(t.now() + 24 * HOUR).toISOString(),
-      labels: { "app.kubernetes.io/part-of": `zone-${granted.body.zoneId}`, "hangar.dev/zone": granted.body.zoneId, "hangar.dev/zone-env": envId },
+      labels: { "app.kubernetes.io/part-of": `zone-${granted.body.zoneId}`, "islet.dev/zone": granted.body.zoneId, "islet.dev/zone-env": envId },
       pending: [],
     });
     const credentials = await agent<{ kind: string; namespace: string }>("GET", `/v1/environment/zones/${granted.body.zoneId}/credentials`);
@@ -200,12 +200,12 @@ describe("zones", () => {
     expect([bad.status, bad.body.error?.code]).toEqual([400, "invalid_spec"]);
   });
 
-  it("hangar zone, the agent's CLI, drives the same API with the environment's credential", async () => {
+  it("islet zone, the agent's CLI, drives the same API with the environment's credential", async () => {
     const t = await setup();
     const { access } = await t.perfEnv();
-    const dir = mkdtempSync(join(tmpdir(), "hangar-zone-cli-"));
+    const dir = mkdtempSync(join(tmpdir(), "islet-zone-cli-"));
     writeFileSync(join(dir, "access.json"), JSON.stringify({ ...access, url: t.url }));
-    process.env.HANGAR_ACCESS_FILE = join(dir, "access.json");
+    process.env.ISLET_ACCESS_FILE = join(dir, "access.json");
     const run = async (...argv: string[]) => {
       const lines: string[] = [];
       const write = process.stdout.write.bind(process.stdout);
@@ -237,7 +237,7 @@ describe("zones", () => {
       // The API's own error, with its code: the CLI exits 3 for it.
       await expect(zoneCli(["get", "z-nope00"])).rejects.toMatchObject({ code: "not_found" });
     } finally {
-      delete process.env.HANGAR_ACCESS_FILE;
+      delete process.env.ISLET_ACCESS_FILE;
     }
   });
 });

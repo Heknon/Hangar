@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { awsClient, isAwsError, type Transport } from "@hangar/aws";
-import { bucketLifecycleXml, type BucketCheck, checkBucket } from "@hangar/provider-aws";
+import { awsClient, isAwsError, type Transport } from "@islet/aws";
+import { bucketLifecycleXml, type BucketCheck, checkBucket } from "@islet/provider-aws";
 
 /**
  * The snapshot bucket: Hetzner Object Storage (S3-compatible, `https://<location>.your-objectstorage.com`, with
@@ -32,7 +32,7 @@ const clientOf = (options: HetznerBucketOptions) =>
 export const checkHetznerBucket = (options: HetznerBucketOptions): Promise<BucketCheck> => checkBucket({ client: clientOf(options), region: options.region, bucket: options.bucket, pathStyle: true });
 
 /**
- * Makes the bucket (private, the default) with Hangar's lifecycle rule, then checks it. One the project already
+ * Makes the bucket (private, the default) with Islet's lifecycle rule, then checks it. One the project already
  * owns is used as it is: its settings are not changed.
  */
 export async function createHetznerBucket(options: HetznerBucketOptions): Promise<BucketCheck> {

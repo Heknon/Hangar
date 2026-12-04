@@ -1,5 +1,5 @@
 import { appendFileSync, chownSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { HangarError } from "@hangar/protocol";
+import { IsletError } from "@islet/protocol";
 
 export interface UserInfo {
   name: string;
@@ -35,7 +35,7 @@ export interface UserPlan {
 
 /** Decide how `name` maps to a uid/gid, and which lines to append to /etc/passwd and /etc/group. */
 export function planUser(name: string, passwdText: string, groupText: string, shell: string): UserPlan {
-  if (!/^[a-z_][a-z0-9_.-]*\$?$/i.test(name)) throw new HangarError("invalid_spec", `remoteUser ${name} is not a valid user name`);
+  if (!/^[a-z_][a-z0-9_.-]*\$?$/i.test(name)) throw new IsletError("invalid_spec", `remoteUser ${name} is not a valid user name`);
   const users = parsePasswd(passwdText);
   const existing = users.find((user) => user.name === name);
   if (existing) return { user: existing };

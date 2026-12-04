@@ -6,13 +6,13 @@ Status: built in phase 8 (see "As built" at the end for what differs from the dr
 ## Principles
 
 - **Self-hosted is the whole product, free.** MIT, no license key, no seat limit, no feature gated,
-  and no call to any payment provider. Billing code is not even loaded unless `HANGAR_MODE=cloud`.
+  and no call to any payment provider. Billing code is not even loaded unless `ISLET_MODE=cloud`.
 - **The hosted service charges for teams, not for usage.** Nobody pays per session, per environment
   or per hour of compute. Compute runs in the customer's own cloud (BYOC) and they pay that provider
-  directly. Hangar adds no markup.
+  directly. Islet adds no markup.
 - **Personal use is free.** One person gets the full developer product. The paid line falls on
   collaboration and governance: things a team needs and an individual does not.
-- **Payments are a plug-in.** Hangar talks to one small `PaymentProvider` interface. The default is
+- **Payments are a plug-in.** Islet talks to one small `PaymentProvider` interface. The default is
   `none`: the hosted service runs as a free beta and nobody is charged. Paddle is the first real
   provider, because it is a merchant of record (it sells to the customer and handles VAT and sales
   tax in every country) and it pays out to sellers where Stripe does not operate. Stripe can be added
@@ -114,7 +114,7 @@ because snapshots go to the operator's own.
   the database or the network. A unit test asserts that in this mode the billing module is never
   imported.
 - `cloud` mode binds `PlanEntitlements`, which reads `subscriptions` (cached per request).
-- A denial is a `HangarError` with code `plan_required` (new, not retryable). It carries the feature
+- A denial is a `IsletError` with code `plan_required` (new, not retryable). It carries the feature
   name, so the CLI and console can say "Zones are part of Team" with a link.
 - Checks run at the action, not in the UI: creating a zone request, sharing an environment, adding a
   webhook, enabling SSO. The console hides what is unavailable, but the API is the gate.
@@ -169,7 +169,7 @@ tests, like the compute providers.
   - **Webhooks:** `POST /v1/billing/paddle`, verified with the `Paddle-Signature` HMAC and the
     endpoint secret. Paddle's subscription and transaction events map to `PaymentEvent`.
   - **Payment methods:** whatever Paddle enables for the customer's country: cards, Google Pay,
-    Apple Pay, PayPal. Hangar has no code per method.
+    Apple Pay, PayPal. Islet has no code per method.
 - **`stripe`** (later, if wanted): Stripe Checkout, the Customer Portal, and `POST /v1/billing/stripe`,
   mapped to the same events. Stripe is not a merchant of record, so it would also need Stripe Tax.
 
@@ -337,29 +337,29 @@ Decisions:
     taken when that broker first sees it, and goes stale a minute later; the row is never rewritten;
   - an unknown status keeps the recorded one.
 
-  Each case that does not fit (no Hangar checkout, custom data naming another org, a second
+  Each case that does not fit (no Islet checkout, custom data naming another org, a second
   subscription, an org deleted since, a price that is not Team's, an unknown status) is kept once
   per kind and subscription in `billing_conflicts` (a unique index), logged as a warning with its
   kind only, and the webhook is answered 200 so Paddle does not retry it.
 - **Operator path for conflicts.** Operator admins (not org admins) list, bind and resolve them:
 
   ```sh
-  hangar admin billing conflicts [--all] [--json]   # GET  /v1/billing/conflicts[?all=true]
-  hangar admin billing bind <subscription> <org>    # POST /v1/billing/subscriptions/{id}:bind {"org": "..."}
-  hangar admin billing resolve <conflict>           # POST /v1/billing/conflicts/{id}:resolve
+  islet admin billing conflicts [--all] [--json]   # GET  /v1/billing/conflicts[?all=true]
+  islet admin billing bind <subscription> <org>    # POST /v1/billing/subscriptions/{id}:bind {"org": "..."}
+  islet admin billing resolve <conflict>           # POST /v1/billing/conflicts/{id}:resolve
   ```
 
   `bind` asks Paddle for the subscription first and binds it only if it is live, at a Team price,
-  not bound to another org, not made by a checkout Hangar opened for another org (whose webhooks
-  may be late), its custom data not naming another org of this Hangar's, and the org has no live
+  not bound to another org, not made by a checkout Islet opened for another org (whose webhooks
+  may be late), its custom data not naming another org of this Islet's, and the org has no live
   subscription of its own; then, under the org's checkout lock, it cancels the org's other open
   checkouts at Paddle (one paid meanwhile refuses the bind: the org's own purchase stands), applies
   its state, closes the org's checkout that made it if there is one, and marks the subscription's
   conflicts resolved. `resolve` marks one conflict
   resolved (`resolved_at`, `resolved_by`) after the operator handled it by hand (a refund, a cancel
   in Paddle's dashboard). Both are audited; the bind's audit entry names the subscription by an
-  opaque id of Hangar's (`sub-` and a keyed hash), never Paddle's. The routes are 404 without a payment provider and 403 for anyone
-  but an operator admin. A transaction Hangar recorded is found from the subscription even when its
+  opaque id of Islet's (`sub-` and a keyed hash), never Paddle's. The routes are 404 without a payment provider and 403 for anyone
+  but an operator admin. A transaction Islet recorded is found from the subscription even when its
   custom data names no org.
 - **Org deletion** is refused while a subscription is live; the owner cancels it first. An open
   checkout is canceled at Paddle as the org is deleted; if Paddle refuses because it was just paid
@@ -390,7 +390,7 @@ Decisions:
 - **Turning payments on** (Paddle): create the two prices and the notification destination
   (`/v1/billing/paddle`, its secret in `PADDLE_WEBHOOK_SECRET`) and an API key (`PADDLE_API_KEY`);
   create a client-side token for `clientToken`; set Checkout settings' default payment link to this
-  Hangar's `https://<host>/v1/billing/paddle/pay`, and add the host to Paddle's approved domains
+  Islet's `https://<host>/v1/billing/paddle/pay`, and add the host to Paddle's approved domains
   (Paddle reviews it for live accounts; sandbox approves it at once). That page loads Paddle.js
   from `cdn.paddle.com` and opens the `_ptxn` transaction a checkout made, under its own content
   security policy; the console's stays as strict as it is. It is not found without Paddle, so never

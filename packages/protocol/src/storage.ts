@@ -31,10 +31,10 @@ export const StoreInput = z.object({
   }, "an endpoint is an address, without a query, a fragment or credentials"),
   region: z.string().min(1).max(64).default("us-east-1"),
   bucket: z.string().regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/, "an S3 bucket name: 3 to 63 lowercase letters, digits, dots and dashes"),
-  /** Put before every key, e.g. `hangar/`. No `.` or `..` folders: a key never leaves the bucket's own path. */
+  /** Put before every key, e.g. `islet/`. No `.` or `..` folders: a key never leaves the bucket's own path. */
   prefix: z
     .string()
-    .regex(/^([A-Za-z0-9._-]+\/)*$/, "folders ending in /, like hangar/snapshots/")
+    .regex(/^([A-Za-z0-9._-]+\/)*$/, "folders ending in /, like islet/snapshots/")
     .refine((value) => !value.split("/").some((part) => part === "." || part === ".."), "no . or .. folders")
     .max(200)
     .default(""),
@@ -109,7 +109,7 @@ export const StorageItem = z.object({
   /** Compressed bytes of its light snapshots (disk ones are the provider's and not counted). */
   bytes: z.number(),
   diskSnapshots: z.number().int(),
-  /** Which stores hold them, as people read them ("Hosted", "Bucket team-archive", "This Hangar's store"). */
+  /** Which stores hold them, as people read them ("Hosted", "Bucket team-archive", "This Islet's store"). */
   stores: z.array(z.string()),
   lastSnapshotAt: z.string().optional(),
   /** Snapshots kept because their store could not be reached as they were to be deleted (Snapshot.unreachable). */
@@ -158,7 +158,7 @@ export function sortStorage(items: readonly StorageItem[], sort: StorageSort = "
 
 /** How people read a store reference. */
 export function storeLabel(ref: string | undefined): string {
-  if (!ref || ref === "filesystem" || ref === "s3") return "This Hangar's store";
+  if (!ref || ref === "filesystem" || ref === "s3") return "This Islet's store";
   if (ref === "hosted") return "Hosted";
   if (ref === "provider") return "Provider disk";
   const bucket = /^bucket:(?:[^/]+)\/(.+)$/.exec(ref);

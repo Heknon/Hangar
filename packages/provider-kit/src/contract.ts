@@ -1,5 +1,5 @@
-import { HangarError, type Capabilities, type EnvironmentContext, type Placement, type Spec } from "@hangar/protocol";
-import { unmetFields } from "@hangar/core";
+import { IsletError, type Capabilities, type EnvironmentContext, type Placement, type Spec } from "@islet/protocol";
+import { unmetFields } from "@islet/core";
 
 /**
  * Refuse, before anything is created, a spec this provider cannot meet as its capabilities describe it:
@@ -9,7 +9,7 @@ export function refuseUnmet(spec: Spec, capabilities: Capabilities): void {
   const [first, ...rest] = unmetFields(spec, capabilities);
   if (!first) return;
   const more = rest.length ? ` (and ${rest.length} more: ${rest.map((u) => u.field).join(", ")})` : "";
-  throw new HangarError("unsupported_field", `${first.reason}${more}`, { path: first.field });
+  throw new IsletError("unsupported_field", `${first.reason}${more}`, { path: first.field });
 }
 
 /** What inputs.json tells the environment about itself: the broker's context, and the region the provider picked. */

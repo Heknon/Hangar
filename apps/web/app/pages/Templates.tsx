@@ -1,4 +1,4 @@
-import type { TemplateView } from "@hangar/protocol";
+import type { TemplateView } from "@islet/protocol";
 import { api } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { relativeTime } from "../lib/format.ts";

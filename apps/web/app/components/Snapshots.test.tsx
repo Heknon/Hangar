@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, mock } from "bun:test";
-import type { Environment, ForkResponse, ProbeResult, Snapshot } from "@hangar/protocol";
+import type { Environment, ForkResponse, ProbeResult, Snapshot } from "@islet/protocol";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

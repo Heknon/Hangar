@@ -2,8 +2,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { z } from "zod";
-import { HangarError, parseRuntimeRef, SpecCheckResponse, TemplateView, type Spec } from "@hangar/protocol";
-import { checkPolicy, loadPolicy, parseSpecText, permissivePolicy, resolveSpec, specHash } from "@hangar/core";
+import { IsletError, parseRuntimeRef, SpecCheckResponse, TemplateView, type Spec } from "@islet/protocol";
+import { checkPolicy, loadPolicy, parseSpecText, permissivePolicy, resolveSpec, specHash } from "@islet/core";
 import { clientFor } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
@@ -22,12 +22,12 @@ export function localOwner(env: Record<string, string | undefined>): string {
   return "local";
 }
 
-const specUsage = `usage: hangar spec [options]
+const specUsage = `usage: islet spec [options]
 
-Resolve a spec as hangar new would (template, repository, your file), check it
+Resolve a spec as islet new would (template, repository, your file), check it
 against policy, and show which providers can run it and why others cannot.
 
-  --template <name>       the template (hangar template list)
+  --template <name>       the template (islet template list)
   --repo <url>            a repository whose devcontainer.json is read
   --ref <ref>             the branch, tag or commit of --repo
   --file <path>           a devcontainer.json (JSONC) layered over those
@@ -88,15 +88,15 @@ async function specCommand(argv: string[], ctx: Ctx): Promise<number> {
       const name = values.template ?? "default";
       const path = [`${name}.jsonc`, `${name}.json`].map((file) => join(dir, file)).find((p) => existsSync(p));
       if (path) template = { name, spec: parseSpecText(readFileSync(path, "utf8"), `${name} template`) };
-      else if (values.template) throw new HangarError("not_found", `template ${name} not found in ${dir}`, { path: "template" });
+      else if (values.template) throw new IsletError("not_found", `template ${name} not found in ${dir}`, { path: "template" });
     }
-    const hangar = { ...(repo ? { repo } : {}), ...(runtimes.length ? { runtimes: values.runtime! } : {}) };
+    const islet = { ...(repo ? { repo } : {}), ...(runtimes.length ? { runtimes: values.runtime! } : {}) };
     const resolved = resolveSpec({
       defaults: values.defaults ? readSpec(ctx, values.defaults) : {},
       template,
       repo: values.file ? readSpec(ctx, values.file) : undefined,
       user: values.overrides ? readSpec(ctx, values.overrides) : undefined,
-      ...(Object.keys(hangar).length ? { request: { customizations: { hangar } } } : {}),
+      ...(Object.keys(islet).length ? { request: { customizations: { islet } } } : {}),
     });
     const policy = values.policy ? loadPolicy(resolvePath(ctx.cwd, values.policy)) : permissivePolicy();
     const spec = checkPolicy(resolved.spec, policy, { user: values.user ?? localOwner(ctx.env), runtimes });
@@ -145,7 +145,7 @@ async function specCommand(argv: string[], ctx: Ctx): Promise<number> {
     if (labels.length) ctx.out(`estimates: ${labels.join("; ")}\n`);
   }
   const runs = answer.providers.find((p) => p.ok);
-  ctx.out(next(runs ? `hangar new <name>${values.template ? ` --template ${values.template}` : ""}${repo ? ` --repo ${repo.url}` : ""}${values.provider ? ` --provider ${runs.provider}` : ""}` : undefined));
+  ctx.out(next(runs ? `islet new <name>${values.template ? ` --template ${values.template}` : ""}${repo ? ` --repo ${repo.url}` : ""}${values.provider ? ` --provider ${runs.provider}` : ""}` : undefined));
   return runs || !answer.providers.length ? 0 : 1;
 }
 
@@ -160,7 +160,7 @@ function templateImage(source: string, name: string): string {
   }
 }
 
-const templateListUsage = `usage: hangar template list [--json]
+const templateListUsage = `usage: islet template list [--json]
 
 The templates you can create from: the instance's and your own.
 `;
@@ -170,12 +170,12 @@ async function templateList(argv: string[], ctx: Ctx): Promise<number> {
   positionals(rest, [], templateListUsage);
   const items = await clientFor(ctx).json(Templates, "GET", "/v1/templates");
   if (values.json) ctx.out(json({ items }));
-  else if (!items.length) ctx.err(`no templates\n${next("hangar template publish <file>")}`);
-  else ctx.out(table(["name", "image", "description"], items.map((t) => [t.ref, templateImage(t.source, t.name), t.description ?? ""])) + next("hangar new <name> --template <template>"));
+  else if (!items.length) ctx.err(`no templates\n${next("islet template publish <file>")}`);
+  else ctx.out(table(["name", "image", "description"], items.map((t) => [t.ref, templateImage(t.source, t.name), t.description ?? ""])) + next("islet new <name> --template <template>"));
   return 0;
 }
 
-const templateShowUsage = `usage: hangar template show <name> [--json]
+const templateShowUsage = `usage: islet template show <name> [--json]
 
 Print a template's devcontainer.json as it is stored, comments and all.
 `;
@@ -188,7 +188,7 @@ async function templateShow(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-const templatePublishUsage = `usage: hangar template publish <file> [options]
+const templatePublishUsage = `usage: islet template publish <file> [options]
 
 Save a devcontainer.json (JSONC) as one of your templates, or update it.
 
@@ -211,14 +211,14 @@ async function templatePublish(argv: string[], ctx: Ctx): Promise<number> {
   const saved = exists
     ? await client.json(TemplateView.loose(), "PUT", `/v1/templates/${encodeURIComponent(name)}`, { body })
     : await client.json(TemplateView.loose(), "POST", "/v1/templates", { body });
-  ctx.out(values.json ? json(saved) : `template ${saved.ref} ${exists ? "updated" : "saved"}\n${next(`hangar new <name> --template ${saved.ref}`)}`);
+  ctx.out(values.json ? json(saved) : `template ${saved.ref} ${exists ? "updated" : "saved"}\n${next(`islet new <name> --template ${saved.ref}`)}`);
   return 0;
 }
 
-const initUsage = `usage: hangar init [--image <image>] [--user <name>] [-y]
+const initUsage = `usage: islet init [--image <image>] [--user <name>] [-y]
 
-Write .hangar/devcontainer.json for the repository you are in, asking a few
-questions. hangar new --repo then uses it, as does every environment made
+Write .islet/devcontainer.json for the repository you are in, asking a few
+questions. islet new --repo then uses it, as does every environment made
 for this repository once you commit it.
 
   --image <image>   the image (asked for on a terminal)
@@ -234,8 +234,8 @@ async function initCommand(argv: string[], ctx: Ctx): Promise<number> {
   let root = ctx.cwd;
   while (!existsSync(join(root, ".git")) && dirname(root) !== root) root = dirname(root);
   if (!existsSync(join(root, ".git"))) root = ctx.cwd;
-  const path = join(root, ".hangar", "devcontainer.json");
-  if (existsSync(path)) throw new HangarError("conflict", `${path} exists already; edit it, or remove it to start again`);
+  const path = join(root, ".islet", "devcontainer.json");
+  if (existsSync(path)) throw new IsletError("conflict", `${path} exists already; edit it, or remove it to start again`);
   const ask = async (question: string, fallback: string) => {
     if (values.yes || !interactive(ctx)) return fallback;
     return (await ctx.prompt(`${question} [${fallback}]: `)).trim() || fallback;
@@ -245,14 +245,14 @@ async function initCommand(argv: string[], ctx: Ctx): Promise<number> {
   const spec = { name: root.split("/").at(-1), image, remoteUser: user };
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(spec, null, 2)}\n`);
-  ctx.out(values.json ? json(spec) : `wrote ${path}\n${next("hangar spec --file .hangar/devcontainer.json, to check it", "hangar new <name> --file .hangar/devcontainer.json")}`);
+  ctx.out(values.json ? json(spec) : `wrote ${path}\n${next("islet spec --file .islet/devcontainer.json, to check it", "islet new <name> --file .islet/devcontainer.json")}`);
   return 0;
 }
 
 export const projectGroups = { template: "what environments start from" };
 
 export const projectCommands: Command[] = [
-  { path: ["init"], section: "Project", summary: "write .hangar/devcontainer.json for this repository", usage: initUsage, run: initCommand },
+  { path: ["init"], section: "Project", summary: "write .islet/devcontainer.json for this repository", usage: initUsage, run: initCommand },
   { path: ["spec"], section: "Project", summary: "resolve a spec; which providers can run it", usage: specUsage, run: specCommand },
   { path: ["template", "list"], section: "Project", summary: "the templates you can use", usage: templateListUsage, run: templateList },
   { path: ["template", "show"], args: "<name>", section: "Project", summary: "print a template", usage: templateShowUsage, run: templateShow },

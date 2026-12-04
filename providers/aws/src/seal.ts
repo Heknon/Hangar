@@ -8,15 +8,15 @@ import { gunzipSync, gzipSync } from "node:zlib";
  * instance seals its answer with a key the request carried.
  *
  * A request: "HS1" | the ephemeral public key (SPKI DER, 44 bytes) | iv (16) | AES-256-CTR ciphertext | HMAC-SHA256
- * over iv and ciphertext (32). Keys: SHA-512(shared secret | ephemeral key | "hangar-ssm-v1"), the first half for
+ * over iv and ciphertext (32). Keys: SHA-512(shared secret | ephemeral key | "islet-ssm-v1"), the first half for
  * AES and the second for the MAC. The plaintext is gzipped JSON: { id, argv, stdin, reply }.
  * An answer: iv (16) | ciphertext | MAC (32), keyed by SHA-256(reply | "enc") and SHA-256(reply | "mac"); its
- * plaintext is gzipped JSON { code, stdout, stderr }. The instance side is hangar-ssm-exec (scripts.ts), which
+ * plaintext is gzipped JSON { code, stdout, stderr }. The instance side is islet-ssm-exec (scripts.ts), which
  * does the same with openssl.
  */
 
 const MAGIC = Buffer.from("HS1");
-const LABEL = Buffer.from("hangar-ssm-v1");
+const LABEL = Buffer.from("islet-ssm-v1");
 const sha256 = (...parts: Buffer[]) => createHash("sha256").update(Buffer.concat(parts)).digest();
 const mac = (key: Buffer, data: Buffer) => createHmac("sha256", key).update(data).digest();
 const ctr = (key: Buffer, iv: Buffer, data: Buffer, decrypt = false) => {
@@ -25,7 +25,7 @@ const ctr = (key: Buffer, iv: Buffer, data: Buffer, decrypt = false) => {
 };
 
 export interface SealedRequest {
-  /** The request, base64, to pass to hangar-ssm-exec. */
+  /** The request, base64, to pass to islet-ssm-exec. */
   blob: string;
   /** The key the answer is sealed with: kept here, never sent in the clear. */
   reply: Buffer;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import "@hangar/core/require-bun";
+import "@islet/core/require-bun";
 import { fullTree } from "./commands/full.ts";
 import { processCtx, run } from "./main.ts";
 

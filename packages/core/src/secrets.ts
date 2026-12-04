@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { HangarError, type Policy } from "@hangar/protocol";
+import { IsletError, type Policy } from "@islet/protocol";
 
 /** Per-user credentials (e.g. a GitLab token) stored by the broker, looked up by provider name. */
 export type UserCredentialLookup = (user: string, provider: string) => Promise<string | undefined>;
@@ -25,7 +25,7 @@ export async function resolveSecrets(
   const out: Record<string, string> = {};
   for (const name of names) {
     const ref = policy.secrets[name]?.from;
-    if (!ref) throw new HangarError("policy_denied", `secret ${name} is not defined by policy`);
+    if (!ref) throw new IsletError("policy_denied", `secret ${name} is not defined by policy`);
     const [scheme, ...rest] = ref.split(":");
     const target = rest.join(":");
     let value: string | undefined;
@@ -33,9 +33,9 @@ export async function resolveSecrets(
     else if (scheme === "file") value = readFileSync(target, "utf8").trim();
     else if (scheme === "user") value = await options.userCredential?.(user, target);
     else if (scheme === "vault") value = await readVault(target, env, options.fetch ?? fetch);
-    else throw new HangarError("invalid_spec", `secret ${name} has an unknown backend ${scheme}`);
+    else throw new IsletError("invalid_spec", `secret ${name} has an unknown backend ${scheme}`);
     if (value === undefined || value === "") {
-      throw new HangarError("forbidden", `secret ${name} has no value for user ${user} (${scheme}:${target})`);
+      throw new IsletError("forbidden", `secret ${name} has no value for user ${user} (${scheme}:${target})`);
     }
     out[name] = value;
   }
@@ -46,13 +46,13 @@ async function readVault(target: string, env: NodeJS.ProcessEnv, fetchImpl: type
   const [path, key] = target.split("#");
   const addr = env.VAULT_ADDR;
   if (!addr || !env.VAULT_TOKEN || !path || !key) {
-    throw new HangarError("backend_unavailable", `vault secret ${target} needs VAULT_ADDR, VAULT_TOKEN and a path#key ref`);
+    throw new IsletError("backend_unavailable", `vault secret ${target} needs VAULT_ADDR, VAULT_TOKEN and a path#key ref`);
   }
   const [mount, ...secretPath] = path.split("/");
   const response = await fetchImpl(`${addr.replace(/\/$/, "")}/v1/${mount}/data/${secretPath.join("/")}`, {
     headers: { "X-Vault-Token": env.VAULT_TOKEN },
   });
-  if (!response.ok) throw new HangarError("backend_unavailable", `vault returned ${response.status} for ${path}`);
+  if (!response.ok) throw new IsletError("backend_unavailable", `vault returned ${response.status} for ${path}`);
   const body = (await response.json()) as { data?: { data?: Record<string, string> } };
   return body.data?.data?.[key];
 }
@@ -61,7 +61,7 @@ async function readVault(target: string, env: NodeJS.ProcessEnv, fetchImpl: type
 export function expandSecrets(value: string, secrets: Record<string, string>): string {
   return value.replace(/\$\{secret:([A-Za-z0-9_.-]+)\}/g, (_, name: string) => {
     const secret = secrets[name];
-    if (secret === undefined) throw new HangarError("invalid_spec", `secret ${name} has no value`);
+    if (secret === undefined) throw new IsletError("invalid_spec", `secret ${name} has no value`);
     return secret;
   });
 }

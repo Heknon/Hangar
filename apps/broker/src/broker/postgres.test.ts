@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type StorageUsage } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { Policy, type Environment, type StorageUsage } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startFakeIdp } from "../fake-idp.ts";
 import { startBroker } from "../server.ts";
 import { api, removeContainers, startPostgresContainer, tempDir, testConfig, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
@@ -14,7 +14,7 @@ import { secretBox } from "./secretbox.ts";
 import { filesystemStore } from "./snapshot-store.ts";
 import { Store } from "./store.ts";
 
-const NAME = `hangar-test-broker-pg-${process.pid}`;
+const NAME = `islet-test-broker-pg-${process.pid}`;
 const docker = (...args: string[]) => spawnSync("docker", args, { encoding: "utf8" });
 const dockerOk = docker("info").status === 0;
 if (!dockerOk) console.warn("postgres.test.ts: Docker is unavailable, skipping the real Postgres test (the rest of the suite uses PGlite)");
@@ -80,13 +80,13 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
   });
 
   it("never makes two identities signing in at once with the same preferred id one user", async () => {
-    const idp = await startFakeIdp({ clientId: "c", clientSecret: "s", cliClientId: "hangar-cli", person: { sub: "x" } });
+    const idp = await startFakeIdp({ clientId: "c", clientSecret: "s", cliClientId: "islet-cli", person: { sub: "x" } });
     // A database of its own, so the broker starts from nothing.
     const admin = postgresDb(url, { max: 1 });
     await admin.query("create database identity_race");
     await admin.close();
-    const db = postgresDb(url.replace(/\/hangar$/, "/identity_race"), { max: 10 });
-    const broker = await startBroker(testConfig(tempDir(), { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "oidc", id: "idp", label: "IdP", issuer: idp.issuer, clientId: "c", clientSecret: "s", cliClientId: "hangar-cli" }] } }), {
+    const db = postgresDb(url.replace(/\/islet$/, "/identity_race"), { max: 10 });
+    const broker = await startBroker(testConfig(tempDir(), { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "oidc", id: "idp", label: "IdP", issuer: idp.issuer, clientId: "c", clientSecret: "s", cliClientId: "islet-cli" }] } }), {
       db,
       providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
       policy: testPolicy(),
@@ -116,7 +116,7 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 200));
     const backends = async () =>
-      Number((await db.query<{ n: string }>("select count(*) as n from pg_stat_activity where query like '/* hangar probe */%' and state <> 'idle'")).rows[0]!.n);
+      Number((await db.query<{ n: string }>("select count(*) as n from pg_stat_activity where query like '/* islet probe */%' and state <> 'idle'")).rows[0]!.n);
     try {
       let most = 0;
       for (let i = 0; i < 25; i++) {
@@ -173,7 +173,7 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
     await admin.query("create database revocation_paging");
     await admin.close();
     const box = secretBox(randomBytes(32));
-    const dbUrl = url.replace(/\/hangar$/, "/revocation_paging");
+    const dbUrl = url.replace(/\/islet$/, "/revocation_paging");
     const a = await Store.open(postgresDb(dbUrl, { max: 2 }), box);
     const b = await Store.open(postgresDb(dbUrl, { max: 2 }), box);
     const reader = await Store.open(postgresDb(dbUrl, { max: 2 }), box);
@@ -237,14 +237,14 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
     await admin.query("create database hosted_quota");
     await admin.close();
     const dir = tempDir();
-    const config = testConfig(dir, { mode: "cloud", database: { url: url.replace(/\/hangar$/, "/hosted_quota") }, encryptionKey: randomBytes(32).toString("base64") });
+    const config = testConfig(dir, { mode: "cloud", database: { url: url.replace(/\/islet$/, "/hosted_quota") }, encryptionKey: randomBytes(32).toString("base64") });
     const tokens = new Map<string, string>();
     const memory = memoryProvider({ readyAfterMs: 0 });
     const provider = inProcessClient({
       ...memory,
       async create(request) {
         const out = await memory.create(request);
-        if (request.hangar) tokens.set(out.envId, request.hangar.token);
+        if (request.islet) tokens.set(out.envId, request.islet.token);
         return out;
       },
     });
@@ -298,7 +298,7 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
     const token = (user: string) => `token-${user}-0123456789abcdef`;
     const config = testConfig(dir, {
       mode: "cloud",
-      database: { url: url.replace(/\/hangar$/, "/many_saves") },
+      database: { url: url.replace(/\/islet$/, "/many_saves") },
       encryptionKey: randomBytes(32).toString("base64"),
       auth: { tokens: Object.fromEntries(users.map((user) => [token(user), { user }])) },
     });
@@ -308,7 +308,7 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
       ...memory,
       async create(request) {
         const out = await memory.create(request);
-        if (request.hangar) tokens.set(out.envId, request.hangar.token);
+        if (request.islet) tokens.set(out.envId, request.islet.token);
         return out;
       },
     });

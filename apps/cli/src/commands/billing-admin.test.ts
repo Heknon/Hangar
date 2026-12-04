@@ -3,16 +3,16 @@ import { acme, cleanup, KEY, PRICES, setup } from "../../../broker/src/billing/t
 import { TOKENS } from "../../../broker/src/testkit.ts";
 import { cli } from "../test-helpers.ts";
 
-/** hangar admin billing, against a cloud-mode broker and the fake of Paddle: an operator's path for a subscription Hangar refused. */
+/** islet admin billing, against a cloud-mode broker and the fake of Paddle: an operator's path for a subscription Islet refused. */
 
 afterEach(cleanup);
 setDefaultTimeout(30_000);
 
-describe("hangar admin billing", () => {
+describe("islet admin billing", () => {
   it("lists a conflict, binds its subscription to an org and resolves another", async () => {
     const t = await setup();
     await acme(t);
-    const as = (token: string) => ({ env: { HANGAR_URL: t.url, HANGAR_TOKEN: token } });
+    const as = (token: string) => ({ env: { ISLET_URL: t.url, ISLET_TOKEN: token } });
     // Support makes two subscriptions in Paddle's dashboard, naming acme.
     const acmeId = (await t.query("select id from orgs where slug = 'acme'"))[0]!.id as string;
     const made = [];
@@ -20,7 +20,7 @@ describe("hangar admin billing", () => {
       const res = await fetch(`${t.fake.url}/transactions`, {
         method: "POST",
         headers: { authorization: `Bearer ${KEY}`, "paddle-version": "1", "content-type": "application/json" },
-        body: JSON.stringify({ items: [{ price_id: PRICES.year, quantity }], custom_data: { hangar_org: acmeId } }),
+        body: JSON.stringify({ items: [{ price_id: PRICES.year, quantity }], custom_data: { islet_org: acmeId } }),
       });
       made.push(await t.fake.completeCheckout(((await res.json()) as { data: { checkout: { url: string } } }).data.checkout.url));
     }
@@ -50,6 +50,6 @@ describe("hangar admin billing", () => {
     // A verb it does not have.
     const unknown = await cli(["admin", "billing", "refund"], as(TOKENS.root));
     expect(unknown.code).toBe(2);
-    expect(unknown.err).toContain("hangar admin billing has no refund");
+    expect(unknown.err).toContain("islet admin billing has no refund");
   });
 });

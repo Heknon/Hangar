@@ -1,4 +1,4 @@
-import { SnapshotName, type Snapshot, type SnapshotKind } from "@hangar/protocol";
+import { SnapshotName, type Snapshot, type SnapshotKind } from "@islet/protocol";
 import { useId, useState } from "react";
 import { api, describeError, isApiError } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
@@ -153,7 +153,7 @@ export function SnapshotsSection({
   };
   const forget = async (s: Snapshot) => {
     const title = s.name ? `Forget ${s.name}?` : "Forget this snapshot?";
-    if (!(await confirm(title, <p>Hangar stops listing it without reaching its store ({s.unreachable ?? "it could not be reached"}), so its archive may remain in that bucket: delete it there yourself if you need to. To delete it properly instead, fix the bucket's keys on the Storage page first.</p>, "Forget"))) return;
+    if (!(await confirm(title, <p>Islet stops listing it without reaching its store ({s.unreachable ?? "it could not be reached"}), so its archive may remain in that bucket: delete it there yourself if you need to. To delete it properly instead, fix the bucket's keys on the Storage page first.</p>, "Forget"))) return;
     try {
       const done = await api.snapshots.forget(s.id);
       toast.ok(done.message ?? "Forgotten");

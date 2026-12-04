@@ -19,7 +19,7 @@ export function mkdirOwned(dir: string, owner: Owner): void {
 
 export function writeOwned(path: string, content: string | Buffer, mode: number, owner: Owner): void {
   mkdirOwned(dirname(path), owner);
-  const tmp = `${path}.hangar-tmp`;
+  const tmp = `${path}.islet-tmp`;
   writeFileSync(tmp, content, { mode });
   if (asRoot()) chownSync(tmp, owner.uid, owner.gid);
   renameSync(tmp, path);

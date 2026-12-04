@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
-import type { Webhook, WebhookCreated, WebhookDelivery } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { silentLogger } from "@hangar/telemetry";
+import type { Webhook, WebhookCreated, WebhookDelivery } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { silentLogger } from "@islet/telemetry";
 import { BrokerConfig } from "../config.ts";
 import { testBroker, TOKENS } from "../testkit.ts";
 import { MAX_ATTEMPTS, Webhooks } from "./webhooks.ts";
@@ -15,7 +15,7 @@ async function receiver(answer: (req: IncomingMessage, res: ServerResponse) => v
   const server = createServer((req, res) => {
     req.resume();
     req.on("end", () => {
-      got.push(String(req.headers["x-hangar-delivery"]));
+      got.push(String(req.headers["x-islet-delivery"]));
       answer(req, res);
     });
   });
@@ -42,7 +42,7 @@ async function trickler() {
       request += chunk.toString("latin1");
       if (!request.includes("\r\n\r\n") || answering) return;
       answering = true;
-      got.push(/x-hangar-delivery: (\S+)/i.exec(request)?.[1] ?? "");
+      got.push(/x-islet-delivery: (\S+)/i.exec(request)?.[1] ?? "");
       socket.write("HTTP/1.1 200 OK\r\nx-drip: ");
       const drip = setInterval(() => socket.write("."), 100);
       drips.add(drip);
@@ -274,12 +274,12 @@ async function slowReceiver(ms: number) {
   const open = new Map<string, number>();
   let most = 0;
   const server = createServer((req, res) => {
-    const hook = String(req.headers["x-hangar-webhook"]);
+    const hook = String(req.headers["x-islet-webhook"]);
     open.set(hook, (open.get(hook) ?? 0) + 1);
     most = Math.max(most, open.get(hook)!);
     req.resume();
     req.on("end", () => {
-      got.push(String(req.headers["x-hangar-delivery"]));
+      got.push(String(req.headers["x-islet-delivery"]));
       setTimeout(() => (open.set(hook, open.get(hook)! - 1), res.writeHead(200).end()), ms);
     });
   });

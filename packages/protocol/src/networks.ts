@@ -10,13 +10,13 @@ import { PortNumber } from "./ports.ts";
  * networks", has the whole design.
  */
 
-/** A network's name: what peers' names end in (`<env>.<network>.hangar`), so DNS-label shaped. */
+/** A network's name: what peers' names end in (`<env>.<network>.islet`), so DNS-label shaped. */
 export const NetworkName = EnvironmentName;
 export type NetworkName = z.infer<typeof NetworkName>;
 
 /** The domain every peer name ends in. */
-export const NETWORK_DOMAIN = "hangar";
-/** A peer's name inside the others: `<env-name>.<network>.hangar`. */
+export const NETWORK_DOMAIN = "islet";
+/** A peer's name inside the others: `<env-name>.<network>.islet`. */
 export const peerHost = (env: string, network: string) => `${env}.${network}.${NETWORK_DOMAIN}`;
 
 /** POST /v1/networks. `org` makes it the org's (its slug), which needs that org's admin role. */
@@ -50,7 +50,7 @@ export type NetworkPath = z.infer<typeof NetworkPath>;
 
 /**
  * Where a member's peer names are: `hosts` (written to /etc/hosts, so every program resolves them) or `file`
- * (only in the file `HANGAR_PEERS` names and `hangar network hosts`, when the environment cannot write
+ * (only in the file `ISLET_PEERS` names and `islet network hosts`, when the environment cannot write
  * /etc/hosts, as under OpenShift's restricted SCC). Absent until its control runtime has said.
  */
 export const PeerNames = z.enum(["hosts", "file"]);
@@ -105,7 +105,7 @@ export type NetworkList = z.infer<typeof NetworkList>;
 /**
  * A way to reach a peer's control runtime, with the token for it: a broker-signed assertion whose audience is
  * the peer, whose subject is `env:<the caller's envId>` and whose scope (`control: peer`) opens only a peer
- * channel. Through the gateway it goes in `Authorization`; on a direct dial, in `X-Hangar-Assertion`, which the
+ * channel. Through the gateway it goes in `Authorization`; on a direct dial, in `X-Islet-Assertion`, which the
  * gateway would have set.
  */
 export const PeerRoute = z.object({ url: z.string(), token: z.string(), expiresAt: z.string() });

@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { describe, expect, it } from "bun:test";
-import { bundledSheet } from "@hangar/pricing";
-import { privateDir, writePrivateFile } from "@hangar/vm";
+import { bundledSheet } from "@islet/pricing";
+import { privateDir, writePrivateFile } from "@islet/vm";
 import { locationsFor, offeredRegions, parseConfig } from "./config.ts";
 import { decodeDoc, encodeDoc, enrollNonce, enrollProof, envSshKey, LABEL_VALUE, opaque, proofMatches } from "./keys.ts";
 import { configFromArgs, main } from "./main.ts";
@@ -32,11 +32,11 @@ describe("hetzner errors", () => {
 
 describe("hetzner keys and labels", () => {
   it("derives each request's SSH key the same way in every process, in OpenSSH's formats", () => {
-    const a = envSshKey(KEY, "hangar", "env-1", "req-1");
-    expect(envSshKey(KEY, "hangar", "env-1", "req-1")).toEqual(a);
-    expect(envSshKey(KEY, "hangar", "env-1", "req-2").publicKey).not.toBe(a.publicKey);
-    expect(envSshKey("another-key-0123456789", "hangar", "env-1", "req-1").publicKey).not.toBe(a.publicKey);
-    expect(a.publicKey).toMatch(/^ssh-ed25519 [A-Za-z0-9+/]+=* hangar-hangar$/);
+    const a = envSshKey(KEY, "islet", "env-1", "req-1");
+    expect(envSshKey(KEY, "islet", "env-1", "req-1")).toEqual(a);
+    expect(envSshKey(KEY, "islet", "env-1", "req-2").publicKey).not.toBe(a.publicKey);
+    expect(envSshKey("another-key-0123456789", "islet", "env-1", "req-1").publicKey).not.toBe(a.publicKey);
+    expect(a.publicKey).toMatch(/^ssh-ed25519 [A-Za-z0-9+/]+=* islet-islet$/);
     const dir = mkdtempSync(join(tmpdir(), "hz-unit-"));
     try {
       writeFileSync(join(dir, "id"), a.privateKey, { mode: 0o600 });
@@ -48,24 +48,24 @@ describe("hetzner keys and labels", () => {
   });
 
   it("checks a host key's proof against its nonce, in constant time", () => {
-    const nonce = enrollNonce(KEY, "hangar", "hangar-abc-1");
+    const nonce = enrollNonce(KEY, "islet", "islet-abc-1");
     expect(nonce).toMatch(/^[0-9a-f]{64}$/);
     const blob = "AAAAC3NzaC1lZDI1NTE5AAAAIOv0w5L6Y6S1e4kN6WxkW9y8yHq1i0rCqjvC6kZ9mR3p";
     expect(proofMatches(nonce, blob, enrollProof(nonce, blob))).toBe(true);
     expect(proofMatches(nonce, `${blob.slice(0, -1)}q`, enrollProof(nonce, blob))).toBe(false);
-    expect(proofMatches(enrollNonce(KEY, "hangar", "hangar-abc-2"), blob, enrollProof(nonce, blob))).toBe(false);
+    expect(proofMatches(enrollNonce(KEY, "islet", "islet-abc-2"), blob, enrollProof(nonce, blob))).toBe(false);
     expect(proofMatches(nonce, blob, "not hex")).toBe(false);
   });
 
   it("keeps a definition sealed in valid labels and reads it back only with the provider's key and prefix", () => {
     const doc = { envId: "env-1", owner: "alice@example.com", labels: { team: "a", "a long label": "x".repeat(300) }, runtimes: [{ name: "echo" }] };
-    const labels = encodeDoc(doc, KEY, "hangar");
+    const labels = encodeDoc(doc, KEY, "islet");
     for (const [key, value] of Object.entries(labels)) {
-      expect(key).toMatch(/^hangar-doc-\d{2}$/);
+      expect(key).toMatch(/^islet-doc-\d{2}$/);
       expect(value).toMatch(LABEL_VALUE);
       expect(value.length).toBeLessThanOrEqual(63);
     }
-    expect(decodeDoc(labels, KEY, "hangar")).toEqual(doc);
+    expect(decodeDoc(labels, KEY, "islet")).toEqual(doc);
     // Sealed: the labels alone do not inflate to the document, as a plain one would.
     const text = Object.keys(labels).sort().map((k) => labels[k]!.slice(1, -1)).join("");
     let inflated = "";
@@ -76,12 +76,12 @@ describe("hetzner keys and labels", () => {
     }
     expect(inflated).not.toContain("alice");
     expect(Buffer.from(text, "base64url").toString("latin1")).not.toContain("alice");
-    expect(decodeDoc(labels, "another-key-0123456789", "hangar")).toBeUndefined();
+    expect(decodeDoc(labels, "another-key-0123456789", "islet")).toBeUndefined();
     expect(decodeDoc(labels, KEY, "other")).toBeUndefined();
     // A plain document (as before sealing) does not read.
-    expect(decodeDoc({ "hangar-doc-00": `a${deflateRawSync(Buffer.from(JSON.stringify(doc))).toString("base64url").slice(0, 61)}a` }, KEY, "hangar")).toBeUndefined();
-    expect(decodeDoc({ "hangar-doc-00": "a!!a" }, KEY, "hangar")).toBeUndefined();
-    expect(decodeDoc({}, KEY, "hangar")).toBeUndefined();
+    expect(decodeDoc({ "islet-doc-00": `a${deflateRawSync(Buffer.from(JSON.stringify(doc))).toString("base64url").slice(0, 61)}a` }, KEY, "islet")).toBeUndefined();
+    expect(decodeDoc({ "islet-doc-00": "a!!a" }, KEY, "islet")).toBeUndefined();
+    expect(decodeDoc({}, KEY, "islet")).toBeUndefined();
   });
 
   it("makes owner and template labels opaque and keyed", () => {
@@ -94,27 +94,27 @@ describe("hetzner keys and labels", () => {
 
 describe("hetzner user data", () => {
   it("installs the helpers, locks SSH to the forced command, blocks the metadata service, and carries no secret", () => {
-    const nonce = enrollNonce(KEY, "hangar", "hangar-abc-1");
+    const nonce = enrollNonce(KEY, "islet", "islet-abc-1");
     const script = userData({ nonce });
     expect(script.startsWith("#!/bin/sh\n")).toBe(true);
     expect(script).toContain(HELPERS_MARK);
     expect(script).toContain("PermitRootLogin forced-commands-only");
-    expect(script).toContain('restrict,command=\\"$BIN/hangar-ssh-exec\\"');
+    expect(script).toContain('restrict,command=\\"$BIN/islet-ssh-exec\\"');
     expect(script).toContain("169.254.169.254");
-    expect(script).toContain("table inet hangar_imds");
+    expect(script).toContain("table inet islet_imds");
     // The nonce is scrubbed from cloud-init's copies once the proof is written.
     expect(script).toContain(`sed -i 's/${nonce}/used/g'`);
     expect(script).not.toContain(KEY);
     expect(script).not.toContain("ip route replace default");
-    expect(script).not.toContain("hangar_net");
+    expect(script).not.toContain("islet_net");
     const inNetwork = userData({ nonce, gateway: "10.88.0.1", network: { range: "10.88.0.0/16", allowFrom: ["203.0.113.7/32", "2001:db8::/64"], direct: true } });
     expect(inNetwork).toContain("ip route replace default via 10.88.0.1");
-    // In the Network only the gateway and Hangar's addresses reach SSH; other environments only published ports.
+    // In the Network only the gateway and Islet's addresses reach SSH; other environments only published ports.
     expect(inNetwork).toContain("ip saddr != 10.88.0.0/16 accept");
     expect(inNetwork).toContain("ip saddr 10.88.0.1 accept");
     expect(inNetwork).toContain("ip saddr { 203.0.113.7/32 } accept");
     expect(inNetwork).toContain("tcp dport 32768-60999 accept");
-    expect(inNetwork.indexOf("hangar-net.service")).toBeLessThan(inNetwork.indexOf("/etc/ssh/sshd_config.d/00-hangar.conf"));
+    expect(inNetwork.indexOf("islet-net.service")).toBeLessThan(inNetwork.indexOf("/etc/ssh/sshd_config.d/00-islet.conf"));
     expect(networkRules({ range: "10.88.0.0/16", gateway: "10.88.0.1", allowFrom: [], direct: false })).not.toContain("dport");
     expect(Buffer.byteLength(inNetwork)).toBeLessThan(32 * 1024);
     const nat = natUserData("10.88.0.0/16");
@@ -135,9 +135,9 @@ describe("hetzner state directory", () => {
     process.env.XDG_STATE_HOME = home;
     try {
       make(undefined);
-      const [dir] = readdirSync(join(home, "hangar"));
+      const [dir] = readdirSync(join(home, "islet"));
       expect(dir).toMatch(/^hz-[0-9a-f]{8}$/);
-      expect(statSync(join(home, "hangar", dir!)).mode & 0o777).toBe(0o700);
+      expect(statSync(join(home, "islet", dir!)).mode & 0o777).toBe(0o700);
     } finally {
       if (saved === undefined) delete process.env.XDG_STATE_HOME;
       else process.env.XDG_STATE_HOME = saved;
@@ -194,14 +194,14 @@ describe("hetzner ssh", () => {
     const seen: string[][] = [];
     try {
       const runners = sshRunners({ stateDir: dir, sshBin: "ssh", timeoutMs: 5000, exec: async (argv) => (seen.push(argv), { code: 0, stdout: "ok", stderr: "" }) });
-      const target = { name: "hangar-abc-1", address: "203.0.113.7", port: 22, identityFile: join(dir, "id"), hostKey: `ssh-ed25519 ${"A".repeat(68)}` };
+      const target = { name: "islet-abc-1", address: "203.0.113.7", port: 22, identityFile: join(dir, "id"), hostKey: `ssh-ed25519 ${"A".repeat(68)}` };
       await runners.runner(target)(["ps"]);
       const argv = seen[0]!;
       expect(argv).toContain("StrictHostKeyChecking=yes");
       expect(argv).toContain("HostKeyAlgorithms=ssh-ed25519");
-      expect(argv.slice(-2)).toEqual(["203.0.113.7", "hangar-docker ps"]);
-      await runners.runner(target)(["hangar-disk", "read-env", "env-1"]);
-      expect(seen[1]!.at(-1)).toBe("hangar-disk read-env env-1");
+      expect(argv.slice(-2)).toEqual(["203.0.113.7", "islet-docker ps"]);
+      await runners.runner(target)(["islet-disk", "read-env", "env-1"]);
+      expect(seen[1]!.at(-1)).toBe("islet-disk read-env env-1");
       await expect(runners.runner({ ...target, hostKey: undefined })(["ps"])).rejects.toThrow(/no pinned host key/);
       expect(await runners.enroll(target, "00")).toBeUndefined();
       expect(seen.at(-1)).toContain("StrictHostKeyChecking=accept-new");
@@ -257,20 +257,20 @@ describe("hetzner config, placement and prices", () => {
 
 describe("hetzner CLI", () => {
   it("takes options from flags then variables, keys the prefix by the provider's key (not the token), and needs a key", async () => {
-    const env = { HANGAR_HETZNER_API_TOKEN: "tok-123", HANGAR_HETZNER_ALLOW_FROM: "203.0.113.7/32, 198.51.100.0/24", HANGAR_HETZNER_BUNDLE_IMAGE: "b" };
-    const { config } = configFromArgs(["--locations", "fsn1,hel1", "status"], { ...env, HANGAR_HETZNER_KEY: KEY });
+    const env = { ISLET_HETZNER_API_TOKEN: "tok-123", ISLET_HETZNER_ALLOW_FROM: "203.0.113.7/32, 198.51.100.0/24", ISLET_HETZNER_BUNDLE_IMAGE: "b" };
+    const { config } = configFromArgs(["--locations", "fsn1,hel1", "status"], { ...env, ISLET_HETZNER_KEY: KEY });
     expect(config).toMatchObject({ locations: ["fsn1", "hel1"], allowFrom: ["203.0.113.7/32", "198.51.100.0/24"], bundleImage: "b" });
     expect(config.namePrefix).toMatch(/^h[0-9a-f]{12}$/);
     expect(JSON.stringify(config)).not.toContain("tok-123");
     expect(JSON.stringify(config)).not.toContain(KEY);
     // A new API token (a rotation) keeps the prefix; another key is another provider.
-    expect(configFromArgs([], { ...env, HANGAR_HETZNER_KEY: KEY, HANGAR_HETZNER_API_TOKEN: "tok-456" }).config.namePrefix).toBe(config.namePrefix);
-    expect(configFromArgs([], { ...env, HANGAR_HETZNER_KEY: "another-key-0123456789" }).config.namePrefix).not.toBe(config.namePrefix);
-    expect(configFromArgs(["--name-prefix", "mine"], { ...env, HANGAR_HETZNER_KEY: KEY }).config.namePrefix).toBe("mine");
-    expect(configFromArgs([], { ...env, HANGAR_HETZNER_DIRECT_NETWORK: "false" }).config.directNetwork).toBe(false);
+    expect(configFromArgs([], { ...env, ISLET_HETZNER_KEY: KEY, ISLET_HETZNER_API_TOKEN: "tok-456" }).config.namePrefix).toBe(config.namePrefix);
+    expect(configFromArgs([], { ...env, ISLET_HETZNER_KEY: "another-key-0123456789" }).config.namePrefix).not.toBe(config.namePrefix);
+    expect(configFromArgs(["--name-prefix", "mine"], { ...env, ISLET_HETZNER_KEY: KEY }).config.namePrefix).toBe("mine");
+    expect(configFromArgs([], { ...env, ISLET_HETZNER_DIRECT_NETWORK: "false" }).config.directNetwork).toBe(false);
     expect(configFromArgs([], env).config.directNetwork).toBeUndefined();
-    await expect(main(["status"], { env: { ...env } })).rejects.toThrow(/HANGAR_HETZNER_KEY/);
-    await expect(main(["status"], { env: { ...env, HANGAR_HETZNER_KEY: "short" } })).rejects.toThrow(/too short/);
-    await expect(main(["status"], { env: { HANGAR_HETZNER_KEY: KEY } })).rejects.toThrow(/HANGAR_HETZNER_API_TOKEN/);
+    await expect(main(["status"], { env: { ...env } })).rejects.toThrow(/ISLET_HETZNER_KEY/);
+    await expect(main(["status"], { env: { ...env, ISLET_HETZNER_KEY: "short" } })).rejects.toThrow(/too short/);
+    await expect(main(["status"], { env: { ISLET_HETZNER_KEY: KEY } })).rejects.toThrow(/ISLET_HETZNER_API_TOKEN/);
   });
 });

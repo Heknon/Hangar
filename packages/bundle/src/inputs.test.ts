@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { HangarError } from "@hangar/protocol";
-import { addPersonal, scrubText, withContext } from "@hangar/telemetry";
+import { IsletError } from "@islet/protocol";
+import { addPersonal, scrubText, withContext } from "@islet/telemetry";
 import { parseInputs, personalNames } from "./inputs.ts";
 import { hookCommands } from "./hooks.ts";
 import { userEnv } from "./env.ts";
@@ -13,7 +13,7 @@ describe("personalNames", () => {
       JSON.stringify({
         ...base,
         owner: "adalovelace",
-        spec: { image: "debian", remoteUser: "ada", workspaceFolder: "/workspaces/difference-engine", customizations: { hangar: { repo: { url: "/srv/git/adas-lab/difference-engine.git", ref: "adalovelace/thesis-draft" } } } },
+        spec: { image: "debian", remoteUser: "ada", workspaceFolder: "/workspaces/difference-engine", customizations: { islet: { repo: { url: "/srv/git/adas-lab/difference-engine.git", ref: "adalovelace/thesis-draft" } } } },
       }),
     );
     const names = personalNames(inputs);
@@ -25,7 +25,7 @@ describe("personalNames", () => {
   });
 
   it("names a user's template, but not an operator's shared one", () => {
-    const withTemplate = (template: string) => personalNames(parseInputs(JSON.stringify({ ...base, spec: { image: "debian", customizations: { hangar: { template } } } })));
+    const withTemplate = (template: string) => personalNames(parseInputs(JSON.stringify({ ...base, spec: { image: "debian", customizations: { islet: { template } } } })));
     expect(withTemplate("adalovelace/thesis-workspace")).toEqual(expect.arrayContaining(["adalovelace/thesis-workspace", "thesis-workspace"]));
     expect(withTemplate("default")).not.toContain("default");
   });
@@ -46,13 +46,13 @@ describe("parseInputs", () => {
         runtimes: [{ name: "t3-server", version: ">=0.0.40" }],
         secrets: { "gitlab-token": "x" },
         git: { secret: "gitlab-token" },
-        assertion: { issuer: "https://hangar.internal", jwksUrl: "https://hangar.internal/.well-known/jwks.json" },
-        hangar: { url: "https://hangar.internal", token: "hgv_x" },
+        assertion: { issuer: "https://islet.internal", jwksUrl: "https://islet.internal/.well-known/jwks.json" },
+        islet: { url: "https://islet.internal", token: "hgv_x" },
       }),
     );
-    expect(inputs.hangar).toEqual({ url: "https://hangar.internal", token: "hgv_x" });
+    expect(inputs.islet).toEqual({ url: "https://islet.internal", token: "hgv_x" });
     expect(inputs.git).toEqual({ username: "oauth2", secret: "gitlab-token" });
-    expect(inputs.assertion?.issuer).toBe("https://hangar.internal");
+    expect(inputs.assertion?.issuer).toBe("https://islet.internal");
   });
 
   it("rejects a git secret that was not sent", () => {
@@ -60,20 +60,20 @@ describe("parseInputs", () => {
   });
 
   it("rejects secret names that could escape the secrets dir", () => {
-    expect(() => parseInputs(JSON.stringify({ ...base, secrets: { "../etc": "x" } }))).toThrow(HangarError);
-    expect(() => parseInputs(JSON.stringify({ ...base, secrets: { "..": "x" } }))).toThrow(HangarError);
+    expect(() => parseInputs(JSON.stringify({ ...base, secrets: { "../etc": "x" } }))).toThrow(IsletError);
+    expect(() => parseInputs(JSON.stringify({ ...base, secrets: { "..": "x" } }))).toThrow(IsletError);
   });
 
   it("rejects an invalid spec with a path", () => {
     const error = (() => {
       try {
-        parseInputs(JSON.stringify({ ...base, spec: { customizations: { hangar: { bogus: 1 } } } }));
+        parseInputs(JSON.stringify({ ...base, spec: { customizations: { islet: { bogus: 1 } } } }));
       } catch (caught) {
         return caught;
       }
     })();
-    expect(error).toBeInstanceOf(HangarError);
-    expect((error as HangarError).message).toContain("bogus");
+    expect(error).toBeInstanceOf(IsletError);
+    expect((error as IsletError).message).toContain("bogus");
   });
 
   it("throws SyntaxError for a partially written file", () => {
@@ -98,18 +98,18 @@ describe("hookCommands", () => {
 describe("userEnv", () => {
   const user = { name: "dev", uid: 1000, gid: 1000, home: "/home/dev", shell: "/bin/sh" };
 
-  it("layers containerEnv, remoteEnv and hangar.env, expanding secrets and removing nulls", () => {
+  it("layers containerEnv, remoteEnv and islet.env, expanding secrets and removing nulls", () => {
     const env = userEnv(
       { PATH: "/usr/bin", DROP: "x" },
       {
         containerEnv: { A: "container", B: "container" },
         remoteEnv: { B: "remote", DROP: null, KEY: "${secret:llm}" },
-        customizations: { hangar: { env: { A: "hangar" } } },
+        customizations: { islet: { env: { A: "islet" } } },
       },
       { llm: "s3cret" },
       user,
     );
-    expect(env).toMatchObject({ A: "hangar", B: "remote", KEY: "s3cret", HOME: "/home/dev", USER: "dev", PATH: "/usr/bin" });
+    expect(env).toMatchObject({ A: "islet", B: "remote", KEY: "s3cret", HOME: "/home/dev", USER: "dev", PATH: "/usr/bin" });
     expect(env.DROP).toBeUndefined();
   });
 
@@ -118,10 +118,10 @@ describe("userEnv", () => {
 describe("the environment contract's variables", () => {
   it("are the same on every provider: id, name, owner, URL, region, and TZ=UTC unless the spec sets it", async () => {
     const { contractEnv } = await import("./bootstrap.ts");
-    const inputs = parseInputs(JSON.stringify({ ...base, context: { name: "my-app", url: "https://hangar.test", region: "eu-de" } }));
-    expect(contractEnv(inputs)).toEqual({ HANGAR_ENV_ID: "env-1", HANGAR_ENV_NAME: "my-app", HANGAR_OWNER: "alice", HANGAR_URL: "https://hangar.test", HANGAR_REGION: "eu-de", TZ: "UTC" });
+    const inputs = parseInputs(JSON.stringify({ ...base, context: { name: "my-app", url: "https://islet.test", region: "eu-de" } }));
+    expect(contractEnv(inputs)).toEqual({ ISLET_ENV_ID: "env-1", ISLET_ENV_NAME: "my-app", ISLET_OWNER: "alice", ISLET_URL: "https://islet.test", ISLET_REGION: "eu-de", TZ: "UTC" });
     const ownTz = parseInputs(JSON.stringify({ ...base, spec: { image: "debian", containerEnv: { TZ: "Europe/Berlin" } } }));
-    expect(contractEnv(ownTz)).toEqual({ HANGAR_ENV_ID: "env-1", HANGAR_ENV_NAME: "env-1", HANGAR_OWNER: "alice", HANGAR_URL: "", HANGAR_REGION: "" });
+    expect(contractEnv(ownTz)).toEqual({ ISLET_ENV_ID: "env-1", ISLET_ENV_NAME: "env-1", ISLET_OWNER: "alice", ISLET_URL: "", ISLET_REGION: "" });
     expect(personalNames(parseInputs(JSON.stringify({ ...base, context: { name: "secret-project" } })))).toContain("secret-project");
   });
 
@@ -131,16 +131,16 @@ describe("the environment contract's variables", () => {
     const inputs = parseInputs(
       JSON.stringify({
         ...base,
-        context: { name: "my-app", url: "https://hangar.test", region: "eu-de" },
-        spec: { image: "debian", containerEnv: { HANGAR_ENV_ID: "spoofed", TZ: "Europe/Berlin" }, remoteEnv: { HANGAR_REGION: null, HANGAR_URL: "http://elsewhere" } },
+        context: { name: "my-app", url: "https://islet.test", region: "eu-de" },
+        spec: { image: "debian", containerEnv: { ISLET_ENV_ID: "spoofed", TZ: "Europe/Berlin" }, remoteEnv: { ISLET_REGION: null, ISLET_URL: "http://elsewhere" } },
       }),
     );
-    expect(baseEnv(inputs, { HANGAR_OWNER: "image", PATH: "/usr/bin" }, user)).toMatchObject({
-      HANGAR_ENV_ID: "env-1",
-      HANGAR_ENV_NAME: "my-app",
-      HANGAR_OWNER: "alice",
-      HANGAR_URL: "https://hangar.test",
-      HANGAR_REGION: "eu-de",
+    expect(baseEnv(inputs, { ISLET_OWNER: "image", PATH: "/usr/bin" }, user)).toMatchObject({
+      ISLET_ENV_ID: "env-1",
+      ISLET_ENV_NAME: "my-app",
+      ISLET_OWNER: "alice",
+      ISLET_URL: "https://islet.test",
+      ISLET_REGION: "eu-de",
       TZ: "Europe/Berlin",
     });
     const plain = parseInputs(JSON.stringify(base));

@@ -21,14 +21,14 @@ describe("the console's cookie session", () => {
     await client.tokens.revoke("tok_1").catch(() => undefined);
     const [, get] = fetchImpl.mock.calls[1]!;
     const [, del] = fetchImpl.mock.calls[2]!;
-    expect((get!.headers as Record<string, string>)["x-hangar-csrf"]).toBeUndefined();
-    expect((del!.headers as Record<string, string>)["x-hangar-csrf"]).toBe(session.csrf);
+    expect((get!.headers as Record<string, string>)["x-islet-csrf"]).toBeUndefined();
+    expect((del!.headers as Record<string, string>)["x-islet-csrf"]).toBe(session.csrf);
     expect(del!.credentials).toBe("same-origin");
 
     // Nothing of it in web storage, and a legacy bearer session there is cleared.
-    window.localStorage.setItem("hangar.session", JSON.stringify({ token: "hgs_old" }));
+    window.localStorage.setItem("islet.session", JSON.stringify({ token: "hgs_old" }));
     saveSession(started);
-    expect(window.localStorage.getItem("hangar.session")).toBeNull();
+    expect(window.localStorage.getItem("islet.session")).toBeNull();
     expect(JSON.stringify({ ...window.localStorage, ...window.sessionStorage })).not.toContain(session.csrf);
     clearSession();
     expect(loadSession()).toBeUndefined();

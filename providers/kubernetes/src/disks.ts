@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { HangarError, type DiskSource, type ProbeCheck, type ProbeResult, type ProbeScope } from "@hangar/protocol";
+import { IsletError, type DiskSource, type ProbeCheck, type ProbeResult, type ProbeScope } from "@islet/protocol";
 import type { KubernetesConfig } from "./config.ts";
 import type { KubeClient, KubeObject } from "./kube.ts";
 import { LABEL, paths } from "./manifests.ts";
@@ -30,7 +30,7 @@ export interface DiskContext {
   pollMs?: number;
 }
 
-const is = (error: unknown, ...codes: string[]) => error instanceof HangarError && codes.includes(error.code);
+const is = (error: unknown, ...codes: string[]) => error instanceof IsletError && codes.includes(error.code);
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** Whether this identity may `verb` `resource` in the namespace (a SelfSubjectAccessReview). */
@@ -166,7 +166,7 @@ async function tryForReal(ctx: DiskContext, sc: StorageClass, want: { clone: boo
   if (!sc.unreadable && sc.binding !== "Immediate") return { clone: untried, snapshot: untried };
   const ns = ctx.config.namespace;
   // The time orders them for a reader; the random part keeps two probes started in the same millisecond apart.
-  const id = `hangar-probe-${ctx.now().toString(36)}-${randomBytes(3).toString("hex")}`;
+  const id = `islet-probe-${ctx.now().toString(36)}-${randomBytes(3).toString("hex")}`;
   const labels = { [LABEL.managed]: "true", [LABEL.role]: PROBE_ROLE };
   const claim = (name: string, dataSource?: Record<string, string>): KubeObject => ({
     apiVersion: "v1",
@@ -230,7 +230,7 @@ export interface PreparedSource {
   minStorage?: string | undefined;
 }
 
-const unsupported = (reason: string) => new HangarError("unsupported", reason, { retryable: false });
+const unsupported = (reason: string) => new IsletError("unsupported", reason, { retryable: false });
 
 /** Turns an RBAC refusal or a missing API into `unsupported`, which the broker falls back from. */
 async function asUnsupported<T>(fn: () => Promise<T>, what: string): Promise<T> {
@@ -253,7 +253,7 @@ export async function prepareSource(ctx: DiskContext, source: DiskSource, newEnv
     const claimName = await sourceDisk();
     if (!claimName) throw unsupported("the source environment has no disk of its own to clone (it is on a shared volume, or not persistent)");
     const pvc = await ctx.kube.request<KubeObject | undefined>("GET", `${paths.pvcs(ns)}/${claimName}`, undefined, { allow404: true });
-    if (!pvc) throw new HangarError("not_found", `the source environment's disk ${claimName} is gone`);
+    if (!pvc) throw new IsletError("not_found", `the source environment's disk ${claimName} is gone`);
     const className = (pvc.spec as { storageClassName?: string } | undefined)?.storageClassName;
     const sc = await storageClass(ctx, className);
     if (sc.provisioner && (await isCsi(ctx, sc.provisioner)) === false) throw unsupported(notCsi(sc));
@@ -264,7 +264,7 @@ export async function prepareSource(ctx: DiskContext, source: DiskSource, newEnv
   if (source.handle) {
     const read = () => asUnsupported(() => ctx.kube.request<KubeObject | undefined>("GET", `${volumeSnapshots(ns)}/${source.handle}`, undefined, { allow404: true }), "read volumesnapshots");
     let vs = await read();
-    if (!vs) throw new HangarError("not_found", `disk snapshot ${source.handle} not found`);
+    if (!vs) throw new IsletError("not_found", `disk snapshot ${source.handle} not found`);
     // A disk made from a snapshot the controller reports an error for, or one not ready yet, never binds: it is
     // refused, or waited for, before anything is made (so a restore's old disk stays until then).
     const wait = ctx.probeWaitMs ?? 300_000;
@@ -273,10 +273,10 @@ export async function prepareSource(ctx: DiskContext, source: DiskSource, newEnv
       const state = vs!.status as { readyToUse?: boolean; error?: { message?: string } } | undefined;
       return state?.readyToUse ? { done: true } : state?.error?.message ? { done: false, error: state.error.message } : { done: false };
     });
-    if (ready.error) throw new HangarError("conflict", `disk snapshot ${source.handle} failed: ${ready.error.slice(0, 500)}; it cannot be restored or forked from`, { retryable: false });
-    if (!ready.done) throw new HangarError("backend_unavailable", `disk snapshot ${source.handle} was not ready within ${Math.round(wait / 1000)} s; try again once it is`);
-    const size = (vs.status as { restoreSize?: string } | undefined)?.restoreSize ?? vs.metadata.annotations?.["hangar.dev/size"];
-    const className = vs.metadata.annotations?.["hangar.dev/storage-class"];
+    if (ready.error) throw new IsletError("conflict", `disk snapshot ${source.handle} failed: ${ready.error.slice(0, 500)}; it cannot be restored or forked from`, { retryable: false });
+    if (!ready.done) throw new IsletError("backend_unavailable", `disk snapshot ${source.handle} was not ready within ${Math.round(wait / 1000)} s; try again once it is`);
+    const size = (vs.status as { restoreSize?: string } | undefined)?.restoreSize ?? vs.metadata.annotations?.["islet.dev/size"];
+    const className = vs.metadata.annotations?.["islet.dev/storage-class"];
     return { dataSource: { apiGroup: SNAPSHOT_GROUP, kind: "VolumeSnapshot", name: source.handle }, ...(className ? { storageClassName: className } : {}), ...(size ? { minStorage: size } : {}) };
   }
   const claimName = await sourceDisk();
@@ -293,7 +293,7 @@ export async function snapshotOf(ctx: DiskContext, claimName: string, name: stri
   const ns = ctx.config.namespace;
   if (!(await hasSnapshotApi(ctx))) throw unsupported(NO_SNAPSHOT_API);
   const pvc = await ctx.kube.request<KubeObject | undefined>("GET", `${paths.pvcs(ns)}/${claimName}`, undefined, { allow404: true });
-  if (!pvc) throw new HangarError("not_found", `disk ${claimName} is gone`);
+  if (!pvc) throw new IsletError("not_found", `disk ${claimName} is gone`);
   const className = (pvc.spec as { storageClassName?: string } | undefined)?.storageClassName;
   const size = (pvc.spec as { resources?: { requests?: { storage?: string } } }).resources?.requests?.storage;
   const sc = await storageClass(ctx, className);
@@ -304,7 +304,7 @@ export async function snapshotOf(ctx: DiskContext, claimName: string, name: stri
       ctx.kube.request<KubeObject>("POST", volumeSnapshots(ns), {
         apiVersion: `${SNAPSHOT_GROUP}/v1`,
         kind: "VolumeSnapshot",
-        metadata: { name, namespace: ns, labels, annotations: { ...(className ? { "hangar.dev/storage-class": className } : {}), ...(size ? { "hangar.dev/size": size } : {}) } },
+        metadata: { name, namespace: ns, labels, annotations: { ...(className ? { "islet.dev/storage-class": className } : {}), ...(size ? { "islet.dev/size": size } : {}) } },
         spec: { source: { persistentVolumeClaimName: claimName }, ...(snapshotClass && snapshotClass !== "forbidden" ? { volumeSnapshotClassName: snapshotClass } : {}) },
       }),
     "create volumesnapshots",

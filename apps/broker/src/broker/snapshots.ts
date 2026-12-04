@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { HangarError, durationMs, storeLabel, type Policy, type Snapshot } from "@hangar/protocol";
-import { parseSize, sha256 } from "@hangar/core";
-import { addPersonal, scrubPersonal, type Logger } from "@hangar/telemetry";
+import { IsletError, durationMs, storeLabel, type Policy, type Snapshot } from "@islet/protocol";
+import { parseSize, sha256 } from "@islet/core";
+import { addPersonal, scrubPersonal, type Logger } from "@islet/telemetry";
 import { StoreGone, type EnvRow, type SnapshotRow, type Store } from "./store.ts";
 import { Readable } from "node:stream";
 import type { ArchiveStream, SnapshotStore } from "./snapshot-store.ts";
@@ -45,13 +45,13 @@ export const snapshotView = (row: SnapshotRow): Snapshot => ({
 });
 
 /** A light snapshot's store failed it: not a reason to fail everything else (a bucket whose keys stopped working). */
-const storeFailure = (row: SnapshotRow, error: unknown) => row.kind !== "disk" && !(error instanceof HangarError && error.code === "internal");
+const storeFailure = (row: SnapshotRow, error: unknown) => row.kind !== "disk" && !(error instanceof IsletError && error.code === "internal");
 
 /**
  * The snapshot an environment was created to restore will never come: its row or its archive is gone. Answered
  * 410, so the environment's restore step stops asking at once and says why, rather than wait for it.
  */
-export class RestoreGone extends HangarError {
+export class RestoreGone extends IsletError {
   constructor(message: string) {
     super("not_found", message, { retryable: false });
   }
@@ -88,7 +88,7 @@ export class Snapshots {
   async #archive(row: SnapshotRow): Promise<Buffer> {
     const store = await this.#storeOf(row, "read");
     const body = await store.get(row.key);
-    if (!body) throw new HangarError("not_found", `snapshot ${row.id} is gone from ${await this.#label(row)}`);
+    if (!body) throw new IsletError("not_found", `snapshot ${row.id} is gone from ${await this.#label(row)}`);
     return body;
   }
 
@@ -96,13 +96,13 @@ export class Snapshots {
   async #stream(row: SnapshotRow): Promise<ArchiveStream> {
     const store = await this.#storeOf(row, "read");
     const opened = store.open ? await store.open(row.key) : await store.get(row.key).then((body) => body && { body: Readable.from([body]), size: body.length });
-    if (!opened) throw new HangarError("not_found", `snapshot ${row.id} is gone from ${await this.#label(row)}`);
+    if (!opened) throw new IsletError("not_found", `snapshot ${row.id} is gone from ${await this.#label(row)}`);
     return opened;
   }
 
   async #label(row: SnapshotRow): Promise<string> {
     const label = await this.#o.stores.label(row.store);
-    return label === "This Hangar's store" ? `the ${row.store ?? this.kind} store` : label === "Hosted" ? "the hosted store" : label;
+    return label === "This Islet's store" ? `the ${row.store ?? this.kind} store` : label === "Hosted" ? "the hosted store" : label;
   }
 
   /** Whether `row`'s archive can be reached from here (a disk snapshot's is the provider's). */
@@ -114,8 +114,8 @@ export class Snapshots {
     const store = await this.#o.stores.open(row.store);
     if (store) return store;
     // A broker kind of its own (filesystem, s3) from before a change of broker.yaml.
-    if (storeLabel(row.store) === "This Hangar's store") throw new HangarError("conflict", `snapshot ${row.id} is in the ${row.store} store, but this broker now uses the ${this.kind} store; configure the ${row.store} store again to ${verb} it`);
-    throw new HangarError("conflict", `snapshot ${row.id} is in ${await this.#label(row)}, which is not set up on this broker now; set it up again to ${verb} it`);
+    if (storeLabel(row.store) === "This Islet's store") throw new IsletError("conflict", `snapshot ${row.id} is in the ${row.store} store, but this broker now uses the ${this.kind} store; configure the ${row.store} store again to ${verb} it`);
+    throw new IsletError("conflict", `snapshot ${row.id} is in ${await this.#label(row)}, which is not set up on this broker now; set it up again to ${verb} it`);
   }
 
   /**
@@ -146,7 +146,7 @@ export class Snapshots {
   }
 
   #mustBeEnabled(): void {
-    if (!this.enabled) throw new HangarError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)");
+    if (!this.enabled) throw new IsletError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)");
   }
 
   /** PUT /v1/environment/snapshot: an environment stores a snapshot of itself. */
@@ -159,7 +159,7 @@ export class Snapshots {
     try {
       return await this.#upload(env, reason, body);
     } catch (error) {
-      const wrapped = HangarError.wrap(error);
+      const wrapped = IsletError.wrap(error);
       wrapped.message = scrubPersonal(wrapped.message);
       throw wrapped;
     }
@@ -171,13 +171,13 @@ export class Snapshots {
     // too while it is rolled back, before its credential is revoked.
     const move = env.move;
     if ((move?.phase === "creating" || move?.phase === "rolling_back") &&env.providerScope === move.target.scope && env.providerOwner === move.target.owner && env.provider === move.target.name) {
-      throw new HangarError("conflict", "this environment is still moving onto another provider; it takes snapshots again once the move is done", { retryable: true });
+      throw new IsletError("conflict", "this environment is still moving onto another provider; it takes snapshots again once the move is done", { retryable: true });
     }
     // Bundles older than the broker still say `stop` for the snapshot taken as an environment pauses.
     if (reason === "stop") reason = "pause";
-    if (!SNAPSHOT_REASONS.has(reason)) throw new HangarError("invalid_spec", "the snapshot reason must be pause, periodic or manual");
-    if (body.length === 0) throw new HangarError("invalid_spec", "the snapshot is empty");
-    if (body.length > this.maxBytes) throw new HangarError("quota_exceeded", `the snapshot is larger than ${this.#o.policy.snapshots.maxSize} (policy snapshots.maxSize)`);
+    if (!SNAPSHOT_REASONS.has(reason)) throw new IsletError("invalid_spec", "the snapshot reason must be pause, periodic or manual");
+    if (body.length === 0) throw new IsletError("invalid_spec", "the snapshot is empty");
+    if (body.length > this.maxBytes) throw new IsletError("quota_exceeded", `the snapshot is larger than ${this.#o.policy.snapshots.maxSize} (policy snapshots.maxSize)`);
     const id = newSnapshotId();
     const key = `${sha256(env.owner).slice(0, 16)}/${env.envId}/${id}.tar.gz`;
     const target = await this.#o.stores.choose(env);
@@ -215,9 +215,9 @@ export class Snapshots {
     } catch (error) {
       await target.store.delete(row.key).catch((cleanup: unknown) => {
         // Its record failed and its archive could not be taken back: it stays in the store with no row (review 6a r3).
-        this.#o.logger?.warn("A snapshot's archive could not be deleted after its record failed; it remains in its store", { snapshot_ids: [row.id], env_id: row.envId, error_code: HangarError.wrap(cleanup).code });
+        this.#o.logger?.warn("A snapshot's archive could not be deleted after its record failed; it remains in its store", { snapshot_ids: [row.id], env_id: row.envId, error_code: IsletError.wrap(cleanup).code });
       });
-      if (error instanceof StoreGone) throw new HangarError("conflict", `the snapshot's bucket was ${error.changed ? "changed" : "removed"} while the snapshot was being stored; it was not kept`, { retryable: true });
+      if (error instanceof StoreGone) throw new IsletError("conflict", `the snapshot's bucket was ${error.changed ? "changed" : "removed"} while the snapshot was being stored; it was not kept`, { retryable: true });
       throw error;
     }
   }
@@ -235,9 +235,9 @@ export class Snapshots {
   }
 
   async #keep(row: SnapshotRow, error: unknown): Promise<void> {
-    const why = HangarError.wrap(error).message;
+    const why = IsletError.wrap(error).message;
     await this.#o.store.setSnapshotUnreachable(row.id, why);
-    this.#o.logger?.warn("A snapshot's store could not be reached to delete it; it is kept and tried again later", { snapshot_ids: [row.id], env_id: row.envId, error_code: HangarError.wrap(error).code });
+    this.#o.logger?.warn("A snapshot's store could not be reached to delete it; it is kept and tried again later", { snapshot_ids: [row.id], env_id: row.envId, error_code: IsletError.wrap(error).code });
   }
 
   /**
@@ -277,7 +277,7 @@ export class Snapshots {
     try {
       await this.#record(row, target, namedMax);
     } catch (error) {
-      if ((error as { code?: string }).code === "23505") throw new HangarError("conflict", `the environment already has a snapshot named ${name}`, { path: "name" });
+      if ((error as { code?: string }).code === "23505") throw new IsletError("conflict", `the environment already has a snapshot named ${name}`, { path: "name" });
       throw error;
     }
     return row;
@@ -289,7 +289,7 @@ export class Snapshots {
     try {
       await this.#o.store.insertSnapshot(full, namedMax);
     } catch (error) {
-      if ((error as { code?: string }).code === "23505") throw new HangarError("conflict", `the environment already has a snapshot named ${row.name}`, { path: "name" });
+      if ((error as { code?: string }).code === "23505") throw new IsletError("conflict", `the environment already has a snapshot named ${row.name}`, { path: "name" });
       throw error;
     }
     return full;
@@ -308,7 +308,7 @@ export class Snapshots {
     const row = await this.#o.store.getSnapshot(env.restoreFrom);
     if (!row) throw new RestoreGone(`the snapshot to restore (${env.restoreFrom}) was deleted`);
     const archive = await this.#stream(row).catch((error: unknown) => {
-      throw error instanceof HangarError && error.code === "not_found" ? new RestoreGone(error.message) : error;
+      throw error instanceof IsletError && error.code === "not_found" ? new RestoreGone(error.message) : error;
     });
     // Called once the whole archive has gone out (review 6a r3 S1): only then may a fork's starting copy go, once it
     // has one of its own. A restore cut off partway leaves it, for the environment to ask again.
@@ -345,11 +345,11 @@ export class Snapshots {
    * Forgets a snapshot without reaching its archive: the row goes, and the archive may stay in its store (the
    * owner's bucket, or the provider's disk snapshot) for them to remove there. Only for one whose store failed it: a
    * delete that store refused (`unreachable`), or a bucket no longer set up here. Never for the hosted store or the
-   * broker's own, whose archives are Hangar's to delete: forgetting one there would free quota and keep the bytes.
+   * broker's own, whose archives are Islet's to delete: forgetting one there would free quota and keep the bytes.
    */
   async forget(row: SnapshotRow): Promise<string> {
     const why = await this.#unforgettable(row);
-    if (why) throw new HangarError("conflict", why, { retryable: false });
+    if (why) throw new IsletError("conflict", why, { retryable: false });
     await this.#o.store.deleteSnapshot(row.id);
     if (row.kind === "disk") return `forgot snapshot ${row.id}; its disk snapshot may remain on its provider`;
     return `forgot snapshot ${row.id}; its archive may remain in ${await this.#label(row)}, at ${row.key}`;
@@ -359,7 +359,7 @@ export class Snapshots {
   async #unforgettable(row: SnapshotRow): Promise<string | undefined> {
     const remove = "delete it instead";
     if (row.kind === "disk") return row.unreachable ? undefined : `snapshot ${row.id} can be reached on its provider: ${remove}`;
-    if (!row.store?.startsWith("bucket:")) return `snapshot ${row.id} is in ${await this.#label(row)}, which Hangar deletes from itself: ${remove}`;
+    if (!row.store?.startsWith("bucket:")) return `snapshot ${row.id} is in ${await this.#label(row)}, which Islet deletes from itself: ${remove}`;
     if (row.unreachable || !(await this.#here(row))) return undefined;
     return `snapshot ${row.id}'s bucket has not failed to delete it: ${remove}, and forget it only if that fails`;
   }
@@ -381,7 +381,7 @@ export class Snapshots {
 
   async #remove(row: SnapshotRow): Promise<void> {
     if (row.kind === "disk") {
-      if (!this.#o.deleteDisk) throw new HangarError("internal", "this broker cannot delete disk snapshots");
+      if (!this.#o.deleteDisk) throw new IsletError("internal", "this broker cannot delete disk snapshots");
       await this.#o.deleteDisk(row);
     } else {
       // Deleting the row alone would strand the archive in the other store, so neither goes.
@@ -404,7 +404,7 @@ export class Snapshots {
       try {
         if (await this.#removeOrKeep(row)) removed.push(row.id);
       } catch (error) {
-        this.#o.logger?.warn("Could not prune a snapshot; it is kept and tried again on the next pass", { snapshot_ids: [row.id], env_id: row.envId, error_code: HangarError.wrap(error).code });
+        this.#o.logger?.warn("Could not prune a snapshot; it is kept and tried again on the next pass", { snapshot_ids: [row.id], env_id: row.envId, error_code: IsletError.wrap(error).code });
       }
     }
     return removed;

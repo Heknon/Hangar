@@ -19,15 +19,15 @@ const HTTP_STATUS: Record<ErrorCode, number> = {
   internal: 500,
 };
 
-/** The one error type every Hangar component throws and every transport serializes. */
-export class HangarError extends Error {
+/** The one error type every Islet component throws and every transport serializes. */
+export class IsletError extends Error {
   readonly code: ErrorCode;
   readonly path: string | undefined;
   readonly retryable: boolean;
 
   constructor(code: ErrorCode, message: string, options: { path?: string; retryable?: boolean; cause?: unknown } = {}) {
     super(message, { cause: options.cause });
-    this.name = "HangarError";
+    this.name = "IsletError";
     this.code = code;
     this.path = options.path;
     this.retryable = options.retryable ?? RETRYABLE.has(code);
@@ -46,13 +46,13 @@ export class HangarError extends Error {
     };
   }
 
-  static from(body: ErrorBody): HangarError {
-    return new HangarError(body.code, body.message, { retryable: body.retryable, ...(body.path === undefined ? {} : { path: body.path }) });
+  static from(body: ErrorBody): IsletError {
+    return new IsletError(body.code, body.message, { retryable: body.retryable, ...(body.path === undefined ? {} : { path: body.path }) });
   }
 
-  static wrap(cause: unknown): HangarError {
-    if (cause instanceof HangarError) return cause;
+  static wrap(cause: unknown): IsletError {
+    if (cause instanceof IsletError) return cause;
     const message = cause instanceof Error ? cause.message : String(cause);
-    return new HangarError("internal", message, { cause });
+    return new IsletError("internal", message, { cause });
   }
 }

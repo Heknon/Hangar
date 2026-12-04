@@ -1,20 +1,20 @@
 import { join } from "node:path";
 
 export function bundlePaths(env: NodeJS.ProcessEnv = process.env) {
-  const run = env.HANGAR_RUN_DIR ?? "/run/hangar";
-  const home = env.HANGAR_HOME ?? "/opt/hangar";
+  const run = env.ISLET_RUN_DIR ?? "/run/islet";
+  const home = env.ISLET_HOME ?? "/opt/islet";
   return {
     run,
     home,
-    inputs: env.HANGAR_INPUTS ?? join(run, "inputs.json"),
+    inputs: env.ISLET_INPUTS ?? join(run, "inputs.json"),
     secrets: join(run, "secrets"),
     logs: join(run, "logs"),
     activity: join(run, "activity"),
     /** The control runtime's own files, owned by remoteUser: the name a rename pushed (`name`). */
     control: join(run, "control"),
-    /** Environment networks, owned by remoteUser: the control runtime's Noise key and the peers' names (`hosts`, HANGAR_PEERS). */
+    /** Environment networks, owned by remoteUser: the control runtime's Noise key and the peers' names (`hosts`, ISLET_PEERS). */
     network: join(run, "network"),
-    /** The workload identity token the control runtime keeps fresh (`token`, HANGAR_IDENTITY_TOKEN_FILE), owned by remoteUser. */
+    /** The workload identity token the control runtime keeps fresh (`token`, ISLET_IDENTITY_TOKEN_FILE), owned by remoteUser. */
     identity: join(run, "identity"),
     report: join(run, "bootstrap.json"),
     materialized: join(run, "materialized.json"),
@@ -23,9 +23,9 @@ export function bundlePaths(env: NodeJS.ProcessEnv = process.env) {
     forge: join(run, "forge"),
     runtimes: join(home, "runtimes"),
     toolsBin: join(home, "tools", "bin"),
-    gitHelper: join(home, "bin", "git-credential-hangar"),
-    /** The environment's broker credential, readable by remoteUser: hangar zone uses it. Rewritten every start. */
-    access: join(run, "hangar-access.json"),
+    gitHelper: join(home, "bin", "git-credential-islet"),
+    /** The environment's broker credential, readable by remoteUser: islet zone uses it. Rewritten every start. */
+    access: join(run, "islet-access.json"),
   };
 }
 export type BundlePaths = ReturnType<typeof bundlePaths>;

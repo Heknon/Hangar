@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
-import { signRequest } from "@hangar/aws";
+import { signRequest } from "@islet/aws";
 import { filesystemStore, s3Store } from "./snapshot-store.ts";
 
 const EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -28,7 +28,7 @@ describe("SigV4", () => {
 });
 
 describe("stores", () => {
-  const dir = mkdtempSync(join(tmpdir(), "hangar-snapshots-"));
+  const dir = mkdtempSync(join(tmpdir(), "islet-snapshots-"));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   it("filesystem: put, get, delete, and refuses keys that escape", async () => {
@@ -56,12 +56,12 @@ describe("stores", () => {
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     const port = (server.address() as AddressInfo).port;
-    const store = s3Store({ endpoint: `http://127.0.0.1:${port}`, region: "us-east-1", bucket: "snaps", prefix: "hangar/", forcePathStyle: true, credentials: () => AWS_EXAMPLE });
+    const store = s3Store({ endpoint: `http://127.0.0.1:${port}`, region: "us-east-1", bucket: "snaps", prefix: "islet/", forcePathStyle: true, credentials: () => AWS_EXAMPLE });
     await store.put("o/env-1/s.tar.gz", Buffer.from("archive"));
     expect(await store.get("o/env-1/s.tar.gz")).toEqual(Buffer.from("archive"));
     await store.delete("o/env-1/s.tar.gz");
     expect(await store.get("o/env-1/s.tar.gz")).toBeUndefined();
-    expect(seen.map((r) => `${r.method} ${r.url}`)).toEqual(["PUT /snaps/hangar/o/env-1/s.tar.gz", "GET /snaps/hangar/o/env-1/s.tar.gz", "DELETE /snaps/hangar/o/env-1/s.tar.gz", "GET /snaps/hangar/o/env-1/s.tar.gz"]);
+    expect(seen.map((r) => `${r.method} ${r.url}`)).toEqual(["PUT /snaps/islet/o/env-1/s.tar.gz", "GET /snaps/islet/o/env-1/s.tar.gz", "DELETE /snaps/islet/o/env-1/s.tar.gz", "GET /snaps/islet/o/env-1/s.tar.gz"]);
     expect(seen[0]!.auth).toMatch(/^AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE\/\d{8}\/us-east-1\/s3\/aws4_request, SignedHeaders=content-length;content-type;host;x-amz-content-sha256;x-amz-date, Signature=[0-9a-f]{64}$/);
 
     const hosted: string[] = [];

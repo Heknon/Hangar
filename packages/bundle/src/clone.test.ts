@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { ASKPASS, cloneCommands, cloneRepo } from "./clone.ts";
 
-const temp = () => mkdtempSync(join(tmpdir(), "hangar-clone-"));
+const temp = () => mkdtempSync(join(tmpdir(), "islet-clone-"));
 
 describe("clone", () => {
   it("uses --branch for names and a detached checkout for commit SHAs, never a credential in the URL", () => {
@@ -17,8 +17,8 @@ describe("clone", () => {
       ["git", "-c", "credential.helper=", "clone", "--", "https://x/y.git", "/w"],
       ["git", "-C", "/w", "checkout", "--detach", sha],
     ]);
-    expect(cloneCommands("https://x/y.git", undefined, "/w", "/opt/hangar/bin/git-credential-hangar")).toEqual([
-      ["git", "-c", "credential.helper=", "-c", "credential.helper=/opt/hangar/bin/git-credential-hangar", "clone", "--", "https://x/y.git", "/w"],
+    expect(cloneCommands("https://x/y.git", undefined, "/w", "/opt/islet/bin/git-credential-islet")).toEqual([
+      ["git", "-c", "credential.helper=", "-c", "credential.helper=/opt/islet/bin/git-credential-islet", "clone", "--", "https://x/y.git", "/w"],
     ]);
   });
 
@@ -26,7 +26,7 @@ describe("clone", () => {
     const dir = temp();
     writeFileSync(join(dir, "askpass"), ASKPASS, { mode: 0o700 });
     writeFileSync(join(dir, "token"), "glpat-xyz", { mode: 0o400 });
-    const env = { ...process.env, HANGAR_GIT_USERNAME: "oauth2", HANGAR_GIT_SECRET_FILE: join(dir, "token") };
+    const env = { ...process.env, ISLET_GIT_USERNAME: "oauth2", ISLET_GIT_SECRET_FILE: join(dir, "token") };
     expect(execFileSync(join(dir, "askpass"), ["Username for 'https://gitlab.example.com': "], { env }).toString()).toBe("oauth2\n");
     expect(execFileSync(join(dir, "askpass"), ["Password for 'https://oauth2@gitlab.example.com': "], { env }).toString()).toBe("glpat-xyz");
   });

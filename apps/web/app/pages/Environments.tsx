@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from "react";
-import { CONTROL_RUNTIME, EnvironmentName, type Endpoint, type Environment, type PauseDescriptor, type Resumable, type Snapshot, type State, type ZoneCeiling } from "@hangar/protocol";
+import { CONTROL_RUNTIME, EnvironmentName, type Endpoint, type Environment, type PauseDescriptor, type Resumable, type Snapshot, type State, type ZoneCeiling } from "@islet/protocol";
 import { api, describeError, isApiError, type EnvironmentDetail } from "../lib/api.ts";
 import { applyEvent, filtersFrom, hasFilters, listQuery, STATE_FILTERS, type EnvFilters, type EnvPage, type StateFilter } from "../lib/envlist.ts";
 import { watchEnvironment, watchEnvironments } from "../lib/sse.ts";
@@ -218,7 +218,7 @@ function LiveEnvironments({ envId }: { envId: string | undefined }) {
           }
         >
           <p>
-            Create one here, or from a terminal with <code>hangar new my-app</code>.
+            Create one here, or from a terminal with <code>islet new my-app</code>.
           </p>
           <p className="muted">
             Nowhere to run it? <Link href="/providers/new">Add a Kubernetes or OpenShift namespace</Link> as a provider.
@@ -717,8 +717,8 @@ function DeletedEnvironments() {
 
 /** What recreating brings back, so the confirmation is specific. */
 function RecreateSummary({ env }: { env: EnvironmentDetail }) {
-  const spec = env.spec as { image?: string; customizations?: { hangar?: { repo?: { url: string; ref?: string } } } } | undefined;
-  const repo = spec?.customizations?.hangar?.repo;
+  const spec = env.spec as { image?: string; customizations?: { islet?: { repo?: { url: string; ref?: string } } } } | undefined;
+  const repo = spec?.customizations?.islet?.repo;
   return (
     <div className="stack-sm">
       <p>A new environment, with a new ID, from the spec this one was created with. Policy and your secrets are applied as they are today; the workspace starts fresh.</p>
@@ -892,7 +892,7 @@ function EnvironmentDrawer({
             </dd>
           </dl>
           {(() => {
-            const ceiling = (env.spec?.customizations as { hangar?: { zones?: ZoneCeiling } } | undefined)?.hangar?.zones;
+            const ceiling = (env.spec?.customizations as { islet?: { zones?: ZoneCeiling } } | undefined)?.islet?.zones;
             return <ZonesSection envId={env.envId} ceiling={ceiling} envActive={env.state !== "paused" && env.state !== "pausing"} refresh={env.state} />;
           })()}
           <CostSection env={env} />
@@ -1113,7 +1113,7 @@ export function canConnect(env: Pick<Environment, "state" | "running">, alwaysOn
   return !env.running || env.running.some((r) => r.kind !== "none" && !alwaysOn.includes(r.name));
 }
 
-/** The runtimes the broker runs in every environment (control): Hangar's own, never listed as what an environment runs. */
+/** The runtimes the broker runs in every environment (control): Islet's own, never listed as what an environment runs. */
 export function useAlwaysOn(): readonly string[] {
   const hello = useResource(() => getHello(), []);
   return hello.data?.runtimes.filter((r) => r.always).map((r) => r.name) ?? [CONTROL_RUNTIME];
@@ -1137,7 +1137,7 @@ export function RuntimeList({ env, alwaysOn = [CONTROL_RUNTIME] }: { env: Pick<E
   }
   const running = env.running.filter((r) => !alwaysOn.includes(r.name));
   const skipped = env.skipped ?? [];
-  if (!running.length && !skipped.length) return <span className="muted small">None besides control: reach it with <code>hangar shell</code> or <code>hangar run</code></span>;
+  if (!running.length && !skipped.length) return <span className="muted small">None besides control: reach it with <code>islet shell</code> or <code>islet run</code></span>;
   return (
     <ul className="runtime-list">
       {running.map((r) => (
@@ -1189,7 +1189,7 @@ export function ConnectDialog({ envId, onClose }: { envId: string | undefined; o
           <Callout tone="info" title="Nothing to connect to from here">
             <p>
               This environment runs nothing that takes connections, such as <code>t3-server</code>, <code>code-server</code> or <code>sshd</code>. Reach it from a terminal with{" "}
-              <code>hangar shell</code>, or create one that runs them.
+              <code>islet shell</code>, or create one that runs them.
             </p>
             <p>
               <Button size="sm" onClick={() => (onClose(), setQuery({ new: "1" }))}>
@@ -1214,7 +1214,7 @@ export function ConnectDialog({ envId, onClose }: { envId: string | undefined; o
 
 function EndpointCard({ endpoint }: { endpoint: Endpoint }) {
   if (endpoint.kind === "ws") {
-    const openUrl = endpoint.token ? `${endpoint.url.replace(/^ws(s?):/, "http$1:")}${endpoint.url.includes("?") ? "&" : "?"}hangar_token=${encodeURIComponent(endpoint.token)}` : endpoint.url.replace(/^ws(s?):/, "http$1:");
+    const openUrl = endpoint.token ? `${endpoint.url.replace(/^ws(s?):/, "http$1:")}${endpoint.url.includes("?") ? "&" : "?"}islet_token=${encodeURIComponent(endpoint.token)}` : endpoint.url.replace(/^ws(s?):/, "http$1:");
     return (
       <section className="endpoint card-inset">
         <header className="endpoint-head">

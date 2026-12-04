@@ -1,10 +1,10 @@
 # Pricing and currencies
 
-This page covers two things: what Hangar's hosted service charges, and how Hangar estimates and records what your environments cost on your own providers.
+This page covers two things: what Islet's hosted service charges, and how Islet estimates and records what your environments cost on your own providers.
 
 ## Plans
 
-Self-hosted Hangar is free and complete: MIT licensed, no license key, no seat limit and no feature held back. It never calls a payment provider.
+Self-hosted Islet is free and complete: MIT licensed, no license key, no seat limit and no feature held back. It never calls a payment provider.
 
 The hosted service is a free beta. Every account gets the Team features, nothing asks for a card, and quotas still apply. When payments start, org owners get at least 30 days' notice by email and in the console first.
 
@@ -20,16 +20,16 @@ The planned prices once the beta ends:
 | Team cost dashboards, budgets and caps | No | Yes |
 | SSO and audit log export | No | Yes |
 
-Hangar charges for team features, never for usage. Environments run in your own cloud accounts and on your own machines, and you pay those providers directly. Hangar adds nothing to their prices. Losing a paid plan never stops, deletes or locks a running environment; team features stop accepting new actions.
+Islet charges for team features, never for usage. Environments run in your own cloud accounts and on your own machines, and you pay those providers directly. Islet adds nothing to their prices. Losing a paid plan never stops, deletes or locks a running environment; team features stop accepting new actions.
 
 ## Cost estimates
 
-Before `hangar new` creates anything, it prints what the environment is estimated to cost an hour on the provider it picked. `hangar spec` shows the same for every provider you can use, without creating anything.
+Before `islet new` creates anything, it prints what the environment is estimated to cost an hour on the provider it picked. `islet spec` shows the same for every provider you can use, without creating anything.
 
 An estimate comes from the first of these sources that can price the spec, in the order the operator's policy lists them:
 
 - **live**: the cloud's own price list, fetched and cached for a day. AWS and Hetzner have one.
-- **bundled**: sample prices shipped with Hangar, labelled "sample prices as of 2026-11-01". They cover AWS in us-east-1, us-west-2, eu-west-1, eu-central-1 and ap-southeast-1, and Hetzner in fsn1, nbg1, hel1, ash, hil and sin. They need no network, so an air-gapped broker shows them.
+- **bundled**: sample prices shipped with Islet, labelled "sample prices as of 2026-11-01". They cover AWS in us-east-1, us-west-2, eu-west-1, eu-central-1 and ap-southeast-1, and Hetzner in fsn1, nbg1, hel1, ash, hil and sin. They need no network, so an air-gapped broker shows them.
 - **ratecard**: the operator's own rates per CPU-hour, GB of memory per hour and GB of disk per month, for Docker, SSH and Kubernetes capacity a team charges back for.
 
 Every amount says which source priced it. An environment nothing can price says why instead of showing zero.
@@ -51,36 +51,36 @@ cost:
 
 ## Accrued cost
 
-Hangar records each environment's states over time, with the rate that applied in each: compute and disk while it runs, the pause level's rate while it is paused, snapshot storage while it is archived. What an environment has cost so far is the sum of those intervals.
+Islet records each environment's states over time, with the rate that applied in each: compute and disk while it runs, the pause level's rate while it is paused, snapshot storage while it is archived. What an environment has cost so far is the sum of those intervals.
 
 ```sh
-hangar cost
-hangar cost my-app
+islet cost
+islet cost my-app
 ```
 
-`hangar cost` shows this month by environment, provider and template, with a forecast at today's rates to the month's end. With an environment's name it shows that environment's ledger, one line per state. Where the operator connects AWS billing, what AWS billed is shown next to the estimate.
+`islet cost` shows this month by environment, provider and template, with a forecast at today's rates to the month's end. With an environment's name it shows that environment's ledger, one line per state. Where the operator connects AWS billing, what AWS billed is shown next to the estimate.
 
 ## Budgets
 
 A budget is a monthly amount for you, an org or a template. It warns at thresholds (50%, 80% and 100% by default) in the console and through the `budget.warning` webhook event. With a hard cap, new environments and resumes in its scope are refused once it is used up; running environments keep running unless policy says to pause them.
 
 ```sh
-hangar budget set user 200 --thresholds 50,90
-hangar budget list
+islet budget set user 200 --thresholds 50,90
+islet budget list
 ```
 
 ## Currencies
 
-Hangar keeps amounts in one currency, US dollars unless the operator's policy sets another. A provider that prices in another currency, as Hetzner does in euros, is converted when its price is read, and the estimate keeps the original amount, the rate and its date.
+Islet keeps amounts in one currency, US dollars unless the operator's policy sets another. A provider that prices in another currency, as Hetzner does in euros, is converted when its price is read, and the estimate keeps the original amount, the rate and its date.
 
-You can see amounts in another currency. Hangar converts them for display only and marks them with `≈`; budgets, the ledger, reports and `--json` output stay in the stored currency.
+You can see amounts in another currency. Islet converts them for display only and marks them with `≈`; budgets, the ledger, reports and `--json` output stay in the stored currency.
 
 ```sh
-hangar currency set EUR
-hangar cost --currency GBP
+islet currency set EUR
+islet cost --currency GBP
 ```
 
-An org's admins can set the org's currency with `hangar currency set <code> --org <slug>`, and it applies when you look at the org's amounts.
+An org's admins can set the org's currency with `islet currency set <code> --org <slug>`, and it applies when you look at the org's amounts.
 
 The rates come from `cost.exchangeRates` in `broker.yaml`:
 

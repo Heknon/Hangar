@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { HangarError } from "@hangar/protocol";
+import { IsletError } from "@islet/protocol";
 import type { DevpodConfig } from "./config.ts";
 
 export interface RunResult {
@@ -33,7 +33,7 @@ export function runDevpod(inv: DevpodInvocation, args: string[], options: { stdi
     child.stderr.on("data", (chunk) => (stderr += chunk));
     child.on("error", (error) => {
       clearTimeout(timer);
-      reject(new HangarError("backend_unavailable", `could not run ${bin}: ${error.message}`));
+      reject(new IsletError("backend_unavailable", `could not run ${bin}: ${error.message}`));
     });
     child.on("close", (code) => {
       clearTimeout(timer);
@@ -53,9 +53,9 @@ export const lastLines = (text: string, n = 3) =>
     .slice(-n)
     .join(" | ");
 
-/** Inputs are written atomically into the workspace's /run/hangar tmpfs, where hangar environment boot waits. */
-export const DELIVER_INPUTS = "umask 077; cat > /run/hangar/.inputs.tmp && mv /run/hangar/.inputs.tmp /run/hangar/inputs.json";
-export const READ_BOOTSTRAP = "cat /run/hangar/bootstrap.json 2>/dev/null || true";
+/** Inputs are written atomically into the workspace's /run/islet tmpfs, where islet environment boot waits. */
+export const DELIVER_INPUTS = "umask 077; cat > /run/islet/.inputs.tmp && mv /run/islet/.inputs.tmp /run/islet/inputs.json";
+export const READ_BOOTSTRAP = "cat /run/islet/bootstrap.json 2>/dev/null || true";
 
 export const sshArgs = (workspace: string, user: string, command: string) => [
   "ssh",

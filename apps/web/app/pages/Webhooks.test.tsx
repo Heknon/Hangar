@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, mock } from "bun:test";
-import { WEBHOOK_EVENTS, type Webhook, type WebhookDelivery } from "@hangar/protocol";
+import { WEBHOOK_EVENTS, type Webhook, type WebhookDelivery } from "@islet/protocol";
 import { createClient } from "../lib/api.ts";
 import { DeliveryList, EVENT_GROUPS, PausedNotice, WebhookTable, deliveryOutcome } from "./Webhooks.tsx";
 
@@ -8,7 +8,7 @@ const NOW = Date.parse("2026-11-01T10:00:00Z");
 const noop = () => {};
 const actions = { onTest: noop, onDeliveries: noop, onRotate: noop, onToggle: noop, onRemove: noop };
 const hooks: Webhook[] = [
-  { id: "wh-ci", owner: "alice", url: "https://ci.example.com/hangar", events: ["env.ready", "env.failed"], description: "CI", enabled: true, createdAt: "2026-10-01T00:00:00Z", lastDelivery: { at: "2026-11-01T09:58:00Z", state: "delivered", statusCode: 204 } },
+  { id: "wh-ci", owner: "alice", url: "https://ci.example.com/islet", events: ["env.ready", "env.failed"], description: "CI", enabled: true, createdAt: "2026-10-01T00:00:00Z", lastDelivery: { at: "2026-11-01T09:58:00Z", state: "delivered", statusCode: 204 } },
   { id: "wh-ops", owner: "platform", org: "platform", url: "https://chat.example.com/in", events: ["env.ready", "env.failed", "env.deleted", "zone.requested", "budget.exceeded"], enabled: false, createdAt: "2026-10-01T00:00:00Z", lastDelivery: { at: "2026-11-01T07:00:00Z", state: "failed", statusCode: 503 } },
   { id: "wh-new", owner: "alice", url: "https://new.example.com/", events: ["env.ready"], enabled: true, createdAt: "2026-11-01T09:00:00Z" },
 ];
@@ -18,7 +18,7 @@ describe("webhooks page", () => {
   it("lists each webhook with its URL, events, owner, state and last delivery", () => {
     const html = renderToStaticMarkup(<WebhookTable hooks={hooks} now={NOW} {...actions} />);
     const ci = row(html, "wh-ci");
-    expect(ci).toContain("https://ci.example.com/hangar");
+    expect(ci).toContain("https://ci.example.com/islet");
     expect(ci).toContain("env.ready, env.failed");
     expect(ci).toContain("delivered 204");
     expect(ci).toContain(" · CI");
@@ -35,7 +35,7 @@ describe("webhooks page", () => {
     expect(html).not.toContain("whsec_");
   });
 
-  it("shows who made an org's webhook, and why Hangar paused one", () => {
+  it("shows who made an org's webhook, and why Islet paused one", () => {
     const paused: Webhook = {
       ...hooks[1]!,
       id: "wh-left",
@@ -51,11 +51,11 @@ describe("webhooks page", () => {
     expect(row(html, "wh-ci")).not.toContain("by ");
   });
 
-  it("says on the page, with no email, when Hangar paused webhooks whose deliveries kept failing", () => {
+  it("says on the page, with no email, when Islet paused webhooks whose deliveries kept failing", () => {
     const failing: Webhook = { ...hooks[0]!, id: "wh-gone", enabled: false, paused: { reason: "failing", at: "2026-11-01T08:00:00Z", message: "Paused because 3 events in a row could not be delivered." } };
     expect(renderToStaticMarkup(<PausedNotice hooks={hooks} />)).toBe("");
     const notice = renderToStaticMarkup(<PausedNotice hooks={[failing, hooks[1]!]} />);
-    expect(notice).toContain("Hangar paused a webhook");
+    expect(notice).toContain("Islet paused a webhook");
     expect(notice).toContain("Its deliveries kept failing.");
     expect(notice).toContain("callout-warn");
     expect(row(renderToStaticMarkup(<WebhookTable hooks={[failing]} now={NOW} {...actions} />), "wh-gone")).toContain("3 events in a row could not be delivered");

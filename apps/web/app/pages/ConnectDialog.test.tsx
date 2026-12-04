@@ -1,11 +1,11 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, mock } from "bun:test";
-import type { ConnectResponse } from "@hangar/protocol";
+import type { ConnectResponse } from "@islet/protocol";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const NOTE = "the ssh address of spare-cluster's own provider needs a local command (ProxyCommand), which only its owner's hangar ssh runs; hangar ssh reaches it through the gateway";
+const NOTE = "the ssh address of spare-cluster's own provider needs a local command (ProxyCommand), which only its owner's islet ssh runs; islet ssh reaches it through the gateway";
 let answer: ConnectResponse = { endpoints: [], notes: [] };
 const realApi = { ...(await import("../lib/api.ts")) };
 mock.module("../lib/api.ts", () => ({

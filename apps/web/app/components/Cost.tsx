@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { BudgetStatus, Environment, Estimate, PricingSource } from "@hangar/protocol";
+import type { BudgetStatus, Environment, Estimate, PricingSource } from "@islet/protocol";
 import { api } from "../lib/api.ts";
 import { absoluteTime, hourly as plainHourly, relativeTime } from "../lib/format.ts";
 import { useMoney } from "../lib/currency.tsx";
@@ -13,7 +13,7 @@ import { Button, Callout, ErrorState, Loading } from "./ui.tsx";
  * operator's rate card) and says which; what a cloud billed, where synced, is shown beside it, never instead.
  */
 
-const SOURCE: Record<PricingSource, string> = { live: "the provider's current prices", bundled: "prices shipped with Hangar", ratecard: "your operator's rate card" };
+const SOURCE: Record<PricingSource, string> = { live: "the provider's current prices", bundled: "prices shipped with Islet", ratecard: "your operator's rate card" };
 
 /** A rate, or "nothing now" for a paused or deleted environment that costs nothing. */
 export const rateText = (amount: number, currency: string, hourly = plainHourly) => (amount > 0 ? hourly(amount, currency) : "nothing now");

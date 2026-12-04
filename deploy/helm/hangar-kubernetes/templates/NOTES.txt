@@ -1,9 +1,0 @@
-Hangar's identity is ready in namespace {{ include "hangar.namespace" . }}.
-{{- if .Values.token.create }}
-
-Its token, to paste into Hangar (Providers, Add provider, Service account token):
-
-  kubectl get secret {{ .Values.serviceAccount.name }}-token -n {{ include "hangar.namespace" . }} -o jsonpath='{.data.token}' | base64 -d
-{{- end }}
-
-Then: hangar provider add kubernetes --set namespace={{ include "hangar.namespace" . }}

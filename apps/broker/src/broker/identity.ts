@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK, SignJWT, type CryptoKey, type JWK } from "jose";
-import { IDENTITY_JWKS_PATH, IDENTITY_TOKEN_TTL_SECONDS, type IdentityClaims, type OpenIdConfiguration } from "@hangar/protocol";
+import { IDENTITY_JWKS_PATH, IDENTITY_TOKEN_TTL_SECONDS, type IdentityClaims, type OpenIdConfiguration } from "@islet/protocol";
 import type { KmsSigner } from "./identity-kms.ts";
 import type { Store } from "./store.ts";
 
@@ -18,7 +18,7 @@ import type { Store } from "./store.ts";
  * ES256 signed by KMS, the JWKS is its one public key, and nothing rotates here.
  *
  * Subjects: an environment's `env:<owner>/<envId>`; a user-defined provider signing in to its cloud keyless,
- * `provider:<binding>` (aws-kind.ts), with only `sub` among Hangar's claims.
+ * `provider:<binding>` (aws-kind.ts), with only `sub` among Islet's claims.
  */
 
 /** Rotate every 30 days; publish a key an hour before it signs; keep a retired one a day. */

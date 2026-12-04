@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { afterAll, afterEach, beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
-import type { BillingRedirect } from "@hangar/protocol";
+import type { BillingRedirect } from "@islet/protocol";
 import { postgresDb } from "../broker/db.ts";
 import { removeContainers, startPostgresContainer } from "../testkit.ts";
 import { acme, cleanup, DAY, raceDeleteAndPay, setup } from "./testing.ts";
@@ -11,7 +11,7 @@ import { acme, cleanup, DAY, raceDeleteAndPay, setup } from "./testing.ts";
  * subscription event nor moved on by a later failure.
  */
 
-const NAME = `hangar-test-billing-pg-${process.pid}`;
+const NAME = `islet-test-billing-pg-${process.pid}`;
 const dockerOk = spawnSync("docker", ["info"], { encoding: "utf8" }).status === 0;
 if (!dockerOk) console.warn("billing.postgres.test.ts: Docker is unavailable, skipping the concurrent webhook tests on a real Postgres");
 
@@ -23,7 +23,7 @@ async function freshDb(name: string) {
   const admin = postgresDb(url, { max: 1 });
   await admin.query(`create database ${name}`);
   await admin.close();
-  return postgresDb(url.replace(/\/hangar$/, `/${name}`));
+  return postgresDb(url.replace(/\/islet$/, `/${name}`));
 }
 setDefaultTimeout(180_000);
 

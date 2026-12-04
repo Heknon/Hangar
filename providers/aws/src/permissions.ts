@@ -1,11 +1,11 @@
-import type { ProviderPermission } from "@hangar/protocol";
+import type { ProviderPermission } from "@islet/protocol";
 
 /**
  * What the role must allow (next.md section 18): one list that the connection test simulates, the docs page
- * lists and both setup artifacts (the hangar-aws Terraform module and the CloudFormation template) are
+ * lists and both setup artifacts (the islet-aws Terraform module and the CloudFormation template) are
  * generated from, so they cannot drift.
  *
- * `scope: tagged` actions are granted only on resources tagged `hangar-managed=true`: creating actions need the
+ * `scope: tagged` actions are granted only on resources tagged `islet-managed=true`: creating actions need the
  * tag in the request (tag-on-create, `aws:RequestTag`), the others on the resource (`aws:ResourceTag`). `account`
  * actions cannot be scoped by tag (IAM has no resource-level permissions for Describe calls, Pricing or Cost
  * Explorer), and `resource`, when set, narrows one to an ARN pattern instead.
@@ -18,7 +18,7 @@ export interface AwsPermission extends ProviderPermission {
 }
 
 /** The tag every resource the provider makes carries; the role's conditions key on it. */
-export const MANAGED_TAG = "hangar-managed";
+export const MANAGED_TAG = "islet-managed";
 
 export const AWS_PERMISSIONS: AwsPermission[] = [
   {
@@ -27,15 +27,15 @@ export const AWS_PERMISSIONS: AwsPermission[] = [
     scope: "tagged",
     creates: true,
     actions: ["ec2:RunInstances", "ec2:CreateVolume"],
-    why: "Each environment is an instance with an encrypted data volume, tagged as Hangar's when they are made.",
+    why: "Each environment is an instance with an encrypted data volume, tagged as Islet's when they are made.",
   },
   {
     name: "launch from images, subnets and security groups",
     need: "required",
     scope: "account",
-    resource: "image (Amazon's or Canonical's, or tagged hangar-managed), subnet and security-group (tagged hangar-managed, or listed in the setup)",
+    resource: "image (Amazon's or Canonical's, or tagged islet-managed), subnet and security-group (tagged islet-managed, or listed in the setup)",
     actions: ["ec2:RunInstances"],
-    why: "RunInstances also needs the AMI, the subnet and the security groups an instance uses. Only public images owned by Amazon or Canonical, or images tagged hangar-managed, and only subnets and security groups tagged hangar-managed or listed in the setup.",
+    why: "RunInstances also needs the AMI, the subnet and the security groups an instance uses. Only public images owned by Amazon or Canonical, or images tagged islet-managed, and only subnets and security groups tagged islet-managed or listed in the setup.",
   },
   {
     name: "tag what it makes",
@@ -77,9 +77,9 @@ export const AWS_PERMISSIONS: AwsPermission[] = [
     name: "keep environment definitions",
     need: "required",
     scope: "account",
-    resource: "parameter/hangar/*",
+    resource: "parameter/islet/*",
     actions: ["ssm:PutParameter", "ssm:GetParameter", "ssm:GetParametersByPath", "ssm:DeleteParameter"],
-    why: "Each environment's definition (owner id, labels, its volume) is a SecureString under /hangar/, so status survives a broker restart.",
+    why: "Each environment's definition (owner id, labels, its volume) is a SecureString under /islet/, so status survives a broker restart.",
   },
   {
     name: "read the Ubuntu AMI id",
@@ -93,9 +93,9 @@ export const AWS_PERMISSIONS: AwsPermission[] = [
     name: "pass the instance role",
     need: "required",
     scope: "account",
-    resource: "role/hangar-instance*",
+    resource: "role/islet-instance*",
     actions: ["iam:PassRole"],
-    why: "Instances get the hangar-instance profile, whose only policy (INSTANCE_POLICY) lets their SSM agent register and take commands: no Parameter Store, no S3.",
+    why: "Instances get the islet-instance profile, whose only policy (INSTANCE_POLICY) lets their SSM agent register and take commands: no Parameter Store, no S3.",
   },
   {
     name: "disk snapshots",
@@ -139,7 +139,7 @@ export const AWS_PERMISSIONS: AwsPermission[] = [
     need: "reads",
     scope: "account",
     actions: ["ce:GetCostAndUsage"],
-    why: "What AWS billed each environment, by its hangar-env tag. Cost Explorer has no resource-level permissions.",
+    why: "What AWS billed each environment, by its islet-env tag. Cost Explorer has no resource-level permissions.",
   },
   {
     name: "check its own permissions",
@@ -164,7 +164,7 @@ export const SPOT_ROLE = { name: "AWSServiceRoleForEC2Spot", service: "spot.amaz
 
 /** The note the connection test and the docs carry about what cannot be scoped. */
 export const UNSCOPED_NOTE =
-  "Describe, Pricing and Cost Explorer actions cannot be scoped by tag: the role can read every EC2 resource's description and every price in the account. Everything it changes is limited to resources tagged hangar-managed=true.";
+  "Describe, Pricing and Cost Explorer actions cannot be scoped by tag: the role can read every EC2 resource's description and every price in the account. Everything it changes is limited to resources tagged islet-managed=true.";
 
 /** One SimulatePrincipalPolicy question: these actions on a resource like the provider's, in the context it acts in. */
 export interface Simulation {
@@ -176,7 +176,7 @@ export interface Simulation {
 
 /**
  * What the connection test asks IAM's policy simulator, per permission: each action on a resource shaped like the
- * ones the provider uses (a tagged instance, a parameter under /hangar/, the instance role), with the tag or the
+ * ones the provider uses (a tagged instance, a parameter under /islet/, the instance role), with the tag or the
  * create action in the context, so a statement scoped by ARN or by tag is matched as it would be for real. The
  * bucket's are asked only with a bucket, and making it only when the provider makes it.
  */
@@ -210,13 +210,13 @@ export function simulationPlan(ids: { partition: string; account: string; region
         ask(permission, permission.actions, instance, { [`ssm:resourceTag/${MANAGED_TAG}`]: "true" });
         break;
       case "keep environment definitions":
-        ask(permission, permission.actions, `arn:${p}:ssm:${region}:${account}:parameter/hangar/check`);
+        ask(permission, permission.actions, `arn:${p}:ssm:${region}:${account}:parameter/islet/check`);
         break;
       case "read the Ubuntu AMI id":
         ask(permission, permission.actions, `arn:${p}:ssm:${region}::parameter/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id`);
         break;
       case "pass the instance role":
-        ask(permission, permission.actions, `arn:${p}:iam::${account}:role/hangar-instance`, { "iam:PassedToService": "ec2.amazonaws.com" });
+        ask(permission, permission.actions, `arn:${p}:iam::${account}:role/islet-instance`, { "iam:PassedToService": "ec2.amazonaws.com" });
         break;
       case "disk snapshots":
         ask(permission, ["ec2:CreateSnapshot"], volume, { ...tagged, ...tagging });
@@ -224,7 +224,7 @@ export function simulationPlan(ids: { partition: string; account: string; region
         break;
       case "snapshot bucket":
         if (!ids.bucket) break;
-        ask(permission, permission.actions.filter((a) => a !== "s3:ListBucket"), `arn:${p}:s3:::${ids.bucket}/hangar-check`);
+        ask(permission, permission.actions.filter((a) => a !== "s3:ListBucket"), `arn:${p}:s3:::${ids.bucket}/islet-check`);
         ask(permission, ["s3:ListBucket"], `arn:${p}:s3:::${ids.bucket}`);
         break;
       case "make the snapshot bucket":
@@ -294,7 +294,7 @@ export function rolePolicy(options: PolicyOptions, permissions: readonly AwsPerm
     Condition: { StringEquals: { [`aws:ResourceTag/${MANAGED_TAG}`]: "true" } },
   });
   // RunInstances reads the image, subnet and security groups too: only public images Amazon or Canonical own, or
-  // the user's own tagged hangar-managed (imageId); only tagged subnets and groups (the setup's network), or listed ones.
+  // the user's own tagged islet-managed (imageId); only tagged subnets and groups (the setup's network), or listed ones.
   const launch = of("launch from images, subnets and security groups");
   add({ Sid: "LaunchFromImages", Effect: "Allow", Action: launch, Resource: `arn:${p}:ec2:*::image/*`, Condition: { StringEquals: { "ec2:Owner": ["amazon", CANONICAL] } } });
   add({ Sid: "LaunchFromOwnImages", Effect: "Allow", Action: launch, Resource: `arn:${p}:ec2:*:*:image/*`, Condition: { StringEquals: { [`aws:ResourceTag/${MANAGED_TAG}`]: "true" } } });
@@ -317,13 +317,13 @@ export function rolePolicy(options: PolicyOptions, permissions: readonly AwsPerm
   });
   add({ Sid: "CommandDocument", Effect: "Allow", Action: of("run commands on its own instances"), Resource: `arn:${p}:ssm:*::document/AWS-RunShellScript` });
   add({ Sid: "CommandResults", Effect: "Allow", Action: of("read command results"), Resource: "*" });
-  add({ Sid: "Definitions", Effect: "Allow", Action: of("keep environment definitions"), Resource: arn("ssm", "parameter/hangar/*") });
+  add({ Sid: "Definitions", Effect: "Allow", Action: of("keep environment definitions"), Resource: arn("ssm", "parameter/islet/*") });
   add({ Sid: "UbuntuAmi", Effect: "Allow", Action: of("read the Ubuntu AMI id"), Resource: `arn:${p}:ssm:*::parameter/aws/service/canonical/*` });
   add({
     Sid: "PassInstanceRole",
     Effect: "Allow",
     Action: of("pass the instance role"),
-    Resource: `arn:${p}:iam::${options.account}:role/hangar-instance*`,
+    Resource: `arn:${p}:iam::${options.account}:role/islet-instance*`,
     Condition: { StringEquals: { "iam:PassedToService": "ec2.amazonaws.com" } },
   });
   if (options.bucket) {
@@ -331,17 +331,17 @@ export function rolePolicy(options: PolicyOptions, permissions: readonly AwsPerm
     add({ Sid: "SnapshotBucket", Effect: "Allow", Action: [...of("snapshot bucket").filter((a) => a === "s3:ListBucket"), ...of("make the snapshot bucket")], Resource: `arn:${p}:s3:::${options.bucket}` });
   }
   add({ Sid: "Reads", Effect: "Allow", Action: [...of("prices"), ...of("quotas"), ...of("billed cost")], Resource: "*" });
-  add({ Sid: "SimulateSelf", Effect: "Allow", Action: of("check its own permissions"), Resource: `arn:${p}:iam::${options.account}:role/hangar*` });
+  add({ Sid: "SimulateSelf", Effect: "Allow", Action: of("check its own permissions"), Resource: `arn:${p}:iam::${options.account}:role/islet*` });
   add({ Sid: "SpotRoleRead", Effect: "Allow", Action: of("check the spot role"), Resource: `arn:${p}:iam::${options.account}:role/${SPOT_ROLE.path}${SPOT_ROLE.name}` });
   return { Version: "2012-10-17", Statement: statements };
 }
 
 /**
- * The instances' own role (the hangar-instance profile): what the SSM agent needs to register and to take Run
+ * The instances' own role (the islet-instance profile): what the SSM agent needs to register and to take Run
  * Commands (ec2messages), and Session Manager's channels (ssmmessages), and nothing else. Not AWS's
  * AmazonSSMManagedInstanceCore, which also reads any Parameter Store parameter (ssm:GetParameter*) and more: the
  * environment's own processes are kept from these credentials (scripts.ts, imdsRules), and a role that could
- * read /hangar/ definitions would be one leak away from every environment's.
+ * read /islet/ definitions would be one leak away from every environment's.
  */
 export const INSTANCE_POLICY = {
   Version: "2012-10-17",

@@ -1,16 +1,16 @@
-import type { Diagnostics, Environment, State } from "@hangar/protocol";
-import { durationMs } from "@hangar/protocol";
+import type { Diagnostics, Environment, State } from "@islet/protocol";
+import { durationMs } from "@islet/protocol";
 import { absoluteTime, relativeTime } from "../lib/format.ts";
 import { Badge, Callout } from "./ui.tsx";
 
 const ACTIVE: ReadonlySet<State> = new Set(["pending", "provisioning", "bootstrapping", "ready"]);
 const DURATION = /^\d+[smhd]$/;
 
-type WithLifecycle = Environment & { spec?: { customizations?: { hangar?: { lifecycle?: { idleTimeout?: string; ttl?: string } } } } };
+type WithLifecycle = Environment & { spec?: { customizations?: { islet?: { lifecycle?: { idleTimeout?: string; ttl?: string } } } } };
 
 /** "Pauses in 1 hour" / "Deleted in 13 days if unused", counted from the last activity. */
 export function lifecycleDeadlines(env: WithLifecycle, now: number): { stops?: string; deleted?: string } {
-  const lifecycle = env.spec?.customizations?.hangar?.lifecycle;
+  const lifecycle = env.spec?.customizations?.islet?.lifecycle;
   const last = Date.parse(env.lastActiveAt);
   const at = (duration: string | undefined) => (duration && DURATION.test(duration) && Number.isFinite(last) ? new Date(last + durationMs(duration)).toISOString() : undefined);
   const stopAt = ACTIVE.has(env.state) ? at(lifecycle?.idleTimeout) : undefined;
@@ -47,7 +47,7 @@ export function RecoveryBanner({ env }: { env: Environment }) {
     return (
       <Callout tone="bad" title={`Gave up: ${problem.message}`}>
         {problem.detail && <p className="mono small">{problem.detail}</p>}
-        <p className="muted small">Hangar restarted it {recovery.attempt} time{recovery.attempt === 1 ? "" : "s"}. Start it again once the cause is fixed.</p>
+        <p className="muted small">Islet restarted it {recovery.attempt} time{recovery.attempt === 1 ? "" : "s"}. Start it again once the cause is fixed.</p>
       </Callout>
     );
   }

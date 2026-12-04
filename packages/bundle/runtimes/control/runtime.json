@@ -1,10 +1,10 @@
 {
   "name": "control",
   "version": "0.1.0",
-  "description": "Shells, commands and tcp channels for hangar shell, run and ssh; always on, as the environment's user.",
+  "description": "Shells, commands and tcp channels for islet shell, run and ssh; always on, as the environment's user.",
   "kind": "ws",
   "port": 7022,
   "always": true,
-  "start": { "command": ["${HANGAR_HOME}/lib/hangar", "environment", "control"] },
+  "start": { "command": ["${ISLET_HOME}/lib/islet", "environment", "control"] },
   "health": { "http": "/healthz" }
 }

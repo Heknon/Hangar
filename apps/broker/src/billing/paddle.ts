@@ -1,14 +1,14 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { BlockList } from "node:net";
-import { HangarError, type BillingInterval, type BillingInvoice } from "@hangar/protocol";
-import { addPersonal } from "@hangar/telemetry";
+import { IsletError, type BillingInterval, type BillingInvoice } from "@islet/protocol";
+import { addPersonal } from "@islet/telemetry";
 import { checkedRequest, OutboundRefused } from "../broker/outbound.ts";
 import type { PaymentEvent, PaymentProvider, RefundOutcome, SubscriptionState, SubscriptionStatus } from "./provider.ts";
 
 /**
  * Paddle Billing (API v2, `Paddle-Version: 1`): a merchant of record, so it sells to the customer and handles VAT
- * and sales tax. Hangar uses customers only through the hosted checkout (which collects the buyer's email and
- * address itself: Hangar never sends or stores them), subscriptions, transactions (checkouts and invoices),
+ * and sales tax. Islet uses customers only through the hosted checkout (which collects the buyer's email and
+ * address itself: Islet never sends or stores them), subscriptions, transactions (checkouts and invoices),
  * customer portal sessions, and webhooks signed with `Paddle-Signature`.
  *
  * Privacy: Paddle's ids and its error `detail` can name a customer. Every Paddle id a call carries is registered as
@@ -18,8 +18,8 @@ import type { PaymentEvent, PaymentProvider, RefundOutcome, SubscriptionState, S
 
 export const PADDLE_API = { sandbox: "https://sandbox-api.paddle.com", live: "https://api.paddle.com" } as const;
 
-/** Custom data Hangar sets on a checkout, which Paddle copies to the subscription it creates. */
-export const ORG_KEY = "hangar_org";
+/** Custom data Islet sets on a checkout, which Paddle copies to the subscription it creates. */
+export const ORG_KEY = "islet_org";
 
 export interface PaddleOptions {
   apiUrl: string;
@@ -35,7 +35,7 @@ export interface PaddleOptions {
   timeoutMs?: number;
 }
 
-/** Paddle's subscription entity: the fields Hangar reads. */
+/** Paddle's subscription entity: the fields Islet reads. */
 interface PaddleSubscription {
   id: string;
   status: string;
@@ -89,7 +89,7 @@ export function paddlePersonal(value: unknown, depth = 0): string[] {
 }
 
 /** Paddle refused a request (a 4xx but 401, 403 and 404, or a 5xx): its error code, for a caller that can act on one. */
-export class PaddleRefused extends HangarError {
+export class PaddleRefused extends IsletError {
   readonly paddleCode: string;
   readonly status: number;
 
@@ -129,21 +129,21 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
       });
     } catch (cause) {
       const why = cause instanceof OutboundRefused ? cause.message : "the connection failed";
-      throw new HangarError("backend_unavailable", `Paddle could not be reached (${why}); try again shortly`, { cause });
+      throw new IsletError("backend_unavailable", `Paddle could not be reached (${why}); try again shortly`, { cause });
     }
     let json: { data?: unknown; meta?: { request_id?: string; pagination?: { next?: string; has_more?: boolean } }; error?: { code?: string; type?: string; detail?: string } } = {};
     try {
       json = answer.body ? JSON.parse(answer.body) : {};
     } catch {
-      throw new HangarError("backend_unavailable", `Paddle answered ${answer.status} with something that is not JSON`);
+      throw new IsletError("backend_unavailable", `Paddle answered ${answer.status} with something that is not JSON`);
     }
     addPersonal(paddlePersonal(json.data), { idShaped: true });
     if (answer.status >= 400) {
       const code = typeof json.error?.code === "string" && /^[a-z_]{1,64}$/.test(json.error.code) ? json.error.code : "unknown";
       const subject = ids.length ? ` for ${ids.join(", ")}` : "";
       const request = json.meta?.request_id ? `, request ${json.meta.request_id}` : "";
-      if (answer.status === 401 || answer.status === 403) throw new HangarError("backend_unavailable", `Paddle refused the API key (${answer.status} ${code}${request}): check ${options.apiKeyEnv} in the broker's environment`);
-      if (answer.status === 404) throw new HangarError("not_found", `Paddle has no such record${subject} (${code}${request})`);
+      if (answer.status === 401 || answer.status === 403) throw new IsletError("backend_unavailable", `Paddle refused the API key (${answer.status} ${code}${request}): check ${options.apiKeyEnv} in the broker's environment`);
+      if (answer.status === 404) throw new IsletError("not_found", `Paddle has no such record${subject} (${code}${request})`);
       throw new PaddleRefused(code, `Paddle answered ${answer.status} ${code}${subject}${request}`, answer.status);
     }
     return json as T;
@@ -167,7 +167,7 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
     return out;
   }
 
-  /** Hangar's terms for a subscription; `fallbackAt` dates one that says nothing of when it changed. */
+  /** Islet's terms for a subscription; `fallbackAt` dates one that says nothing of when it changed. */
   const state = (sub: PaddleSubscription, fallbackAt?: Date): SubscriptionState => {
     const ours = new Set(Object.values(options.prices));
     const items = sub.items ?? [];
@@ -211,7 +211,7 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
         org.customerRef ? [org.customerRef] : [],
       );
       const url = created.data.checkout?.url;
-      if (!url) throw new HangarError("backend_unavailable", "Paddle made the checkout but gave no checkout link: set the default payment link in Paddle (Checkout settings) to this Hangar's /v1/billing/paddle/pay");
+      if (!url) throw new IsletError("backend_unavailable", "Paddle made the checkout but gave no checkout link: set the default payment link in Paddle (Checkout settings) to this Islet's /v1/billing/paddle/pay");
       return { url, transactionRef: created.data.id };
     },
 
@@ -271,7 +271,7 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
         }
         try {
           // A full refund: no items to list. Paddle approves it (or not) on its own; the adjustment is its record.
-          await api("POST", "/adjustments", { action: "refund", type: "full", transaction_id: txn.id, reason: "Bought for a Hangar org that had been deleted; canceled and refunded in full." }, [txn.id]);
+          await api("POST", "/adjustments", { action: "refund", type: "full", transaction_id: txn.id, reason: "Bought for an Islet org that had been deleted; canceled and refunded in full." }, [txn.id]);
           outcome.requested.push(txn.id);
         } catch (error) {
           // A decision about this transaction: kept, and the others go on. An outage throws, to be tried again.
@@ -311,7 +311,7 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
     },
 
     async verifyWebhook(headers, body) {
-      const refused = (why: string) => new HangarError("unauthorized", `the Paddle webhook was refused: ${why}`);
+      const refused = (why: string) => new IsletError("unauthorized", `the Paddle webhook was refused: ${why}`);
       const signature = header(headers, "paddle-signature");
       if (!signature) throw refused("it has no Paddle-Signature header");
       const parts = signature.split(";").map((part) => part.trim().split("="));
@@ -331,13 +331,13 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
       try {
         event = JSON.parse(Buffer.from(body).toString("utf8"));
       } catch {
-        throw new HangarError("invalid_spec", "the Paddle webhook's body is not JSON");
+        throw new IsletError("invalid_spec", "the Paddle webhook's body is not JSON");
       }
       addPersonal(paddlePersonal(event.data), { idShaped: true });
       const id = typeof event.event_id === "string" ? event.event_id : "";
       const type = typeof event.event_type === "string" ? event.event_type : "";
       const occurredAt = new Date(typeof event.occurred_at === "string" ? event.occurred_at : NaN);
-      if (!/^evt_[a-z0-9]+$/i.test(id) || !type || Number.isNaN(occurredAt.getTime())) throw new HangarError("invalid_spec", "the Paddle webhook has no event_id, event_type or occurred_at");
+      if (!/^evt_[a-z0-9]+$/i.test(id) || !type || Number.isNaN(occurredAt.getTime())) throw new IsletError("invalid_spec", "the Paddle webhook has no event_id, event_type or occurred_at");
       const data = (event.data ?? {}) as Record<string, unknown>;
       if (type.startsWith("subscription.")) {
         const sub = state(data as unknown as PaddleSubscription, occurredAt);
@@ -381,9 +381,9 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
     },
 
     async invoiceUrl(subscriptionRef, invoiceId) {
-      if (!/^txn_[a-z0-9]+$/i.test(invoiceId)) throw new HangarError("not_found", "no such invoice");
+      if (!/^txn_[a-z0-9]+$/i.test(invoiceId)) throw new IsletError("not_found", "no such invoice");
       const txn = await api<{ data: PaddleTransaction }>("GET", `/transactions/${encodeURIComponent(invoiceId)}`, undefined, [subscriptionRef, invoiceId]);
-      if (txn.data.subscription_id !== subscriptionRef) throw new HangarError("not_found", "no such invoice");
+      if (txn.data.subscription_id !== subscriptionRef) throw new IsletError("not_found", "no such invoice");
       const pdf = await api<{ data: { url: string } }>("GET", `/transactions/${encodeURIComponent(invoiceId)}/invoice`, undefined, [invoiceId]);
       return pdf.data.url;
     },

@@ -7,8 +7,8 @@ import { redactSecrets, scrubText } from "./redact.ts";
 
 export { SpanKind, SpanStatusCode, type Span, type Attributes, type Link };
 
-/** Hangar's version, reported as `service.version` and in every log line. */
-export const HANGAR_VERSION = "0.1.0";
+/** Islet's version, reported as `service.version` and in every log line. */
+export const ISLET_VERSION = "0.1.0";
 
 // Context and W3C propagation are local and cheap, so they are always on: an incoming `traceparent`
 // passes through even when this process exports nothing. The SDK (exporters, processors) is only
@@ -23,7 +23,7 @@ function installContext(): void {
 installContext();
 
 export interface TracingOptions {
-  /** `service.name`: `hangar-broker`, `hangar-gateway`, `hangar-provider-<name>`, `hangar-bundle`. */
+  /** `service.name`: `islet-broker`, `islet-gateway`, `islet-provider-<name>`, `islet-bundle`. */
   service: string;
   version?: string;
   /** The OTLP/HTTP base URL (http or https); defaults to OTEL_EXPORTER_OTLP_ENDPOINT. Unset: tracing does nothing. */
@@ -74,7 +74,7 @@ export async function initTracing(options: TracingOptions): Promise<Tracing> {
     const { registerTracing } = await import("./tracing-sdk.ts");
     return registerTracing(options, url);
   } catch (error) {
-    process.stderr.write(`hangar: tracing is off: ${redactSecrets(error instanceof Error ? error.message : String(error))}\n`);
+    process.stderr.write(`islet: tracing is off: ${redactSecrets(error instanceof Error ? error.message : String(error))}\n`);
     return TRACING_OFF;
   }
 }
@@ -91,7 +91,7 @@ export function capped(promise: Promise<unknown>, ms: number): Promise<void> {
   ]).finally(() => clearTimeout(timer));
 }
 
-const tracer = () => trace.getTracer("hangar", HANGAR_VERSION);
+const tracer = () => trace.getTracer("islet", ISLET_VERSION);
 
 export interface SpanOptions {
   kind?: SpanKind;

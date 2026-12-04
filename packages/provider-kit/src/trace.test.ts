@@ -3,15 +3,15 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { HangarError } from "@hangar/protocol";
-import { memoryTracing, type MemoryTracing } from "@hangar/telemetry/testing";
-import { withSpan } from "@hangar/telemetry";
+import { IsletError } from "@islet/protocol";
+import { memoryTracing, type MemoryTracing } from "@islet/telemetry/testing";
+import { withSpan } from "@islet/telemetry";
 import { cliClient, httpClient, inProcessClient } from "./client.ts";
 import { serveProvider } from "./http.ts";
 import { defineProvider } from "./provider.ts";
 
 const unused = () => {
-  throw new HangarError("internal", "not used in this test");
+  throw new IsletError("internal", "not used in this test");
 };
 const provider = defineProvider("stub", {
   capabilities: unused,
@@ -54,7 +54,7 @@ describe("trace context across provider transports", () => {
     expect(new Set([api, call, handler].map((span) => span.spanContext().traceId)).size).toBe(1);
     expect(call.parentSpanContext?.spanId).toBe(api.spanContext().spanId);
     expect(handler.parentSpanContext?.spanId).toBe(call.spanContext().spanId);
-    expect(handler.attributes["hangar.env_id"]).toBe("env-1");
+    expect(handler.attributes["islet.env_id"]).toBe("env-1");
   });
 
   it("nests an in-process provider's span under the call", async () => {
@@ -66,7 +66,7 @@ describe("trace context across provider transports", () => {
 
   it("answers a CLI verb at once when the collector does not answer: the provider flushes for at most a second, after it has replied", async () => {
     const bin = join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts");
-    const env = { ...process.env, HANGAR_MEMORY_STATE: join(mkdtempSync(join(tmpdir(), "hangar-trace-")), "state.json") };
+    const env = { ...process.env, ISLET_MEMORY_STATE: join(mkdtempSync(join(tmpdir(), "islet-trace-")), "state.json") };
     const time = async (extra: Record<string, string>) => {
       const started = performance.now();
       await withSpan("api", {}, () => cliClient([process.execPath, bin, "provider", "serve", "memory"], { env: { ...env, ...extra } }).call("capabilities", {}));

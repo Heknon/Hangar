@@ -1,6 +1,6 @@
 # Telemetry and privacy
 
-Hangar sends no logs, traces or metrics anywhere unless you configure where they go. It never phones home and never checks for updates. It makes one request of its own by default, for exchange rates, described under [Outbound requests](#outbound-requests) with how to turn it off.
+Islet sends no logs, traces or metrics anywhere unless you configure where they go. It never phones home and never checks for updates. It makes one request of its own by default, for exchange rates, described under [Outbound requests](#outbound-requests) with how to turn it off.
 
 ## Outbound requests
 
@@ -12,7 +12,7 @@ Everything else that leaves the broker goes where you point it: the providers yo
 
 ## Logs
 
-Every Hangar process writes JSON lines to stderr: the time, level, service, version, a fixed message, and the IDs of what it was doing (`request_id`, `env_id`, `provider` and others). Set the level with `HANGAR_LOG_LEVEL` (`info` by default). Each API request is logged once, when it ends, by its route template, never by its raw path.
+Every Islet process writes JSON lines to stderr: the time, level, service, version, a fixed message, and the IDs of what it was doing (`request_id`, `env_id`, `provider` and others). Set the level with `ISLET_LOG_LEVEL` (`info` by default). Each API request is logged once, when it ends, by its route template, never by its raw path.
 
 Collect stderr with whatever you already use: journald, `docker logs`, `kubectl logs` into Loki or Fluentd.
 
@@ -41,7 +41,7 @@ Environments send their bootstrap spans to `telemetry.environmentEndpoint`, whic
 telemetry:
   metrics:
     listen: { host: 127.0.0.1, port: 9464 }
-    tokenEnv: HANGAR_METRICS_TOKEN
+    tokenEnv: ISLET_METRICS_TOKEN
 ```
 
 The broker serves Prometheus metrics at `GET /metrics` on that listener, never on the API's port. With `tokenEnv`, scrapes need that bearer token. Metric labels are bounded: a user, org, environment ID or address never becomes a label.

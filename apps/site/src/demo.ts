@@ -1,20 +1,20 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Policy, type HangarAccess } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { silentLogger } from "@hangar/telemetry";
+import { Policy, type IsletAccess } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { silentLogger } from "@islet/telemetry";
 import { assertionVerifier, startControl, type ControlServer } from "../../../packages/bundle/src/control/server.ts";
 import { applySnapshot, downloadSnapshot, takeSnapshot, uploadSnapshot } from "../../../packages/bundle/src/snapshot.ts";
 import { GatewayFileConfig } from "../../broker/src/config.ts";
 import { startBroker, startGateway } from "../../broker/src/server.ts";
 import { GATEWAY_SECRET, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../../broker/src/testkit.ts";
+import { unusedPort } from "../../../packages/core/src/test-ports.ts";
 
 /**
- * The landing page's terminal demos (next.md section 15), recorded from the real `hangar` CLI: the CLI runs as its
- * own process against a real broker and gateway. The two providers are Hangar's in-memory test provider, one priced
+ * The landing page's terminal demos (next.md section 15), recorded from the real `islet` CLI: the CLI runs as its
+ * own process against a real broker and gateway. The two providers are Islet's in-memory test provider, one priced
  * from the bundled AWS sheet (eu-central-1) and one from the bundled Hetzner sheet (fsn1), so estimates and costs are
  * the arithmetic real environments there get. Each plays the part the bundle plays inside a real environment, with
  * the bundle's own code: its control server runs the environment's commands in the environment's home, a pause
@@ -50,15 +50,6 @@ export interface Demo {
   note: string;
   demos: Record<DemoId, DemoCommand[]>;
 }
-
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const probe = createServer();
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as AddressInfo;
-      probe.close(() => resolve(port));
-    });
-  });
 
 /**
  * What changes from one recording to the next: ports, ids, temporary paths, times. Times are folded to fixed ones:
@@ -96,13 +87,13 @@ function seedWorkspace(workspace: string): void {
 }
 
 export async function recordDemo(): Promise<Demo> {
-  const dir = mkdtempSync(join(tmpdir(), "hangar-demo-"));
+  const dir = mkdtempSync(join(tmpdir(), "islet-demo-"));
   const scratch = join(dir, "scratch");
   const controls: ControlServer[] = [];
-  const gatewayPort = await freePort();
+  const gatewayPort = await unusedPort();
   let brokerRef: Awaited<ReturnType<typeof startBroker>> | undefined;
   /** Each environment's latest credential, as its create or resume was given it. */
-  const access = new Map<string, HangarAccess>();
+  const access = new Map<string, IsletAccess>();
   /** The home a provider gives an environment: one per provider, so a moved one starts on a fresh disk. */
   const homeOf = (provider: string, envId: string) => join(dir, "disks", provider, envId);
   const PATHS = ["~/workspace"];
@@ -112,22 +103,22 @@ export async function recordDemo(): Promise<Demo> {
   const pricedProvider = (name: string, cloud: string, region: string) => {
     const memory = memoryProvider({ readyAfterMs: 0, regions: [region], disk: { methods: ["volume-clone"], snapshots: true }, pricing: { cloud, region } });
     const remember = (request: unknown) => {
-      const r = request as { envId: string; hangar?: HangarAccess };
-      if (r.hangar) access.set(r.envId, r.hangar);
+      const r = request as { envId: string; islet?: IsletAccess };
+      if (r.islet) access.set(r.envId, r.islet);
       return r;
     };
     return {
       ...memory,
       async create(request: Parameters<typeof memory.create>[0]) {
         const created = await memory.create(request);
-        const { hangar, source } = request as { hangar?: HangarAccess; source?: { envId?: string } };
-        if (hangar) access.set(created.envId, hangar);
+        const { islet, source } = request as { islet?: IsletAccess; source?: { envId?: string } };
+        if (islet) access.set(created.envId, islet);
         const home = homeOf(name, created.envId);
         // As the bundle's restore step does once the environment starts: the broker has the snapshot by then.
-        if (hangar?.restore)
+        if (islet?.restore)
           restoring.set(
             created.envId,
-            downloadSnapshot({ ...hangar, url: brokerRef!.url }, fetch, { waitMs: 10_000, pollMs: 100 }).then(async (archive) => {
+            downloadSnapshot({ ...islet, url: brokerRef!.url }, fetch, { waitMs: 10_000, pollMs: 100 }).then(async (archive) => {
               if (archive) await applySnapshot(archive, { home, paths: PATHS, scratch, log: () => {} });
             }),
           );
@@ -155,7 +146,7 @@ export async function recordDemo(): Promise<Demo> {
         const control = startControl({
           port: 0,
           hostname: "127.0.0.1",
-          verify: assertionVerifier({ issuer: "https://hangar.test", audience: request.envId, keys: brokerRef!.broker.signer.jwks.keys }),
+          verify: assertionVerifier({ issuer: "https://islet.test", audience: request.envId, keys: brokerRef!.broker.signer.jwks.keys }),
           env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, LC_ALL: "C" },
           cwd: join(home, "workspace"),
           shell: "/bin/sh",
@@ -183,15 +174,15 @@ export async function recordDemo(): Promise<Demo> {
   );
   brokerRef = broker;
   const gateway = await startGateway(
-    GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }),
+    GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }),
     { logger: silentLogger },
   );
-  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, HANGAR_URL: broker.url, HANGAR_TOKEN: TOKENS.alice, HANGAR_CONFIG: join(dir, "config.json"), NO_COLOR: "1", COLUMNS: "80" };
-  const known: Record<string, string> = { [`http://127.0.0.1:${gatewayPort}`]: "https://gateway.hangar.example.com", [broker.url]: "https://hangar.example.com", [dir]: "/home/you" };
+  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, ISLET_URL: broker.url, ISLET_TOKEN: TOKENS.alice, ISLET_CONFIG: join(dir, "config.json"), NO_COLOR: "1", COLUMNS: "80" };
+  const known: Record<string, string> = { [`http://127.0.0.1:${gatewayPort}`]: "https://gateway.islet.example.com", [broker.url]: "https://islet.example.com", [dir]: "/home/you" };
   const alice = { id: "alice", admin: false, via: "token" } as never;
 
-  const hangar = async (command: string): Promise<DemoCommand> => {
-    const args = command.replace(/^hangar /, "").match(/"[^"]*"|\S+/g)!.map((a) => a.replace(/^"|"$/g, ""));
+  const islet = async (command: string): Promise<DemoCommand> => {
+    const args = command.replace(/^islet /, "").match(/"[^"]*"|\S+/g)!.map((a) => a.replace(/^"|"$/g, ""));
     // stdout and stderr through one pipe, in the order a terminal shows them.
     const proc = Bun.spawn(["sh", "-c", 'exec "$@" 2>&1', "sh", process.execPath, "--no-env-file", "--config=/dev/null", BIN, ...args], { env, stdout: "pipe", stdin: "ignore" });
     const output = await new Response(proc.stdout).text();
@@ -201,24 +192,24 @@ export async function recordDemo(): Promise<Demo> {
   };
 
   try {
-    const create = await hangar("hangar new api --provider aws --repo https://github.com/acme/api --cpus 2 --memory 4gb");
+    const create = await islet("islet new api --provider aws --repo https://github.com/acme/api --cpus 2 --memory 4gb");
     const envId = (await broker.broker.get(alice, "api")).envId;
     known[envId] = "env-7f3k2q";
-    const edit = await hangar('hangar run api -- sh -c "echo draft > NOTES.md"');
-    const move = await hangar("hangar move api --provider hetzner --yes");
-    const status = await hangar("hangar status api");
-    const list = await hangar("hangar run api -- ls");
-    const fork = await hangar("hangar fork api api-try");
+    const edit = await islet('islet run api -- sh -c "echo draft > NOTES.md"');
+    const move = await islet("islet move api --provider hetzner --yes");
+    const status = await islet("islet status api");
+    const list = await islet("islet run api -- ls");
+    const fork = await islet("islet fork api api-try");
     const forkId = (await broker.broker.get(alice, "api-try")).envId;
     known[forkId] = "env-9m4x8d";
-    const preview = await hangar("hangar port preview api-try 3000");
+    const preview = await islet("islet port preview api-try 3000");
     // The one staged step: two hours of running, so the accrued line has something to sum.
     await broker.broker.store.db.query("update cost_ledger set started_at = started_at - interval '2 hours' where env_id = $1 and ended_at is null", [forkId]);
-    const pause = await hangar("hangar pause api-try");
-    const cost = await hangar("hangar cost api-try");
+    const pause = await islet("islet pause api-try");
+    const cost = await islet("islet cost api-try");
     const clean = (c: DemoCommand): DemoCommand => ({ ...c, output: clockTimes(normalize(c.output, known)) });
     return {
-      note: `Recorded from the hangar CLI against a broker and gateway on one machine. Both providers are Hangar's in-memory test provider, one priced from the bundled AWS price sheet (eu-central-1), one from the bundled Hetzner sheet (fsn1), each running the bundle's control server and snapshot code. Euro prices are converted at a rate fixed for the recording (${EUR_PER_USD} EUR per US dollar). Before the pause, the cost ledger was moved back two hours; the amounts are the broker's own arithmetic over it.`,
+      note: `Recorded from the islet CLI against a broker and gateway on one machine. Both providers are Islet's in-memory test provider, one priced from the bundled AWS price sheet (eu-central-1), one from the bundled Hetzner sheet (fsn1), each running the bundle's control server and snapshot code. Euro prices are converted at a rate fixed for the recording (${EUR_PER_USD} EUR per US dollar). Before the pause, the cost ledger was moved back two hours; the amounts are the broker's own arithmetic over it.`,
       demos: {
         hero: [create, move, status].map(clean),
         carried: [edit, move, list].map(clean),

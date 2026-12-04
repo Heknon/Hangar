@@ -7,37 +7,38 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import WebSocket, { WebSocketServer } from "ws";
-import { HangarError, type ControlOpenInput } from "@hangar/protocol";
-import { openControl } from "@hangar/core";
+import { IsletError, type ControlOpenInput } from "@islet/protocol";
+import { openControl } from "@islet/core";
 import { assertionVerifier, startControl, type ControlServer } from "../../../packages/bundle/src/control/server.ts";
-import { forgetSecrets, pseudonym, setTelemetryKey } from "@hangar/telemetry";
-import { capturingLogger, LEAK_PERSONAL, LEAK_SECRETS, leakReport, memoryTracing, otlpCollector, type MemoryTracing } from "@hangar/telemetry/testing";
-import type { KubeObject } from "@hangar/provider-kubernetes";
+import { forgetSecrets, pseudonym, setTelemetryKey } from "@islet/telemetry";
+import { capturingLogger, LEAK_PERSONAL, LEAK_SECRETS, leakReport, memoryTracing, otlpCollector, type MemoryTracing } from "@islet/telemetry/testing";
+import type { KubeObject } from "@islet/provider-kubernetes";
 import { FakeKubeApi } from "../../../providers/kubernetes/src/fake-api.ts";
 import type { Db, Queryable } from "./broker/db.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./broker/secretbox.ts";
 import { Store } from "./broker/store.ts";
 import { MAX_ATTEMPTS } from "./broker/webhooks.ts";
 import { startFakeIdp, type FakeIdp } from "./fake-idp.ts";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { FakePaddle } from "./billing/paddle-fake.ts";
 import { startBroker, type RunningBroker } from "./server.ts";
 import type { ProviderKindDefinition } from "./broker/provider-kinds.ts";
 import { awsKind } from "./broker/aws-kind.ts";
 import { hetznerKind } from "./broker/hetzner-kind.ts";
-import { startFakeHcloud, type FakeHcloud } from "@hangar/provider-hetzner/testing";
-import { startFakeAws, type FakeAws } from "@hangar/provider-aws/testing";
-import { webIdentityTrust } from "@hangar/provider-aws/setup";
-import { startFakeKms, type FakeKms } from "@hangar/aws/testing";
+import { startFakeHcloud, type FakeHcloud } from "@islet/provider-hetzner/testing";
+import { startFakeAws, type FakeAws } from "@islet/provider-aws/testing";
+import { webIdentityTrust } from "@islet/provider-aws/setup";
+import { startFakeKms, type FakeKms } from "@islet/aws/testing";
 import { GATEWAY_SECRET, sandboxKind, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "./testkit.ts";
+import { unusedPort } from "@islet/core/test-ports";
 
 /**
  * The phase 1 leak test. Known secrets and personal data go in through every path the broker, the
  * gateway and a provider log, trace, count or answer: request headers, paths and bodies, stored
  * credentials and the secrets a template resolves, a provider's errors and logs, a sign-in backend's
  * error, a database error, a repo read, background passes (reaper, recovery restarting an environment
- * whose start fails), gateway tokens, a broker restart, and `hangar server start --local` run as the person
+ * whose start fails), gateway tokens, a broker restart, and `islet server start --local` run as the person
  * (their user name the instance's user, their home in its data path). The gateway and the provider are processes
  * of their own, so each has only its own redactor state. Spans are exported the production way, in
  * batches after the calls that made them. Nothing may come out of logs, spans or metrics in any form
@@ -131,7 +132,7 @@ const NAMES = {
   previewAnswer: "gecko-preview-answer",
   /** A paused environment its provider runs anyway: recovery's repair fails, with no request in flight. */
   drifted: "quartz-drift-pond",
-  /** An environment asked for on hangar server start --local. */
+  /** An environment asked for on islet server start --local. */
   local: "quiet-larch-local",
   /** A private image: its organisation and its name, at a registry policy allows. */
   privateOrg: "analytical-lab",
@@ -168,7 +169,7 @@ const NAMES = {
   webhookEnv: "tern-webhook-env",
   webhookStoredPath: "shearwater-stored-hook",
   webhookStoredQuery: "petrelline-stored-query",
-  /** Phase 6a: a bucket of the person's own (its name in Hangar, the bucket, its folder), one whose save fails, and a private endpoint refused. */
+  /** Phase 6a: a bucket of the person's own (its name in Islet, the bucket, its folder), one whose save fails, and a private endpoint refused. */
   storeName: "kelp-bucket-label",
   storeFailName: "kelp-failing-label",
   storeBucket: "otter-private-bucket",
@@ -225,7 +226,7 @@ let previewAppSaw: IncomingHttpHeaders = {};
 const CLIENT_IP = "127.0.0.77";
 const ROOT = join(import.meta.dirname, "..", "..", "..");
 
-const dir = mkdtempSync(join(tmpdir(), "hangar-leak-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-leak-"));
 const providerLog = join(dir, "provider.log");
 const failStatus = join(dir, "fail-status");
 const statusFailed = join(dir, "status-failed");
@@ -241,14 +242,14 @@ const euroEstimate = join(dir, "euro-estimate");
 const controlUrl = join(dir, "control-url");
 /** The gateway's port, known before the broker starts: the broker dials it for `:run`. */
 let gatewayPort = 0;
-const brokerLogger = capturingLogger("hangar-broker");
+const brokerLogger = capturingLogger("islet-broker");
 const gatewayLines: string[] = [];
 const responses: Record<string, string> = {};
 let tracing: MemoryTracing;
 let collector: Awaited<ReturnType<typeof otlpCollector>>;
 let broker: RunningBroker;
 let gateway: ChildProcess | undefined;
-/** hangar server start --local, and its stderr: JSON log lines, and the lines it prints for the person. */
+/** islet server start --local, and its stderr: JSON log lines, and the lines it prints for the person. */
 let local: ChildProcess | undefined;
 const localLines: string[] = [];
 let localToken = "";
@@ -304,14 +305,6 @@ async function userCluster(): Promise<void> {
   });
 }
 
-const freePort = () =>
-  new Promise<number>((done) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as { port: number };
-      server.close(() => done(port));
-    });
-  });
-
 /** One request from CLIENT_IP, with every header a client might send carrying personal data or a secret. Resolves to the JSON body, if any. */
 function call(name: string, method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Record<string, unknown>> {
   const url = new URL(path, broker.url);
@@ -351,7 +344,7 @@ function call(name: string, method: string, path: string, body?: unknown, header
 }
 
 /** A template whose secret has no recognisable shape and a name no pattern knows: only the broker's scoped secrets stop it. */
-const templates = new Map([...testTemplates(), ["notes", { name: "notes", spec: { image: "registry.internal/base:1", customizations: { hangar: { secrets: ["motd"] } } } }]]);
+const templates = new Map([...testTemplates(), ["notes", { name: "notes", spec: { image: "registry.internal/base:1", customizations: { islet: { secrets: ["motd"] } } } }]]);
 const policy = testPolicy({ running: 20, total: 30 });
 policy.secrets.motd = { from: "user:motd", allow: ["*"] };
 // The image shapes the leak cases use: a Docker Hub repository, a registry with a port, single names.
@@ -416,7 +409,7 @@ function leakKind(): ProviderKindDefinition {
       return {
         ...inner,
         async create(request) {
-          if (failKindCreate) throw new HangarError("backend_unavailable", `sandbox ${String(row.settings.region)} (${String(row.settings.zones)}) refused key ${String(row.auth.accessKey)}`);
+          if (failKindCreate) throw new IsletError("backend_unavailable", `sandbox ${String(row.settings.region)} (${String(row.settings.zones)}) refused key ${String(row.auth.accessKey)}`);
           return inner.create(request);
         },
       };
@@ -564,7 +557,7 @@ async function phaseAws(): Promise<void> {
   for (let i = 0; i < 300 && (await call("aws-keyless-env-ready", "GET", `/v1/environments/${keylessId}`)).state !== "ready"; i++) await new Promise((r) => setTimeout(r, 50));
   await call("aws-keyless-env-delete", "DELETE", `/v1/environments/${keylessId}`);
   // A role made for someone else: STS refuses the person's token, and the test says which subject the role must pin.
-  awsFake.webIdentity = { ...awsFake.webIdentity, trust: trustFor(`hangar-${"0".repeat(32)}`) };
+  awsFake.webIdentity = { ...awsFake.webIdentity, trust: trustFor(`islet-${"0".repeat(32)}`) };
   await call("aws-keyless-refused", "POST", "/v1/providers:test", keyless);
   // KMS refuses to sign: the test fails without a token.
   kmsFake.denied = true;
@@ -640,8 +633,8 @@ function start(db: Db) {
       auth: {
         tokens: { [TOKEN]: { user: username, name: displayName }, [`${TOKEN}-admin`]: { user: username, name: displayName, admin: true }, [TOKENS.root]: { user: "root", admin: true } },
         providers: [
-          { kind: "oidc", id: "idp", label: "Example IdP", issuer: idp.issuer, clientId: "hangar-console", clientSecret: OIDC_CLIENT_SECRET, cliClientId: "hangar-cli" },
-          { kind: "password", label: "Hangar account" },
+          { kind: "oidc", id: "idp", label: "Example IdP", issuer: idp.issuer, clientId: "islet-console", clientSecret: OIDC_CLIENT_SECRET, cliClientId: "islet-cli" },
+          { kind: "password", label: "Islet account" },
         ],
       },
       telemetry: { environmentEndpoint: "http://otel.internal:4318", metrics: { listen: { host: "127.0.0.1", port: 0 } } },
@@ -656,7 +649,7 @@ function start(db: Db) {
         leaky: {
           cli: [process.execPath, join(import.meta.dirname, "leak-fixtures", "provider.ts")],
           env: {
-            HANGAR_MEMORY_STATE: join(dir, "memory.json"),
+            ISLET_MEMORY_STATE: join(dir, "memory.json"),
             LEAK_LOG: providerLog,
             LEAK_NAMES: join(dir, "names.json"),
             LEAK_FAIL_STATUS: failStatus,
@@ -678,7 +671,7 @@ function start(db: Db) {
         leakyb: {
           cli: [process.execPath, join(import.meta.dirname, "leak-fixtures", "provider.ts")],
           env: {
-            HANGAR_MEMORY_STATE: join(dir, "memory-b.json"),
+            ISLET_MEMORY_STATE: join(dir, "memory-b.json"),
             LEAK_LOG: providerLog,
             LEAK_NAMES: join(dir, "names.json"),
             LEAK_FAIL_CREATE: failCreate,
@@ -711,10 +704,10 @@ function start(db: Db) {
       budgetNotifier: async (alert) => {
         throw new Error(`https://hooks.example.org/${alert.budget.subject} answered 400 to ${JSON.stringify(alert)}`);
       },
-      env: { ...process.env, AWS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, AWS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey, HANGAR_KMS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, HANGAR_KMS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey, CRON_SECRET },
+      env: { ...process.env, AWS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, AWS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey, ISLET_KMS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, ISLET_KMS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey, CRON_SECRET },
       repoReader: {
         async read({ url }) {
-          throw new HangarError("backend_unavailable", `cannot read ${url} into ${homePath} for ${email} (${ldapDn}) with Bearer ${LEAK_SECRETS.githubToken}`);
+          throw new IsletError("backend_unavailable", `cannot read ${url} into ${homePath} for ${email} (${ldapDn}) with Bearer ${LEAK_SECRETS.githubToken}`);
         },
       },
     },
@@ -848,12 +841,12 @@ async function phaseSeven(): Promise<void> {
   await call("cost-spec-check", "POST", "/v1/specs:check", { spec: { image: `registry.internal/${NAMES.costImage}:1` }, provider: "leaky" });
   // The price list fails, repeating the spec (its image, its repo): a spec check and a create go on without a price.
   writeFileSync(failEstimate, "");
-  await call("cost-spec-check-fails", "POST", "/v1/specs:check", { spec: { image: `registry.internal/${NAMES.costImage}:2`, customizations: { hangar: { repo: { url: repoUrl } } } }, provider: "leaky" });
+  await call("cost-spec-check-fails", "POST", "/v1/specs:check", { spec: { image: `registry.internal/${NAMES.costImage}:2`, customizations: { islet: { repo: { url: repoUrl } } } }, provider: "leaky" });
   await call("cost-create-unpriced", "POST", "/v1/environments", { template: "default", name: NAMES.costUnpriced, labels: { task: NAMES.label } });
   rmSync(failEstimate);
   // A price list in another currency than policy's: not priced, and why; warned once.
   writeFileSync(euroEstimate, "");
-  await call("cost-spec-check-euro", "POST", "/v1/specs:check", { spec: { image: `registry.internal/${NAMES.costImage}:3`, customizations: { hangar: { repo: { url: repoUrl } } } }, provider: "leaky" });
+  await call("cost-spec-check-euro", "POST", "/v1/specs:check", { spec: { image: `registry.internal/${NAMES.costImage}:3`, customizations: { islet: { repo: { url: repoUrl } } } }, provider: "leaky" });
   await call("cost-create-euro", "POST", "/v1/environments", { template: "default", name: NAMES.costEuro, labels: { task: NAMES.label } });
   rmSync(euroEstimate);
   // A budget with a hard cap, spent past it: the job warns (its delivery fails, repeating the alert), and a create is refused.
@@ -883,15 +876,15 @@ async function phaseFour(): Promise<void> {
   // OIDC: the browser's code flow through the broker, returning to a path of the person's own.
   const oidc = async (name: string, replay = false) => {
     await call(`${name}-start`, "GET", `/v1/auth/oidc/idp/start?return=${encodeURIComponent(`/environments/${environmentName}`)}`, undefined, anon);
-    const flow = cookieOf(`${name}-start`, "__Host-hangar_oidc");
+    const flow = cookieOf(`${name}-start`, "__Host-islet_oidc");
     remember(`${name}Flow`, flow);
     const atIdp = await fetch(location(`${name}-start`), { redirect: "manual" });
     const back = new URL(atIdp.headers.get("location")!);
     remember(`${name}State`, back.searchParams.get("state"));
     remember(`${name}Code`, back.searchParams.get("code"));
-    await call(`${name}-callback`, "GET", `${back.pathname}${back.search}`, undefined, { ...anon, cookie: `__Host-hangar_oidc=${flow}` });
-    if (replay) await call(`${name}-replayed`, "GET", `${back.pathname}${back.search}`, undefined, { ...anon, cookie: `__Host-hangar_oidc=${flow}` });
-    return cookieOf(`${name}-callback`, "__Host-hangar_session");
+    await call(`${name}-callback`, "GET", `${back.pathname}${back.search}`, undefined, { ...anon, cookie: `__Host-islet_oidc=${flow}` });
+    if (replay) await call(`${name}-replayed`, "GET", `${back.pathname}${back.search}`, undefined, { ...anon, cookie: `__Host-islet_oidc=${flow}` });
+    return cookieOf(`${name}-callback`, "__Host-islet_session");
   };
   const oidcSession = await oidc("oidc", true);
   remember("oidcSession", oidcSession);
@@ -900,22 +893,22 @@ async function phaseFour(): Promise<void> {
   idp.tamper = { claims: { aud: `${username}-other-client` } };
   await oidc("oidc-tampered");
   idp.tamper = {};
-  const asOidc = { authorization: "", cookie: `__Host-hangar_session=${oidcSession}` };
+  const asOidc = { authorization: "", cookie: `__Host-islet_session=${oidcSession}` };
   const oidcView = await call("oidc-session-view", "GET", "/v1/auth/session", undefined, asOidc);
   remember("oidcCsrf", oidcView.csrf);
   users.add(String((oidcView.user as { id?: string } | undefined)?.id ?? username));
   // The CLI's ID tokens as bearer tokens: a good one, an expired one, one for the console's client.
   const idToken = await idp.idToken();
   const expired = await idp.idToken({ exp: Math.floor(Date.now() / 1000) - 600 });
-  const consoleAudience = await idp.idToken({}, "hangar-console");
+  const consoleAudience = await idp.idToken({}, "islet-console");
   Object.assign(minted, { idToken, expired, consoleAudience });
   await call("oidc-bearer", "GET", "/v1/me", undefined, { authorization: `Bearer ${idToken}` });
   await call("oidc-bearer-expired", "GET", "/v1/me", undefined, { authorization: `Bearer ${expired}` });
   await call("oidc-bearer-audience", "GET", "/v1/me", undefined, { authorization: `Bearer ${consoleAudience}` });
   // A change without the CSRF token, then with it, then signing out.
   await call("csrf-missing", "POST", "/v1/me/tokens", { name: `${displayName} ${email}` }, asOidc);
-  await call("csrf-wrong", "POST", "/v1/me/tokens", { name: `${displayName} ${email}` }, { ...asOidc, "x-hangar-csrf": LEAK_SECRETS.session });
-  await call("oidc-logout", "DELETE", "/v1/auth/session", undefined, { ...asOidc, "x-hangar-csrf": minted.oidcCsrf ?? "" });
+  await call("csrf-wrong", "POST", "/v1/me/tokens", { name: `${displayName} ${email}` }, { ...asOidc, "x-islet-csrf": LEAK_SECRETS.session });
+  await call("oidc-logout", "DELETE", "/v1/auth/session", undefined, { ...asOidc, "x-islet-csrf": minted.oidcCsrf ?? "" });
   await call("oidc-after-logout", "GET", "/v1/me", undefined, asOidc);
 
   // Invites and local accounts: made by an admin with the person's name and email, accepted with a password.
@@ -937,20 +930,20 @@ async function phaseFour(): Promise<void> {
   // The same with no content-length (round 4): refused partway through the body, and logged after the connection is gone.
   await call("login-huge-chunked", "POST", "/v1/auth/login", { username: email, password: LEAK_SECRETS.secretValue.repeat(Math.ceil((2 * 1024 * 1024) / LEAK_SECRETS.secretValue.length)) }, { ...anon, "transfer-encoding": "chunked" });
   await call("session-long-password", "POST", "/v1/auth/session", { provider: "password", username: email, password: LEAK_SECRETS.secretValue.repeat(Math.ceil((64 * 1024) / LEAK_SECRETS.secretValue.length)) }, anon);
-  await call("forge-two-flows", "GET", `/v1/oauth/callback?state=${LEAK_SECRETS.session}&code=${encodeURIComponent(email)}`, undefined, { authorization: "", cookie: `__Host-hangar_oauth=${LEAK_SECRETS.secretValue}; __Host-hangar_oauth=${LEAK_SECRETS.session}` });
+  await call("forge-two-flows", "GET", `/v1/oauth/callback?state=${LEAK_SECRETS.session}&code=${encodeURIComponent(email)}`, undefined, { authorization: "", cookie: `__Host-islet_oauth=${LEAK_SECRETS.secretValue}; __Host-islet_oauth=${LEAK_SECRETS.session}` });
   for (const [name, status] of [["invite-elsewhere", "409"], ["invite-reset", "201"], ["login-huge", "413"], ["login-huge-chunked", "413"], ["session-long-password", "400"], ["forge-two-flows", "302"]] as const) {
     if (!responses[name]?.startsWith(`${status} `)) throw new Error(`${name} answered ${responses[name]?.slice(0, 600)}`);
   }
-  remember("inviteSession", cookieOf("invite-accept", "__Host-hangar_session"));
+  remember("inviteSession", cookieOf("invite-accept", "__Host-islet_session"));
   users.add(LOCAL_USER);
   await call("password-wrong", "POST", "/v1/auth/session", { provider: "password", username: LOCAL_USER, password: `${LEAK_SECRETS.secretValue}-wrong` }, anon);
   await call("password-unknown-user", "POST", "/v1/auth/session", { provider: "password", username: email, password: LEAK_SECRETS.secretValue }, anon);
   await call("password-right", "POST", "/v1/auth/session", { provider: "password", username: LOCAL_USER, password: LEAK_SECRETS.secretValue, remember: true }, anon);
-  const localSession = cookieOf("password-right", "__Host-hangar_session");
+  const localSession = cookieOf("password-right", "__Host-islet_session");
   remember("localSession", localSession);
-  const localView = await call("password-session-view", "GET", "/v1/auth/session", undefined, { authorization: "", cookie: `__Host-hangar_session=${localSession}` });
+  const localView = await call("password-session-view", "GET", "/v1/auth/session", undefined, { authorization: "", cookie: `__Host-islet_session=${localSession}` });
   remember("localCsrf", localView.csrf);
-  const asLocal = { authorization: "", cookie: `__Host-hangar_session=${localSession}`, "x-hangar-csrf": minted.localCsrf ?? "" };
+  const asLocal = { authorization: "", cookie: `__Host-islet_session=${localSession}`, "x-islet-csrf": minted.localCsrf ?? "" };
 
   // Sharing: with the local account, with someone unknown (named by their email), with an org; listed, used, removed.
   const shared = String((await call("create-share-env", "POST", "/v1/environments", { template: "default", name: NAMES.shareEnv, labels: { task: NAMES.label } })).envId);
@@ -1010,13 +1003,13 @@ async function phaseFour(): Promise<void> {
   remember("telemetryKey", (await call("telemetry-key", "GET", "/v1/internal/telemetry-key", undefined, { authorization: `Bearer ${GATEWAY_SECRET}` })).key);
 
   // A gateway the person runs: one registration at a path of theirs (its check fails), one where it listens.
-  const port = await freePort();
+  const port = await unusedPort();
   const misplaced = await call("gateway-create-path", "POST", "/v1/gateways", { url: `http://127.0.0.1:${port}/${username}`, hostSuffix: `${username}.gw.internal` });
   const mine = await call("gateway-create", "POST", "/v1/gateways", { url: `http://127.0.0.1:${port}`, hostSuffix: `${username}.gw.internal` });
   remember("gatewayTokenMisplaced", misplaced.token);
   remember("gatewayToken", mine.token);
   registered = spawn(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), "gateway", "start", "--broker", broker.url, "--listen", `127.0.0.1:${port}`], {
-    env: { ...process.env, HANGAR_GATEWAY_TOKEN: String(mine.token), OTEL_EXPORTER_OTLP_ENDPOINT: collector.url },
+    env: { ...process.env, ISLET_GATEWAY_TOKEN: String(mine.token), OTEL_EXPORTER_OTLP_ENDPOINT: collector.url },
     stdio: ["ignore", "ignore", "pipe"],
   });
   registered.stderr!.on("data", (chunk: Buffer) => registeredLines.push(...String(chunk).split("\n").filter(Boolean)));
@@ -1052,8 +1045,8 @@ async function phaseFour(): Promise<void> {
   await call("gw-run-socket", "GET", path(NAMES.gwEnv, ":run"), undefined, { connection: "Upgrade", upgrade: "websocket", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13" });
   await call("gw-rename", "PATCH", path(NAMES.gwEnv), { name: NAMES.gwRenamed });
   // Two session cookies, two sign-in flow cookies: refused, neither taken.
-  await call("cookie-twice", "GET", "/v1/me", undefined, { authorization: "", cookie: `__Host-hangar_session=hgc_${LEAK_SECRETS.session}; __Host-hangar_session=hgc_${LEAK_SECRETS.secretValue}` });
-  await call("oidc-two-flows", "GET", `/v1/auth/oidc/callback?code=${encodeURIComponent(email)}&state=${encodeURIComponent(displayName)}`, undefined, { authorization: "", cookie: `__Host-hangar_oidc=${LEAK_SECRETS.secretValue}; __Host-hangar_oidc=${LEAK_SECRETS.session}` });
+  await call("cookie-twice", "GET", "/v1/me", undefined, { authorization: "", cookie: `__Host-islet_session=hgc_${LEAK_SECRETS.session}; __Host-islet_session=hgc_${LEAK_SECRETS.secretValue}` });
+  await call("oidc-two-flows", "GET", `/v1/auth/oidc/callback?code=${encodeURIComponent(email)}&state=${encodeURIComponent(displayName)}`, undefined, { authorization: "", cookie: `__Host-islet_oidc=${LEAK_SECRETS.secretValue}; __Host-islet_oidc=${LEAK_SECRETS.session}` });
   providers.forEnv = forEnv;
   // Each reached the path it is here for, not an earlier refusal.
   for (const [name, status] of [["gw-run", "503"], ["gw-run-socket", "503"], ["gw-rename", "200"], ["cookie-twice", "401"], ["oidc-two-flows", "302"]] as const) {
@@ -1139,7 +1132,7 @@ async function phaseFive(): Promise<void> {
   await call("webhook-update", "PATCH", `/v1/webhooks/${id}`, { url: `${base}/${NAMES.webhookPath}/moved?team=${NAMES.webhookQuery}`, description: email });
   // Signed with the new secret and the rotated one, both secrets of the request.
   await call("webhook-test-moved", "POST", `/v1/webhooks/${id}:test`);
-  // An event its receiver fails every attempt at, a day and more of retries: Hangar pauses it, saying why.
+  // An event its receiver fails every attempt at, a day and more of retries: Islet pauses it, saying why.
   answer = 500;
   await broker.broker.webhooks.emit(String(hook.owner), "env.ready", { environment: { name: NAMES.webhookEnv } });
   for (let i = 0; i <= MAX_ATTEMPTS; i++) {
@@ -1186,15 +1179,15 @@ const PHASE5_STATUS: Record<string, number> = {
 beforeAll(async () => {
   forgetSecrets();
   setTelemetryKey(Buffer.alloc(32, 9));
-  tracing = memoryTracing("hangar-broker");
+  tracing = memoryTracing("islet-broker");
   collector = await otlpCollector();
-  gatewayPort = await freePort();
+  gatewayPort = await unusedPort();
   await userCluster();
   awsFake = await startFakeAws({ accessKeyId: LEAK_SECRETS.awsAccessKeyId, secretAccessKey: LEAK_SECRETS.awsSecretAccessKey });
   kmsFake = await startFakeKms({ accessKeyId: LEAK_SECRETS.awsAccessKeyId, secretAccessKey: LEAK_SECRETS.awsSecretAccessKey });
   hzFake = await startFakeHcloud({ token: HETZNER_TOKEN });
   // The IdP knows the person by their own name, email and preferred user name.
-  idp = await startFakeIdp({ clientId: "hangar-console", clientSecret: OIDC_CLIENT_SECRET, cliClientId: "hangar-cli", person: { sub: `${username}-subject`, preferred_username: username, email, email_verified: true, name: displayName } });
+  idp = await startFakeIdp({ clientId: "islet-console", clientSecret: OIDC_CLIENT_SECRET, cliClientId: "islet-cli", person: { sub: `${username}-subject`, preferred_username: username, email, email_verified: true, name: displayName } });
   const db = testDb();
   // The fixed signing key, stored before the broker looks for one.
   mkdirSync(join(dir, "data"), { recursive: true, mode: 0o700 });
@@ -1214,7 +1207,7 @@ beforeAll(async () => {
   await call("template-by-name-encoded", "GET", `/v1/templates/${encodeURIComponent(`${displayName} ${email}`)}`);
   await call("template-create", "POST", "/v1/templates", { name: environmentName, description: `${email} ${homePath}`, spec: { image: `registry.internal/${username}/img:1` } });
   // Runtimes chosen at create, from a template the user named: the template's name is theirs, the runtime refused names theirs.
-  await call("template-create-source", "POST", "/v1/templates", { name: `${environmentName}-rt`, description: email, source: JSON.stringify({ image: "registry.internal/base:1", customizations: { hangar: { runtimes: ["code-server"] } } }) });
+  await call("template-create-source", "POST", "/v1/templates", { name: `${environmentName}-rt`, description: email, source: JSON.stringify({ image: "registry.internal/base:1", customizations: { islet: { runtimes: ["code-server"] } } }) });
   await call("create-own-template-runtimes", "POST", "/v1/environments", { template: `${username}/${environmentName}-rt`, runtimes: ["control"] });
   await call("runtime-unknown", "POST", "/v1/environments", { template: `${username}/${environmentName}-rt`, runtimes: [`${username}-runtime`] });
   await call("spec-check-runtimes", "POST", "/v1/specs:check", { template: `${username}/${environmentName}-rt`, runtimes: ["sshd", `${username}-runtime`] });
@@ -1305,7 +1298,7 @@ beforeAll(async () => {
   await call("create-short-live", "POST", "/v1/environments", { template: "default", name: NAMES.shortLive });
   await call("create-former", "POST", "/v1/environments", { template: "default", name: NAMES.formerName });
   await call("rename-former", "PATCH", path(NAMES.formerName), { name: NAMES.formerRenamed });
-  await call("spec-check", "POST", "/v1/specs:check", { template: "default", spec: { customizations: { hangar: { region: "zz-nowhere" } } } });
+  await call("spec-check", "POST", "/v1/specs:check", { template: "default", spec: { customizations: { islet: { region: "zz-nowhere" } } } });
 
   // Background passes, with the provider failing every status with all the fixtures in its error.
   writeFileSync(failStatus, "");
@@ -1404,7 +1397,7 @@ beforeAll(async () => {
   // The gateway, as its own process: a token in the query (it becomes a cookie), a rejected one, an upgrade to a runtime that is down.
   const port = gatewayPort;
   const config = join(dir, "gateway.yaml");
-  writeFileSync(config, JSON.stringify({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url, hostSuffix: PREVIEW_SUFFIX } }));
+  writeFileSync(config, JSON.stringify({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url, hostSuffix: PREVIEW_SUFFIX } }));
   gateway = spawn(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), "gateway", "start", "--config", config], { env: { ...process.env, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url }, stdio: ["ignore", "ignore", "pipe"] });
   gateway.stderr!.on("data", (chunk: Buffer) => gatewayLines.push(...String(chunk).split("\n").filter(Boolean)));
   gatewayUrl = `http://127.0.0.1:${port}`;
@@ -1416,7 +1409,7 @@ beforeAll(async () => {
   control = startControl({
     port: 0,
     hostname: "127.0.0.1",
-    verify: assertionVerifier({ issuer: "https://hangar.test", audience: controlEnv, keys: broker.broker.signer.jwks.keys }),
+    verify: assertionVerifier({ issuer: "https://islet.test", audience: controlEnv, keys: broker.broker.signer.jwks.keys }),
     env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir },
     cwd: dir,
     shell: "/bin/sh",
@@ -1464,9 +1457,9 @@ beforeAll(async () => {
   // A browser's query token opens a runtime at its own hostname; at a path (the last) only a header's does.
   const echoHost = `env-leak--echo.${PREVIEW_SUFFIX}:${gatewayPort}`;
   for (const [name, path, host] of [
-    ["gateway-query-token", `/${homePath}?hangar_token=${jwt}`, echoHost],
-    ["gateway-bad-token", `/?hangar_token=${LEAK_SECRETS.googleOauth}`, echoHost],
-    ["gateway-path-query-token", `/e/env-leak/echo/${homePath}?hangar_token=${jwt}`, `127.0.0.1:${gatewayPort}`],
+    ["gateway-query-token", `/${homePath}?islet_token=${jwt}`, echoHost],
+    ["gateway-bad-token", `/?islet_token=${LEAK_SECRETS.googleOauth}`, echoHost],
+    ["gateway-path-query-token", `/e/env-leak/echo/${homePath}?islet_token=${jwt}`, `127.0.0.1:${gatewayPort}`],
   ] as const) {
     responses[name] = await new Promise<string>((resolve, reject) => {
       const req = request({ host: "127.0.0.1", port: gatewayPort, path, headers: { host, "user-agent": userAgent, "x-forwarded-for": ipv4 } }, (res) => {
@@ -1479,7 +1472,7 @@ beforeAll(async () => {
     });
   }
   await new Promise<void>((resolve) => {
-    const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/?hangar_token=${jwt}`, { headers: { host: echoHost, "x-forwarded-for": ipv6 } });
+    const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/?islet_token=${jwt}`, { headers: { host: echoHost, "x-forwarded-for": ipv6 } });
     socket.on("error", () => resolve());
     socket.on("unexpected-response", () => resolve());
     socket.on("open", () => (socket.close(), resolve()));
@@ -1487,13 +1480,13 @@ beforeAll(async () => {
   gateway.kill("SIGTERM");
   await new Promise((resolve) => gateway!.once("exit", resolve));
 
-  // `hangar server start --local`, as its own process: the person's user name is the instance's user, and
+  // `islet server start --local`, as its own process: the person's user name is the instance's user, and
   // their home is in the data directory's path. It needs Docker (it refuses to start without).
   if (dockerOk) {
-    const localPort = await freePort();
+    const localPort = await unusedPort();
     const cliConfig = join(dir, "local-cli.json");
     local = spawn(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), "server", "start", "--local", "--port", String(localPort), "--data", join(dir, homePath), "--bundle", join(ROOT, "providers/docker/test/fixture-bundle")], {
-      env: { ...process.env, USER: username, LOGNAME: username, HANGAR_CONFIG: cliConfig, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url },
+      env: { ...process.env, USER: username, LOGNAME: username, ISLET_CONFIG: cliConfig, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url },
       stdio: ["ignore", "ignore", "pipe"],
     });
     local.stderr!.on("data", (chunk: Buffer) => localLines.push(...String(chunk).split("\n").filter(Boolean)));
@@ -1536,10 +1529,10 @@ async function previews(envId: string): Promise<void> {
   const previewWs = new WebSocketServer({ server: previewApp });
   previewWs.on("connection", (socket) => socket.on("message", (data) => socket.send(`${NAMES.previewAnswer} ${String(data)}`)));
   // An app that answers an upgrade with a cookie for every preview, the gateway's cookie name and its verdict header.
-  previewWs.on("headers", (headers) => headers.push(`Set-Cookie: ${NAMES.previewCookie}=${email}; Domain=${PREVIEW_SUFFIX}`, `Set-Cookie: hangar_token=${username}`, "X-Hangar-Gateway: token-rejected"));
+  previewWs.on("headers", (headers) => headers.push(`Set-Cookie: ${NAMES.previewCookie}=${email}; Domain=${PREVIEW_SUFFIX}`, `Set-Cookie: islet_token=${username}`, "X-Islet-Gateway: token-rejected"));
   await new Promise<void>((resolve) => previewApp!.listen(0, "127.0.0.1", resolve));
   previewPort = (previewApp.address() as { port: number }).port;
-  previewClosedPort = await freePort();
+  previewClosedPort = await unusedPort();
   const ports = (ref: string, suffix = "") => `/v1/environments/${encodeURIComponent(ref)}/ports${suffix}`;
   // By name: the path carries it.
   await call("port-expose", "POST", ports(NAMES.rvRenamed), { port: previewPort, visibility: "link" });
@@ -1548,7 +1541,7 @@ async function previews(envId: string): Promise<void> {
   await call("port-list", "GET", ports(NAMES.rvRenamed));
   const link = await call("port-link", "POST", ports(NAMES.rvRenamed, `/${previewPort}/links`), { expiresIn: "2h" });
   const linkUrl = new URL(String(link.url));
-  controlIds.previewLink = linkUrl.searchParams.get("hangar_link")!;
+  controlIds.previewLink = linkUrl.searchParams.get("islet_link")!;
   await call("port-link-too-long", "POST", ports(NAMES.rvRenamed, `/${previewPort}/links`), { expiresIn: "30d" });
   await call("port-link-private", "POST", ports(NAMES.rvRenamed, `/${previewClosedPort}/links`), {});
   await call("port-connect", "POST", `/v1/environments/${encodeURIComponent(NAMES.rvRenamed)}:connect`, { runtime: `p${previewPort}` });
@@ -1572,26 +1565,26 @@ async function previews(envId: string): Promise<void> {
       req.end(body);
     });
   const query = `${NAMES.previewQuery}=${encodeURIComponent(email)}`;
-  await viaHost("preview-link", previewPort, `${linkUrl.pathname}${NAMES.previewPath}${homePath}?${query}&hangar_link=${controlIds.previewLink}`, { cookie: `${NAMES.previewCookie}=${displayName}` }, `${NAMES.previewBody} ${email} ${repoUrl}`);
-  const linkCookie = /hangar_link=[^;]+/.exec(responses["preview-link"]!)?.[0];
+  await viaHost("preview-link", previewPort, `${linkUrl.pathname}${NAMES.previewPath}${homePath}?${query}&islet_link=${controlIds.previewLink}`, { cookie: `${NAMES.previewCookie}=${displayName}` }, `${NAMES.previewBody} ${email} ${repoUrl}`);
+  const linkCookie = /islet_link=[^;]+/.exec(responses["preview-link"]!)?.[0];
   if (!linkCookie) throw new Error(`the share link's visit set no cookie: ${responses["preview-link"]!.slice(0, 600)}`);
   await viaHost("preview-link-cookie", previewPort, `/${NAMES.previewPath}?${query}`, { cookie: `${linkCookie}; ${NAMES.previewCookie}=${username}`, accept: "text/html" });
-  await viaHost("preview-link-madeup", previewPort, `/${NAMES.previewPath}?hangar_link=${LEAK_SECRETS.previewLink}`, { accept: "text/html" });
-  await viaHost("preview-private-host", previewPort, `/${NAMES.previewPath}?${query}`, { "x-hangar-token": token });
+  await viaHost("preview-link-madeup", previewPort, `/${NAMES.previewPath}?islet_link=${LEAK_SECRETS.previewLink}`, { accept: "text/html" });
+  await viaHost("preview-private-host", previewPort, `/${NAMES.previewPath}?${query}`, { "x-islet-token": token });
   await viaHost("preview-no-token", previewPort, `/${NAMES.previewPath}?${query}`, { accept: "text/html" });
-  await viaHost("preview-closed", previewClosedPort, `/${NAMES.previewPath}?${query}`, { "x-hangar-token": closedToken, accept: "text/html" });
+  await viaHost("preview-closed", previewClosedPort, `/${NAMES.previewPath}?${query}`, { "x-islet-token": closedToken, accept: "text/html" });
   // A page on another origin posting with the visitor's cookie.
   await viaHost("preview-cross-origin", previewPort, `/${NAMES.previewPath}`, { cookie: linkCookie, origin: `https://${NAMES.previewPath}.example.org` }, email);
   // The same page naming itself in X-Forwarded-Host, which the gateway never takes for the request's origin.
   await viaHost("preview-cross-origin-xfh", previewPort, `/${NAMES.previewPath}`, { cookie: linkCookie, origin: `https://${NAMES.previewPath}.example.org`, "x-forwarded-host": `${NAMES.previewPath}.example.org` }, email);
-  await viaHost("preview-private-query", previewPort, `/${NAMES.previewPath}${homePath}?${query}&hangar_token=${token}`, {}, `${NAMES.previewBody} ${email}`);
+  await viaHost("preview-private-query", previewPort, `/${NAMES.previewPath}${homePath}?${query}&islet_token=${token}`, {}, `${NAMES.previewBody} ${email}`);
   // With host routing, a preview at the gateway's path is no route at all.
-  const atPath = await fetch(`${gatewayUrl}/e/${envId}/p${previewPort}/${NAMES.previewPath}${homePath}?${query}&hangar_token=${token}`, { method: "POST", headers: personalHeaders, body: `${NAMES.previewBody} ${email}` });
+  const atPath = await fetch(`${gatewayUrl}/e/${envId}/p${previewPort}/${NAMES.previewPath}${homePath}?${query}&islet_token=${token}`, { method: "POST", headers: personalHeaders, body: `${NAMES.previewBody} ${email}` });
   responses["preview-private-path"] = `${atPath.status} ${await atPath.text()}`;
   responses["preview-app-saw"] = JSON.stringify(previewAppSaw);
   responses["preview-ws"] = await new Promise<string>((resolve) => {
-    const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/${NAMES.previewPath}?${query}`, { headers: { ...personalHeaders, host: `${envId}--p${previewPort}.${PREVIEW_SUFFIX}:${gatewayPort}`, "x-hangar-token": token } });
-    socket.on("upgrade", (res) => (responses["preview-ws-upgrade"] = JSON.stringify({ "set-cookie": res.headers["set-cookie"], gateway: res.headers["x-hangar-gateway"] })));
+    const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/${NAMES.previewPath}?${query}`, { headers: { ...personalHeaders, host: `${envId}--p${previewPort}.${PREVIEW_SUFFIX}:${gatewayPort}`, "x-islet-token": token } });
+    socket.on("upgrade", (res) => (responses["preview-ws-upgrade"] = JSON.stringify({ "set-cookie": res.headers["set-cookie"], gateway: res.headers["x-islet-gateway"] })));
     socket.on("open", () => socket.send(`${NAMES.previewWsWord} ${email} ${ipv4}`));
     socket.on("message", (data) => (socket.close(), resolve(String(data))));
     socket.on("error", (error) => resolve(`error ${error.message}`));
@@ -1811,10 +1804,10 @@ describe("leak test: secrets and personal data", () => {
     expect(brokerLogger.text()).toContain("An environment's operation on AWS failed");
     expect(awsFake.buckets.has(NAMES.awsBucket)).toBe(true);
     // Keyless, its key in KMS: tokens STS took, a role that refuses the person's subject, KMS refusing to sign.
-    expect(responses["aws-keyless-test"]).toMatch(/^200 .*"ok":true.*Assumed the role with Hangar's identity token/);
+    expect(responses["aws-keyless-test"]).toMatch(/^200 .*"ok":true.*Assumed the role with Islet's identity token/);
     expect(responses["aws-keyless-provider"]).toMatch(/^201 .*"authMethod":"identity"/);
     expect(responses["aws-keyless-env-ready"]).toMatch(/^200 .*"state":"ready"/);
-    expect(responses["aws-keyless-refused"]).toMatch(/^200 .*"ok":false.*the subject provider:hangar-/);
+    expect(responses["aws-keyless-refused"]).toMatch(/^200 .*"ok":false.*the subject provider:islet-/);
     expect(responses["aws-keyless-kms-denied"]).toMatch(/^200 .*"ok":false.*could not sign a token/);
     expect(awsFake.webIdentityCalls.filter((c) => c.result === "ok").length).toBeGreaterThan(1);
     expect(awsFake.webIdentityCalls.map((c) => c.result)).toContain("AccessDenied");
@@ -1908,8 +1901,8 @@ describe("leak test: secrets and personal data", () => {
     expect(readFileSync(providerLog, "utf8")).toContain("Status failed");
     expect(gatewayLines.join("\n")).toContain("Gateway rejected a token");
     expect((await tracing.spans()).length).toBeGreaterThan(20);
-    expect(collector.spans.some((span) => span.service === "hangar-provider-leaky")).toBe(true);
-    expect(collector.spans.some((span) => span.service === "hangar-gateway")).toBe(true);
+    expect(collector.spans.some((span) => span.service === "islet-provider-leaky")).toBe(true);
+    expect(collector.spans.some((span) => span.service === "islet-gateway")).toBe(true);
     expect(brokerLogger.text()).toContain(pseudonym(username));
     // The control runtime: a run streamed and a refused one through the broker, a run over its WebSocket, a shell and a tcp channel through the gateway.
     expect(responses["run"]).toMatch(/^200 [\s\S]*"channel":"exit","code":3/);
@@ -1968,7 +1961,7 @@ describe("leak test: secrets and personal data", () => {
     expect(webhookBodies.some((body) => body.includes('"env.deleted"'))).toBe(true);
     expect(brokerLogger.text()).toContain("A webhook delivery failed");
     expect(brokerLogger.lines.find((line) => line.includes('"msg":"Request failed"') && line.includes("could not store wh-"))).toBeDefined();
-    expect(metricsText).toContain("hangar_webhook_deliveries");
+    expect(metricsText).toContain("islet_webhook_deliveries");
     expect(heads["oidc-callback"]?.location).toBe(`/environments/${environmentName}`);
     expect(heads["oidc-replayed"]?.location).toStartWith("/?signin_error=");
     expect(heads["oidc-tampered-callback"]?.location).toStartWith("/?signin_error=");
@@ -2007,7 +2000,7 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["preview-ws"]).toBe(`${NAMES.previewAnswer} ${NAMES.previewWsWord} ${email} ${ipv4}`);
     expect(responses["port-close-again"]).toMatch(/^404 /);
     expect(gatewayLines.join("\n")).toContain("Gateway found nothing listening on a preview's port");
-    expect(collector.spans.filter((span) => span.service === "hangar-gateway" && span.attributes["hangar.runtime"] === "preview").length).toBeGreaterThan(5);
+    expect(collector.spans.filter((span) => span.service === "islet-gateway" && span.attributes["islet.runtime"] === "preview").length).toBeGreaterThan(5);
     if (dockerOk) {
       // The local server ran as the person, with their home in its data path, and answered as them.
       expect(localLines.filter((line) => !line.startsWith("{")).join("\n")).toContain(homePath);
@@ -2080,7 +2073,7 @@ describe("leak test: secrets and personal data", () => {
  * buyer and whose message names their ids. None of it may reach a log, span or metric.
  */
 describe("leak test: billing (cloud mode, Paddle)", () => {
-  const billingLogger = capturingLogger("hangar-broker");
+  const billingLogger = capturingLogger("islet-broker");
   const billingResponses: Record<string, string> = {};
   const WEBHOOK_SECRET = "pdl_ntfset_leak0webhook0secret0abc";
   const ADDRESS = { first_line: "12 Quillfeather Lane", city: "Brambleford", postal_code: "QX9 7ZZ", country_code: "GB" };
@@ -2205,7 +2198,7 @@ describe("leak test: billing (cloud mode, Paddle)", () => {
     const outside = await fetch(`${paddle.url}/transactions`, {
       method: "POST",
       headers: { authorization: `Bearer ${LEAK_SECRETS.paddleKey}`, "paddle-version": "1", "content-type": "application/json" },
-      body: JSON.stringify({ items: [{ price_id: "pri_01leakyear", quantity: 1 }], custom_data: { hangar_org: "org_01leaknosuchorg" } }),
+      body: JSON.stringify({ items: [{ price_id: "pri_01leakyear", quantity: 1 }], custom_data: { islet_org: "org_01leaknosuchorg" } }),
     });
     const dashboard = await paddle.completeCheckout(((await outside.json()) as { data: { checkout: { url: string } } }).data.checkout.url, buyer);
     const listed = await root("conflicts", "GET", "/v1/billing/conflicts");

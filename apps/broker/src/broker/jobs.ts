@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { HangarError } from "@hangar/protocol";
-import type { Logger } from "@hangar/telemetry";
+import { IsletError } from "@islet/protocol";
+import type { Logger } from "@islet/telemetry";
 import type { Db } from "./db.ts";
 
 /**
@@ -68,7 +68,7 @@ export class Jobs {
    */
   async tick(name: string): Promise<TickResult> {
     const spec = this.#specs.get(name);
-    if (!spec) throw new HangarError("not_found", `no background job ${name}; the jobs are ${this.names.join(", ")}`);
+    if (!spec) throw new IsletError("not_found", `no background job ${name}; the jobs are ${this.names.join(", ")}`);
     const holder = randomUUID();
     const claim = await this.#claim(spec, holder);
     if (!("cursor" in claim)) return { job: name, ran: false, ...claim };

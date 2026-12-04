@@ -3,7 +3,7 @@
 A team instance reads its settings from one YAML file, `broker.yaml`, and its rules from `policy.yaml`. This page walks through the sections of `broker.yaml` you set first. The repository's `examples/local` has a complete broker config, policy and templates to start from.
 
 ```sh
-hangar server start --config /etc/hangar/broker.yaml
+islet server start --config /etc/islet/broker.yaml
 ```
 
 Paths in the file are relative to the file. The broker refuses a file with an unknown key, so a typo fails at startup instead of being ignored.
@@ -13,7 +13,7 @@ Paths in the file are relative to the file. The broker refuses a file with an un
 ```yaml
 # broker.yaml
 instanceName: acme
-publicUrl: https://hangar.acme.internal
+publicUrl: https://islet.acme.internal
 gatewayUrl: wss://gw.acme.internal
 gatewayHostSuffix: gw.acme.internal
 listen: { host: 0.0.0.0, port: 8080 }
@@ -29,9 +29,9 @@ listen: { host: 0.0.0.0, port: 8080 }
 
 ```yaml
 # broker.yaml
-dataDir: /var/lib/hangar
+dataDir: /var/lib/islet
 database:
-  url: postgres://hangar@db.acme.internal:5432/hangar
+  url: postgres://islet@db.acme.internal:5432/islet
 ```
 
 Postgres holds all of the broker's state. Secrets at rest (credentials, cluster logins, provider tokens and the gateway's signing key) are encrypted with AES-256-GCM under the encryption key. Generate one and set it in the broker's environment, never in a file next to the config:
@@ -42,11 +42,11 @@ openssl rand -base64 32
 
 | Variable | Overrides |
 | --- | --- |
-| `HANGAR_ENCRYPTION_KEY` | `encryptionKey` |
-| `HANGAR_DATABASE_URL` | `database.url` |
-| `HANGAR_AUTH_PROVIDERS` | `auth.providers`, as a JSON list |
-| `HANGAR_MODE` | `mode`: `self-hosted` (the default) or `cloud` |
-| `HANGAR_LOG_LEVEL` | The log level, `info` by default |
+| `ISLET_ENCRYPTION_KEY` | `encryptionKey` |
+| `ISLET_DATABASE_URL` | `database.url` |
+| `ISLET_AUTH_PROVIDERS` | `auth.providers`, as a JSON list |
+| `ISLET_MODE` | `mode`: `self-hosted` (the default) or `cloud` |
+| `ISLET_LOG_LEVEL` | The log level, `info` by default |
 
 Without an encryption key the broker generates one into `dataDir`, which works for a single broker only. Every replica must share the same key; one with a different key fails at startup. [Backups](backups.md) explains why you keep a copy.
 
@@ -61,20 +61,20 @@ auth:
       id: company
       label: Company SSO
       issuer: https://login.acme.example
-      clientId: hangar
-      clientSecretEnv: HANGAR_OIDC_SECRET
-      cliClientId: hangar-cli
+      clientId: islet
+      clientSecretEnv: ISLET_OIDC_SECRET
+      cliClientId: islet-cli
     - kind: ldap
       id: directory
       url: ldaps://ldap.acme.internal
-      bindDN: cn=hangar,ou=services,dc=acme,dc=internal
-      bindPasswordEnv: HANGAR_LDAP_PASSWORD
+      bindDN: cn=islet,ou=services,dc=acme,dc=internal
+      bindPasswordEnv: ISLET_LDAP_PASSWORD
       userSearchBase: ou=people,dc=acme,dc=internal
-      adminGroup: cn=hangar-admins,ou=groups,dc=acme,dc=internal
+      adminGroup: cn=islet-admins,ou=groups,dc=acme,dc=internal
     - kind: password
 ```
 
-You can combine OIDC, LDAP and Hangar's own password accounts; the sign-in page offers them in this order. `cliClientId` names a public client for `hangar login`'s device flow. `auth.tokens` adds static bearer tokens, for a bootstrap admin or CI, at least 16 characters each. `auth.admins` names operator admins; a person from an identity provider is named `provider:subject`.
+You can combine OIDC, LDAP and Islet's own password accounts; the sign-in page offers them in this order. `cliClientId` names a public client for `islet login`'s device flow. `auth.tokens` adds static bearer tokens, for a bootstrap admin or CI, at least 16 characters each. `auth.admins` names operator admins; a person from an identity provider is named `provider:subject`.
 
 ## Providers
 
@@ -82,7 +82,7 @@ You can combine OIDC, LDAP and Hangar's own password accounts; the sign-in page 
 # broker.yaml
 providers:
   cluster:
-    cli: ["hangar", "provider", "serve", "kubernetes", "--config", "kubernetes.yaml"]
+    cli: ["islet", "provider", "serve", "kubernetes", "--config", "kubernetes.yaml"]
 defaultProvider: cluster
 userProviders:
   enabled: true
@@ -99,7 +99,7 @@ defaultTemplate: default
 policy: ./policy.yaml
 images:
   - { ref: registry.acme.internal/dev/python:3.12, label: Python 3.12, defaultUser: dev }
-bundleManifest: /opt/hangar-bundle/manifest.json
+bundleManifest: /opt/islet-bundle/manifest.json
 ```
 
 `templates` is a directory of `<name>.json` devcontainer files. `policy` is the file that grants what specs ask for: images, egress, MCP servers, skills, secrets, sizes, snapshots and zones, all denied by default. `images` lists what the console offers when someone creates an environment. `bundleManifest` tells the broker which runtimes the bundle carries.
@@ -113,14 +113,14 @@ gateway:
   listen: { host: 0.0.0.0, port: 8081 }
 ```
 
-With a `gateway` section, `hangar server start` runs the gateway in the same process. To run it apart, leave the section out, start the broker with `--no-gateway`, and run `hangar gateway start --config gateway.yaml` elsewhere with the same `gatewaySecret`.
+With a `gateway` section, `islet server start` runs the gateway in the same process. To run it apart, leave the section out, start the broker with `--no-gateway`, and run `islet gateway start --config gateway.yaml` elsewhere with the same `gatewaySecret`.
 
 ## Snapshots
 
 ```yaml
 # broker.yaml
 snapshots:
-  store: { kind: s3, endpoint: https://minio.acme.internal:9000, bucket: hangar }
+  store: { kind: s3, endpoint: https://minio.acme.internal:9000, bucket: islet }
 ```
 
 Without `snapshots`, they go to `<dataDir>/snapshots`. Policy turns snapshots on and sets their interval and retention.
@@ -132,7 +132,7 @@ Without `snapshots`, they go to `<dataDir>/snapshots`. Policy turns snapshots on
 forges:
   - host: gitlab.acme.internal
     kind: gitlab
-    oauth: { clientId: "…", clientSecretEnv: HANGAR_GITLAB_OAUTH_SECRET }
+    oauth: { clientId: "…", clientSecretEnv: ISLET_GITLAB_OAUTH_SECRET }
   - { host: github.com, kind: github }
 ```
 

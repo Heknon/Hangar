@@ -2,7 +2,7 @@ import {
   BudgetKind,
   BudgetRequest,
   CostMonth,
-  HangarError,
+  IsletError,
   type Budget,
   type BudgetStatus,
   type Capabilities,
@@ -19,12 +19,12 @@ import {
   type Policy,
   type PricingSource,
   type ResolvedSpec,
-} from "@hangar/protocol";
+} from "@islet/protocol";
 import { createHash } from "node:crypto";
-import { globAny, parseOrThrow, specHash } from "@hangar/core";
-import { BASE_CURRENCY, BUNDLED_AS_OF, estimateInBase, type ExchangeRates, HOURS_PER_MONTH, rateCardEstimate } from "@hangar/pricing";
-import type { ProviderClient } from "@hangar/provider-kit";
-import { addPersonal, withContext, type Logger } from "@hangar/telemetry";
+import { globAny, parseOrThrow, specHash } from "@islet/core";
+import { BASE_CURRENCY, BUNDLED_AS_OF, estimateInBase, type ExchangeRates, HOURS_PER_MONTH, rateCardEstimate } from "@islet/pricing";
+import type { ProviderClient } from "@islet/provider-kit";
+import { addPersonal, withContext, type Logger } from "@islet/telemetry";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import type { BilledSource } from "./billed.ts";
@@ -201,7 +201,7 @@ export class Costs {
    * (with its `repriceEpoch`), broker.yaml's providers, the bundled price sheet, and what the provider says of
    * itself (its version, and which sources it prices from). Every broker of a deployment computes the same, so
    * none asks again what another decided; an environment is asked again once any of them changes, or its own
-   * provider's config does (a user's provider: `Store.forgetUnpriced`). Hangar's version is not in it: it is
+   * provider's config does (a user's provider: `Store.forgetUnpriced`). Islet's version is not in it: it is
    * not a build id (the same in every build), so an upgrade that changes prices otherwise needs the epoch.
    */
   pricingKey(capabilities: Pick<Capabilities, "provider" | "estimate">): string {
@@ -236,7 +236,7 @@ export class Costs {
       }
       try {
         const said = await target.client.call("estimate", { spec, sources: [source] });
-        // A price in another currency is converted to US dollars, Hangar's base currency, with the broker's
+        // A price in another currency is converted to US dollars, Islet's base currency, with the broker's
         // exchange rates, keeping what the source said beside it (`original`). A policy in another currency
         // (before amounts were all in dollars) converts nothing.
         const convertible = said.currency !== cost.currency && cost.currency === BASE_CURRENCY;
@@ -438,7 +438,7 @@ export class Costs {
     const owner = input.org !== undefined ? `org:${input.org}` : (input.owner ?? user.id);
     const slug = owner.startsWith("org:") ? owner.slice(4) : undefined;
     if (slug !== undefined) await this.#options.requireOrg(user, slug, "admin");
-    else if (owner !== user.id && !user.admin) throw new HangarError("not_found", `no cost report for ${owner}`);
+    else if (owner !== user.id && !user.admin) throw new IsletError("not_found", `no cost report for ${owner}`);
     const params: unknown[] = [owner, `${month}-01`];
     const from = "($2::date::timestamp at time zone 'UTC')";
     const to = `least(now(), (($2::date + interval '1 month')::timestamp at time zone 'UTC'))`;
@@ -606,7 +606,7 @@ export class Costs {
     if (user.admin) return;
     if (kind === "user" && subject === user.id) return;
     if (kind === "org") return this.#options.requireOrg(user, subject, "admin");
-    throw new HangarError("forbidden", kind === "template" ? "only an operator admin sets a template's budget" : "only an operator admin sets another person's budget");
+    throw new IsletError("forbidden", kind === "template" ? "only an operator admin sets a template's budget" : "only an operator admin sets another person's budget");
   }
 
   /** May `user` read this budget's amounts: the budgets GET /v1/budgets lists them. */
@@ -662,7 +662,7 @@ export class Costs {
     await this.#mayManage(user, budgetKind, subject);
     await this.#audited(user.id, "budget.delete", async () => {
       const { rows } = await this.#db.query("delete from budgets where kind = $1 and subject = $2 returning kind", [budgetKind, subject]);
-      if (!rows.length) throw new HangarError("not_found", `no ${budgetKind} budget for ${subject}`);
+      if (!rows.length) throw new IsletError("not_found", `no ${budgetKind} budget for ${subject}`);
     }, () => (budgetKind === "org" ? `org:${subject}` : budgetKind === "user" ? subject : undefined));
   }
 
@@ -703,31 +703,31 @@ export class Costs {
               : own
                 ? `you can ${act} (${command}) signed in, or with a token without limits${after ? `; or ${after}` : ""}`
                 : `${status.subject} can ${act} (or an operator admin)${after ? `, or ${after}` : ""}`;
-        if (stale && !old) throw new HangarError("quota_exceeded", `${which} monthly budget is in another currency than policy's: ${who("set it again", "hangar budget set user <amount>")}`);
+        if (stale && !old) throw new IsletError("quota_exceeded", `${which} monthly budget is in another currency than policy's: ${who("set it again", "islet budget set user <amount>")}`);
         if (foreign || old) {
-          throw new HangarError("quota_exceeded", `${which} monthly budget cannot be checked this month (part of its spend is in another currency): ${who("drop its hard cap", "hangar budget set user <amount> --no-hard-cap", "wait for next month")}`);
+          throw new IsletError("quota_exceeded", `${which} monthly budget cannot be checked this month (part of its spend is in another currency): ${who("drop its hard cap", "islet budget set user <amount> --no-hard-cap", "wait for next month")}`);
         }
         const next = status.kind === "org" ? "pause environments to stop spending" : own ? "pause environments and wait for next month" : "";
-        throw new HangarError("quota_exceeded", `${which} monthly budget is used up: ${who("raise it", "hangar budget set user <amount>", status.kind === "template" ? "" : next)}`);
+        throw new IsletError("quota_exceeded", `${which} monthly budget is used up: ${who("raise it", "islet budget set user <amount>", status.kind === "template" ? "" : next)}`);
       }
       if (stale && old) {
-        throw new HangarError(
+        throw new IsletError(
           "quota_exceeded",
-          `${which} monthly budget is in ${status.currency}, but policy prices in ${currency} now, and this month's spend in its scope includes ${old}, which a budget in ${currency} cannot count: drop the hard cap (hangar budget set ${scopeArg} <amount> --no-hard-cap), or wait for next month and set it again`,
+          `${which} monthly budget is in ${status.currency}, but policy prices in ${currency} now, and this month's spend in its scope includes ${old}, which a budget in ${currency} cannot count: drop the hard cap (islet budget set ${scopeArg} <amount> --no-hard-cap), or wait for next month and set it again`,
         );
       }
       if (stale) {
-        throw new HangarError("quota_exceeded", `${which} monthly budget is in ${status.currency}, but policy prices in ${currency} now: set it again to move it to ${currency} (hangar budget set ${scopeArg} <amount>)`);
+        throw new IsletError("quota_exceeded", `${which} monthly budget is in ${status.currency}, but policy prices in ${currency} now: set it again to move it to ${currency} (islet budget set ${scopeArg} <amount>)`);
       }
       if (foreign) {
-        throw new HangarError(
+        throw new IsletError(
           "quota_exceeded",
-          `${which} monthly budget is in ${status.currency}, but this month's spend in its scope includes ${foreign}, which cannot be counted against it: new environments and resumes are refused until next month, or drop the hard cap (hangar budget set ${scopeArg} <amount> --no-hard-cap)`,
+          `${which} monthly budget is in ${status.currency}, but this month's spend in its scope includes ${foreign}, which cannot be counted against it: new environments and resumes are refused until next month, or drop the hard cap (islet budget set ${scopeArg} <amount> --no-hard-cap)`,
         );
       }
-      const raise = `raise it (hangar budget set ${scopeArg} <amount>)`;
+      const raise = `raise it (islet budget set ${scopeArg} <amount>)`;
       const next = status.kind === "user" ? `${raise}, or pause environments and wait for next month` : status.kind === "org" ? `${raise}, or pause environments to stop spending` : raise;
-      throw new HangarError("quota_exceeded", `${which} monthly budget of ${money(status.currency, status.amount)} is used up (${money(status.currency, status.spent)} spent in ${status.month}): ${next}`);
+      throw new IsletError("quota_exceeded", `${which} monthly budget of ${money(status.currency, status.amount)} is used up (${money(status.currency, status.spent)} spent in ${status.month}): ${next}`);
     }
   }
 
@@ -840,7 +840,7 @@ export class Costs {
         this.#options.onSync?.(source.kind, "ok");
       } catch (error) {
         failed++;
-        this.#options.onSync?.(source.kind, error instanceof HangarError ? error.code : "error");
+        this.#options.onSync?.(source.kind, error instanceof IsletError ? error.code : "error");
         this.#logger.warn("Billed cost could not be synced; the next pass tries again", { kind: source.kind, error });
       }
     }

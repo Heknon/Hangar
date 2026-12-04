@@ -1,6 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -8,23 +7,24 @@ import { WebSocket } from "ws";
 import { startPostgresContainer } from "../apps/broker/src/testkit.ts";
 import { buildBundle } from "../packages/bundle/src/build.ts";
 import { assertFreshBundle } from "../packages/bundle/src/source.ts";
+import { unusedPort } from "../packages/core/src/test-ports.ts";
 
 /**
- * T3 Code inside a real Hangar environment, from an image that has no Node, T3 Code or agent CLIs:
+ * T3 Code inside a real Islet environment, from an image that has no Node, T3 Code or agent CLIs:
  * the bundle provides all of them. Opt in with a T3 Code linux-x64 archive (built from a checkout with
  * `node scripts/build-cli-archive.ts --platform linux --arch x64 ...`, or a release download):
  *
- *   HANGAR_E2E_T3_ARCHIVE=/path/t3-<v>-linux-x64.tar.gz bun test test/t3.test.ts
+ *   ISLET_E2E_T3_ARCHIVE=/path/t3-<v>-linux-x64.tar.gz bun test test/t3.test.ts
  *
- * or with a bundle already built with it (`HANGAR_E2E_T3_BUNDLE=packages/bundle/dist/opt/hangar`).
+ * or with a bundle already built with it (`ISLET_E2E_T3_BUNDLE=packages/bundle/dist/opt/islet`).
  */
 
 const ROOT = resolve(import.meta.dirname, "..");
-const ARCHIVE = process.env.HANGAR_E2E_T3_ARCHIVE;
-const PREBUILT = process.env.HANGAR_E2E_T3_BUNDLE && resolve(process.env.HANGAR_E2E_T3_BUNDLE);
+const ARCHIVE = process.env.ISLET_E2E_T3_ARCHIVE;
+const PREBUILT = process.env.ISLET_E2E_T3_BUNDLE && resolve(process.env.ISLET_E2E_T3_BUNDLE);
 const IMAGE = "mirror.gcr.io/library/debian:bookworm-slim";
-const PREFIX = `hangar-test-t3-${process.pid}`;
-const POSTGRES = `hangar-test-t3-pg-${process.pid}`;
+const PREFIX = `islet-test-t3-${process.pid}`;
+const POSTGRES = `islet-test-t3-pg-${process.pid}`;
 const TOKEN = "t3-e2e-token-0123456789abcdef";
 const PROJECT = "github.com/acme/app";
 
@@ -35,14 +35,6 @@ const enabled = dockerOk && !!bridgeGateway && (!!ARCHIVE || (!!PREBUILT && exis
 const processes: ChildProcess[] = [];
 let dir = "";
 let brokerUrl = "";
-
-const freePort = () =>
-  new Promise<number>((done) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as { port: number };
-      server.close(() => done(port));
-    });
-  });
 
 async function waitFor<T>(what: string, probe: () => Promise<T | undefined>, timeoutMs: number): Promise<T> {
   const deadline = Date.now() + timeoutMs;
@@ -84,15 +76,15 @@ async function createReady(body: unknown): Promise<Env> {
 const dockerExec = (container: string, args: string[], user?: string) =>
   spawnSync("docker", ["exec", ...(user ? ["-u", user] : []), container, ...args], { encoding: "utf8" });
 
-describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
+describe.skipIf(!enabled)("T3 Code in an Islet environment", () => {
   let bundle = "";
 
   beforeAll(async () => {
-    dir = mkdtempSync(join(tmpdir(), "hangar-t3-e2e-"));
+    dir = mkdtempSync(join(tmpdir(), "islet-t3-e2e-"));
     if (PREBUILT) await assertFreshBundle(PREBUILT, { runtimes: ["t3-server"] });
     bundle = PREBUILT ?? (await buildBundle({ t3: { archive: resolve(ARCHIVE!) }, outDir: join(dir, "bundle") })).root;
     const databaseUrl = await startPostgresContainer(POSTGRES);
-    const [brokerPort, gatewayPort] = [await freePort(), await freePort()];
+    const [brokerPort, gatewayPort] = [await unusedPort(), await unusedPort()];
     brokerUrl = `http://127.0.0.1:${brokerPort}`;
     mkdirSync(join(dir, "templates"));
     writeFileSync(join(dir, "templates/default.jsonc"), JSON.stringify({ image: IMAGE, remoteUser: "dev" }));
@@ -113,7 +105,7 @@ describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
         providers: {
           docker: {
             cli: [process.execPath, join(ROOT, "apps/cli/src/bin.ts"), "provider", "serve", "docker"],
-            env: { HANGAR_DOCKER_BUNDLE_DIR: bundle, HANGAR_DOCKER_NAME_PREFIX: PREFIX, HANGAR_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }), PATH: process.env.PATH ?? "" },
+            env: { ISLET_DOCKER_BUNDLE_DIR: bundle, ISLET_DOCKER_NAME_PREFIX: PREFIX, ISLET_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }), PATH: process.env.PATH ?? "" },
           },
         },
         templates: join(dir, "templates"),
@@ -158,10 +150,10 @@ describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
     const t3 = endpoints.find((e) => e.runtime === "t3-server" && e.kind === "ws")!;
     expect(t3.url).toContain(`/e/${env.envId}/t3-server/`);
     const http = t3.url.replace(/^ws/, "http");
-    const gateway = { "x-hangar-token": t3.token };
+    const gateway = { "x-islet-token": t3.token };
 
     // The gateway forwards its verified assertion (replacing any the client sends); T3 Code checks it against the broker's keys.
-    const signIn = await fetch(`${http}api/auth/hangar`, { method: "POST", headers: { ...gateway, "x-hangar-assertion": "forged" } });
+    const signIn = await fetch(`${http}api/auth/islet`, { method: "POST", headers: { ...gateway, "x-islet-assertion": "forged" } });
     expect(signIn.status, await signIn.clone().text()).toBe(200);
     const { credential } = (await signIn.json()) as { credential: string };
     expect(credential).toEqual(expect.any(String));
@@ -214,11 +206,11 @@ describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
 
     // The busy signal: T3 Code gets the activity file (its environ is readable only by its own user), and a touch moves bootstrap.json's activeAt.
     const t3Env = dockerExec(container, ["sh", "-c", 'for p in /proc/[0-9]*; do [ "$p" = "/proc/$$" ] && continue; if grep -q "components/t3/t3" "$p/cmdline" 2>/dev/null; then tr "\\0" "\\n" < "$p/environ"; exit 0; fi; done; exit 1'], "dev");
-    expect(t3Env.stdout).toContain("HANGAR_ACTIVITY_FILE=/run/hangar/activity/t3-server");
+    expect(t3Env.stdout).toContain("ISLET_ACTIVITY_FILE=/run/islet/activity/t3-server");
     const touchedAt = Date.now();
-    expect(dockerExec(container, ["sh", "-c", "date -u +%FT%TZ > /run/hangar/activity/t3-server"], "dev").status).toBe(0);
+    expect(dockerExec(container, ["sh", "-c", "date -u +%FT%TZ > /run/islet/activity/t3-server"], "dev").status).toBe(0);
     const activeAt = await waitFor("activeAt to advance", async () => {
-      const report = JSON.parse(dockerExec(container, ["cat", "/run/hangar/bootstrap.json"]).stdout) as { activeAt?: string };
+      const report = JSON.parse(dockerExec(container, ["cat", "/run/islet/bootstrap.json"]).stdout) as { activeAt?: string };
       return report.activeAt && Date.parse(report.activeAt) >= touchedAt - 1000 ? report.activeAt : undefined;
     }, 90_000);
     expect(Date.parse(activeAt)).toBeGreaterThanOrEqual(touchedAt - 1000);

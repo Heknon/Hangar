@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { EnvironmentName, Policy, ProviderInput, TemplateInput, type Environment, type VerbRequest } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { EnvironmentName, Policy, ProviderInput, TemplateInput, type Environment, type VerbRequest } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { api, readAudit, readEvents, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS, shareEnv } from "../testkit.ts";
 import { generatedName } from "./names.ts";
@@ -119,7 +119,7 @@ describe("environment names", () => {
   it("are freed by delete; resume by name finds the newest deleted one with a snapshot, unless a live one has the name", async () => {
     const t = await setup();
     const first = await t.create({ name: "my-app" });
-    const token = (t.provider.calls.find((c) => c.verb === "create")!.request as VerbRequest<"create">).hangar!.token;
+    const token = (t.provider.calls.find((c) => c.verb === "create")!.request as VerbRequest<"create">).islet!.token;
     expect((await fetch(`${t.url}/v1/environment/snapshot?reason=pause`, { method: "PUT", headers: { authorization: `Bearer ${token}` }, body: "work" })).status).toBe(201);
     await t.alice("DELETE", path("my-app"));
     expect((await t.alice("GET", path("my-app"))).status).toBe(404);

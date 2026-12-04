@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { HangarError } from "@hangar/protocol";
+import { IsletError } from "@islet/protocol";
 
 export interface RunResult {
   code: number;
@@ -21,7 +21,7 @@ export function localRunner(bin = "docker"): Runner {
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
       child.on("error", (error) => {
         clearTimeout(timer);
-        reject(new HangarError("backend_unavailable", `could not run ${bin}: ${error.message}`));
+        reject(new IsletError("backend_unavailable", `could not run ${bin}: ${error.message}`));
       });
       child.on("close", (code, signal) => {
         clearTimeout(timer);

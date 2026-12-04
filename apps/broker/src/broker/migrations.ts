@@ -243,7 +243,7 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `alter table zones add column zone_provider text`,
     `alter table zones add column options jsonb not null default '{}'::jsonb`,
   ],
-  // A create or start waiting to be seen ready, for hangar_environment_ready_seconds: { since, start }.
+  // A create or start waiting to be seen ready, for islet_environment_ready_seconds: { since, start }.
   [`alter table environments add column ready_wait jsonb`],
   // Pause replaces stop as the user's verb: paused, pausing, and snapshots taken as an environment pauses.
   [
@@ -352,7 +352,7 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   // 22: failed sign-ins, so every replica counts the same (they were in each broker's memory). Keys are hashes.
   [`create table login_failures (key_hash text primary key, count integer not null, since timestamptz not null)`],
   // 23: sign-in providers. Each person's identity at a provider (its id and their subject there) maps to one
-  // Hangar user; local accounts' password hashes; one-time invite links; OIDC sign-ins in progress.
+  // Islet user; local accounts' password hashes; one-time invite links; OIDC sign-ins in progress.
   [
     `alter table users drop constraint users_source_check`,
     `alter table users add constraint users_source_check check (source in ('ldap', 'oidc', 'static', 'password'))`,
@@ -625,7 +625,7 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       primary key (provider, env_id, day)
     )`,
   ],
-  // 38 (phase 8, billing.md): an org's subscription, by Hangar's org id, with the payment provider's own ids as opaque
+  // 38 (phase 8, billing.md): an org's subscription, by Islet's org id, with the payment provider's own ids as opaque
   // strings; `state_at` and `payment_at` are when the provider said what is recorded, so an older event never undoes
   // a newer one; `seats_dirty_at` debounces seat changes. Webhook events are recorded once by their id. Billing
   // switches: when this deployment first saw each payment provider on, which starts the owners' notice period.
@@ -662,7 +662,7 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       primary key (payment_provider, event_id)
     )`,
     `create index billing_webhook_events_pending on billing_webhook_events (occurred_at) where pending`,
-    // The checkouts Hangar opened, by the provider's transaction id: the only way a subscription is bound to an org
+    // The checkouts Islet opened, by the provider's transaction id: the only way a subscription is bound to an org
     // (a checkout's custom data is the buyer's to set). Closed once paid, or canceled at the provider.
     // `opened_by`: the admin it was opened for, the only one it is handed to again; it is closed if they lose the role.
     `create table billing_checkouts (
@@ -681,9 +681,9 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     // An org whose checkouts are being opened or closed at the provider: held across the provider's call instead of
     // a row lock, released by its holder's token; one older than a minute was left by a broker that stopped, and is taken over.
     `create table billing_checkout_locks (org_id text primary key, at timestamptz not null, holder text not null)`,
-    // What a provider said that Hangar's records refuse (a subscription no checkout of Hangar's made, a second one for
+    // What a provider said that Islet's records refuse (a subscription no checkout of Islet's made, a second one for
     // an org, one for a deleted org, one at a price that is not Team's): kept once per subscription and kind for an
-    // operator, who sees the kind in the logs and binds or resolves it (hangar admin billing). `refund`: a deleted org's
+    // operator, who sees the kind in the logs and binds or resolves it (islet admin billing). `refund`: a deleted org's
     // purchase, what was asked of the provider and its answers so far; `refund_open`: some of it still awaits them;
     // `refund_refused`: the payments whose refund the provider refused (JSON), never asked again.
     `create table billing_conflicts (
@@ -842,9 +842,18 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `alter table users add column display_currency text check (display_currency ~ '^[A-Z]{3}$')`,
     `alter table orgs add column display_currency text check (display_currency ~ '^[A-Z]{3}$')`,
   ],
+  // 45: the product is Islet now, and a spec's own settings moved from customizations.hangar to customizations.islet.
+  // Stored specs, personal overrides and template sources move with them, so nothing reads the old key afterwards.
+  [
+    `update environments set spec = jsonb_set(spec #- '{customizations,hangar}', '{customizations,islet}', spec->'customizations'->'hangar')
+       where jsonb_typeof(spec->'customizations') = 'object' and spec->'customizations' ? 'hangar'`,
+    `update overrides set spec = jsonb_set(spec #- '{customizations,hangar}', '{customizations,islet}', spec->'customizations'->'hangar')
+       where jsonb_typeof(spec->'customizations') = 'object' and spec->'customizations' ? 'hangar'`,
+    `update templates set source = regexp_replace(source, '"hangar"(\\s*:)', '"islet"\\1', 'g') where source ~ '"hangar"\\s*:'`,
+  ],
 ];
 
-const LOCK = 0x48414e47; // "HANG"
+const LOCK = 0x49534c54; // "ISLT"
 
 export async function migrate(db: Db): Promise<number[]> {
   // `create table if not exists` races between replicas too, so it takes the lock as well.

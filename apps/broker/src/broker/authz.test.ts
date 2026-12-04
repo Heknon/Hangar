@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { request } from "node:http";
-import { Policy, type ApiToken, type Environment, type GatewayCreated, type TokenScope } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { Policy, type ApiToken, type Environment, type GatewayCreated, type TokenScope } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { api, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS, type ApiBody } from "../testkit.ts";
-import type { AccessRole } from "@hangar/protocol";
+import type { AccessRole } from "@islet/protocol";
 import { API_ROUTES, routeTemplate } from "./http.ts";
 import { routeAuth } from "../openapi/spec.ts";
 
@@ -246,7 +246,7 @@ const ROUTES: Row[] = [
  */
 type Who = "public" | "signed-in" | "gateway" | "cron" | "environment" | "payment-provider";
 const ELSEWHERE: Record<string, Who> = {
-  "GET /.well-known/hangar": "public",
+  "GET /.well-known/islet": "public",
   "GET /.well-known/jwks.json": "public",
   "GET /healthz": "public",
   "GET /readyz": "public",
@@ -726,7 +726,7 @@ describe("the authorization matrix", () => {
     ] as const) {
       expect((await anonymous(method, path)).status, `${method} ${path}`).toBe(401);
     }
-    for (const path of ["/healthz", "/.well-known/hangar", "/.well-known/jwks.json", "/v1/auth/providers"]) expect((await anonymous("GET", path)).status, path).toBe(200);
+    for (const path of ["/healthz", "/.well-known/islet", "/.well-known/jwks.json", "/v1/auth/providers"]) expect((await anonymous("GET", path)).status, path).toBe(200);
     for (const [method, path, token] of [
       ["POST", "/internal/tick/reap", "not-the-cron-secret-at-all"],
       ["POST", "/v1/internal/activity", TOKENS.alice],

@@ -1,8 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { text } from "node:stream/consumers";
-import { HangarError, type Status } from "@hangar/protocol";
-import { context, contextFromCarrier, initTracing } from "@hangar/telemetry";
+import { IsletError, type Status } from "@islet/protocol";
+import { context, contextFromCarrier, initTracing } from "@islet/telemetry";
 import { dispatch, isErrorResponse, type Provider } from "./provider.ts";
 
 export interface HttpProviderOptions {
@@ -30,7 +30,7 @@ export function createProviderHandler(provider: Provider, options: HttpProviderO
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? "/", "http://provider");
     if (options.token && !tokenMatches(req.headers.authorization, options.token)) {
-      sendJson(res, 401, { error: new HangarError("unauthorized", "missing or invalid bearer token").toBody() });
+      sendJson(res, 401, { error: new IsletError("unauthorized", "missing or invalid bearer token").toBody() });
       return;
     }
     if (req.method === "GET" && url.pathname === "/v1/events") {
@@ -39,7 +39,7 @@ export function createProviderHandler(provider: Provider, options: HttpProviderO
     }
     const match = /^\/v1\/([a-z]+)$/.exec(url.pathname);
     if (req.method !== "POST" || !match) {
-      sendJson(res, 404, { error: new HangarError("not_found", `no route ${req.method} ${url.pathname}`).toBody() });
+      sendJson(res, 404, { error: new IsletError("not_found", `no route ${req.method} ${url.pathname}`).toBody() });
       return;
     }
     let body: unknown;
@@ -47,7 +47,7 @@ export function createProviderHandler(provider: Provider, options: HttpProviderO
       const raw = await text(req);
       body = raw ? JSON.parse(raw) : {};
     } catch {
-      sendJson(res, 400, { error: new HangarError("invalid_spec", "request body is not JSON").toBody() });
+      sendJson(res, 400, { error: new IsletError("invalid_spec", "request body is not JSON").toBody() });
       return;
     }
     const header = (name: string) => (typeof req.headers[name] === "string" ? (req.headers[name] as string) : undefined);
@@ -55,7 +55,7 @@ export function createProviderHandler(provider: Provider, options: HttpProviderO
     const traceparent = header("traceparent");
     const caller = contextFromCarrier(traceparent ? { traceparent } : undefined);
     const response = await context.with(caller, () => dispatch(provider, match[1]!, body));
-    sendJson(res, isErrorResponse(response) ? HangarError.from(response.error).httpStatus : 200, response);
+    sendJson(res, isErrorResponse(response) ? IsletError.from(response.error).httpStatus : 200, response);
   };
 }
 
@@ -94,7 +94,7 @@ const SERVE_FLUSH_MS = 1000;
  * what it has (for at most a second) and closes. Closing shuts down only the tracing it started.
  */
 export async function serveProvider(provider: Provider, port: number, options: HttpProviderOptions = {}, host = "127.0.0.1"): Promise<Server> {
-  const tracing = await initTracing({ service: `hangar-provider-${provider.name}`, rootSampled: false });
+  const tracing = await initTracing({ service: `islet-provider-${provider.name}`, rootSampled: false });
   const handler = createProviderHandler(provider, options);
   const server = createServer((req, res) => void handler(req, res));
   const onTerm = () => {

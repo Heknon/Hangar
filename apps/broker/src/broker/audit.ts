@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { HangarError } from "@hangar/protocol";
-import { redactSecrets, type Logger } from "@hangar/telemetry";
-import { otlpRecordSink } from "@hangar/telemetry/otlp-logs";
+import { IsletError } from "@islet/protocol";
+import { redactSecrets, type Logger } from "@islet/telemetry";
+import { otlpRecordSink } from "@islet/telemetry/otlp-logs";
 import type { BrokerConfig } from "../config.ts";
 import type { Store } from "./store.ts";
 
@@ -140,8 +140,8 @@ export function auditSinks(
       closers.push(() => http.close());
     } else if (sink.kind === "otlp") {
       // Its own endpoint only: the audit trail never goes to the telemetry collector by default.
-      const records = otlpRecordSink({ service: "hangar-broker", endpoint: sink.endpoint });
-      writers.push((entry) => records.emit("hangar.audit", Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== null && value !== undefined)) as Record<string, string | number>));
+      const records = otlpRecordSink({ service: "islet-broker", endpoint: sink.endpoint });
+      writers.push((entry) => records.emit("islet.audit", Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== null && value !== undefined)) as Record<string, string | number>));
       closers.push(() => records.shutdown());
     } else if (sink.kind === "postgres") {
       // The broker's own table, kept per owner for as long as each owner chooses (auditDays). Written in order,
@@ -168,7 +168,7 @@ export function auditSinks(
         try {
           write(clean);
         } catch (error) {
-          options.logger.error("Writing the audit trail failed; check audit.sinks", { error: HangarError.wrap(error) });
+          options.logger.error("Writing the audit trail failed; check audit.sinks", { error: IsletError.wrap(error) });
         }
       }
     },
@@ -194,7 +194,7 @@ export function auditor(log: AuditLog, now: () => number): Audited {
       entry("ok");
       return out;
     } catch (error) {
-      entry(HangarError.wrap(error).code);
+      entry(IsletError.wrap(error).code);
       throw error;
     }
   };

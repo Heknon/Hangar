@@ -1,4 +1,4 @@
-import * as P from "@hangar/protocol";
+import * as P from "@islet/protocol";
 import { z } from "zod";
 import { requiredScope } from "../broker/scopes.ts";
 import brokerPackage from "../../package.json" with { type: "json" };
@@ -177,18 +177,18 @@ const SECURITY_SCHEMES: JsonObject = {
     type: "http",
     scheme: "bearer",
     description:
-      "An API token (`hangar token create`, POST /v1/me/tokens), a session token from POST /v1/auth/login, a static token, or an OIDC access token. An API token does only what its scopes allow: each operation lists the scope it needs (also as `x-hangar-scope`); `admin` covers everything its user can do.",
+      "An API token (`islet token create`, POST /v1/me/tokens), a session token from POST /v1/auth/login, a static token, or an OIDC access token. An API token does only what its scopes allow: each operation lists the scope it needs (also as `x-islet-scope`); `admin` covers everything its user can do.",
   },
   consoleSession: {
     type: "apiKey",
     in: "cookie",
-    name: "hangar_session",
-    description: "The console's session cookie (`__Host-hangar_session` on https), set by POST /v1/auth/session. Used only when there is no Authorization header.",
+    name: "islet_session",
+    description: "The console's session cookie (`__Host-islet_session` on https), set by POST /v1/auth/session. Used only when there is no Authorization header.",
   },
   csrfToken: {
     type: "apiKey",
     in: "header",
-    name: "X-Hangar-CSRF",
+    name: "X-Islet-CSRF",
     description: "With the session cookie, every request that changes something (not GET, HEAD or OPTIONS) carries the session's CSRF token (GET /v1/auth/session answers it).",
   },
   gatewaySecret: { type: "http", scheme: "bearer", description: "The deployment's gateway secret, or a registered gateway's own `hgw_` token." },
@@ -338,11 +338,11 @@ export function openApiDocument(routes: Iterable<string>, options: OpenApiOption
       ...(doc?.description ? { description: doc.description } : {}),
       ...(parameters.length ? { parameters } : {}),
       security: security(route, method),
-      ...(scope ? { "x-hangar-scope": scope } : {}),
-      ...(doc ? {} : { "x-hangar-undocumented": true }),
+      ...(scope ? { "x-islet-scope": scope } : {}),
+      ...(doc ? {} : { "x-islet-undocumented": true }),
       responses: {
         [successStatus]: success,
-        ...(doc?.also ? { [String(doc.also.status)]: { ...success, description: doc.also.description, "x-hangar-also": true } } : {}),
+        ...(doc?.also ? { [String(doc.also.status)]: { ...success, description: doc.also.description, "x-islet-also": true } } : {}),
         ...(route === "GET /v1/environment/snapshot" ? { "204": { description: "No snapshot to restore." }, "410": ERROR_RESPONSE } : {}),
         default: ERROR_RESPONSE,
       },
@@ -360,13 +360,13 @@ export function openApiDocument(routes: Iterable<string>, options: OpenApiOption
   return sorted({
     openapi: "3.1.1",
     info: {
-      title: "Hangar API",
+      title: "Islet API",
       version: options.version ?? brokerPackage.version,
       description:
-        "The Hangar broker's API. Generated from the broker's routes and the protocol's schemas: `bun run generate` writes this file and the SDKs' generated code, and `bun run check` fails when either is stale.",
+        "The Islet broker's API. Generated from the broker's routes and the protocol's schemas: `bun run generate` writes this file and the SDKs' generated code, and `bun run check` fails when either is stale.",
     },
     jsonSchemaDialect: "https://json-schema.org/draft/2020-12/schema",
-    servers: [{ url: "/", description: "The broker's public URL (GET /.well-known/hangar answers its apiBase)." }],
+    servers: [{ url: "/", description: "The broker's public URL (GET /.well-known/islet answers its apiBase)." }],
     tags: [...tags].sort().map((name) => ({ name })),
     paths,
     components: { schemas, securitySchemes: SECURITY_SCHEMES },

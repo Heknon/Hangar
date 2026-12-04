@@ -48,9 +48,9 @@ export function ed25519FromSeed(seed: Buffer, comment: string): { publicKey: str
 }
 
 /** The SSH key of one environment's request. */
-export const envSshKey = (key: string | Buffer, prefix: string, envId: string, requestId: string) => ed25519FromSeed(hmac(key, "ssh", prefix, envId, requestId), `hangar-${prefix}`);
+export const envSshKey = (key: string | Buffer, prefix: string, envId: string, requestId: string) => ed25519FromSeed(hmac(key, "ssh", prefix, envId, requestId), `islet-${prefix}`);
 /** The NAT server's SSH key (only so Hetzner sends no root password; the server takes no logins). */
-export const natSshKey = (key: string | Buffer, prefix: string) => ed25519FromSeed(hmac(key, "ssh-nat", prefix), `hangar-${prefix}-nat`);
+export const natSshKey = (key: string | Buffer, prefix: string) => ed25519FromSeed(hmac(key, "ssh-nat", prefix), `islet-${prefix}-nat`);
 
 /** A server's one-time enrollment nonce, in its user data. */
 export const enrollNonce = (key: string | Buffer, prefix: string, serverName: string) => hmac(key, "enroll", prefix, serverName).toString("hex");
@@ -81,10 +81,10 @@ export const LABEL_VALUE = /^(?:[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?)
  * is also the additional data: one provider's document does not open as another's). A document that does not
  * open (another key, an older plain one, a change by hand) reads as absent.
  */
-export const DOC_LABEL = "hangar-doc";
+export const DOC_LABEL = "islet-doc";
 const PART = 61;
 const docKey = (key: string | Buffer, prefix: string) => hmac(key, "doc", prefix);
-const docAad = (prefix: string) => Buffer.from(`hangar-doc\0${prefix}`);
+const docAad = (prefix: string) => Buffer.from(`islet-doc\0${prefix}`);
 
 export function encodeDoc(doc: unknown, key: string | Buffer, prefix: string): Record<string, string> {
   const iv = randomBytes(12);

@@ -1,5 +1,5 @@
 import { useId, useState, type FormEvent } from "react";
-import { WEBHOOK_EVENTS, type Org, type Webhook, type WebhookDelivery, type WebhookEventType } from "@hangar/protocol";
+import { WEBHOOK_EVENTS, type Org, type Webhook, type WebhookDelivery, type WebhookEventType } from "@islet/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";
@@ -54,7 +54,7 @@ function eventSummary(events: string[], shown = 3): string {
 }
 
 /**
- * The console's notice when Hangar paused webhooks itself (their deliveries kept failing, or the admin who made an
+ * The console's notice when Islet paused webhooks itself (their deliveries kept failing, or the admin who made an
  * org's left): no email is sent, so this page says so, and each row says why.
  */
 export function PausedNotice({ hooks }: { hooks: Webhook[] }) {
@@ -62,7 +62,7 @@ export function PausedNotice({ hooks }: { hooks: Webhook[] }) {
   if (!paused.length) return null;
   const failing = paused.filter((hook) => hook.paused!.reason === "failing").length;
   return (
-    <Callout tone="warn" title={paused.length === 1 ? "Hangar paused a webhook" : `Hangar paused ${paused.length} webhooks`}>
+    <Callout tone="warn" title={paused.length === 1 ? "Islet paused a webhook" : `Islet paused ${paused.length} webhooks`}>
       {failing ? `${failing === paused.length ? "Its" : "Some"} deliveries kept failing. ` : ""}
       Nothing is sent to {paused.length === 1 ? "it" : "them"} until enabled again; why is under each below.
     </Callout>
@@ -242,10 +242,10 @@ function SecretShown({ secret }: { secret: string }) {
     <div className="stack-sm">
       <SecretValue value={secret} label="Signing secret" />
       <p className="small">
-        Each delivery carries an <code>X-Hangar-Signature</code> header: an HMAC-SHA256 of its time and body, keyed with this secret. Check it before trusting the body, as the SDK does:
+        Each delivery carries an <code>X-Islet-Signature</code> header: an HMAC-SHA256 of its time and body, keyed with this secret. Check it before trusting the body, as the SDK does:
       </p>
-      <CodeBlock code={`import { verifyWebhook } from "@hangar/sdk";\nconst event = verifyWebhook({ secret, signature, body });`} label="Copy example" wrap />
-      <Callout tone="warn">Hangar does not show this secret again. Rotate it if it leaks.</Callout>
+      <CodeBlock code={`import { verifyWebhook } from "@islet/sdk";\nconst event = verifyWebhook({ secret, signature, body });`} label="Copy example" wrap />
+      <Callout tone="warn">Islet does not show this secret again. Rotate it if it leaks.</Callout>
     </div>
   );
 }
@@ -287,7 +287,7 @@ export function CreateWebhookDialog({ open, orgs, onClose, onCreated }: { open: 
       open={open}
       onClose={close}
       title={secret ? "Copy the signing secret now" : "New webhook"}
-      description={secret ? "Your receiver checks every delivery with it." : "Hangar POSTs a signed JSON event to this URL when one of the events happens."}
+      description={secret ? "Your receiver checks every delivery with it." : "Islet POSTs a signed JSON event to this URL when one of the events happens."}
       size="md"
       footer={
         secret ? (
@@ -309,7 +309,7 @@ export function CreateWebhookDialog({ open, orgs, onClose, onCreated }: { open: 
       ) : (
         <form onSubmit={submit} className="stack-sm">
           <Field label="URL" htmlFor={`${id}-u`} error={error?.path === "url" ? error.message : undefined} hint="http or https; the broker refuses private addresses unless its operator allows them">
-            <TextInput id={`${id}-u`} className="mono" type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://ci.example.com/hangar" autoFocus />
+            <TextInput id={`${id}-u`} className="mono" type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://ci.example.com/islet" autoFocus />
           </Field>
           <fieldset className="fieldset stack-xs">
             <legend className="field-label">Events</legend>
@@ -396,7 +396,7 @@ export function WebhooksPage() {
       }
     },
     onRemove: async (hook) => {
-      if (!(await confirm("Remove this webhook?", <p>Hangar stops sending to <span className="mono">{hook.url}</span> and deletes its delivery log. Deliveries waiting for a retry are dropped.</p>, "Remove"))) return;
+      if (!(await confirm("Remove this webhook?", <p>Islet stops sending to <span className="mono">{hook.url}</span> and deletes its delivery log. Deliveries waiting for a retry are dropped.</p>, "Remove"))) return;
       try {
         await api.webhooks.remove(hook.id);
         list.set((all = []) => all.filter((each) => each.id !== hook.id));
@@ -421,7 +421,7 @@ export function WebhooksPage() {
         <Loading />
       ) : list.data.length === 0 ? (
         <Empty title="No webhooks" action={add}>
-          <p>Pick the events, give Hangar a URL, and keep the secret it shows you to check each delivery's signature.</p>
+          <p>Pick the events, give Islet a URL, and keep the secret it shows you to check each delivery's signature.</p>
         </Empty>
       ) : (
         <>
@@ -431,7 +431,7 @@ export function WebhooksPage() {
       )}
       {list.data && list.data.length > 0 && (
         <p className="muted small">
-          <Icon name="info" size={14} /> The CLI has the same: <code>hangar webhook list</code>.
+          <Icon name="info" size={14} /> The CLI has the same: <code>islet webhook list</code>.
         </p>
       )}
       <CreateWebhookDialog open={creating} orgs={orgs.data ?? []} onClose={() => setCreating(false)} onCreated={(hook) => list.set((all = []) => [hook, ...all])} />

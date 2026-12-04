@@ -1,6 +1,6 @@
 import { renameSync, writeFileSync } from "node:fs";
-import type { BootstrapReport, ComponentStatus } from "@hangar/protocol";
-import { redactSecrets } from "@hangar/telemetry";
+import type { BootstrapReport, ComponentStatus } from "@islet/protocol";
+import { redactSecrets } from "@islet/telemetry";
 
 export type RuntimeStatus = BootstrapReport["runtimes"][number];
 

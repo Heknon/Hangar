@@ -7,8 +7,8 @@ import { createBrokerServer, listen } from "./broker/http.ts";
 import { SESSION_COOKIES } from "./broker/accounts.ts";
 import { defaultUiDir, staticHandler } from "./broker/static.ts";
 import { createGateway, type Gateway } from "./gateway/gateway.ts";
-import { createLogger, registerSecret, setTelemetryKey, telemetryKeyConfigured, type Logger } from "@hangar/telemetry";
-import type { Metrics } from "@hangar/telemetry/metrics";
+import { createLogger, registerSecret, setTelemetryKey, telemetryKeyConfigured, type Logger } from "@islet/telemetry";
+import type { Metrics } from "@islet/telemetry/metrics";
 
 export interface RunningBroker {
   broker: Broker;
@@ -98,7 +98,7 @@ let processGuarded = false;
  * The server process's last resort: an exception nothing caught, or a rejection nothing handled, is logged and the
  * process keeps serving everyone else, instead of exiting on one request's failure. Each request's own handling
  * catches its failures first (process.test.ts checks none gets here); this is for the one that slips through.
- * `hangar server start` and `hangar gateway start` install it once, for the process; a library leaves it alone.
+ * `islet server start` and `islet gateway start` install it once, for the process; a library leaves it alone.
  */
 export function guardProcess(logger: Logger): void {
   if (processGuarded) return;
@@ -109,7 +109,7 @@ export function guardProcess(logger: Logger): void {
 
 export async function startBroker(config: BrokerConfig, options: StartBrokerOptions = {}): Promise<RunningBroker> {
   const { eventPollMs, reaper, ...brokerOptions } = options;
-  const logger = brokerOptions.logger ?? createLogger({ service: "hangar-broker" });
+  const logger = brokerOptions.logger ?? createLogger({ service: "islet-broker" });
   // Cookies ignore ports: an environment's app at the gateway would be sent the console's session cookie, and could
   // act as whoever opened it. A refusal, not a warning, which is easy to miss in a log.
   const shared = sharedCookieHost(config.publicUrl, config.gatewayUrl);
@@ -191,13 +191,13 @@ export interface RunningGateway {
 }
 
 /**
- * A gateway someone runs for their own providers (`hangar gateway start --broker <url>`), registered with
+ * A gateway someone runs for their own providers (`islet gateway start --broker <url>`), registered with
  * POST /v1/gateways: it learns its id and the broker's issuer with its token, accepts only tokens minted
  * for it, and reports activity with the token. It never has the deployment's telemetry key: its pseudonyms
  * are its own.
  */
 export async function startRegisteredGateway(options: { brokerUrl: string; token: string; listen: { host: string; port: number }; hostSuffix?: string; fetch?: typeof fetch; logger?: Logger }): Promise<RunningGateway> {
-  const logger = options.logger ?? createLogger({ service: "hangar-gateway" });
+  const logger = options.logger ?? createLogger({ service: "islet-gateway" });
   registerSecret(options.token);
   const brokerUrl = options.brokerUrl.replace(/\/$/, "");
   const response = await (options.fetch ?? fetch)(`${brokerUrl}/v1/gateway/self`, { headers: { authorization: `Bearer ${options.token}` }, signal: AbortSignal.timeout(10_000) });
@@ -224,7 +224,7 @@ export async function startRegisteredGateway(options: { brokerUrl: string; token
 
 export async function startGateway(config: GatewayFileConfig, overrides: { fetch?: typeof fetch; logger?: Logger; linkCheckMs?: number; previewTunnelMaxMs?: number; upgradeTimeoutMs?: number; linkChannels?: number; revocationCheckMs?: number } = {}): Promise<RunningGateway> {
   const section = config.gateway;
-  const logger = overrides.logger ?? createLogger({ service: "hangar-gateway" });
+  const logger = overrides.logger ?? createLogger({ service: "islet-gateway" });
   // A gateway in the broker's process uses the broker's key. A gateway of its own uses telemetry.hashKey when set,
   // else asks the broker for the deployment's key with the gateway secret, so its pseudonyms match the broker's;
   // if the broker cannot be asked it uses a key of its own and says so.

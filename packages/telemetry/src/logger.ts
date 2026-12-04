@@ -1,6 +1,6 @@
 import { currentContext } from "./context.ts";
 import { redactSecrets, safeString, scrubHomes, scrubText, telemetryFields } from "./redact.ts";
-import { activeIds, HANGAR_VERSION } from "./tracing.ts";
+import { activeIds, ISLET_VERSION } from "./tracing.ts";
 
 export type Level = "debug" | "info" | "warn" | "error";
 const LEVELS: Record<Level, number> = { debug: 10, info: 20, warn: 30, error: 40 };
@@ -18,10 +18,10 @@ export interface Logger {
 }
 
 export interface LoggerOptions {
-  /** `hangar-broker`, `hangar-gateway`, `hangar-provider-<name>`, `hangar-bundle`. */
+  /** `islet-broker`, `islet-gateway`, `islet-provider-<name>`, `islet-bundle`. */
   service: string;
   version?: string;
-  /** Defaults to HANGAR_LOG_LEVEL, else `info`. */
+  /** Defaults to ISLET_LOG_LEVEL, else `info`. */
   level?: Level;
   /** Where each line goes; defaults to stderr. */
   write?: (line: string) => void;
@@ -29,7 +29,7 @@ export interface LoggerOptions {
   now?: () => Date;
   /**
    * `telemetry` (default): JSON lines that leave the process, so only allow-listed fields are kept, user
-   * ids are pseudonyms and the `error` text is scrubbed. `local`: `hangar: …` lines for a person reading
+   * ids are pseudonyms and the `error` text is scrubbed. `local`: `islet: …` lines for a person reading
    * the logs of their own environment. Platform log shipping (docker logs, kubectl logs into Loki) collects
    * these too, so they keep only the message, the step and the error, with secrets and home paths removed.
    */
@@ -50,7 +50,7 @@ function errorFields(error: unknown): Fields {
  * `dropped` at debug level), so a line cannot carry personal data by accident.
  */
 export function createLogger(options: LoggerOptions): Logger {
-  const threshold = LEVELS[options.level ?? (isLevel(process.env.HANGAR_LOG_LEVEL) ? process.env.HANGAR_LOG_LEVEL : "info")];
+  const threshold = LEVELS[options.level ?? (isLevel(process.env.ISLET_LOG_LEVEL) ? process.env.ISLET_LOG_LEVEL : "info")];
   const write = options.write ?? ((line: string) => process.stderr.write(`${line}\n`));
   const now = options.now ?? (() => new Date());
   const local = options.mode === "local";
@@ -64,7 +64,7 @@ export function createLogger(options: LoggerOptions): Logger {
           const record = all as Record<string, unknown>;
           const step = typeof record.step === "string" ? ` [${redactSecrets(record.step)}]` : "";
           const detail = record.error === undefined ? "" : `: ${scrubHomes(redactSecrets(safeString(record.error)))}`;
-          write(`hangar:${step} ${redactSecrets(message)}${detail}`);
+          write(`islet:${step} ${redactSecrets(message)}${detail}`);
           return;
         }
         const { kept, dropped } = telemetryFields(all);
@@ -73,7 +73,7 @@ export function createLogger(options: LoggerOptions): Logger {
             time: now().toISOString(),
             level,
             service: options.service,
-            version: options.version ?? HANGAR_VERSION,
+            version: options.version ?? ISLET_VERSION,
             // A fixed sentence by contract: secrets still go, but no word in it is a name someone chose.
             msg: scrubText(message, 512, { personal: false }),
             ...kept,

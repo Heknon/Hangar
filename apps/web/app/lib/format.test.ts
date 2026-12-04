@@ -6,9 +6,9 @@ describe("failureSummary", () => {
     const summary = failureSummary({
       phase: "postCreateCommand",
       problem: { message: "postCreateCommand failed: postCreateCommand exited with status 1 after 38s", phase: "bootstrap:postCreateCommand" },
-      message: "postCreateCommand exited with status 1 after 38s\n  error: Permission denied\n  log: /run/hangar/logs/x.log",
+      message: "postCreateCommand exited with status 1 after 38s\n  error: Permission denied\n  log: /run/islet/logs/x.log",
     });
-    expect(summary).toEqual({ step: "postCreateCommand", text: "exited with status 1 after 38s", log: "error: Permission denied\nlog: /run/hangar/logs/x.log" });
+    expect(summary).toEqual({ step: "postCreateCommand", text: "exited with status 1 after 38s", log: "error: Permission denied\nlog: /run/islet/logs/x.log" });
   });
 
   it("keeps a status message that says something else", () => {

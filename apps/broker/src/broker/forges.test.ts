@@ -3,11 +3,11 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { text } from "node:stream/consumers";
 import { afterEach, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type EnvironmentForgeToken, type ForgeView, type VerbRequest } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { Policy, type Environment, type EnvironmentForgeToken, type ForgeView, type VerbRequest } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { fakeRepoReader, readAudit, spyClient, testBroker, testPolicy, TOKENS } from "../testkit.ts";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 
 type Items<T> = { items: T[] };
 
@@ -128,12 +128,12 @@ async function setup(options: { policy?: Policy } = {}) {
   const start = async (token: string, host: string) => {
     const response = await fetch(`${t.url}/v1/forges/${host}/oauth:start`, { method: "POST", headers: { authorization: `Bearer ${token}` } });
     const setCookie = response.headers.get("set-cookie") ?? "";
-    const cookie = /^__Host-hangar_oauth=([^;]+)/.exec(setCookie)?.[1];
+    const cookie = /^__Host-islet_oauth=([^;]+)/.exec(setCookie)?.[1];
     return { status: response.status, body: (await response.json()) as { authorizeUrl: string }, cookie, setCookie };
   };
   /** `cookie`: this browser's flow cookie; `raw`, a Cookie header as sent instead. */
   const callback = async (query: Record<string, string>, cookie: string | undefined, raw?: string) => {
-    const header = raw ?? (cookie ? `other=1; __Host-hangar_oauth=${cookie}` : undefined);
+    const header = raw ?? (cookie ? `other=1; __Host-islet_oauth=${cookie}` : undefined);
     const response = await fetch(`${t.url}/v1/oauth/callback?${new URLSearchParams(query)}`, { redirect: "manual", headers: header ? { cookie: header } : {} });
     return { status: response.status, location: new URL(response.headers.get("location") ?? "") };
   };
@@ -147,8 +147,8 @@ async function setup(options: { policy?: Policy } = {}) {
     const response = await fetch(`${t.url}/v1/environment/forge-tokens`, { headers: { authorization: `Bearer ${token}` } });
     return { status: response.status, body: (await response.json()) as Items<EnvironmentForgeToken> & { error?: { code: string } } };
   };
-  const hangarOf = (verb: "create" | "resume", index = -1) => (provider.calls.filter((c) => c.verb === verb).at(index)!.request as VerbRequest<"create">).hangar!;
-  return { ...t, gitlab, github, clock, provider, repoReader, alice, bob, start, callback, connect, forges, envTokens, hangarOf };
+  const isletOf = (verb: "create" | "resume", index = -1) => (provider.calls.filter((c) => c.verb === verb).at(index)!.request as VerbRequest<"create">).islet!;
+  return { ...t, gitlab, github, clock, provider, repoReader, alice, bob, start, callback, connect, forges, envTokens, isletOf };
 }
 
 describe("forge accounts", () => {
@@ -163,7 +163,7 @@ describe("forge accounts", () => {
     const authorize = new URL(started.body.authorizeUrl);
     expect(Object.fromEntries(authorize.searchParams)).toMatchObject({
       client_id: "app-id",
-      redirect_uri: "https://hangar.test/v1/oauth/callback",
+      redirect_uri: "https://islet.test/v1/oauth/callback",
       response_type: "code",
       scope: "api write_repository",
       code_challenge_method: "S256",
@@ -215,16 +215,16 @@ describe("forge accounts", () => {
     const t = await setup();
     const error = (r: { location: URL }) => r.location.searchParams.get("error") ?? "";
     const started = await t.start(TOKENS.bob, "github.test");
-    expect(started.setCookie).toBe(`__Host-hangar_oauth=${started.cookie}; Path=/; Max-Age=600; HttpOnly; SameSite=Lax; Secure`);
+    expect(started.setCookie).toBe(`__Host-islet_oauth=${started.cookie}; Path=/; Max-Age=600; HttpOnly; SameSite=Lax; Secure`);
     // Bob's flow, approved by the victim at the forge, with bob's nonce tossed into the victim's browser by a preview
     // page (document.cookie, Domain= the parent): it can be no __Host- cookie, so it is not this browser's flow.
-    const tossed = await t.callback(t.github.approve(started.body.authorizeUrl, "victim-gh"), undefined, `hangar_oauth=${started.cookie}`);
+    const tossed = await t.callback(t.github.approve(started.body.authorizeUrl, "victim-gh"), undefined, `islet_oauth=${started.cookie}`);
     expect(error(tossed)).toMatch(/same browser/);
     expect((await t.forges(t.bob)).find((f) => f.host === "github.test")).toMatchObject({ connected: false });
     // Two flow cookies: neither is taken.
     const again = await t.start(TOKENS.bob, "github.test");
     const approved = t.github.approve(again.body.authorizeUrl, "bob-gh");
-    const twice = await t.callback(approved, undefined, `__Host-hangar_oauth=${again.cookie}; __Host-hangar_oauth=${started.cookie}`);
+    const twice = await t.callback(approved, undefined, `__Host-islet_oauth=${again.cookie}; __Host-islet_oauth=${started.cookie}`);
     expect([twice.status, error(twice)]).toEqual([302, "This browser sent more than one connection cookie, so which is its own cannot be told. Connect again from your account page."]);
     expect((await t.forges(t.bob)).find((f) => f.host === "github.test")).toMatchObject({ connected: false });
     // Refused before its state is used: the flow still finishes in the browser that holds only its own cookie.
@@ -293,7 +293,7 @@ describe("environment forge tokens", () => {
     await t.connect(TOKENS.bob, "gitlab.test", "bob-gl");
 
     const env = (await t.alice<Environment>("POST", "/v1/environments", { requestId: "e1" })).body;
-    const created = t.hangarOf("create");
+    const created = t.isletOf("create");
     expect(created.url).toBe("http://10.0.0.5:8080");
     expect(created.token).toMatch(/^hgv_[\w-]{43}$/);
     const stored = await t.broker.store.db.query<{ env_token_hash: string }>("select env_token_hash from environments");
@@ -309,12 +309,12 @@ describe("environment forge tokens", () => {
     expect((await t.as(created.token)("GET", "/v1/environments")).status).toBe(401);
 
     await t.alice("POST", `/v1/environments/${env.envId}:resume`);
-    expect(t.provider.calls.filter((c) => c.verb === "resume").at(-1)!.request).not.toHaveProperty("hangar");
+    expect(t.provider.calls.filter((c) => c.verb === "resume").at(-1)!.request).not.toHaveProperty("islet");
     expect((await t.envTokens(created.token)).status).toBe(200);
 
     await t.alice("POST", `/v1/environments/${env.envId}:pause`);
     await t.alice("POST", `/v1/environments/${env.envId}:resume`);
-    const rotated = t.hangarOf("resume");
+    const rotated = t.isletOf("resume");
     expect(rotated.token).not.toBe(created.token);
     expect((await t.envTokens(created.token)).status).toBe(401);
     expect((await t.envTokens(rotated.token)).body.items).toHaveLength(2);
@@ -333,14 +333,14 @@ describe("environment forge tokens", () => {
     await t.alice("PUT", "/v1/forges/github.test/token", { token: "pat-alice-gh" });
 
     await t.alice("POST", "/v1/environments", { requestId: "p1" });
-    const byPolicy = await t.envTokens(t.hangarOf("create").token);
+    const byPolicy = await t.envTokens(t.isletOf("create").token);
     expect(byPolicy.body.items.map((i) => i.host)).toEqual(["gitlab.test"]);
 
-    const denied = await t.alice("POST", "/v1/environments", { requestId: "p2", spec: { customizations: { hangar: { forges: ["github.test"] } } } });
-    expect([denied.status, denied.body.error?.code, denied.body.error?.path]).toEqual([403, "policy_denied", "customizations.hangar.forges"]);
+    const denied = await t.alice("POST", "/v1/environments", { requestId: "p2", spec: { customizations: { islet: { forges: ["github.test"] } } } });
+    expect([denied.status, denied.body.error?.code, denied.body.error?.path]).toEqual([403, "policy_denied", "customizations.islet.forges"]);
 
     let last = 0;
-    for (let i = 0; i < 31; i++) last = (await t.envTokens(t.hangarOf("create").token)).status;
+    for (let i = 0; i < 31; i++) last = (await t.envTokens(t.isletOf("create").token)).status;
     expect(last).toBe(429);
   });
 
@@ -348,10 +348,10 @@ describe("environment forge tokens", () => {
     const t = await setup();
     await t.alice("PUT", "/v1/forges/gitlab.test/token", { token: "pat-alice-gl" });
     await t.alice("PUT", "/v1/forges/github.test/token", { token: "pat-alice-gh" });
-    await t.alice("POST", "/v1/environments", { requestId: "s1", spec: { customizations: { hangar: { forges: ["github.test"] } } } });
-    expect((await t.envTokens(t.hangarOf("create").token)).body.items.map((i) => i.host)).toEqual(["github.test"]);
-    await t.alice("POST", "/v1/environments", { requestId: "s2", spec: { customizations: { hangar: { forges: [] } } } });
-    expect((await t.envTokens(t.hangarOf("create").token)).body.items).toEqual([]);
+    await t.alice("POST", "/v1/environments", { requestId: "s1", spec: { customizations: { islet: { forges: ["github.test"] } } } });
+    expect((await t.envTokens(t.isletOf("create").token)).body.items.map((i) => i.host)).toEqual(["github.test"]);
+    await t.alice("POST", "/v1/environments", { requestId: "s2", spec: { customizations: { islet: { forges: [] } } } });
+    expect((await t.envTokens(t.isletOf("create").token)).body.items).toEqual([]);
   });
 
   it("clones with the forge account first and falls back to a credential named by the host", async () => {
@@ -364,11 +364,11 @@ describe("environment forge tokens", () => {
     const clone = async (requestId: string, url: string) => {
       await t.alice("POST", "/v1/environments", { requestId, repo: { url } });
       const request = t.provider.calls.filter((c) => c.verb === "create").at(-1)!.request as VerbRequest<"create">;
-      return { git: request.git, value: request.secrets?.["hangar-git"] };
+      return { git: request.git, value: request.secrets?.["islet-git"] };
     };
-    expect(await clone("c1", "https://gitlab.test/a/b.git")).toEqual({ git: { username: "oauth2", secret: "hangar-git" }, value: "gitlab-access-1" });
-    expect(await clone("c2", "https://github.test/a/b.git")).toEqual({ git: { username: "x-access-token", secret: "hangar-git" }, value: "pat-alice-gh" });
-    expect(await clone("c3", "https://other.test/a/b.git")).toEqual({ git: { username: "oauth2", secret: "hangar-git" }, value: "other-credential" });
+    expect(await clone("c1", "https://gitlab.test/a/b.git")).toEqual({ git: { username: "oauth2", secret: "islet-git" }, value: "gitlab-access-1" });
+    expect(await clone("c2", "https://github.test/a/b.git")).toEqual({ git: { username: "x-access-token", secret: "islet-git" }, value: "pat-alice-gh" });
+    expect(await clone("c3", "https://other.test/a/b.git")).toEqual({ git: { username: "oauth2", secret: "islet-git" }, value: "other-credential" });
     expect(t.repoReader.credentials).toEqual(["gitlab-access-1", "pat-alice-gh", "other-credential"]);
   });
 });

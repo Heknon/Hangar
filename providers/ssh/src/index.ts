@@ -1,17 +1,17 @@
-import { HangarError, RuntimeManifest, Status, Verbs, type Capabilities, type RuntimeRequest, type Spec } from "@hangar/protocol";
+import { IsletError, RuntimeManifest, Status, Verbs, type Capabilities, type RuntimeRequest, type Spec } from "@islet/protocol";
 import type { z } from "zod";
-import { unmetFields } from "@hangar/core";
-import { defineProvider, refuseUnmet, type Provider } from "@hangar/provider-kit";
-import { containerName, dockerProvider, LABEL, type Inspect, type Runner } from "@hangar/provider-docker";
+import { unmetFields } from "@islet/core";
+import { defineProvider, refuseUnmet, type Provider } from "@islet/provider-kit";
+import { containerName, dockerProvider, LABEL, type Inspect, type Runner } from "@islet/provider-docker";
 import { parseConfig, type SshConfigInput, type SshHost } from "./config.ts";
 import { caPublicKey, issueCert, sshRunner } from "./ssh.ts";
-import { createLogger, type Logger } from "@hangar/telemetry";
+import { createLogger, type Logger } from "@islet/telemetry";
 
 export * from "./config.ts";
 export * from "./ssh.ts";
 
 /** The env var the sshd runtime reads the operator's user CA public key from. */
-export const USER_CA_ENV = "HANGAR_SSH_USER_CA";
+export const USER_CA_ENV = "ISLET_SSH_USER_CA";
 
 const OUTER_ID = /^env-([a-z0-9]{1,20})-([a-z0-9]{1,32})$/;
 
@@ -27,7 +27,7 @@ export interface SshProviderOptions {
   runnerFor?: (host: SshHost) => Runner;
   /** Runs ssh-keygen locally. */
   keygen?: Runner;
-  /** Defaults to JSON lines on stderr as `hangar-provider-ssh`. */
+  /** Defaults to JSON lines on stderr as `islet-provider-ssh`. */
   logger?: Logger;
 }
 
@@ -45,7 +45,7 @@ const parseJson = (text: string | undefined): unknown => {
  */
 export function sshProvider(configInput: SshConfigInput, options: SshProviderOptions = {}): Provider {
   const config = parseConfig(configInput);
-  const logger = options.logger ?? createLogger({ service: "hangar-provider-ssh" });
+  const logger = options.logger ?? createLogger({ service: "islet-provider-ssh" });
   const pool = config.hosts.map((host) => {
     const runner = options.runnerFor?.(host) ?? sshRunner(host, config);
     const docker = dockerProvider(
@@ -71,14 +71,14 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
   const route = (envId: string) => {
     const parsed = parseEnvId(envId);
     const member = parsed && pool.find((m) => m.host.name === parsed.host);
-    if (!parsed || !member) throw new HangarError("not_found", `environment ${envId} not found`);
+    if (!parsed || !member) throw new IsletError("not_found", `environment ${envId} not found`);
     return { member, inner: parsed.inner };
   };
   const outer = (member: Member, status: z.input<typeof Status>): Status => ({ ...Status.parse(status), envId: outerId(member.host.name, status.envId) });
 
   const names = async (member: Member, filters: string[]) => {
     const r = await member.runner(["ps", "-a", ...filters.flatMap((f) => ["--filter", f]), "--format", "{{.Names}}"]);
-    if (r.code !== 0) throw new HangarError("backend_unavailable", `${member.host.name}: ${member.host.bin} ps failed: ${r.stderr.trim()}`);
+    if (r.code !== 0) throw new IsletError("backend_unavailable", `${member.host.name}: ${member.host.bin} ps failed: ${r.stderr.trim()}`);
     return r.stdout.split("\n").filter((name) => name.startsWith(`${config.namePrefix}-env-`));
   };
 
@@ -99,24 +99,24 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
     const [info] = (parseJson(r.stdout) ?? []) as Inspect[];
     // Only Docker saying so is not_found: a host that did not answer (ssh exits 255) or a daemon that failed is not.
     if (r.code === 0 && info) return info;
-    if (r.code === 0 || /no such (object|container)/i.test(r.stderr)) throw new HangarError("not_found", `environment ${inner} not found on ${member.host.name}`);
-    throw new HangarError("backend_unavailable", `host ${member.host.name} did not answer for environment ${inner}: ${r.stderr.trim().split("\n").at(-1) ?? `exit ${r.code}`}`);
+    if (r.code === 0 || /no such (object|container)/i.test(r.stderr)) throw new IsletError("not_found", `environment ${inner} not found on ${member.host.name}`);
+    throw new IsletError("backend_unavailable", `host ${member.host.name} did not answer for environment ${inner}: ${r.stderr.trim().split("\n").at(-1) ?? `exit ${r.code}`}`);
   };
 
   /** The env's sshd port (from its runtime manifest) and host key, read in one exec. */
   const sshdFacts = async (member: Member, name: string) => {
-    const script = 'cat /opt/hangar/runtimes/sshd/runtime.json 2>/dev/null; echo; echo "--- hostkey"; cat /etc/ssh/ssh_host_ed25519_key.pub';
+    const script = 'cat /opt/islet/runtimes/sshd/runtime.json 2>/dev/null; echo; echo "--- hostkey"; cat /etc/ssh/ssh_host_ed25519_key.pub';
     const r = await member.runner(["exec", name, "sh", "-c", script], { timeoutMs: 15_000 });
     const [manifestText, keyText = ""] = r.stdout.split("--- hostkey\n");
     const manifest = RuntimeManifest.safeParse(parseJson(manifestText?.trim() || undefined));
     const hostKey = keyText.trim().split(/\s+/).slice(0, 2).join(" ");
-    if (r.code !== 0 || !hostKey.startsWith("ssh-")) throw new HangarError("internal", `cannot read the sshd host key of ${name}: ${r.stderr.trim()}`);
+    if (r.code !== 0 || !hostKey.startsWith("ssh-")) throw new IsletError("internal", `cannot read the sshd host key of ${name}: ${r.stderr.trim()}`);
     return { port: manifest.success && manifest.data.port ? manifest.data.port : 2222, hostKey };
   };
 
   /** What each host says it can do; a host that cannot answer is left out, as it is of scheduling. */
   const hostCapabilities = async () => {
-    const answers = await Promise.allSettled(pool.map((member) => member.docker.capabilities({ protocol: "hangar/1" })));
+    const answers = await Promise.allSettled(pool.map((member) => member.docker.capabilities({ protocol: "islet/1" })));
     return answers.flatMap((answer, i) => (answer.status === "fulfilled" ? [{ member: pool[i]!, capabilities: Verbs.capabilities.response.parse(answer.value) }] : []));
   };
   const unique = <T>(values: T[]) => [...new Set(values)];
@@ -125,7 +125,7 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
   const capabilities = async (): Promise<Capabilities> => {
     const hosts = await hostCapabilities();
     // No host answers: the first one's own error says why.
-    const first = hosts[0]?.capabilities ?? Verbs.capabilities.response.parse(await pool[0]!.docker.capabilities({ protocol: "hangar/1" }));
+    const first = hosts[0]?.capabilities ?? Verbs.capabilities.response.parse(await pool[0]!.docker.capabilities({ protocol: "islet/1" }));
     const all = hosts.map((h) => h.capabilities.placement);
     return {
       ...first,
@@ -145,7 +145,7 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
       // An envId given back names its host: the environment comes back where its id says it lives. One from another
       // provider (a move here) names none, and every later verb routes by the host in the id.
       if (request.envId !== undefined && !parseEnvId(request.envId)) {
-        throw new HangarError("unsupported", `an ssh provider's environment ids name their host (env-<host>-<id>), so it cannot take ${request.envId} from another provider; fork it here instead`, { retryable: false });
+        throw new IsletError("unsupported", `an ssh provider's environment ids name their host (env-<host>-<id>), so it cannot take ${request.envId} from another provider; fork it here instead`, { retryable: false });
       }
       const reuse = request.envId === undefined ? undefined : route(request.envId);
       const hosts = await survey(request.owner, request.requestId);
@@ -156,13 +156,13 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
         const able = new Set((await hostCapabilities()).filter((h) => !unmetFields(request.spec, h.capabilities).length).map((h) => h.member));
         if (!able.size) {
           refuseUnmet(request.spec, await capabilities());
-          throw new HangarError("unsupported_field", "no single ssh host meets everything this spec asks for", { path: "customizations.hangar" });
+          throw new IsletError("unsupported_field", "no single ssh host meets everything this spec asks for", { path: "customizations.islet" });
         }
         target = hosts
           .filter((s) => able.has(s.member) && (s.member.host.maxEnvs === undefined || s.count < s.member.host.maxEnvs))
           .sort((a, b) => a.count - b.count)[0]?.member;
       }
-      if (!target) throw new HangarError("quota_exceeded", "every ssh host that meets this spec is at its maxEnvs limit", { retryable: true });
+      if (!target) throw new IsletError("quota_exceeded", "every ssh host that meets this spec is at its maxEnvs limit", { retryable: true });
       let spec: Spec = request.spec;
       if (config.caKey && request.runtimes.some((r) => r.name === "sshd")) {
         caPub ??= caPublicKey(config.caKey, options.keygen);
@@ -205,7 +205,7 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
       const name = containerName(config.namePrefix, inner);
       const { port, hostKey } = await sshdFacts(member, name);
       const hostPort = info.NetworkSettings.Ports?.[`${port}/tcp`]?.[0]?.HostPort;
-      if (!hostPort) throw new HangarError("internal", `sshd port ${port} of ${envId} is not published`);
+      if (!hostPort) throw new IsletError("internal", `sshd port ${port} of ${envId} is not published`);
       const spec = (parseJson(labels[LABEL.spec]) ?? {}) as Spec;
       const user = spec.remoteUser ?? "root";
       const cert = await issueCert({ caKey: config.caKey, identity: `${envId}:${labels[LABEL.owner] ?? ""}`, principal: user }, options.keygen);

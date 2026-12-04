@@ -1,13 +1,13 @@
-import { type Estimate, type ExchangeRatesView, HangarError } from "@hangar/protocol";
+import { type Estimate, type ExchangeRatesView, IsletError } from "@islet/protocol";
 
 /**
- * Currencies (next.md section 10): Hangar stores and computes every amount in US dollars. A price sheet in another
+ * Currencies (next.md section 10): Islet stores and computes every amount in US dollars. A price sheet in another
  * currency (Hetzner's euros) is converted to dollars when it is read, keeping the original amount and currency
  * beside it; a person's or an org's display currency is converted to only to show amounts. Rates are the ECB's
  * daily reference rates, fetched at most once a day, or rates the operator sets (an air-gapped broker).
  */
 
-/** Hangar's base currency: what the ledger, budgets and reports are in. */
+/** Islet's base currency: what the ledger, budgets and reports are in. */
 export const BASE_CURRENCY = "USD";
 
 /** The ECB's daily reference rates: euros against some thirty currencies, published each working day around 16:00 CET. */
@@ -29,7 +29,7 @@ export function parseEcbRates(xml: string): ExchangeRates {
     if (Number.isFinite(rate) && rate > 0) perEur[match[1]!] = rate;
   }
   const usd = perEur.USD;
-  if (!day || !usd) throw new HangarError("backend_unavailable", "the ECB's reference rates could not be read", { retryable: true });
+  if (!day || !usd) throw new IsletError("backend_unavailable", "the ECB's reference rates could not be read", { retryable: true });
   return { source: "ecb", asOf: day, perUsd: Object.fromEntries(Object.entries(perEur).map(([currency, rate]) => [currency, round(rate / usd, 8)])) };
 }
 

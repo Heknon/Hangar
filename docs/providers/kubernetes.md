@@ -15,15 +15,15 @@ It works on any conformant cluster (EKS, GKE, AKS, k3s and others) and on OpenSh
 | A Service | From the first connect to delete |
 | A VolumeSnapshot | For each disk snapshot, where the cluster has the snapshot API |
 
-Pods are bare: nothing in the cluster restarts one. When a pod is evicted or its node goes away, Hangar's recovery starts it again, as it does on every provider.
+Pods are bare: nothing in the cluster restarts one. When a pod is evicted or its node goes away, Islet's recovery starts it again, as it does on every provider.
 
-## Give Hangar an identity
+## Give Islet an identity
 
-Hangar needs a service account with a Role in the namespace. The repository has a Helm chart and a Terraform module, generated from the provider's own list of permissions, that make exactly that. With Helm, from a checkout:
+Islet needs a service account with a Role in the namespace. The repository has a Helm chart and a Terraform module, generated from the provider's own list of permissions, that make exactly that. With Helm, from a checkout:
 
 ```sh
-helm install hangar deploy/helm/hangar-kubernetes --namespace hangar-envs --create-namespace
-kubectl get secret hangar-token -n hangar-envs -o jsonpath='{.data.token}' | base64 -d > hangar-token.txt
+helm install islet deploy/helm/islet-kubernetes --namespace islet-envs --create-namespace
+kubectl get secret islet-token -n islet-envs -o jsonpath='{.data.token}' | base64 -d > islet-token.txt
 ```
 
 The Role grants what the provider requires (pods, pods/exec, persistentvolumeclaims, secrets, services, networkpolicies) and, behind switches in `values.yaml`, what it can use: events and pod logs to explain failures, volumesnapshots for disk snapshots, and a ClusterRole that reads storage classes and CSI drivers. Without an optional permission the connection test warns and says what turns off.
@@ -31,10 +31,10 @@ The Role grants what the provider requires (pods, pods/exec, persistentvolumecla
 ## Add the cluster as your own provider
 
 ```sh
-hangar provider add kubernetes my-cluster --set auth.token=@hangar-token.txt --set apiServer=https://k8s.example.com:6443 --set namespace=hangar-envs
+islet provider add kubernetes my-cluster --set auth.token=@islet-token.txt --set apiServer=https://k8s.example.com:6443 --set namespace=islet-envs
 ```
 
-Use the `openshift` kind for an OpenShift cluster: it runs under the restricted SCC and uses OpenShift's DNS. Hangar checks every permission with an access review before it saves the provider. `hangar provider add kubernetes --setup` prints every field and step, and the console has the same under **Providers**.
+Use the `openshift` kind for an OpenShift cluster: it runs under the restricted SCC and uses OpenShift's DNS. Islet checks every permission with an access review before it saves the provider. `islet provider add kubernetes --setup` prints every field and step, and the console has the same under **Providers**.
 
 ## Add it in broker.yaml
 
@@ -44,14 +44,14 @@ For a shared provider, write its settings to a file and have the broker run it:
 # broker.yaml
 providers:
   cluster:
-    cli: ["hangar", "provider", "serve", "kubernetes", "--config", "/etc/hangar/kubernetes.yaml"]
+    cli: ["islet", "provider", "serve", "kubernetes", "--config", "/etc/islet/kubernetes.yaml"]
 ```
 
 ```yaml
-# /etc/hangar/kubernetes.yaml
-kubeconfig: /etc/hangar/kubeconfig
-namespace: hangar-envs
-bundleImage: registry.internal/hangar-bundle:0.1.0
+# /etc/islet/kubernetes.yaml
+kubeconfig: /etc/islet/kubeconfig
+namespace: islet-envs
+bundleImage: registry.internal/islet-bundle:0.1.0
 storageClass: ceph-rbd
 defaultStorage: 20gb
 restricted: true
@@ -92,5 +92,5 @@ The provider can also give environments namespaces as zones, for deploying and t
 ## Check it
 
 ```sh
-hangar provider check my-cluster
+islet provider check my-cluster
 ```

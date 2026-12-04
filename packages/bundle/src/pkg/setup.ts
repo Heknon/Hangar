@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { ECOSYSTEMS, type Ecosystem } from "@hangar/protocol";
+import { ECOSYSTEMS, type Ecosystem } from "@islet/protocol";
 import { artifactoryClient, type ArtifactoryClient } from "./client.ts";
 import { configured, readText, writePrivate, type PkgConfig, type PkgCredentials, type PkgPaths } from "./config.ts";
 import { detectDistro, osDefault, type Distro } from "./distro.ts";
@@ -39,7 +39,7 @@ const base = (ours: string, ...theirs: string[]) => readText(ours) ?? theirs.map
 function writeSystem(ctx: SetupContext, path: string, content: string, mode: number): string {
   const full = sys(ctx, path);
   mkdirSync(dirname(full), { recursive: true });
-  const tmp = `${full}.hangar-tmp`;
+  const tmp = `${full}.islet-tmp`;
   writeFileSync(tmp, content, { mode });
   renameSync(tmp, full);
   return full;
@@ -51,7 +51,7 @@ function disableOthers(ctx: SetupContext, dir: string, keep: string, match: RegE
   const targets = [...extra.map((path) => sys(ctx, path)), ...(existsSync(sys(ctx, dir)) ? readdirSync(sys(ctx, dir)).sort().filter((name) => match.test(name) && name !== keep).map((name) => join(sys(ctx, dir), name)) : [])];
   for (const path of targets) {
     if (!existsSync(path)) continue;
-    renameSync(path, `${path}.hangar-disabled`);
+    renameSync(path, `${path}.islet-disabled`);
     moved.push(path);
   }
   return moved;
@@ -59,7 +59,7 @@ function disableOthers(ctx: SetupContext, dir: string, keep: string, match: RegE
 
 const notRoot = (ctx: SetupContext, ecosystem: "apt" | "rpm"): SetupResult => {
   const os = ctx.config.osPackages;
-  const message = os.state === "allowed" ? `needs root: run \`sudo hangar package setup ${ecosystem}\`` : `OS packages: ${os.reason}`;
+  const message = os.state === "allowed" ? `needs root: run \`sudo islet package setup ${ecosystem}\`` : `OS packages: ${os.reason}`;
   return { ecosystem, ok: false, message, wrote: [] };
 };
 
@@ -113,14 +113,14 @@ async function setupOne(ecosystem: Ecosystem, ctx: SetupContext, distro: Distro 
       const chosen = await osDefault("apt", distro, config, paths, ctx.client);
       if (!chosen) return { ecosystem, ok: false, message: `no Debian repository is configured for ${distro.keys[0]} and none is named after ${distro.codename}`, wrote: [] };
       const apt = config.ecosystems.apt!;
-      const key = apt.signingKey ? writeSystem(ctx, "etc/apt/keyrings/hangar.asc", apt.signingKey, 0o644) : undefined;
+      const key = apt.signingKey ? writeSystem(ctx, "etc/apt/keyrings/islet.asc", apt.signingKey, 0o644) : undefined;
       const wrote = [
-        writeSystem(ctx, "etc/apt/sources.list.d/hangar.sources", aptSources(url, chosen.repo, distro.codename, apt.components ?? ["main"], key ? "/etc/apt/keyrings/hangar.asc" : undefined), 0o644),
-        writeSystem(ctx, "etc/apt/auth.conf.d/hangar.conf", aptAuth(host, credentials), 0o600),
-        ...(config.ca ? [writeSystem(ctx, "etc/apt/apt.conf.d/50hangar-ca", `Acquire::https::${host.replace(/:\d+$/, "")}::CaInfo "${paths.caBundle}";\n`, 0o644)] : []),
+        writeSystem(ctx, "etc/apt/sources.list.d/islet.sources", aptSources(url, chosen.repo, distro.codename, apt.components ?? ["main"], key ? "/etc/apt/keyrings/islet.asc" : undefined), 0o644),
+        writeSystem(ctx, "etc/apt/auth.conf.d/islet.conf", aptAuth(host, credentials), 0o600),
+        ...(config.ca ? [writeSystem(ctx, "etc/apt/apt.conf.d/50islet-ca", `Acquire::https::${host.replace(/:\d+$/, "")}::CaInfo "${paths.caBundle}";\n`, 0o644)] : []),
         ...(key ? [key] : []),
       ];
-      const moved = disableOthers(ctx, "etc/apt/sources.list.d", "hangar.sources", /\.(list|sources)$/, ["etc/apt/sources.list"]);
+      const moved = disableOthers(ctx, "etc/apt/sources.list.d", "islet.sources", /\.(list|sources)$/, ["etc/apt/sources.list"]);
       return done(wrote, `apt uses ${chosen.repo} (${chosen.how})${moved.length ? `; moved aside ${moved.length} other source(s)` : ""}`);
     }
     case "rpm": {
@@ -130,7 +130,7 @@ async function setupOne(ecosystem: Ecosystem, ctx: SetupContext, distro: Distro 
       const chosen = await osDefault("rpm", distro, config, paths, ctx.client);
       if (!chosen) return { ecosystem, ok: false, message: `no RPM repository is configured for ${distro.keys[0]} and none is named after it`, wrote: [] };
       const rpm = config.ecosystems.rpm!;
-      const keyPath = "/etc/pki/rpm-gpg/RPM-GPG-KEY-hangar";
+      const keyPath = "/etc/pki/rpm-gpg/RPM-GPG-KEY-islet";
       const key = rpm.gpgKey ? writeSystem(ctx, keyPath, rpm.gpgKey, 0o644) : undefined;
       if (key && !ctx.sysRoot && existsSync("/usr/bin/rpm")) {
         // Packages signed with the operator's key then verify from any repository, including --repofrompath ones.
@@ -140,14 +140,14 @@ async function setupOne(ecosystem: Ecosystem, ctx: SetupContext, distro: Distro 
           ctx.log?.("rpm --import of the operator's key failed");
         }
       }
-      const wrote = [writeSystem(ctx, "etc/yum.repos.d/hangar.repo", yumRepo(url, chosen.repo, credentials, key ? keyPath : undefined, config.ca ? paths.caBundle : undefined), 0o600), ...(key ? [key] : [])];
-      const moved = disableOthers(ctx, "etc/yum.repos.d", "hangar.repo", /\.repo$/);
+      const wrote = [writeSystem(ctx, "etc/yum.repos.d/islet.repo", yumRepo(url, chosen.repo, credentials, key ? keyPath : undefined, config.ca ? paths.caBundle : undefined), 0o600), ...(key ? [key] : [])];
+      const moved = disableOthers(ctx, "etc/yum.repos.d", "islet.repo", /\.repo$/);
       return done(wrote, `dnf/yum use ${chosen.repo} (${chosen.how})${moved.length ? `; moved aside ${moved.length} other repo file(s)` : ""}`);
     }
   }
 }
 
-/** `hangar package setup <ecosystem|all>`: writes or merges each tool's config. Idempotent; never touches the repo or the user's own files. */
+/** `islet package setup <ecosystem|all>`: writes or merges each tool's config. Idempotent; never touches the repo or the user's own files. */
 export async function setup(which: Ecosystem | "all", ctx: SetupContext): Promise<SetupResult[]> {
   const wanted = which === "all" ? ECOSYSTEMS.filter((ecosystem) => configured(ctx.config, ecosystem)) : [which];
   const client = ctx.client ?? artifactoryClient({ url: ctx.config.url, credentials: ctx.credentials, ca: ctx.config.ca ? readText(ctx.paths.ca) : undefined });
@@ -188,13 +188,13 @@ export function installCa(pem: string, paths: PkgPaths, owner: { uid: number; gi
   };
   if (existsSync(join(root, "usr/sbin/update-ca-certificates"))) {
     mkdirSync(join(root, "usr/local/share/ca-certificates"), { recursive: true });
-    writeFileSync(join(root, "usr/local/share/ca-certificates/hangar.crt"), pem, { mode: 0o644 });
-    wrote.push(join(root, "usr/local/share/ca-certificates/hangar.crt"));
+    writeFileSync(join(root, "usr/local/share/ca-certificates/islet.crt"), pem, { mode: 0o644 });
+    wrote.push(join(root, "usr/local/share/ca-certificates/islet.crt"));
     if (root === "/") run("update-ca-certificates", []);
   } else if (existsSync(join(root, "usr/bin/update-ca-trust"))) {
     mkdirSync(join(root, "etc/pki/ca-trust/source/anchors"), { recursive: true });
-    writeFileSync(join(root, "etc/pki/ca-trust/source/anchors/hangar.pem"), pem, { mode: 0o644 });
-    wrote.push(join(root, "etc/pki/ca-trust/source/anchors/hangar.pem"));
+    writeFileSync(join(root, "etc/pki/ca-trust/source/anchors/islet.pem"), pem, { mode: 0o644 });
+    wrote.push(join(root, "etc/pki/ca-trust/source/anchors/islet.pem"));
     if (root === "/") run("update-ca-trust", ["extract"]);
   }
   return wrote;

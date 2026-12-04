@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { HangarError } from "@hangar/protocol";
+import { IsletError } from "@islet/protocol";
 import { substitute } from "../env.ts";
 import { appendLog, tailLines } from "../step-log.ts";
 import { exitCode, run, spawnLogged, stopChild, type Identity } from "../proc.ts";
@@ -15,7 +15,7 @@ export interface RuntimeContext {
   user: Identity;
   bundleHome: string;
   logDir: string;
-  /** Busy runtimes touch `<activityDir>/<name>` (HANGAR_ACTIVITY_FILE) so the idle reaper keeps the environment. */
+  /** Busy runtimes touch `<activityDir>/<name>` (ISLET_ACTIVITY_FILE) so the idle reaper keeps the environment. */
   activityDir: string;
   onChange: () => void;
 }
@@ -29,9 +29,9 @@ export function runtimeEnv(entry: RuntimeEntry, context: Pick<RuntimeContext, "e
   const env: Record<string, string> = {
     ...context.env,
     HOST: "0.0.0.0",
-    HANGAR_HOME: context.bundleHome,
-    HANGAR_RUNTIME: manifest.name,
-    HANGAR_ACTIVITY_FILE: join(context.activityDir, manifest.name),
+    ISLET_HOME: context.bundleHome,
+    ISLET_RUNTIME: manifest.name,
+    ISLET_ACTIVITY_FILE: join(context.activityDir, manifest.name),
   };
   if (manifest.port !== undefined) env.PORT = String(manifest.port);
   for (const [key, value] of Object.entries(manifest.start?.env ?? {})) env[key] = substitute(value, env);
@@ -65,11 +65,11 @@ export function supervise(entry: RuntimeEntry, context: RuntimeContext) {
     if (!everHealthy) earlyExits++;
     if (Date.now() - startedAt > STABLE_MS) attempt = 0;
     if (earlyExits >= MAX_EARLY_EXITS) {
-      appendLog(logPath, `hangar: ${manifest.name} exited with ${code} before becoming healthy; giving up`);
+      appendLog(logPath, `islet: ${manifest.name} exited with ${code} before becoming healthy; giving up`);
       return;
     }
     const delay = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** attempt++);
-    appendLog(logPath, `hangar: ${manifest.name} exited with ${code}; restarting in ${delay / 1000}s`);
+    appendLog(logPath, `islet: ${manifest.name} exited with ${code}; restarting in ${delay / 1000}s`);
     setTimeout(() => void launch(), delay).unref();
   };
 
@@ -81,7 +81,7 @@ export function supervise(entry: RuntimeEntry, context: RuntimeContext) {
       if (code !== 0) return scheduleRestart(code, startedAt);
     }
     const argv = manifest.start!.command.map((part) => substitute(part, env));
-    appendLog(logPath, `hangar: starting ${argv.join(" ")}`);
+    appendLog(logPath, `islet: starting ${argv.join(" ")}`);
     const current = spawnLogged({ ...common, argv });
     child = current;
     void exitCode(current).then((code) => {
@@ -103,7 +103,7 @@ export function supervise(entry: RuntimeEntry, context: RuntimeContext) {
     },
     /** The last line the runtime itself logged, skipping the supervisor's own. */
     get lastError(): string | undefined {
-      return tailLines(logPath, 50).filter((line) => line.trim() && !line.startsWith("hangar: ")).at(-1);
+      return tailLines(logPath, 50).filter((line) => line.trim() && !line.startsWith("islet: ")).at(-1);
     },
     start() {
       if (manifest.start) void launch();
@@ -112,10 +112,10 @@ export function supervise(entry: RuntimeEntry, context: RuntimeContext) {
       const deadline = Date.now() + timeoutMs;
       while (!healthy) {
         if (earlyExits >= MAX_EARLY_EXITS) {
-          throw new HangarError("internal", `runtime ${manifest.name} exited ${earlyExits} times before becoming healthy`);
+          throw new IsletError("internal", `runtime ${manifest.name} exited ${earlyExits} times before becoming healthy`);
         }
         if (Date.now() > deadline) {
-          throw new HangarError("internal", `runtime ${manifest.name} did not become healthy within ${Math.round(timeoutMs / 1000)}s`);
+          throw new IsletError("internal", `runtime ${manifest.name} did not become healthy within ${Math.round(timeoutMs / 1000)}s`);
         }
         await sleep(100);
       }

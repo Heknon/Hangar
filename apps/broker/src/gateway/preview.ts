@@ -1,8 +1,8 @@
 import { Duplex } from "node:stream";
 import { createHash } from "node:crypto";
 import { WebSocket } from "ws";
-import { CONTROL_MAX_FRAME, ControlMessage, HangarError, RedeemPreviewLinkResponse, type ControlOpenInput } from "@hangar/protocol";
-import { decodeFrame, encodeFrame, frameJson } from "@hangar/core";
+import { CONTROL_MAX_FRAME, ControlMessage, IsletError, RedeemPreviewLinkResponse, type ControlOpenInput } from "@islet/protocol";
+import { decodeFrame, encodeFrame, frameJson } from "@islet/core";
 
 /**
  * How the gateway reaches a preview (next.md section 4): one control runtime tcp channel per connection to
@@ -29,7 +29,7 @@ export type ChannelStream = Duplex & { failure?: ChannelError };
 export function previewChannel(upstream: URL, token: string, port: number, onBytes: (direction: "to_client" | "to_environment", n: number) => void): ChannelStream {
   const url = new URL(upstream);
   url.protocol = upstream.protocol === "https:" || upstream.protocol === "wss:" ? "wss:" : "ws:";
-  const socket = new WebSocket(url, { headers: { "x-hangar-assertion": token }, perMessageDeflate: false });
+  const socket = new WebSocket(url, { headers: { "x-islet-assertion": token }, perMessageDeflate: false });
   socket.binaryType = "nodebuffer";
   let opened = false;
   let ended = false;
@@ -95,7 +95,7 @@ export function previewChannel(upstream: URL, token: string, port: number, onByt
     response.resume();
     const status = response.statusCode ?? 0;
     // The runtime's own answer: its keys do not hold the broker's (an older bundle, which knows no preview tokens either), or it is full.
-    if (response.headers["x-hangar-control"] === "busy") fail(new ChannelError("busy", "the environment has too many connections opening at once"));
+    if (response.headers["x-islet-control"] === "busy") fail(new ChannelError("busy", "the environment has too many connections opening at once"));
     else if (status === 401) fail(new ChannelError("refused", "the environment's control runtime refused the preview's token: it may be older than previews; recreate the environment"));
     else fail(new ChannelError("unreachable", `the environment's control runtime answered ${status}`));
     socket.terminate();
@@ -129,7 +129,7 @@ export function linkRedeemer(options: { brokerUrl: string; gatewaySecret: string
   const now = options.now ?? Date.now;
   const max = options.maxEntries ?? 10_000;
   const cache = new Map<string, Redeemed>();
-  const refused = new Map<string, { at: number; error: HangarError }>();
+  const refused = new Map<string, { at: number; error: IsletError }>();
   const inFlight = new Map<string, Promise<Redeemed>>();
   const key = (envId: string, port: number, link: string) => `${envId}:${port}:${createHash("sha256").update(link).digest("hex")}`;
   const ask = async (envId: string, port: number, link: string): Promise<Redeemed> => {
@@ -141,11 +141,11 @@ export function linkRedeemer(options: { brokerUrl: string; gatewaySecret: string
         body: JSON.stringify({ envId, port, link }),
       });
     } catch (error) {
-      throw new HangarError("backend_unavailable", `the broker did not answer for the share link: ${(error as Error).message}`);
+      throw new IsletError("backend_unavailable", `the broker did not answer for the share link: ${(error as Error).message}`);
     }
-    if (response.status === 401 || response.status === 400) throw new HangarError("unauthorized", "the share link is not valid: it expired, was revoked, or is for another preview");
-    if (response.status === 409) throw new HangarError("backend_unavailable", "the preview's environment is paused; its owner can resume it");
-    if (!response.ok) throw new HangarError("backend_unavailable", `the broker answered ${response.status} for the share link`);
+    if (response.status === 401 || response.status === 400) throw new IsletError("unauthorized", "the share link is not valid: it expired, was revoked, or is for another preview");
+    if (response.status === 409) throw new IsletError("backend_unavailable", "the preview's environment is paused; its owner can resume it");
+    if (!response.ok) throw new IsletError("backend_unavailable", `the broker answered ${response.status} for the share link`);
     const body = RedeemPreviewLinkResponse.parse(await response.json());
     return { token: body.token, tokenExpiresAt: Date.parse(body.tokenExpiresAt), expiresAt: Date.parse(body.expiresAt), checkedAt: now() };
   };
@@ -170,7 +170,7 @@ export function linkRedeemer(options: { brokerUrl: string; gatewaySecret: string
       return fresh;
     } catch (error) {
       cache.delete(k);
-      const wrapped = HangarError.wrap(error);
+      const wrapped = IsletError.wrap(error);
       if (wrapped.code === "unauthorized") {
         refused.set(k, { at: t, error: wrapped });
         while (refused.size > max) refused.delete(refused.keys().next().value!);

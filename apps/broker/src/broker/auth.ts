@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { HangarError, type TokenLimits, type TokenScope } from "@hangar/protocol";
+import { IsletError, type TokenLimits, type TokenScope } from "@islet/protocol";
 import type { AuthConfig } from "../config.ts";
 
 export type AuthVia = "session" | "api-token" | "static-token" | "oidc";
@@ -27,7 +27,7 @@ const digest = (value: string) => createHash("sha256").update(value).digest();
 
 export function bearer(authorization: string | undefined): string {
   const match = /^Bearer\s+(\S+)$/i.exec(authorization ?? "");
-  if (!match) throw new HangarError("unauthorized", "missing bearer token");
+  if (!match) throw new IsletError("unauthorized", "missing bearer token");
   return match[1]!;
 }
 
@@ -48,6 +48,6 @@ export function chainAuthenticator(verifiers: readonly Verifier[]): Authenticato
       const principal = await verify(token);
       if (principal) return principal;
     }
-    throw new HangarError("unauthorized", "invalid token");
+    throw new IsletError("unauthorized", "invalid token");
   };
 }

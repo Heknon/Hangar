@@ -1,14 +1,14 @@
-import type { Policy } from "@hangar/protocol";
+import type { Policy } from "@islet/protocol";
 
-/** The heading of Hangar's region in every agent's instructions file. */
-export const INSTRUCTIONS_TITLE = "# Environment instructions (from Hangar)";
+/** The heading of Islet's region in every agent's instructions file. */
+export const INSTRUCTIONS_TITLE = "# Environment instructions (from Islet)";
 
-/** The operator block Hangar ships when policy configures Artifactory and sets no `instructions` of its own. */
+/** The operator block Islet ships when policy configures Artifactory and sets no `instructions` of its own. */
 export const DEFAULT_OPERATOR_INSTRUCTIONS = `This environment has no internet access. Packages come only from Artifactory ({{artifactory.url}}).
 
 - Python packages come from \`{{artifactory.pypi.default}}\`, npm packages from \`{{artifactory.npm.default}}\` and container images from \`{{artifactory.docker.default}}\`. pip, uv, npm and docker are already set up for them.
-- If a package manager can't reach an index, or you installed a tool after the environment started, run \`hangar package setup <ecosystem>\` (or \`hangar package setup all\`) first. \`hangar package doctor\` shows what is set up.
-- If a package or version isn't in the default repository, call \`artifactory.find_package\` (or run \`hangar package find <ecosystem> <name> [version]\`) before concluding it doesn't exist. It searches every repository of that type; install from the repository it reports, using the command it gives.
+- If a package manager can't reach an index, or you installed a tool after the environment started, run \`islet package setup <ecosystem>\` (or \`islet package setup all\`) first. \`islet package doctor\` shows what is set up.
+- If a package or version isn't in the default repository, call \`artifactory.find_package\` (or run \`islet package find <ecosystem> <name> [version]\`) before concluding it doesn't exist. It searches every repository of that type; install from the repository it reports, using the command it gives.
 - Only report a package as unavailable when find_package found it nowhere.
 - OS packages: {{osPackages}}.`;
 

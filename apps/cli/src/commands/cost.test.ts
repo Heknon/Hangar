@@ -1,15 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { Policy, type CostReport } from "@hangar/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { Policy, type CostReport } from "@islet/protocol";
 import { testBroker, testPolicy, TOKENS } from "../../../broker/src/testkit.ts";
 import { cli } from "../test-helpers.ts";
 import * as costCommand from "./cost.ts";
 
-/** hangar cost, hangar budget, and the hourly rate in new, status and pause, against a real broker priced from the bundled sheet. */
+/** islet cost, islet budget, and the hourly rate in new, status and pause, against a real broker priced from the bundled sheet. */
 
 let t: Awaited<ReturnType<typeof testBroker>>;
-const as = (token: string) => ({ env: { HANGAR_URL: t.url, HANGAR_TOKEN: token } });
+const as = (token: string) => ({ env: { ISLET_URL: t.url, ISLET_TOKEN: token } });
 const age = () => t.broker.store.db.query("update cost_ledger set started_at = started_at - interval '1 hour' where ended_at is null");
 const wide = (text: string) => text.split("\n").filter((line) => line.length > 80);
 
@@ -37,7 +37,7 @@ describe("the hourly rate", () => {
   });
 });
 
-describe("hangar cost", () => {
+describe("islet cost", () => {
   it("reports the month by environment, and an environment's ledger", async () => {
     const report = await cli(["cost"], as(TOKENS.alice));
     expect(report.code).toBe(0);
@@ -57,18 +57,18 @@ describe("hangar cost", () => {
 
     // Someone else's month: not found unless an operator admin (whether they have one is not said); bob has nothing yet.
     expect(await cli(["cost", "--owner", "alice"], as(TOKENS.bob))).toMatchObject({ code: 3, err: "error not_found: no cost report for alice\n" });
-    expect((await cli(["cost"], as(TOKENS.bob))).err).toMatch(/^no priced environments in \d{4}-\d\d\nnext: hangar new <name>\n$/);
+    expect((await cli(["cost"], as(TOKENS.bob))).err).toMatch(/^no priced environments in \d{4}-\d\d\nnext: islet new <name>\n$/);
     expect(await cli(["cost", "--month", "2026-13"], as(TOKENS.alice))).toMatchObject({ code: 2, err: expect.stringContaining("--month is a month like 2026-11") });
     expect(await cli(["cost", "priced", "--month", "2026-11"], as(TOKENS.alice))).toMatchObject({ code: 2 });
   });
 });
 
-describe("hangar budget", () => {
+describe("islet budget", () => {
   it("sets, lists and removes a budget; a reached hard cap refuses a create, naming the next steps", async () => {
-    expect((await cli(["budget", "list"], as(TOKENS.alice))).err).toBe("you have no budgets\nnext: hangar budget set user <amount>\n");
+    expect((await cli(["budget", "list"], as(TOKENS.alice))).err).toBe("you have no budgets\nnext: islet budget set user <amount>\n");
     const set = await cli(["budget", "set", "user", "50", "--thresholds", "50,90"], as(TOKENS.alice));
     expect(set.code).toBe(0);
-    expect(set.out).toMatch(/^user:alice has a budget of \$50\.00 a month \(warns at 50, 90%\)\n\d{4}-\d\d: \$\d+\.\d\d spent, \d+% used\nnext: hangar budget list\n$/);
+    expect(set.out).toMatch(/^user:alice has a budget of \$50\.00 a month \(warns at 50, 90%\)\n\d{4}-\d\d: \$\d+\.\d\d spent, \d+% used\nnext: islet budget list\n$/);
     const listed = await cli(["budget", "list"], as(TOKENS.alice));
     expect(listed.out).toMatch(/^BUDGET\s+AMOUNT\s+SPENT\s+USED\s+FORECAST\s+CAP\nuser:alice\s+\$50\.00\s+\$\d+\.\d\d\s+\d+%\s+\$\d+\.\d\d\s+warn only\n$/);
     expect(JSON.parse((await cli(["budget", "list", "--json"], as(TOKENS.alice))).out).items).toMatchObject([{ kind: "user", subject: "alice", amount: 50, thresholds: [50, 90] }]);
@@ -87,14 +87,14 @@ describe("hangar budget", () => {
     const refused = await cli(["new", "another"], as(TOKENS.alice));
     expect(refused.code).not.toBe(0);
     expect(refused.err).toContain("your monthly budget of $0.01 is used up");
-    expect(refused.err).toContain("hangar budget set user <amount>");
+    expect(refused.err).toContain("islet budget set user <amount>");
 
     expect(await cli(["budget", "remove", "user"], as(TOKENS.alice))).toMatchObject({ code: 2 });
     await cli(["budget", "set", "org:nowhere", "5"], as(TOKENS.alice)).then((refused) => expect(refused.code).not.toBe(0));
     await cli(["budget", "set", "user", "7", "--json"], as(TOKENS.alice));
     expect(JSON.parse((await cli(["budget", "remove", "user", "--yes", "--json"], as(TOKENS.alice))).out)).toEqual({ kind: "user", subject: "alice", removed: true });
     await cli(["budget", "set", "user", "0.01", "--hard-cap"], as(TOKENS.alice));
-    expect((await cli(["budget", "remove", "user", "--yes"], as(TOKENS.alice))).out).toBe("the budget for user:alice is removed\nnext: hangar budget list\n");
+    expect((await cli(["budget", "remove", "user", "--yes"], as(TOKENS.alice))).out).toBe("the budget for user:alice is removed\nnext: islet budget list\n");
     expect((await cli(["new", "another", "--no-wait"], as(TOKENS.alice))).code).toBe(0);
   });
 });
@@ -103,7 +103,7 @@ describe("hangar budget", () => {
 /** Review round 1: a broker with a priced provider (local) and one nothing prices (rack). */
 describe("review round 1", () => {
   let r: Awaited<ReturnType<typeof testBroker>>;
-  const on = (token: string) => ({ env: { HANGAR_URL: r.url, HANGAR_TOKEN: token } });
+  const on = (token: string) => ({ env: { ISLET_URL: r.url, ISLET_TOKEN: token } });
   beforeAll(async () => {
     r = await testBroker({
       providers: {
@@ -121,7 +121,7 @@ describe("review round 1", () => {
     expect(spec.out).toMatch(/\nlocal\s+yes\s+\$0\.\d{4}\/hr\s/);
     expect(spec.out).toMatch(/\nrack\s+yes\s+not priced\s/);
     expect(spec.out).toContain("estimates: sample prices as of 2026-11-01");
-    expect((await cli(["new", "--help"], on(TOKENS.alice))).out).toContain("hangar spec");
+    expect((await cli(["new", "--help"], on(TOKENS.alice))).out).toContain("islet spec");
     const made = await cli(["new", "early", "--provider", "local"], on(TOKENS.alice));
     expect(made.code).toBe(0);
     // Before the create, on stderr, ahead of the progress lines.
@@ -186,8 +186,8 @@ describe("review round 1", () => {
 describe("review round 2", () => {
   let r: Awaited<ReturnType<typeof testBroker>>;
   let euro: Awaited<ReturnType<typeof testBroker>>;
-  const on = (token: string) => ({ env: { HANGAR_URL: r.url, HANGAR_TOKEN: token } });
-  const inEuro = (token: string) => ({ env: { HANGAR_URL: euro.url, HANGAR_TOKEN: token } });
+  const on = (token: string) => ({ env: { ISLET_URL: r.url, ISLET_TOKEN: token } });
+  const inEuro = (token: string) => ({ env: { ISLET_URL: euro.url, ISLET_TOKEN: token } });
   beforeAll(async () => {
     // A create that names no provider goes to rack, which nothing prices, though local is listed first.
     r = await testBroker({
@@ -265,17 +265,17 @@ describe("review round 2", () => {
   });
 });
 
-describe("hangar currency", () => {
-  it("chooses the currency amounts are shown in, and hangar cost converts to it, marked ≈", async () => {
+describe("islet currency", () => {
+  it("chooses the currency amounts are shown in, and islet cost converts to it, marked ≈", async () => {
     const rated = await testBroker({
       config: { cost: { exchangeRates: { source: "fixed", asOf: "2026-12-01", perUsd: { EUR: 0.5 } } } },
       providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0, pricing: { cloud: "aws", region: "us-east-1" } })) },
     });
     try {
-      const env = { env: { HANGAR_URL: rated.url, HANGAR_TOKEN: TOKENS.alice } };
+      const env = { env: { ISLET_URL: rated.url, ISLET_TOKEN: TOKENS.alice } };
       expect((await cli(["new", "euro-view"], env)).code).toBe(0);
       const shown = await cli(["currency"], env);
-      expect(shown.out).toMatch(/^shown in\s+USD \(the default\)\nkept in\s+USD\nrates\s+the operator's rates of 2026-12-01\nnext: hangar currency set EUR\n$/);
+      expect(shown.out).toMatch(/^shown in\s+USD \(the default\)\nkept in\s+USD\nrates\s+the operator's rates of 2026-12-01\nnext: islet currency set EUR\n$/);
       const set = await cli(["currency", "set", "eur", "--json"], env);
       expect(JSON.parse(set.out)).toMatchObject({ display: "EUR", displayFrom: "user" });
       const report = await cli(["cost"], env);

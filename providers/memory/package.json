@@ -1,5 +1,5 @@
 {
-  "name": "@hangar/provider-memory",
+  "name": "@islet/provider-memory",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -8,9 +8,9 @@
     "./main": "./src/main.ts"
   },
   "dependencies": {
-    "@hangar/protocol": "workspace:*",
-    "@hangar/provider-kit": "workspace:*",
-    "@hangar/core": "workspace:*",
-    "@hangar/pricing": "workspace:*"
+    "@islet/protocol": "workspace:*",
+    "@islet/provider-kit": "workspace:*",
+    "@islet/core": "workspace:*",
+    "@islet/pricing": "workspace:*"
   }
 }

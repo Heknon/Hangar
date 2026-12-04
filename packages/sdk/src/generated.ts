@@ -743,84 +743,6 @@ export type GatewayViewList = {
   items: GatewayView[];
 };
 
-export type HangarCustomizations = {
-  agents?: string[];
-  arch?: Arch;
-  capacity?: Capacity;
-  env?: {
-    [key: string]: string | null;
-  };
-  forges?: string[];
-  instructions?: string | {
-    [key: string]: string;
-  };
-  lifecycle?: Lifecycle;
-  locked?: string[];
-  mcp?: {
-    [key: string]: McpServer | null;
-  };
-  network?: string;
-  operator?: OperatorEnvironment;
-  packages?: PackageOverrides;
-  region?: Region;
-  repo?: {
-    ref?: string;
-    url: string;
-  };
-  runtimes?: string[];
-  schemaVersion?: 1;
-  secrets?: string[];
-  skills?: string[];
-  snapshots?: ResolvedSnapshots;
-  state?: string[];
-  storage?: string;
-  template?: string;
-  tools?: {
-    [key: string]: "image" | "bundle";
-  };
-  volume?: ResolvedVolume;
-  zones?: ZoneCeiling;
-};
-
-export type HangarCustomizationsInput = {
-  agents?: string[];
-  arch?: Arch;
-  capacity?: Capacity;
-  env?: {
-    [key: string]: string | null;
-  };
-  forges?: string[];
-  instructions?: string | {
-    [key: string]: string;
-  };
-  lifecycle?: LifecycleInput;
-  locked?: string[];
-  mcp?: {
-    [key: string]: McpServerInput | null;
-  };
-  network?: string;
-  operator?: OperatorEnvironmentInput;
-  packages?: PackageOverridesInput;
-  region?: Region;
-  repo?: {
-    ref?: string;
-    url: string;
-  };
-  runtimes?: string[];
-  schemaVersion?: 1;
-  secrets?: string[];
-  skills?: string[];
-  snapshots?: ResolvedSnapshotsInput;
-  state?: string[];
-  storage?: string;
-  template?: string;
-  tools?: {
-    [key: string]: "image" | "bundle";
-  };
-  volume?: ResolvedVolumeInput;
-  zones?: ZoneCeilingInput;
-};
-
 export type HelloRequest = {
   client: {
     name: string;
@@ -909,6 +831,84 @@ export type Invite = {
   reset: boolean;
   url: string;
   user: string;
+};
+
+export type IsletCustomizations = {
+  agents?: string[];
+  arch?: Arch;
+  capacity?: Capacity;
+  env?: {
+    [key: string]: string | null;
+  };
+  forges?: string[];
+  instructions?: string | {
+    [key: string]: string;
+  };
+  lifecycle?: Lifecycle;
+  locked?: string[];
+  mcp?: {
+    [key: string]: McpServer | null;
+  };
+  network?: string;
+  operator?: OperatorEnvironment;
+  packages?: PackageOverrides;
+  region?: Region;
+  repo?: {
+    ref?: string;
+    url: string;
+  };
+  runtimes?: string[];
+  schemaVersion?: 1;
+  secrets?: string[];
+  skills?: string[];
+  snapshots?: ResolvedSnapshots;
+  state?: string[];
+  storage?: string;
+  template?: string;
+  tools?: {
+    [key: string]: "image" | "bundle";
+  };
+  volume?: ResolvedVolume;
+  zones?: ZoneCeiling;
+};
+
+export type IsletCustomizationsInput = {
+  agents?: string[];
+  arch?: Arch;
+  capacity?: Capacity;
+  env?: {
+    [key: string]: string | null;
+  };
+  forges?: string[];
+  instructions?: string | {
+    [key: string]: string;
+  };
+  lifecycle?: LifecycleInput;
+  locked?: string[];
+  mcp?: {
+    [key: string]: McpServerInput | null;
+  };
+  network?: string;
+  operator?: OperatorEnvironmentInput;
+  packages?: PackageOverridesInput;
+  region?: Region;
+  repo?: {
+    ref?: string;
+    url: string;
+  };
+  runtimes?: string[];
+  schemaVersion?: 1;
+  secrets?: string[];
+  skills?: string[];
+  snapshots?: ResolvedSnapshotsInput;
+  state?: string[];
+  storage?: string;
+  template?: string;
+  tools?: {
+    [key: string]: "image" | "bundle";
+  };
+  volume?: ResolvedVolumeInput;
+  zones?: ZoneCeilingInput;
 };
 
 export type Jwks = {
@@ -1775,7 +1775,7 @@ export type Spec = {
     [key: string]: string | null;
   };
   customizations?: {
-    hangar?: HangarCustomizations;
+    islet?: IsletCustomizations;
     [key: string]: unknown;
   };
   features?: {
@@ -1854,7 +1854,7 @@ export type SpecInput = {
     [key: string]: string | null;
   };
   customizations?: {
-    hangar?: HangarCustomizationsInput;
+    islet?: IsletCustomizationsInput;
     [key: string]: unknown;
   };
   features?: {
@@ -2166,7 +2166,7 @@ export type WellKnown = {
   };
   instanceName: string;
   mode?: "self-hosted" | "cloud";
-  name: "hangar";
+  name: "islet";
   protocols: string[];
 };
 
@@ -2382,7 +2382,7 @@ export const OPERATIONS = {
   artifactoryRepositories: { method: "GET", path: "/v1/artifactory/repositories", params: [], query: ["type"], status: 200, content: "json", scope: "envs:read" },
   /** The ways to sign in */
   authProviders: { method: "GET", path: "/v1/auth/providers", params: [], query: [], status: 200, content: "json" },
-  /** Subscriptions Hangar's records refused (operator admins) */
+  /** Subscriptions Islet's records refused (operator admins) */
   billingConflicts: { method: "GET", path: "/v1/billing/conflicts", params: [], query: ["all"], status: 200, content: "json", scope: "admin" },
   /** Bind a subscription to an org */
   bindSubscription: { method: "POST", path: "/v1/billing/subscriptions/{subscription}:bind", params: ["subscription"], query: [], status: 200, content: "json", scope: "admin" },
@@ -2469,7 +2469,7 @@ export const OPERATIONS = {
   /** Disconnect a forge */
   disconnectForge: { method: "DELETE", path: "/v1/forges/{host}", params: ["host"], query: [], status: 200, content: "json", scope: "admin" },
   /** What this broker is and how to sign in */
-  discover: { method: "GET", path: "/.well-known/hangar", params: [], query: [], status: 200, content: "json" },
+  discover: { method: "GET", path: "/.well-known/islet", params: [], query: [], status: 200, content: "json" },
   /** An environment's estimated cost and its ledger */
   environmentCost: { method: "GET", path: "/v1/environments/{env}/cost", params: ["env"], query: [], status: 200, content: "json", scope: "envs:read" },
   /** The owner's forge and Artifactory credentials */

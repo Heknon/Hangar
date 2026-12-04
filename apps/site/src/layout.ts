@@ -6,7 +6,7 @@ import { BRAND } from "./site-config.ts";
 export const ASSETS = "/_site";
 
 export const LOGO = raw(
-  '<svg class="logo" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M2.5 20.5V11.5L12 4l9.5 7.5v9"/><path class="logo-door" d="M7 20.5v-6h10v6"/></svg>',
+  '<svg class="logo" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M5 16.5c1.6-4.4 4.2-6.5 7-6.5s5.4 2.1 7 6.5"/><path class="logo-sea" d="M2.5 20.5c1.6 0 2.4-1.2 4-1.2s2.4 1.2 4 1.2 2.4-1.2 4-1.2 2.4 1.2 4 1.2 2.4-1.2 3-1.2"/></svg>',
 );
 
 export interface Shell {

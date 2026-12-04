@@ -1,4 +1,4 @@
-import * as P from "@hangar/protocol";
+import * as P from "@islet/protocol";
 import { z } from "zod";
 
 /**
@@ -6,7 +6,7 @@ import { z } from "zod";
  * scopes.ts): its operation id, a summary, and the protocol schemas it reads and answers. Automatic, for any route in
  * API_ROUTES, with or without an entry here: its path with parameters named after the word before each (unique within
  * the path; spec.ts namedPath), who may call it (broker/route-auth.ts) and the scope it needs (scopes.ts). A route
- * missing here is still in the document, tagged Other and marked `x-hangar-undocumented`, with an operation id
+ * missing here is still in the document, tagged Other and marked `x-islet-undocumented`, with an operation id
  * derived from its path, its method and path as the summary, an optional body and an answer of any JSON object;
  * openapi.test.ts lists such routes without failing. Its operation id, summary, tag and schemas are what an entry
  * here adds. Keys must be routes the router answers (openapi.test.ts).
@@ -22,7 +22,7 @@ export interface RouteDoc {
   response?: z.ZodType;
   /** The success status; 200 unless it says otherwise. */
   status?: number;
-  /** Another success status answering the same schema, and when (marked `x-hangar-also`; SDKs keep `status`). */
+  /** Another success status answering the same schema, and when (marked `x-islet-also`; SDKs keep `status`). */
   also?: { status: number; description: string };
   /** A response that is not JSON. */
   content?: "ndjson" | "event-stream" | "gzip" | "redirect" | "websocket" | "html";
@@ -138,7 +138,7 @@ const billing = "Billing";
 const storage = "Storage";
 
 export const ROUTE_DOCS: Record<string, RouteDoc> = {
-  "GET /.well-known/hangar": { operationId: "discover", summary: "What this broker is and how to sign in", tag: sys, response: P.WellKnown },
+  "GET /.well-known/islet": { operationId: "discover", summary: "What this broker is and how to sign in", tag: sys, response: P.WellKnown },
   "GET /.well-known/jwks.json": { operationId: "jwks", summary: "The keys gateways verify the broker's tokens with", tag: sys, response: Jwks },
   "GET /.well-known/openid-configuration": { operationId: "identityDiscovery", summary: "The workload identity issuer's discovery document", tag: sys, response: P.OpenIdConfiguration },
   "GET /.well-known/identity-jwks.json": { operationId: "identityJwks", summary: "The keys clouds verify environments' identity tokens with", tag: sys, response: Jwks },
@@ -203,7 +203,7 @@ export const ROUTE_DOCS: Record<string, RouteDoc> = {
   "GET /v1/orgs/{id}/billing/invoices/{id}": { operationId: "orgInvoice", summary: "Where one invoice's PDF is", tag: billing, response: P.BillingRedirect },
   "POST /v1/billing/paddle": { operationId: "paddleWebhook", summary: "Paddle's webhooks, checked by their signature", tag: billing, response: PaymentAck },
   "GET /v1/billing/paddle/pay": { operationId: "paddlePayPage", summary: "Paddle's default payment link: the page that opens a checkout", tag: billing, content: "html" },
-  "GET /v1/billing/conflicts": { operationId: "billingConflicts", summary: "Subscriptions Hangar's records refused (operator admins)", tag: billing, query: ConflictsQuery, response: listOf(P.BillingConflict) },
+  "GET /v1/billing/conflicts": { operationId: "billingConflicts", summary: "Subscriptions Islet's records refused (operator admins)", tag: billing, query: ConflictsQuery, response: listOf(P.BillingConflict) },
   "POST /v1/billing/conflicts/{id}:resolve": { operationId: "resolveBillingConflict", summary: "Mark a conflict looked into", tag: billing, response: P.BillingConflict },
   "POST /v1/billing/subscriptions/{id}:bind": { operationId: "bindSubscription", summary: "Bind a subscription to an org", tag: billing, body: P.BindSubscriptionRequest, response: BoundSubscription },
 

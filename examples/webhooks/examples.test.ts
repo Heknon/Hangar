@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { spawnSync, type ChildProcess, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { connect, createServer } from "node:net";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inProcessClient } from "../../packages/provider-kit/src/index.ts";
@@ -9,6 +9,7 @@ import { memoryProvider } from "../../providers/memory/src/index.ts";
 import { webhookSignature } from "../../apps/broker/src/broker/webhooks.ts";
 import { testBroker, TOKENS } from "../../apps/broker/src/testkit.ts";
 import type { WebhookCreated, WebhookDelivery } from "../../packages/protocol/src/index.ts";
+import { unusedPort } from "../../packages/core/src/test-ports.ts";
 
 /**
  * The verification examples (verify.ts, verify.py, verify.go), each run as the receiver it is, behind a real broker:
@@ -21,7 +22,7 @@ import type { WebhookCreated, WebhookDelivery } from "../../packages/protocol/sr
 
 const go = [process.env.GO, "go", "/usr/local/go/bin/go"].find((bin) => bin && spawnSync(bin, ["version"], { stdio: "ignore" }).status === 0);
 const python = ["python3", "/usr/local/bin/python3"].find((bin) => spawnSync(bin, ["-c", "import sys; assert sys.version_info >= (3, 10)"]).status === 0);
-const work = mkdtempSync(join(tmpdir(), "hangar-webhook-examples-"));
+const work = mkdtempSync(join(tmpdir(), "islet-webhook-examples-"));
 const goEnv = { GOCACHE: join(work, "cache"), GOTMPDIR: work, GOPATH: join(work, "path"), GOTOOLCHAIN: "local", GOFLAGS: "-mod=mod", GO111MODULE: "auto" };
 const goBinary = join(work, "verify-go");
 
@@ -73,18 +74,10 @@ const listening = (port: number) =>
     socket.once("error", () => done(false));
   });
 
-const freePort = () =>
-  new Promise<number>((done) => {
-    const probe = createServer().listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as { port: number };
-      probe.close(() => done(port));
-    });
-  });
-
 /** Starts a receiver and answers what it printed so far, once it listens. */
 async function start(argv: string[], secret: string, port: number): Promise<{ output: () => string; child: ChildProcess }> {
   const child = spawn(argv[0]!, argv.slice(1), {
-    env: { ...process.env, ...goEnv, HANGAR_WEBHOOK_SECRET: secret, PORT: String(port) },
+    env: { ...process.env, ...goEnv, ISLET_WEBHOOK_SECRET: secret, PORT: String(port) },
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
   });
@@ -114,8 +107,8 @@ describe("the webhook verification examples", () => {
   for (const receiver of RECEIVERS) {
     it.skipIf(!receiver.argv)(`${receiver.name}: accepts the broker's deliveries (through a rotation), and refuses a wrong secret, a replay and a malformed signature`, async () => {
       const alice = broker.as(TOKENS.alice);
-      const port = await freePort();
-      const url = `http://127.0.0.1:${port}/hangar`;
+      const port = await unusedPort();
+      const url = `http://127.0.0.1:${port}/islet`;
       const { body: hook } = await alice<WebhookCreated>("POST", "/v1/webhooks", { url, events: ["env.ready"] });
       const running = await start(receiver.argv!, hook.secret, port);
       try {
@@ -159,15 +152,15 @@ async function exercise(alice: ReturnType<typeof broker.as>, hook: WebhookCreate
   // A delivery signed rightly, but ten minutes ago: a replay.
   const body = JSON.stringify({ id: "evt-replayed", type: "env.ready", createdAt: new Date().toISOString(), owner: "alice", data: {} });
   const old = Math.floor(Date.now() / 1000) - 600;
-  const replay = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-hangar-signature": webhookSignature(hook.secret, old, body) }, body });
+  const replay = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-islet-signature": webhookSignature(hook.secret, old, body) }, body });
   expect(replay.status).toBe(401);
   await printed(running, "refused: too old");
-  const malformed = await fetch(url, { method: "POST", headers: { "x-hangar-signature": "t=now,v1=zz" }, body });
+  const malformed = await fetch(url, { method: "POST", headers: { "x-islet-signature": "t=now,v1=zz" }, body });
   expect(malformed.status).toBe(401);
   await printed(running, "refused: malformed signature");
   // The same body signed now, with the secret the receiver holds, is accepted: only its age was wrong.
   // Signed now with a secret the receiver does not hold and the one it does, as during a rotation: accepted.
-  const fresh = await fetch(url, { method: "POST", headers: { "x-hangar-signature": webhookSignature([rotated.body.secret, hook.secret], Math.floor(Date.now() / 1000), body) }, body });
+  const fresh = await fetch(url, { method: "POST", headers: { "x-islet-signature": webhookSignature([rotated.body.secret, hook.secret], Math.floor(Date.now() / 1000), body) }, body });
   expect(fresh.status).toBe(204);
   await printed(running, "event env.ready evt-replayed");
 }

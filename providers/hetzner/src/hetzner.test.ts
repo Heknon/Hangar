@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { fetchTransport, type Transport } from "@hangar/aws";
-import { buildBundle } from "@hangar/bundle";
-import { resolveSpec, specHash } from "@hangar/core";
-import { dockerProvider } from "@hangar/provider-docker";
-import { inProcessClient, insideByExec, runConformance, runContractConformance, runCrossProviderConformance, waitForState } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { silentLogger } from "@hangar/telemetry";
+import { fetchTransport, type Transport } from "@islet/aws";
+import { buildBundle } from "@islet/bundle";
+import { resolveSpec, specHash } from "@islet/core";
+import { dockerProvider } from "@islet/provider-docker";
+import { inProcessClient, insideByExec, runConformance, runContractConformance, runCrossProviderConformance, waitForState } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { silentLogger } from "@islet/telemetry";
 import type { HetznerConfigInput } from "./config.ts";
 import { startFakeHcloud, type FakeHcloud } from "./fake-hcloud.ts";
 import { hcloudApi, hcloudClient } from "./api.ts";
@@ -36,7 +36,7 @@ let prefixes = 0;
 export const configFor = (f: FakeHcloud, extra: Partial<HetznerConfigInput> = {}): HetznerConfigInput => ({
   endpoint: f.url,
   allowFrom: ["127.0.0.1/32"],
-  bundleImage: "hangar-bundle:test",
+  bundleImage: "islet-bundle:test",
   namePrefix: `hzt${++prefixes}`,
   sshBin: f.sshBin,
   stateDir: join(f.root, `state-${prefixes}`),
@@ -69,9 +69,9 @@ async function leftovers(f: FakeHcloud, provider: { reap(): Promise<number>; con
 const clean = { servers: [], volumes: [], definitions: [] };
 
 const SECRET = "s3cr3t-value-9f2c1a7e";
-const createRequest = (extra: Record<string, unknown> = {}, hangar: Record<string, unknown> = {}) => {
-  const { spec: resolved } = resolveSpec({ defaults: { image: "alpine:3.20", customizations: { hangar: { secrets: ["API_TOKEN"], ...hangar } } } as never });
-  const asked = { ...resolved, customizations: { ...resolved.customizations, hangar: { ...resolved.customizations?.hangar, template: "user-1/web" } } };
+const createRequest = (extra: Record<string, unknown> = {}, islet: Record<string, unknown> = {}) => {
+  const { spec: resolved } = resolveSpec({ defaults: { image: "alpine:3.20", customizations: { islet: { secrets: ["API_TOKEN"], ...islet } } } as never });
+  const asked = { ...resolved, customizations: { ...resolved.customizations, islet: { ...resolved.customizations?.islet, template: "user-1/web" } } };
   return { requestId: randomUUID(), owner: "user-1", spec: asked, specHash: specHash(asked), labels: { team: "a" }, runtimes, secrets: { API_TOKEN: SECRET }, ...extra } as never;
 };
 const serversOf = (f: FakeHcloud, envId: string) => [...f.servers.values()].filter((s) => s.server.labels[LABEL.env] === envId && s.server.labels[LABEL.role] === "env");
@@ -81,7 +81,7 @@ const wait = (client: ReturnType<typeof inProcessClient>, envId: string, state: 
 describe("hetzner provider on the fake Hetzner Cloud", () => {
   it("passes provider-kit conformance", async () => {
     const provider = providerFor(fake);
-    const results = await runConformance(inProcessClient(provider), { spec, runtimes, timeoutMs: 60_000, log: (l) => process.env.HANGAR_TEST_LOG && console.log(l) });
+    const results = await runConformance(inProcessClient(provider), { spec, runtimes, timeoutMs: 60_000, log: (l) => process.env.ISLET_TEST_LOG && console.log(l) });
     expect(results.filter((r) => !r.ok)).toEqual([]);
     expect(await leftovers(fake, provider)).toEqual(clean);
   }, 120_000);
@@ -119,7 +119,7 @@ describe("hetzner provider lifecycle on the fake Hetzner Cloud", () => {
     // Sealed: whoever lists the project's SSH keys reads neither the owner nor the person's labels.
     const listed = await (await fetch(`${fake.url}/ssh_keys?label_selector=${LABEL.role}%3Ddefinition`, { headers: { authorization: `Bearer ${fake.token}` } })).text();
     const plain = (labels: Record<string, string>) => {
-      const text = Object.keys(labels).filter((k) => k.startsWith("hangar-doc-")).sort().map((k) => labels[k]!.slice(1, -1)).join("");
+      const text = Object.keys(labels).filter((k) => k.startsWith("islet-doc-")).sort().map((k) => labels[k]!.slice(1, -1)).join("");
       try {
         return inflateRawSync(Buffer.from(text, "base64url")).toString("latin1");
       } catch {
@@ -132,7 +132,7 @@ describe("hetzner provider lifecycle on the fake Hetzner Cloud", () => {
     }
     expect(meta.server.hostKey).toBe(readFileSync(join(server!.dir, "sshd", "ssh_host_ed25519_key.pub"), "utf8").trim().split(" ").slice(0, 2).join(" "));
     // Root logs in only to the forced command.
-    expect(readFileSync(join(server!.dir, "auth"), "utf8")).toMatch(/^restrict,command="[^"]+hangar-ssh-exec" ssh-ed25519 /);
+    expect(readFileSync(join(server!.dir, "auth"), "utf8")).toMatch(/^restrict,command="[^"]+islet-ssh-exec" ssh-ed25519 /);
     // The secret reached the container's inputs over SSH, and nothing at Hetzner ever carried it.
     expect(fake.inputsOf(server!.server.id).join("\n")).toContain(SECRET);
     expect(server!.userData).not.toContain(SECRET);
@@ -257,7 +257,7 @@ describe("a delete is final, and races with it leave nothing", () => {
       location: "fsn1",
       image: "ubuntu-24.04",
       ssh_keys: [],
-      user_data: "#!/bin/sh\n# --- hangar helpers ---\ntrue\n",
+      user_data: "#!/bin/sh\n# --- islet helpers ---\ntrue\n",
       labels: { [LABEL.managed]: "true", [LABEL.provider]: provider.config.namePrefix, [LABEL.env]: envId, [LABEL.role]: "env", [LABEL.made]: "0000000000000000" },
       public_net: { enable_ipv4: true, enable_ipv6: false },
     });
@@ -312,9 +312,9 @@ describe("a delete is final, and races with it leave nothing", () => {
   }, 120_000);
 
   it("a shared provider's new API token (a rotation) still finds, lists and deletes what the old one made", async () => {
-    const base = { HANGAR_HETZNER_ALLOW_FROM: "127.0.0.1/32", HANGAR_HETZNER_BUNDLE_IMAGE: "b", HANGAR_HETZNER_KEY: KEY };
-    const before = configFromArgs(["status"], { ...base, HANGAR_HETZNER_API_TOKEN: "a".repeat(64) }).config.namePrefix!;
-    const after = configFromArgs(["status"], { ...base, HANGAR_HETZNER_API_TOKEN: "b".repeat(64) }).config.namePrefix!;
+    const base = { ISLET_HETZNER_ALLOW_FROM: "127.0.0.1/32", ISLET_HETZNER_BUNDLE_IMAGE: "b", ISLET_HETZNER_KEY: KEY };
+    const before = configFromArgs(["status"], { ...base, ISLET_HETZNER_API_TOKEN: "a".repeat(64) }).config.namePrefix!;
+    const after = configFromArgs(["status"], { ...base, ISLET_HETZNER_API_TOKEN: "b".repeat(64) }).config.namePrefix!;
     expect(after).toBe(before);
     const old = providerFor(fake, { namePrefix: before, stateDir: join(fake.root, "rotate-a") });
     const rotated = providerFor(fake, { namePrefix: after, stateDir: join(fake.root, "rotate-b") });
@@ -446,7 +446,7 @@ describe("hetzner provider's rate limit, network and prices", () => {
     expect(server!.server.public_net.ipv4).toBeNull();
     expect(server!.server.private_net).toHaveLength(1);
     expect(server!.userData).toContain("ip route replace default via 10.88.0.1");
-    // Hetzner Firewalls do not filter the Network: the server's own rules take only the gateway and Hangar there.
+    // Hetzner Firewalls do not filter the Network: the server's own rules take only the gateway and Islet there.
     expect(server!.userData).toContain("ip saddr { 127.0.0.1/32 } accept");
     const network = [...fake.networks.values()].find((n) => n.name === `${provider.config.namePrefix}-net`)!;
     const nat = [...fake.servers.values()].find((s) => s.server.name === `${provider.config.namePrefix}-nat`)!;
@@ -529,7 +529,7 @@ describe("hetzner provider's rate limit, network and prices", () => {
 
   it("estimates billed by the hour up to the monthly cap, with park and power off priced; probes what each location can make", async () => {
     const client = inProcessClient(providerFor(fake));
-    const { spec: sized } = resolveSpec({ defaults: { image: "alpine:3.20", hostRequirements: { cpus: 2, memory: "4gb" }, customizations: { hangar: { region: "eu-fi" } } } as never });
+    const { spec: sized } = resolveSpec({ defaults: { image: "alpine:3.20", hostRequirements: { cpus: 2, memory: "4gb" }, customizations: { islet: { region: "eu-fi" } } } as never });
     const estimate = await client.call("estimate", { spec: sized, sources: ["bundled"] });
     expect(estimate.size).toMatchObject({ region: "hel1", sku: "cx22" });
     expect(estimate.currency).toBe("EUR");
@@ -552,7 +552,7 @@ describe("hetzner provider's rate limit, network and prices", () => {
     const ok = await testHetznerConnection({ token: fake.token, endpoint: fake.url, locations: ["fsn1", "hel1"], namePrefix: "hzconn" });
     expect(ok.filter((c) => !c.ok)).toEqual([]);
     expect(ok.find((c) => c.name === "project")?.message).toContain("whole project");
-    expect([...fake.sshKeys.values()].filter((k) => k.labels["hangar-role"] === "test")).toEqual([]);
+    expect([...fake.sshKeys.values()].filter((k) => k.labels["islet-role"] === "test")).toEqual([]);
     fake.readOnly = true;
     try {
       const ro = await testHetznerConnection({ token: fake.token, endpoint: fake.url, locations: ["fsn1"], namePrefix: "hzconn" });
@@ -598,7 +598,7 @@ describe.skipIf(!dockerOk)("hetzner provider on the fake Hetzner Cloud, with rea
     if (ids.length) spawnSync("docker", ["rm", "-fv", ...ids], { stdio: "ignore" });
     if (bundleOut) rmSync(bundleOut, { recursive: true, force: true });
   });
-  const bundleDir = () => join(bundleOut, "opt", "hangar");
+  const bundleDir = () => join(bundleOut, "opt", "islet");
   const exec = (namePrefix: string) => async (envId: string, argv: string[]) => {
     const r = spawnSync("docker", ["exec", `${namePrefix}-${envId}`, ...argv], { encoding: "utf8" });
     return { code: r.status ?? 1, stdout: r.stdout };

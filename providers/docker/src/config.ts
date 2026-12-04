@@ -2,16 +2,16 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
-import { Arch, HangarError, Region } from "@hangar/protocol";
+import { Arch, IsletError, Region } from "@islet/protocol";
 
 export const DockerConfig = z.strictObject({
   /** Prefix for containers, volumes and built images, so several providers can share a daemon. */
-  namePrefix: z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/).default("hangar"),
+  namePrefix: z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/).default("islet"),
   /** `docker` or `podman`; both take the same flags. */
   bin: z.string().default("docker"),
-  /** A bundle directory on the docker host, bind-mounted read-only at /opt/hangar. */
+  /** A bundle directory on the docker host, bind-mounted read-only at /opt/islet. */
   bundleDir: z.string().optional(),
-  /** An image containing the bundle at /opt/hangar, copied once into a shared volume. */
+  /** An image containing the bundle at /opt/islet, copied once into a shared volume. */
   bundleImage: z.string().optional(),
   /** Host interface runtime ports are published on. */
   publishHost: z.string().default("127.0.0.1"),
@@ -53,10 +53,10 @@ export function parseConfig(input: unknown): DockerConfig {
   const parsed = DockerConfig.safeParse(input);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;
-    throw new HangarError("invalid_spec", `docker provider config: ${issue.path.join(".")}: ${issue.message}`);
+    throw new IsletError("invalid_spec", `docker provider config: ${issue.path.join(".")}: ${issue.message}`);
   }
   if (parsed.data.bundleDir && parsed.data.bundleImage) {
-    throw new HangarError("invalid_spec", "docker provider config: set bundleDir or bundleImage, not both");
+    throw new IsletError("invalid_spec", "docker provider config: set bundleDir or bundleImage, not both");
   }
   return parsed.data;
 }
@@ -66,7 +66,7 @@ const json = (name: string, value: string | undefined): unknown => {
   try {
     return JSON.parse(value);
   } catch {
-    throw new HangarError("invalid_spec", `${name} is not valid JSON`);
+    throw new IsletError("invalid_spec", `${name} is not valid JSON`);
   }
 };
 
@@ -97,28 +97,28 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
   const pick = (flag: string | undefined, name: string) => flag ?? (env[name] || undefined);
   const serve = values.serve === undefined ? undefined : Number(values.serve);
   const config = parseConfig({
-    bin: pick(values.bin, "HANGAR_DOCKER_BIN"),
-    namePrefix: pick(values["name-prefix"], "HANGAR_DOCKER_NAME_PREFIX"),
-    bundleDir: pick(values["bundle-dir"], "HANGAR_DOCKER_BUNDLE_DIR") ?? (pick(values["bundle-image"], "HANGAR_DOCKER_BUNDLE_IMAGE") ? undefined : localBundle()),
-    bundleImage: pick(values["bundle-image"], "HANGAR_DOCKER_BUNDLE_IMAGE"),
-    publishHost: pick(values["publish-host"], "HANGAR_DOCKER_PUBLISH_HOST"),
-    networks: json("networks", pick(values.networks, "HANGAR_DOCKER_NETWORKS")),
-    pullPolicy: pick(values["pull-policy"], "HANGAR_DOCKER_PULL_POLICY"),
-    buildRoot: pick(values["build-root"], "HANGAR_DOCKER_BUILD_ROOT"),
-    allowRunArgs: list(pick(values["allow-run-args"], "HANGAR_DOCKER_ALLOW_RUN_ARGS")),
-    region: pick(values.region, "HANGAR_DOCKER_REGION"),
-    directNetwork: pick(values["direct-network"], "HANGAR_DOCKER_DIRECT_NETWORK"),
+    bin: pick(values.bin, "ISLET_DOCKER_BIN"),
+    namePrefix: pick(values["name-prefix"], "ISLET_DOCKER_NAME_PREFIX"),
+    bundleDir: pick(values["bundle-dir"], "ISLET_DOCKER_BUNDLE_DIR") ?? (pick(values["bundle-image"], "ISLET_DOCKER_BUNDLE_IMAGE") ? undefined : localBundle()),
+    bundleImage: pick(values["bundle-image"], "ISLET_DOCKER_BUNDLE_IMAGE"),
+    publishHost: pick(values["publish-host"], "ISLET_DOCKER_PUBLISH_HOST"),
+    networks: json("networks", pick(values.networks, "ISLET_DOCKER_NETWORKS")),
+    pullPolicy: pick(values["pull-policy"], "ISLET_DOCKER_PULL_POLICY"),
+    buildRoot: pick(values["build-root"], "ISLET_DOCKER_BUILD_ROOT"),
+    allowRunArgs: list(pick(values["allow-run-args"], "ISLET_DOCKER_ALLOW_RUN_ARGS")),
+    region: pick(values.region, "ISLET_DOCKER_REGION"),
+    directNetwork: pick(values["direct-network"], "ISLET_DOCKER_DIRECT_NETWORK"),
     background: serve !== undefined,
   });
   return {
     config,
     positionals,
-    serve: serve === undefined ? undefined : { port: serve, host: values.host ?? "127.0.0.1", token: pick(values.token, "HANGAR_DOCKER_TOKEN") },
+    serve: serve === undefined ? undefined : { port: serve, host: values.host ?? "127.0.0.1", token: pick(values.token, "ISLET_DOCKER_TOKEN") },
   };
 }
 
 /** In a source checkout, default to the bundle built by `bun packages/bundle/src/build.ts`. */
 function localBundle(): string | undefined {
-  const dir = resolve(import.meta.dirname, "../../../packages/bundle/dist/opt/hangar");
-  return existsSync(resolve(dir, "bin/hangar")) ? dir : undefined;
+  const dir = resolve(import.meta.dirname, "../../../packages/bundle/dist/opt/islet");
+  return existsSync(resolve(dir, "bin/islet")) ? dir : undefined;
 }

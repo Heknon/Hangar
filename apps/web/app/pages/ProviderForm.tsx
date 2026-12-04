@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type ReactNode } from "react";
-import { fieldShown, fillSetup, providerInputFrom, type ProviderFormField, type ProviderInput, type ProviderKindView, type ProviderTestResult, type ProviderUpdate, type ProviderView } from "@hangar/protocol";
+import { fieldShown, fillSetup, providerInputFrom, type ProviderFormField, type ProviderInput, type ProviderKindView, type ProviderTestResult, type ProviderUpdate, type ProviderView } from "@islet/protocol";
 import { ProbesSection, ProbeTable, Waiting } from "../components/Probes.tsx";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
@@ -28,7 +28,7 @@ export function ProviderFormPage({ name }: { name?: string }) {
   if (kinds.data.length === 0)
     return (
       <div className="page">
-        <Callout tone="warn" title="This Hangar doesn't let users add providers">
+        <Callout tone="warn" title="This Islet doesn't let users add providers">
           Your operator has turned user providers off. <Link href="/providers">Back to providers</Link>
         </Callout>
       </div>
@@ -39,7 +39,7 @@ export function ProviderFormPage({ name }: { name?: string }) {
   if (!existing || existing.scope !== "user" || !kind)
     return (
       <div className="page">
-        <Callout tone="warn" title={!existing ? `No provider named ${name}` : existing.scope !== "user" ? `${name} is managed by your operator` : `This Hangar no longer offers ${existing.kind} providers`}>
+        <Callout tone="warn" title={!existing ? `No provider named ${name}` : existing.scope !== "user" ? `${name} is managed by your operator` : `This Islet no longer offers ${existing.kind} providers`}>
           <Link href="/providers">Back to providers</Link>
         </Callout>
       </div>
@@ -183,7 +183,7 @@ function ProviderForm({ kinds, existing }: { kinds: ProviderKindView[]; existing
             <Link href="/providers">Providers</Link> <Icon name="chevronRight" size={12} /> {existing ? existing.name : "New"}
           </p>
           <h1>{existing ? `Edit ${existing.name}` : "Add a provider"}</h1>
-          <p className="page-description">Where Hangar creates environments, using credentials you give it.</p>
+          <p className="page-description">Where Islet creates environments, using credentials you give it.</p>
         </div>
       </header>
       <div className="split">
@@ -489,7 +489,7 @@ function SetupHelp({ kind, values }: { kind: ProviderKindView; values: Values })
       {kind.permissions.length > 0 && (
         <section className="advanced">
           <button type="button" className="disclosure" aria-expanded={open} onClick={() => setOpen(!open)}>
-            <Icon name={open ? "chevronDown" : "chevronRight"} size={14} /> What Hangar needs, and why
+            <Icon name={open ? "chevronDown" : "chevronRight"} size={14} /> What Islet needs, and why
           </button>
           {open && (
             <ul className="permission-list">

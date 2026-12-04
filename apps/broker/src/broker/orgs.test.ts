@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { HangarError, Policy, type Environment, type Me, type Org, type ShareList } from "@hangar/protocol";
-import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { silentLogger } from "@hangar/telemetry";
+import { IsletError, Policy, type Environment, type Me, type Org, type ShareList } from "@islet/protocol";
+import { inProcessClient, type ProviderClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { silentLogger } from "@islet/telemetry";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { api, readAudit, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 
@@ -140,7 +140,7 @@ describe("orgs", () => {
     const provider: ProviderClient = {
       description: inner.description,
       call(verb, request) {
-        if (verb === "pause" && (failing.pauses++, failing.failures-- > 0)) return Promise.reject(new HangarError("backend_unavailable", "the provider is down"));
+        if (verb === "pause" && (failing.pauses++, failing.failures-- > 0)) return Promise.reject(new IsletError("backend_unavailable", "the provider is down"));
         return inner.call(verb, request);
       },
     };

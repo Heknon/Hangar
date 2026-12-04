@@ -17,7 +17,7 @@ export const LEAK_SECRETS = {
   environmentToken: "hgv_leak0environment0credential0abcdef",
   session: "hgs_leak0session0token0abcdef012345",
   personalToken: "hgr_leak0personal0token0abcdef01234",
-  /** A preview's share link (`?hangar_link=`), the secret part of its URL. */
+  /** A preview's share link (`?islet_link=`), the secret part of its URL. */
   previewLink: "hgl_leak0preview0link0abcdef0123456789",
   awsAccessKeyId: "AKIALEAKTESTKEY01234",
   awsSecretAccessKey: "leak/aws/secret/access/key/0123456789ABCD",
@@ -96,7 +96,7 @@ export function leakReport(telemetry: Record<string, string>, responses: Record<
 }
 
 /** A logger that keeps its lines, for asserting on them. */
-export function capturingLogger(service = "hangar-test"): Logger & { lines: string[]; text(): string } {
+export function capturingLogger(service = "islet-test"): Logger & { lines: string[]; text(): string } {
   const lines: string[] = [];
   const logger = createLogger({ service, level: "debug", write: (line) => lines.push(line) });
   return Object.assign(logger, { lines, text: () => lines.join("\n") });
@@ -115,7 +115,7 @@ export interface MemoryTracing extends Tracing {
  * batches on a timer, outside the call that made them. Read them with `await spans()`, which flushes.
  * Shut it down after the test.
  */
-export function memoryTracing(service = "hangar-test", options: { rootSampled?: boolean } = {}): MemoryTracing {
+export function memoryTracing(service = "islet-test", options: { rootSampled?: boolean } = {}): MemoryTracing {
   const exporter = new InMemorySpanExporter();
   const tracing = registerTracing({ service, ...options }, undefined, exporter, { scheduledDelayMillis: 20 });
   const spans = async () => {

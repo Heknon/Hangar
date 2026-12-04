@@ -169,6 +169,41 @@ describe("migrations", () => {
   }
 });
 
+describe("the rename to Islet", () => {
+  it("moves stored specs, overrides and template sources from customizations.hangar to customizations.islet", async () => {
+    const at = MIGRATIONS.findIndex((statements) => statements.some((s) => s.includes("customizations,islet")));
+    expect(at).toBe(MIGRATIONS.length - 1);
+    const pg = new PGlite();
+    const db = adaptPglite(pg);
+    await db.query("create table schema_migrations (version integer primary key, applied_at timestamptz not null default now())");
+    for (const [index, statements] of MIGRATIONS.slice(0, at).entries()) {
+      for (const statement of statements) await db.query(statement);
+      await db.query("insert into schema_migrations (version) values ($1)", [index + 1]);
+    }
+    const old = { image: "node:22", customizations: { hangar: { network: "open", agents: ["claude-code"] }, vscode: { extensions: ["x"] } } };
+    for (const [id, spec] of [["env-old", old], ["env-plain", { image: "node:22" }]] as const) {
+      await db.query(
+        `insert into environments (env_id, name, provider_scope, provider, owner, created_by, request_id, spec_hash, spec, runtimes, labels, state, created_at, last_active_at)
+         values ($1, $1, 'shared', 'local', 'alice', 'alice', $1, 'h', $2, '[]', '{}', 'ready', now(), now())`,
+        [id, JSON.stringify(spec)],
+      );
+    }
+    await db.query("insert into overrides (user_id, spec) values ('alice', $1)", [JSON.stringify({ customizations: { hangar: { agents: ["aider"] } } })]);
+    const source = '{\n  // a namespace named "hangar" is a value, not the key\n  "customizations": { "hangar" : { "namespace": "hangar" } }\n}';
+    await db.query("insert into templates (owner, name, source) values ('alice', 'web', $1)", [source]);
+
+    expect(await migrate(db)).toEqual(from(at + 1));
+    const specs = (await db.query<{ env_id: string; spec: unknown }>("select env_id, spec from environments order by env_id")).rows;
+    expect(specs).toEqual([
+      { env_id: "env-old", spec: { image: "node:22", customizations: { islet: { network: "open", agents: ["claude-code"] }, vscode: { extensions: ["x"] } } } },
+      { env_id: "env-plain", spec: { image: "node:22" } },
+    ]);
+    expect((await db.query("select spec from overrides")).rows).toEqual([{ spec: { customizations: { islet: { agents: ["aider"] } } } }]);
+    expect((await db.query("select source from templates")).rows).toEqual([{ source: source.replace('"hangar" :', '"islet" :') }]);
+    await pg.close();
+  });
+});
+
 describe("network ports", () => {
   it("go, once published to an environment, to every network it is in, as each network's own (review S4)", async () => {
     // The migration that made them per network: the one whose statements make network_ports_by_network.

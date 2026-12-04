@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { Environment } from "@hangar/protocol";
+import type { Environment } from "@islet/protocol";
 import { applyEvent, filtersFrom, hasFilters, listQuery, matchesFilters } from "./envlist.ts";
 
 const env = (envId: string, extra: Partial<Environment> = {}): Environment => ({

@@ -1,5 +1,5 @@
-import { fetchTransport, type Transport } from "@hangar/aws";
-import { HangarError } from "@hangar/protocol";
+import { fetchTransport, type Transport } from "@islet/aws";
+import { IsletError } from "@islet/protocol";
 
 /**
  * A small client for the Hetzner Cloud API (https://docs.hetzner.cloud), written from its documentation:
@@ -121,9 +121,9 @@ const TRANSIENT = new Set(["conflict", "locked", "rate_limit_exceeded", "timeout
 /**
  * An error Hetzner answered: its code (`hcloud`) and HTTP status. Hetzner's own message is never kept, so this
  * error's message, which reaches status, answers and logs wherever it travels, is built from the code alone. As a
- * HangarError it says what kind of failure it is: the project's limits, the token refused, or Hetzner unavailable.
+ * IsletError it says what kind of failure it is: the project's limits, the token refused, or Hetzner unavailable.
  */
-export class HcloudError extends HangarError {
+export class HcloudError extends IsletError {
   readonly hcloud: string;
   readonly status: number;
   constructor(code: string, status: number) {
@@ -235,7 +235,7 @@ export function hcloudClient(options: HcloudClientOptions) {
           await sleep(1000 * (attempt + 1));
           continue;
         }
-        throw new HangarError("backend_unavailable", "the Hetzner API could not be reached", { retryable: true, cause: error instanceof Error ? { name: error.name } : undefined });
+        throw new IsletError("backend_unavailable", "the Hetzner API could not be reached", { retryable: true, cause: error instanceof Error ? { name: error.name } : undefined });
       }
       remember(answer.headers);
       if (answer.status >= 200 && answer.status < 300) return (answer.body ? JSON.parse(answer.body) : {}) as T;
@@ -286,7 +286,7 @@ const absent = async <T>(call: Promise<T>): Promise<T | undefined> => {
   }
 };
 
-/** A label selector (`hangar-managed=true,hangar-env=env-1`). */
+/** A label selector (`islet-managed=true,islet-env=env-1`). */
 export const selector = (labels: Record<string, string | undefined>) =>
   Object.entries(labels)
     .map(([key, value]) => (value === undefined ? key : `${key}=${value}`))

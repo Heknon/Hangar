@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { createRemoteJWKSet, customFetch, decodeProtectedHeader, jwtVerify, type JWTPayload } from "jose";
 import { z } from "zod";
-import { HangarError } from "@hangar/protocol";
+import { IsletError } from "@islet/protocol";
 import type { OidcProviderConfig } from "../config.ts";
 
 /** Signature algorithms an ID token may use: asymmetric only, so `none` and HS256-with-the-public-key never pass. */
@@ -68,7 +68,7 @@ export class OidcProvider {
   clientSecret(): string {
     const { clientSecret, clientSecretEnv, clientSecretFile } = this.config;
     const secret = clientSecret ?? (clientSecretEnv ? this.#env[clientSecretEnv] : undefined) ?? (clientSecretFile ? readFileSync(clientSecretFile, "utf8").trim() : undefined);
-    if (!secret) throw new HangarError("backend_unavailable", `the client secret of sign-in provider ${this.id} is not set${clientSecretEnv ? ` (${clientSecretEnv})` : ""}`);
+    if (!secret) throw new IsletError("backend_unavailable", `the client secret of sign-in provider ${this.id} is not set${clientSecretEnv ? ` (${clientSecretEnv})` : ""}`);
     return secret;
   }
 
@@ -79,13 +79,13 @@ export class OidcProvider {
     const value = (async () => {
       const url = `${this.config.issuer.replace(/\/$/, "")}/.well-known/openid-configuration`;
       const response = await this.#fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
-      if (!response?.ok) throw new HangarError("backend_unavailable", `cannot read the OIDC discovery document of sign-in provider ${this.id}`);
+      if (!response?.ok) throw new IsletError("backend_unavailable", `cannot read the OIDC discovery document of sign-in provider ${this.id}`);
       const parsed = Discovery.safeParse(await response.json().catch(() => undefined));
-      if (!parsed.success) throw new HangarError("backend_unavailable", `sign-in provider ${this.id} has an invalid OIDC discovery document`);
+      if (!parsed.success) throw new IsletError("backend_unavailable", `sign-in provider ${this.id} has an invalid OIDC discovery document`);
       // OpenID Connect Discovery 1.0 section 4.3: the document's issuer is the one configured, exactly.
-      if (parsed.data.issuer !== this.config.issuer) throw new HangarError("backend_unavailable", `sign-in provider ${this.id}: the discovery document names issuer ${parsed.data.issuer}, not ${this.config.issuer}`);
+      if (parsed.data.issuer !== this.config.issuer) throw new IsletError("backend_unavailable", `sign-in provider ${this.id}: the discovery document names issuer ${parsed.data.issuer}, not ${this.config.issuer}`);
       if (parsed.data.code_challenge_methods_supported && !parsed.data.code_challenge_methods_supported.includes("S256")) {
-        throw new HangarError("backend_unavailable", `sign-in provider ${this.id} does not support PKCE with S256`);
+        throw new IsletError("backend_unavailable", `sign-in provider ${this.id} does not support PKCE with S256`);
       }
       return parsed.data;
     })();
@@ -126,11 +126,11 @@ export class OidcProvider {
       body: new URLSearchParams({ grant_type: "authorization_code", code: options.code, redirect_uri: options.redirectUri, code_verifier: options.verifier }).toString(),
       signal: AbortSignal.timeout(10_000),
     }).catch(() => undefined);
-    if (!response) throw new HangarError("backend_unavailable", `cannot reach the token endpoint of sign-in provider ${this.id}`);
+    if (!response) throw new IsletError("backend_unavailable", `cannot reach the token endpoint of sign-in provider ${this.id}`);
     const body = (await response.json().catch(() => ({}))) as { id_token?: unknown; error?: unknown };
     if (!response.ok || typeof body.id_token !== "string") {
       const reason = typeof body.error === "string" && /^[a-z_]{1,40}$/.test(body.error) ? body.error : `HTTP ${response.status}`;
-      throw new HangarError("unauthorized", `sign-in provider ${this.id} did not return an ID token (${reason}); try signing in again`);
+      throw new IsletError("unauthorized", `sign-in provider ${this.id} did not return an ID token (${reason}); try signing in again`);
     }
     return this.verify(body.id_token, { audiences: [this.config.clientId], nonce: options.nonce });
   }
@@ -154,7 +154,7 @@ export class OidcProvider {
     try {
       // An access token (RFC 9068, typ at+jwt) is for an API, not proof of who signed in, whatever its audience.
       const typ = String(decodeProtectedHeader(token).typ ?? "").toLowerCase();
-      if (typ === "at+jwt" || typ === "application/at+jwt") throw new HangarError("unauthorized", `invalid ID token from sign-in provider ${this.id}: it is an access token (typ ${typ})`);
+      if (typ === "at+jwt" || typ === "application/at+jwt") throw new IsletError("unauthorized", `invalid ID token from sign-in provider ${this.id}: it is an access token (typ ${typ})`);
       ({ payload } = await jwtVerify(token, await this.#keys(), {
         issuer: this.config.issuer,
         audience: options.audiences,
@@ -164,10 +164,10 @@ export class OidcProvider {
         requiredClaims: ["sub", "iat", "exp"],
       }));
     } catch (error) {
-      if (error instanceof HangarError) throw error;
-      throw new HangarError("unauthorized", `invalid ID token from sign-in provider ${this.id}: ${error instanceof Error ? error.message : String(error)}`);
+      if (error instanceof IsletError) throw error;
+      throw new IsletError("unauthorized", `invalid ID token from sign-in provider ${this.id}: ${error instanceof Error ? error.message : String(error)}`);
     }
-    const invalid = (why: string) => new HangarError("unauthorized", `invalid ID token from sign-in provider ${this.id}: ${why}`);
+    const invalid = (why: string) => new IsletError("unauthorized", `invalid ID token from sign-in provider ${this.id}: ${why}`);
     // An iat in the future beyond the skew is a clock problem or a forgery either way.
     if (typeof payload.iat === "number" && payload.iat * 1000 > this.#now() + this.config.clockSkewSeconds * 1000) throw invalid("issued in the future");
     // Core 1.0 section 3.1.3.7: with several audiences, azp must be present and be the client.
@@ -183,7 +183,7 @@ export class OidcProvider {
     if (this.config.allowedDomains.length) {
       const domain = email?.split("@")[1]?.toLowerCase();
       if (!emailVerified || !domain || !this.config.allowedDomains.map((d) => d.toLowerCase()).includes(domain)) {
-        throw new HangarError("forbidden", `sign-in provider ${this.id} only lets in verified addresses at ${this.config.allowedDomains.join(", ")}`);
+        throw new IsletError("forbidden", `sign-in provider ${this.id} only lets in verified addresses at ${this.config.allowedDomains.join(", ")}`);
       }
     }
     // Some issuers leave preferred_username out (Dex's local accounts, Google): a verified address's local part stands in.

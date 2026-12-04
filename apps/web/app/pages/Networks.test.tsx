@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, mock } from "bun:test";
-import type { MoveResult, Network } from "@hangar/protocol";
+import type { MoveResult, Network } from "@islet/protocol";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -14,8 +14,8 @@ const staging = (): Network => ({
   owner: "alice",
   createdAt: at,
   members: [
-    { envId: "env-a", name: "api", ref: "api", host: "api.staging.hangar", ports: [], provider: "docker", joined: true, names: "hosts", addedAt: at },
-    { envId: "env-b", name: "db", ref: "bob/db", host: "db.staging.hangar", ports: [5432], provider: "k8s", joined: false, addedAt: at },
+    { envId: "env-a", name: "api", ref: "api", host: "api.staging.islet", ports: [], provider: "docker", joined: true, names: "hosts", addedAt: at },
+    { envId: "env-b", name: "db", ref: "bob/db", host: "db.staging.islet", ports: [5432], provider: "k8s", joined: false, addedAt: at },
   ],
   pairs: [{ from: "env-a", to: "env-b", path: "relay", latencyMs: 18.4, reason: "direct dial timed out", at }],
 });
@@ -28,7 +28,7 @@ const move = mock(async (envId: string, provider: string, options: { dryRun?: bo
   from: "docker",
   to: provider,
   fidelity: "workspace",
-  notes: provider === "ocp" ? ["peers' names go in HANGAR_PEERS"] : [],
+  notes: provider === "ocp" ? ["peers' names go in ISLET_PEERS"] : [],
   ...(options.dryRun ? { dryRun: true } : {}),
 }));
 mock.module("../lib/api.ts", () => ({
@@ -87,7 +87,7 @@ describe("a network's page", () => {
     await render(<NetworksPage network="staging" />);
     expect(get).toHaveBeenCalledWith("staging");
     const rows = [...host.querySelectorAll(".net-members li")].map(text);
-    expect(rows).toEqual(["api api.staging.hangar docker Joined Exposed Expose a port Take out", "bob/db db.staging.hangar k8s Not joined yet Exposed 5432 × Take out"]);
+    expect(rows).toEqual(["api api.staging.islet docker Joined Exposed Expose a port Take out", "bob/db db.staging.islet k8s Not joined yet Exposed 5432 × Take out"]);
     expect(text(host.querySelector(".net-pairs"))).toBe("api → bob/db Relayed 18 ms 5 minutes ago direct dial timed out");
   });
 
@@ -130,7 +130,7 @@ describe("moving an environment", () => {
       select.dispatchEvent(new Event("change", { bubbles: true }));
       await wait(10);
     });
-    expect(text(host.querySelector(".fork-plan"))).toContain("peers' names go in HANGAR_PEERS");
+    expect(text(host.querySelector(".fork-plan"))).toContain("peers' names go in ISLET_PEERS");
     expect(move).toHaveBeenCalledTimes(2);
     // Like the CLI, it asks for the name: Move does nothing until it is typed.
     expect(button("Move").disabled).toBe(true);

@@ -1,4 +1,4 @@
-import { Environment } from "@hangar/protocol";
+import { Environment } from "@islet/protocol";
 import { ApiError, errorFromResponse, type Fetch } from "./api.ts";
 
 export interface SseMessage {

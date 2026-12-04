@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, mock } from "bun:test";
-import type { ExposedPort, PreviewLink } from "@hangar/protocol";
+import type { ExposedPort, PreviewLink } from "@islet/protocol";
 import { ToastProvider } from "./ui.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -18,7 +18,7 @@ mock.module("../lib/api.ts", () => ({
       list: async () => listed,
       expose: async (_env: string, n: number, visibility?: string) => (calls.push(`expose ${n} ${visibility ?? "as-is"}`), port(n, { visibility: (visibility ?? "private") as "private" })),
       close: async (_env: string, n: number) => calls.push(`close ${n}`),
-      link: async (_env: string, n: number, expiresIn: string): Promise<PreviewLink> => (calls.push(`link ${n} ${expiresIn}`), { id: "lnk-1", port: n, createdAt: "2026-12-01T10:00:00Z", expiresAt: "2099-01-01T00:00:00Z", url: `https://env-1--p${n}.envs.test/?hangar_link=hgl_secret` }),
+      link: async (_env: string, n: number, expiresIn: string): Promise<PreviewLink> => (calls.push(`link ${n} ${expiresIn}`), { id: "lnk-1", port: n, createdAt: "2026-12-01T10:00:00Z", expiresAt: "2099-01-01T00:00:00Z", url: `https://env-1--p${n}.envs.test/?islet_link=hgl_secret` }),
       revokeLinks: async () => ({ revoked: 1 }),
     },
   },
@@ -53,7 +53,7 @@ describe("the Ports section", () => {
       expect(host.textContent).toContain("No ports exposed yet");
       const input = host.querySelector("input")!;
       const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-      for (const [value, message] of [["7022", "Hangar's own"], ["web", "a number from 1 to 65535"]] as const) {
+      for (const [value, message] of [["7022", "Islet's own"], ["web", "a number from 1 to 65535"]] as const) {
         await act(async () => (set.call(input, value), input.dispatchEvent(new Event("input", { bubbles: true }))));
         await click(host.querySelector("button[type=submit]"));
         expect(host.textContent).toContain(message);
@@ -112,7 +112,7 @@ describe("the Ports section", () => {
       await click([...document.querySelectorAll("[role=menuitem]")].find((item) => item.textContent?.includes("Share a link")));
       await click([...host.querySelectorAll("button")].find((b) => b.textContent === "Create link"));
       expect(calls).toEqual(["expose 3000 link", "link 3000 1h"]);
-      expect(host.textContent).toContain("https://env-1--p3000.envs.test/?hangar_link=hgl_secret");
+      expect(host.textContent).toContain("https://env-1--p3000.envs.test/?islet_link=hgl_secret");
       expect(host.textContent).toContain("it is not shown again");
     } finally {
       done();
@@ -122,8 +122,8 @@ describe("the Ports section", () => {
 
 describe("the console's /open page", () => {
   it("goes to the runtime's address with the path asked for and the token, never anywhere else", () => {
-    expect(destination("https://env-1--p3000.envs.test/", "/deep?q=1", "tok")).toBe("https://env-1--p3000.envs.test/deep?q=1&hangar_token=tok");
-    expect(destination("https://gw.test/e/env-1/p3000/", "/x", "tok")).toBe("https://gw.test/e/env-1/p3000/x?hangar_token=tok");
+    expect(destination("https://env-1--p3000.envs.test/", "/deep?q=1", "tok")).toBe("https://env-1--p3000.envs.test/deep?q=1&islet_token=tok");
+    expect(destination("https://gw.test/e/env-1/p3000/", "/x", "tok")).toBe("https://gw.test/e/env-1/p3000/x?islet_token=tok");
     for (const path of ["//evil.test/x", "https://evil.test/", "/../../e/env-2/control/", null]) {
       const to = new URL(destination("https://gw.test/e/env-1/p3000/", path, "tok"));
       expect(to.origin).toBe("https://gw.test");

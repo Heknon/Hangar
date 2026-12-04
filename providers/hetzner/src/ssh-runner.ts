@@ -1,16 +1,16 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { HangarError } from "@hangar/protocol";
-import { localRunner, type RunResult, type Runner } from "@hangar/provider-docker";
-import { SSH_FAILURE, type SshConfig, type SshHost, sshArgv } from "@hangar/provider-ssh";
-import { writePrivateFile } from "@hangar/vm";
+import { IsletError } from "@islet/protocol";
+import { localRunner, type RunResult, type Runner } from "@islet/provider-docker";
+import { SSH_FAILURE, type SshConfig, type SshHost, sshArgv } from "@islet/provider-ssh";
+import { writePrivateFile } from "@islet/vm";
 import { proofMatches } from "./keys.ts";
 
 /**
  * Commands on a server over SSH, with the ssh provider's own argv (sshArgv: batch mode, strict host key checking
  * against one file, connection sharing). The provider's key logs in as root, where only the forced command
- * (hangar-ssh-exec) runs: hangar-docker, hangar-disk and hangar-enroll.
+ * (islet-ssh-exec) runs: islet-docker, islet-disk and islet-enroll.
  *
  * The server's host key is pinned per server: learned once by `enroll`, which accepts it only with the server's
  * proof (keys.ts), and from then on every connection checks it (StrictHostKeyChecking=yes). Only ed25519 host
@@ -73,20 +73,20 @@ export function sshRunners(options: SshRunnerOptions) {
   };
   const failed = (target: ServerTarget, r: RunResult) => (r.code === 255 && SSH_FAILURE.test(r.stderr)) || /\bkilled by SIGKILL$/.test(r.stderr);
   const unreachable = (target: ServerTarget, r: RunResult) =>
-    new HangarError("backend_unavailable", `server ${target.name} could not be reached over SSH (${sshFailure(r.stderr)})`, { retryable: true, cause: { ssh: sshFailure(r.stderr) } });
+    new IsletError("backend_unavailable", `server ${target.name} could not be reached over SSH (${sshFailure(r.stderr)})`, { retryable: true, cause: { ssh: sshFailure(r.stderr) } });
 
   /** The pinned host key's file, written from the definition (so any process of the provider can connect). */
   const pin = (target: ServerTarget) => {
-    if (!target.hostKey || !/^ssh-ed25519 [A-Za-z0-9+/=]{60,100}$/.test(target.hostKey)) throw new HangarError("backend_unavailable", `server ${target.name} has no pinned host key yet`, { retryable: true });
+    if (!target.hostKey || !/^ssh-ed25519 [A-Za-z0-9+/=]{60,100}$/.test(target.hostKey)) throw new IsletError("backend_unavailable", `server ${target.name} has no pinned host key yet`, { retryable: true });
     const file = knownHosts(target);
     writePrivateFile(file, `${hostPattern(target)} ${target.hostKey}\n`);
     return file;
   };
 
-  /** A docker Runner on the server: `hangar-docker <argv…>`, or `hangar-disk …` as it is. */
+  /** A docker Runner on the server: `islet-docker <argv…>`, or `islet-disk …` as it is. */
   const runner = (target: ServerTarget): Runner => async (argv, opts = {}) => {
     const file = pin(target);
-    const remote = argv[0] === "hangar-disk" ? argv : ["hangar-docker", ...argv];
+    const remote = argv[0] === "islet-disk" ? argv : ["islet-docker", ...argv];
     const r = await exec(withAlgorithms(sshArgv(host(target), config(file, controlDirOf(target)), remote)), { ...opts, timeoutMs: Math.min(opts.timeoutMs ?? options.timeoutMs, options.timeoutMs) });
     if (failed(target, r)) throw unreachable(target, r);
     return r;
@@ -101,11 +101,11 @@ export function sshRunners(options: SshRunnerOptions) {
     const file = join(options.stateDir, `${target.name}.enroll`);
     rmSync(file, { force: true });
     try {
-      const argv = sshArgv(host(target), config(file, undefined), ["hangar-enroll"]).map((arg) => (arg === "StrictHostKeyChecking=yes" ? "StrictHostKeyChecking=accept-new" : arg));
+      const argv = sshArgv(host(target), config(file, undefined), ["islet-enroll"]).map((arg) => (arg === "StrictHostKeyChecking=yes" ? "StrictHostKeyChecking=accept-new" : arg));
       const at = argv.indexOf("--");
       const r = await exec([...argv.slice(0, at), "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "HashKnownHosts=no", ...argv.slice(at)], { timeoutMs: 60_000 });
       if (r.code !== 0) return undefined;
-      const proof = /^HANGAR-ENROLL ([0-9a-f]{64})$/m.exec(r.stdout)?.[1];
+      const proof = /^ISLET-ENROLL ([0-9a-f]{64})$/m.exec(r.stdout)?.[1];
       let seen: string | undefined;
       try {
         seen = /\sssh-ed25519 ([A-Za-z0-9+/=]{60,100})\s*$/m.exec(readFileSync(file, "utf8"))?.[1];
@@ -113,7 +113,7 @@ export function sshRunners(options: SshRunnerOptions) {
         seen = undefined;
       }
       if (!proof || !seen) return undefined;
-      if (!proofMatches(nonce, seen, proof)) throw new HangarError("backend_unavailable", `server ${target.name} could not prove its host key; it is not trusted`, { retryable: false, cause: { ssh: "host-key" } });
+      if (!proofMatches(nonce, seen, proof)) throw new IsletError("backend_unavailable", `server ${target.name} could not prove its host key; it is not trusted`, { retryable: false, cause: { ssh: "host-key" } });
       return `ssh-ed25519 ${seen}`;
     } finally {
       rmSync(file, { force: true });

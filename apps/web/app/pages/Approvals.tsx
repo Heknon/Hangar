@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ZoneApproval } from "@hangar/protocol";
+import type { ZoneApproval } from "@islet/protocol";
 import { api } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";
@@ -47,7 +47,7 @@ function ApprovalCard({ request, onDecided }: { request: ZoneApproval; onDecided
       await api.approvals.decide(request.id, approve, note.trim() || undefined);
       toast.ok(approve ? "Approved" : "Denied");
       // The nav's count of waiting requests follows at once.
-      window.dispatchEvent(new Event("hangar:approvals-changed"));
+      window.dispatchEvent(new Event("islet:approvals-changed"));
       onDecided();
     } catch (error) {
       toast.error(error);

@@ -1,10 +1,10 @@
-import type { Spec } from "@hangar/protocol";
-import { expandSecrets } from "@hangar/core";
+import type { Spec } from "@islet/protocol";
+import { expandSecrets } from "@islet/core";
 import type { UserInfo } from "./user.ts";
 
 type EnvMap = Record<string, string | null> | undefined;
 
-/** containerEnv, then remoteEnv, then customizations.hangar.env; `${secret:x}` expanded, null removes a key. */
+/** containerEnv, then remoteEnv, then customizations.islet.env; `${secret:x}` expanded, null removes a key. */
 export function userEnv(
   base: NodeJS.ProcessEnv,
   spec: Spec,
@@ -14,7 +14,7 @@ export function userEnv(
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(base)) if (value !== undefined) env[key] = value;
   Object.assign(env, { HOME: user.home, USER: user.name, LOGNAME: user.name, SHELL: user.shell });
-  const layers: EnvMap[] = [spec.containerEnv, spec.remoteEnv, spec.customizations?.hangar?.env];
+  const layers: EnvMap[] = [spec.containerEnv, spec.remoteEnv, spec.customizations?.islet?.env];
   for (const layer of layers) {
     for (const [key, value] of Object.entries(layer ?? {})) {
       if (value === null) delete env[key];

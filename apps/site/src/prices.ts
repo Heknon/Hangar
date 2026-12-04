@@ -1,5 +1,5 @@
-import { BUNDLED, BUNDLED_AS_OF, BUNDLED_LABEL, cloudEstimate } from "@hangar/pricing";
-import type { Spec } from "@hangar/protocol";
+import { BUNDLED, BUNDLED_AS_OF, BUNDLED_LABEL, cloudEstimate } from "@islet/pricing";
+import type { Spec } from "@islet/protocol";
 import { rateKey, type PriceTable } from "./calc.ts";
 
 export { month, rateKey, type MonthInput, type PriceTable, type Rate } from "./calc.ts";
@@ -31,7 +31,7 @@ export async function priceTable(): Promise<PriceTable> {
     for (const size of SIZES) {
       for (const arch of ["amd64", "arm64"] as const) {
         for (const spot of sheet.cloud === "aws" ? [false, true] : [false]) {
-          const spec = { image: "x", hostRequirements: { cpus: size.cpus, memory: `${size.memoryGb}gb`, storage: "1gb" }, customizations: { hangar: { arch, ...(spot ? { capacity: "spot" } : {}) } } } as unknown as Spec;
+          const spec = { image: "x", hostRequirements: { cpus: size.cpus, memory: `${size.memoryGb}gb`, storage: "1gb" }, customizations: { islet: { arch, ...(spot ? { capacity: "spot" } : {}) } } } as unknown as Spec;
           try {
             const estimate = await cloudEstimate({ cloud: sheet.cloud, region: sheet.region, spec, sources: ["bundled"], levels: STOP, address: sheet.cloud === "hetzner" });
             region[rateKey(size.cpus, size.memoryGb, arch, spot)] = {

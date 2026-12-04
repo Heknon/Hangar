@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type ShareList, type Spec } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { Policy, type Environment, type ShareList, type Spec } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { api, GATEWAY_SECRET, readAudit, readEvents, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 
@@ -148,7 +148,7 @@ describe("sharing with roles", () => {
       postCreateCommand: `curl -H 'Authorization: Bearer ${SECRET}' https://example.test/setup | sh`,
       postStartCommand: { warm: ["sh", "-c", `echo ${SECRET}`] },
       customizations: {
-        hangar: { env: { TOKEN: SECRET }, mcp: { tools: { type: "http", url: `https://mcp.example.test/v1?key=${SECRET}`, headers: { authorization: `Bearer ${SECRET}` } }, local: { type: "stdio", command: "/usr/local/bin/mcp-local", args: ["--key", SECRET], env: { KEY: SECRET } } } },
+        islet: { env: { TOKEN: SECRET }, mcp: { tools: { type: "http", url: `https://mcp.example.test/v1?key=${SECRET}`, headers: { authorization: `Bearer ${SECRET}` } }, local: { type: "stdio", command: "/usr/local/bin/mcp-local", args: ["--key", SECRET], env: { KEY: SECRET } } } },
         vscode: { settings: { "tool.token": SECRET } },
       },
     };
@@ -166,7 +166,7 @@ describe("sharing with roles", () => {
       // The names stay, so a viewer still sees what the environment is given.
       expect(Object.keys(seen.spec.containerEnv ?? {}), what).toEqual(expect.arrayContaining(["API_KEY", "PLAIN"]));
       expect(Object.keys(seen.spec.remoteEnv ?? {}), what).toEqual(expect.arrayContaining(["DB_URL"]));
-      expect(Object.keys((seen.spec.customizations as { hangar: { env: object } }).hangar.env), what).toEqual(expect.arrayContaining(["TOKEN"]));
+      expect(Object.keys((seen.spec.customizations as { islet: { env: object } }).islet.env), what).toEqual(expect.arrayContaining(["TOKEN"]));
       expect(seen.spec.remoteUser, what).toBe("dev");
     }
     // A user runs commands as the environment's Linux user, and could read them there anyway: they see the values.
@@ -179,7 +179,7 @@ describe("sharing with roles", () => {
     await t.create("app");
     const share = (body: unknown) => t.alice("POST", env("app", "/shares"), body);
     expect((await share({ with: "alice", role: "viewer" })).body.error).toMatchObject({ code: "invalid_spec", message: "alice owns app" });
-    expect((await share({ with: "mallory", role: "viewer" })).body.error?.message).toContain("nobody called mallory has signed in to this Hangar yet");
+    expect((await share({ with: "mallory", role: "viewer" })).body.error?.message).toContain("nobody called mallory has signed in to this Islet yet");
     expect((await share({ with: "bob", role: "owner" })).status).toBe(400);
     // Not shared with you reads as not found, by id or by name.
     expect((await t.bob("GET", env("alice/app"))).status).toBe(404);

@@ -1,0 +1,71 @@
+# Generated from providers/kubernetes/src/access.ts by `bun run generate`. Do not edit: change the permission list instead.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Values.serviceAccount.name }}
+  namespace: {{ include "islet.namespace" . }}
+  labels:
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/name: islet-kubernetes
+    islet-managed: "true"
+rules:
+  # pods: Each environment is a pod: created, watched, and deleted to pause it.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "get", "list", "patch", "delete"]
+  # pods/exec: Hands a warm pod its inputs and reads its bootstrap state.
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+  # persistentvolumeclaims: An environment's data disk, kept while it is paused.
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["create", "get", "list", "patch", "delete"]
+  # secrets: An environment's inputs and credentials, never put in its pod spec.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "get", "list", "patch", "update", "delete"]
+  # services: The address the gateway reaches an environment's runtimes at.
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["create", "get", "patch", "delete"]
+  # networkpolicies: Limits what each environment may reach (its network profile).
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["create", "get", "delete"]
+  {{- if .Values.permissions.diagnostics }}
+  # events: Explains why a pod did not start (an image pull, scheduling). Without it, failures are reported without their cause.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list"]
+  {{- end }}
+  {{- if .Values.permissions.diagnostics }}
+  # pods/log: Shows a failed container's last lines.
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  {{- end }}
+  {{- if .Values.permissions.disks }}
+  # volumesnapshots: Disk snapshots and disk fork, where the cluster has the VolumeSnapshot API. Without it, light snapshots and light fork still work.
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshots"]
+    verbs: ["create", "get", "list", "delete"]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Values.serviceAccount.name }}
+  namespace: {{ include "islet.namespace" . }}
+  labels:
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/name: islet-kubernetes
+    islet-managed: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Values.serviceAccount.name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.serviceAccount.name }}
+    namespace: {{ include "islet.namespace" . }}

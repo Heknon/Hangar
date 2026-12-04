@@ -19,7 +19,7 @@ describe.skipIf(!python)("the Python SDK", () => {
     // Asynchronously: the broker answering the tests runs in this process.
     const child = Bun.spawn([python!, "-m", "unittest", "-v", "tests.test_sdk", "tests.test_network"], {
       cwd: import.meta.dir,
-      env: { ...process.env, HANGAR_URL: broker.url, HANGAR_TOKEN: TOKENS.alice, PYTHONDONTWRITEBYTECODE: "1" },
+      env: { ...process.env, ISLET_URL: broker.url, ISLET_TOKEN: TOKENS.alice, PYTHONDONTWRITEBYTECODE: "1" },
       stdout: "pipe",
       stderr: "pipe",
     });

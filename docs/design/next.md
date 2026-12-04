@@ -1,11 +1,11 @@
-# Design: Hangar beyond T3 Code
+# Design: Islet beyond T3 Code
 
 Status: draft. Built phase by phase following [build-guide.md](build-guide.md). Builds on `master` after `ccr-76213630-qd5qbu` and `claude/pensive-euler-4bs5b8` are
 merged. Billing and plans are in [billing.md](billing.md).
 
 ## Goal
 
-Hangar should be as easy to use as a hosted sandbox product and useful without any particular
+Islet should be as easy to use as a hosted sandbox product and useful without any particular
 harness. T3 Code is one runtime among several: a plain shell, headless commands, SSH (VS Code and
 Cursor Remote-SSH), `code-server`, agent CLIs (Claude Code, Codex, OpenCode), or a custom app.
 
@@ -13,7 +13,7 @@ The goal of the whole plan is a complete product: every pillar below ships, and 
 section 9 is first-class. The phases at the end only set the order, and each may be split further.
 
 Nothing has shipped and there are no customers, so this design changes the protocol and CLI freely:
-it stays `hangar/1`, nothing is kept only for backward compatibility, and old names are renamed, not
+it stays `islet/1`, nothing is kept only for backward compatibility, and old names are renamed, not
 aliased.
 
 The rules that already hold stay:
@@ -30,8 +30,8 @@ The rules that already hold stay:
   paths, variables, runtimes, lifecycle and network names (section 19). A provider may do less, but
   never differently, and says what it can't do as data before anything is created. Uniformity is
   what makes environments on different clouds work together.
-- **One CLI.** Everything a person or script runs is a `hangar` subcommand (section 16). No more
-  `hangar-*` binaries, and every command uses whole words.
+- **One CLI.** Everything a person or script runs is a `islet` subcommand (section 16). No more
+  `islet-*` binaries, and every command uses whole words.
 - Every feature works in both connected and air-gapped deployments. A feature that needs the internet
   (live pricing, payments, Google sign-in) turns off cleanly when the network is not there.
 
@@ -43,8 +43,8 @@ So this design only describes the delta:
   with 8 environment verbs and optional zone verbs advertised through `capabilities.zoneKinds`.
 - Broker: Postgres store, LDAP sign-in, API tokens, user providers (`kubernetes`, `openshift`),
   template catalog, recovery loop, idle reaper, forge credentials, zones and approvals,
-  Artifactory and `hangar-pkg`.
-- Gateway: stateless, ES256 JWT, `X-Hangar-Gateway: token-rejected | upstream-unavailable`,
+  Artifactory and `islet-pkg`.
+- Gateway: stateless, ES256 JWT, `X-Islet-Gateway: token-rejected | upstream-unavailable`,
   host routing `<envId>--<runtime>.<suffix>`.
 - Snapshots: a small archive (runtime-declared paths, git bundle and working tree) in a directory or
   S3, and resume of a deleted environment (`/v1/environments:resumable`, `restoreFrom`).
@@ -71,145 +71,145 @@ provider calls. It can also have a **name**.
 
 ## 2. CLI
 
-One `hangar` binary (section 16). The command set is designed like a UI: whole words, one obvious
+One `islet` binary (section 16). The command set is designed like a UI: whole words, one obvious
 command per intent, the same shape everywhere.
 
 ### Shape
 
-- **The environment is the main object,** so its verbs are top level: `hangar new my-app`,
-  `hangar pause my-app`. Everything else is a group: a noun followed by a verb
-  (`hangar snapshot save`, `hangar share add`). A group never acts without its verb, so environment
+- **The environment is the main object,** so its verbs are top level: `islet new my-app`,
+  `islet pause my-app`. Everything else is a group: a noun followed by a verb
+  (`islet snapshot save`, `islet share add`). A group never acts without its verb, so environment
   names can never collide with group verbs.
 - **Whole words.** `shell`, not `sh`; `delete`, not `rm`; `package`, not `pkg`; `--memory`, not `-m`.
   The only short flags are the universal ones: `-h`, `-f` (follow) and `-y` (yes).
 - **`<env>` is a name, `owner/name`, or an envId.** Inside an environment it defaults to that
-  environment, so `hangar zone list` needs no argument there.
-- **Missing arguments are asked for, not errors.** In a terminal, `hangar shell` with no name offers a
+  environment, so `islet zone list` needs no argument there.
+- **Missing arguments are asked for, not errors.** In a terminal, `islet shell` with no name offers a
   pick list of your environments. With no terminal (CI, `--json`), it fails with the usage line.
 - **Every command takes `--json`.** Its output is the same object the API returns, and it is stable.
 - **Destructive commands confirm** by showing what goes (environment, disk, snapshots kept or not) and
   asking for the name. `--yes` skips the prompt.
 - **Every result names the next step.** After `new`: how to open a shell, and the preview URL if a
   port is forwarded. After an error: the command that fixes it.
-- **Typos get a suggestion:** `hangar snapshto` prints `Did you mean "hangar snapshot"?`.
+- **Typos get a suggestion:** `islet snapshto` prints `Did you mean "islet snapshot"?`.
 - **Exit codes:** 0 success; 1 failure; 2 usage; 3 not found; 4 permission or plan; 5 provider
-  unavailable. `hangar run` exits with the command's own code.
+  unavailable. `islet run` exits with the command's own code.
 
 ### Commands
 
-`hangar help` lists the commands in these groups, in this order. Commands that only work inside an
+`islet help` lists the commands in these groups, in this order. Commands that only work inside an
 environment are listed only there.
 
 **Environments**
 
 | Command | Does |
 | --- | --- |
-| `hangar new <name> [--cpus 4] [--memory 8gb] [--disk 20gb] [--arch arm64] [--region eu] [--provider aws] [--capacity spot] [--repo URL] [--template T]` | print the hourly estimate on that provider before creating (`estimate: $0.0416/hr on aws (sample prices as of 2026-11-01)`; `hangar spec` shows it for each provider), then create and wait until ready; print the spec, the provider and the hourly rate |
-| `hangar list [--all]` | your environments (`--all`: also those shared with you, and deleted ones that can be resumed) |
-| `hangar status <env> [--watch]` | state, pause level, cost so far, problem and recent events |
-| `hangar logs <env> [-f] [--runtime NAME]` | bootstrap and runtime logs |
-| `hangar pause <env> [--level suspend\|stop\|park\|archive]` | pause (section 5); print `my-app paused (Park) · disk kept · billed for storage · $0.0011/hr`, then `so far $0.0014 (estimate)` on its own line |
-| `hangar resume <env>` | from any pause level, or restore a deleted environment; print `my-app is running again, same files`, then `cost: $0.0416/hr (estimate, sample prices as of 2026-11-01) · so far $0.0014` |
-| `hangar fork <env> <new-name> [--from SNAPSHOT] [--personal] [--provider P]` | section 6; to another provider, section 19. A fork of an org's environment is the org's; `--personal` (the org's admins only) makes it yours |
-| `hangar move <env> --provider <name> [--region eu]` | move to another provider (`--region`: a region there), keeping the envId, name, shares and networks (section 19) |
-| `hangar rename <env> <new-name>` | rename |
-| `hangar delete <env> [--keep-snapshots]` | delete |
+| `islet new <name> [--cpus 4] [--memory 8gb] [--disk 20gb] [--arch arm64] [--region eu] [--provider aws] [--capacity spot] [--repo URL] [--template T]` | print the hourly estimate on that provider before creating (`estimate: $0.0416/hr on aws (sample prices as of 2026-11-01)`; `islet spec` shows it for each provider), then create and wait until ready; print the spec, the provider and the hourly rate |
+| `islet list [--all]` | your environments (`--all`: also those shared with you, and deleted ones that can be resumed) |
+| `islet status <env> [--watch]` | state, pause level, cost so far, problem and recent events |
+| `islet logs <env> [-f] [--runtime NAME]` | bootstrap and runtime logs |
+| `islet pause <env> [--level suspend\|stop\|park\|archive]` | pause (section 5); print `my-app paused (Park) · disk kept · billed for storage · $0.0011/hr`, then `so far $0.0014 (estimate)` on its own line |
+| `islet resume <env>` | from any pause level, or restore a deleted environment; print `my-app is running again, same files`, then `cost: $0.0416/hr (estimate, sample prices as of 2026-11-01) · so far $0.0014` |
+| `islet fork <env> <new-name> [--from SNAPSHOT] [--personal] [--provider P]` | section 6; to another provider, section 19. A fork of an org's environment is the org's; `--personal` (the org's admins only) makes it yours |
+| `islet move <env> --provider <name> [--region eu]` | move to another provider (`--region`: a region there), keeping the envId, name, shares and networks (section 19) |
+| `islet rename <env> <new-name>` | rename |
+| `islet delete <env> [--keep-snapshots]` | delete |
 
 **Work inside**
 
 | Command | Does |
 | --- | --- |
-| `hangar shell <env>` | interactive shell (section 3); reconnects on its own |
-| `hangar run <env> -- <command…>` | run one command, stream its output, exit with its code |
-| `hangar run --temporary [--repo URL] [--template T] -- <command…>` | create an environment, run, delete it afterwards whatever happens (Ctrl-C included); for CI and agent pipelines |
-| `hangar open <env> [runtime]` | open T3 Code, code-server or another runtime in the browser |
-| `hangar ssh <env>` | SSH through the gateway |
-| `hangar ssh setup <env>` | add a `Host` entry to `~/.ssh/config` for VS Code and Cursor Remote-SSH |
+| `islet shell <env>` | interactive shell (section 3); reconnects on its own |
+| `islet run <env> -- <command…>` | run one command, stream its output, exit with its code |
+| `islet run --temporary [--repo URL] [--template T] -- <command…>` | create an environment, run, delete it afterwards whatever happens (Ctrl-C included); for CI and agent pipelines |
+| `islet open <env> [runtime]` | open T3 Code, code-server or another runtime in the browser |
+| `islet ssh <env>` | SSH through the gateway |
+| `islet ssh setup <env>` | add a `Host` entry to `~/.ssh/config` for VS Code and Cursor Remote-SSH |
 
-`hangar ssh <env> --stdio` is the `ProxyCommand` that `ssh setup` writes. It is hidden from help.
+`islet ssh <env> --stdio` is the `ProxyCommand` that `ssh setup` writes. It is hidden from help.
 
 **Ports**
 
 | Command | Does |
 | --- | --- |
-| `hangar port preview <env> <port> [--link 1h \| --private]` | a preview URL; `--link` makes a share link that expires, `--private` revokes them |
-| `hangar port forward <env> <port> [--local-port N]` | tunnel to `localhost`, nothing public |
-| `hangar port list <env>` / `hangar port close <env> <port>` | |
+| `islet port preview <env> <port> [--link 1h \| --private]` | a preview URL; `--link` makes a share link that expires, `--private` revokes them |
+| `islet port forward <env> <port> [--local-port N]` | tunnel to `localhost`, nothing public |
+| `islet port list <env>` / `islet port close <env> <port>` | |
 
 **Networks**
 
 | Command | Does |
 | --- | --- |
-| `hangar network create <name>` / `list` / `delete <name>` | environment networks across providers (section 19) |
-| `hangar network add <network> <env>` / `remove <network> <env>` | |
-| `hangar network expose <env> <port>` / `unexpose <env> <port>` | let members of the environment's networks reach this port |
-| `hangar network status <network>` | members, names, and each pair's path (`direct` or `relay`) and latency |
+| `islet network create <name>` / `list` / `delete <name>` | environment networks across providers (section 19) |
+| `islet network add <network> <env>` / `remove <network> <env>` | |
+| `islet network expose <env> <port>` / `unexpose <env> <port>` | let members of the environment's networks reach this port |
+| `islet network status <network>` | members, names, and each pair's path (`direct` or `relay`) and latency |
 
 **Snapshots**
 
 | Command | Does |
 | --- | --- |
-| `hangar snapshot save <env> <label> [--disk]` | named snapshot (section 6) |
-| `hangar snapshot list <env>` / `restore <env> <label>` / `delete <env> <label>` | |
+| `islet snapshot save <env> <label> [--disk]` | named snapshot (section 6) |
+| `islet snapshot list <env>` / `restore <env> <label>` / `delete <env> <label>` | |
 
 **Sharing** (Team in cloud mode, see billing.md)
 
 | Command | Does |
 | --- | --- |
-| `hangar share add <env> <user> --role viewer\|user\|admin` | section 17 |
-| `hangar share list [<env>]` / `hangar share remove <env> <user>` | without `<env>`: what is shared with you |
+| `islet share add <env> <user> --role viewer\|user\|admin` | section 17 |
+| `islet share list [<env>]` / `islet share remove <env> <user>` | without `<env>`: what is shared with you |
 
 **Cost and storage**
 
 | Command | Does |
 | --- | --- |
-| `hangar cost [<env>] [--month 2026-11] [--org <slug>]` | accrued and forecast, by environment and provider; with `<env>`, its ledger |
-| `hangar storage` | snapshot storage per environment, largest first, against your quota (section 6) |
-| `hangar budget list` / `hangar budget set <scope> <amount>` / `hangar budget remove <scope>` | section 10; scope is `user`, `user:<id>`, `org:<slug>` or `template:<name>` |
+| `islet cost [<env>] [--month 2026-11] [--org <slug>]` | accrued and forecast, by environment and provider; with `<env>`, its ledger |
+| `islet storage` | snapshot storage per environment, largest first, against your quota (section 6) |
+| `islet budget list` / `islet budget set <scope> <amount>` / `islet budget remove <scope>` | section 10; scope is `user`, `user:<id>`, `org:<slug>` or `template:<name>` |
 
 **Account**
 
 | Command | Does |
 | --- | --- |
-| `hangar login [<url>]` | sign in; with a URL, also adds that Hangar instance and switches to it |
-| `hangar logout` / `hangar whoami` | |
-| `hangar instance list` / `use <name>` / `remove <name>` | the Hangar instances this CLI knows |
-| `hangar token create --scope envs:run --template ci --expires 7d` / `list` / `revoke <id>` | scoped tokens (section 17) |
+| `islet login [<url>]` | sign in; with a URL, also adds that Islet instance and switches to it |
+| `islet logout` / `islet whoami` | |
+| `islet instance list` / `use <name>` / `remove <name>` | the Islet instances this CLI knows |
+| `islet token create --scope envs:run --template ci --expires 7d` / `list` / `revoke <id>` | scoped tokens (section 17) |
 
 **Project**
 
 | Command | Does |
 | --- | --- |
-| `hangar init` | write `.hangar/devcontainer.json` for the current repository, asking a few questions |
-| `hangar spec [--repo URL] [--template T] [--provider P \| --portable]` | show the resolved spec, whether policy allows it, what a provider (or each one) cannot meet (section 19), and, where something prices environments, each provider's hourly estimate and the prices it comes from |
-| `hangar template list` / `show <name>` / `publish <file>` | templates |
+| `islet init` | write `.islet/devcontainer.json` for the current repository, asking a few questions |
+| `islet spec [--repo URL] [--template T] [--provider P \| --portable]` | show the resolved spec, whether policy allows it, what a provider (or each one) cannot meet (section 19), and, where something prices environments, each provider's hourly estimate and the prices it comes from |
+| `islet template list` / `show <name>` / `publish <file>` | templates |
 
 **Administration**
 
 | Command | Does |
 | --- | --- |
-| `hangar provider add <kind>` / `list` / `check <name>` / `remove <name>` | user and operator providers; `check` re-runs the probe (section 6) |
-| `hangar provider test <command…>` | run the conformance suite against any provider |
-| `hangar webhook add <url> --events env.ready,env.failed` / `list` / `test <id>` / `deliveries <id>` / `redeliver <id> <delivery>` / `rotate <id>` / `remove <id>` | section 12 |
-| `hangar airgap mirror <manifest>` / `hangar airgap import <archive>` | carry a release across an air gap |
-| `hangar server start [--local]` | run the broker and gateway (`--local`: on this machine with Docker, the quickstart) |
-| `hangar gateway start --broker <url>` | run a gateway on its own (section 11) |
+| `islet provider add <kind>` / `list` / `check <name>` / `remove <name>` | user and operator providers; `check` re-runs the probe (section 6) |
+| `islet provider test <command…>` | run the conformance suite against any provider |
+| `islet webhook add <url> --events env.ready,env.failed` / `list` / `test <id>` / `deliveries <id>` / `redeliver <id> <delivery>` / `rotate <id>` / `remove <id>` | section 12 |
+| `islet airgap mirror <manifest>` / `islet airgap import <archive>` | carry a release across an air gap |
+| `islet server start [--local]` | run the broker and gateway (`--local`: on this machine with Docker, the quickstart) |
+| `islet gateway start --broker <url>` | run a gateway on its own (section 11) |
 
 **Inside an environment**
 
 | Command | Does |
 | --- | --- |
-| `hangar zone request <kind>` / `list` / `deploy <zone> <file>` / `logs <zone>` / `release <zone>` | zones |
-| `hangar package find <name>` / `setup` / `doctor` / `mcp` | Artifactory package sources |
-| `hangar network hosts` | peer names and addresses, when they could not be written to `/etc/hosts` |
-| `hangar identity token [--audience AUD]` | a workload identity token for this environment (section 19) |
+| `islet zone request <kind>` / `list` / `deploy <zone> <file>` / `logs <zone>` / `release <zone>` | zones |
+| `islet package find <name>` / `setup` / `doctor` / `mcp` | Artifactory package sources |
+| `islet network hosts` | peer names and addresses, when they could not be written to `/etc/hosts` |
+| `islet identity token [--audience AUD]` | a workload identity token for this environment (section 19) |
 
 Output is short by default: one progress line that updates in place, then one summary line. Cost
 appears only when the provider gives an estimate (section 10).
 
 ## 3. Shell, run and SSH without sshd
 
-`hangar environment boot` (the environment's entrypoint, section 16) gets a built-in **control runtime** (`control`). It is always present, needs no root,
+`islet environment boot` (the environment's entrypoint, section 16) gets a built-in **control runtime** (`control`). It is always present, needs no root,
 and works under OpenShift's restricted SCC. It listens on one port inside the environment and the
 gateway proxies it like any other runtime, so it works on every provider with no provider changes.
 
@@ -224,12 +224,12 @@ It serves one WebSocket protocol with binary frames tagged by channel: `stdin`, 
   output it missed and keeps the same shell. This is required: on Vercel every WebSocket ends at the
   function's max duration, and laptops sleep.
 - **tcp**: `{ port }` opens a raw byte stream to `127.0.0.1:<port>` inside the environment. This is
-  what `hangar port forward` and `hangar ssh` use.
+  what `islet port forward` and `islet ssh` use.
 
-**SSH without exposing SSH.** `hangar ssh <env> --stdio` is an OpenSSH `ProxyCommand` that tunnels
+**SSH without exposing SSH.** `islet ssh <env> --stdio` is an OpenSSH `ProxyCommand` that tunnels
 over the control runtime's `tcp` channel to the environment's `sshd`. VS Code and Cursor Remote-SSH
 then work through the gateway on any deployment, including Vercel, where raw TCP is impossible.
-`hangar ssh setup <env>` writes the `Host` block for it. Providers that return a direct `ssh` endpoint
+`islet ssh setup <env>` writes the `Host` block for it. Providers that return a direct `ssh` endpoint
 (the `ssh` provider, in-VPC AWS) keep doing so, and the CLI prefers that path when it can reach it.
 
 Activity: an open shell, a running command, and bytes moving on a tcp channel all count as client traffic
@@ -249,7 +249,7 @@ for the idle reaper. A long `run` also touches the busy-signal file.
 - `link`: a signed share link with an expiry (default 1 h, policy caps it). It lets anyone with the
   URL in until the link expires or is revoked (`DELETE /v1/environments/{id}/ports/{port}/links`).
   Policy can turn `link` off entirely.
-- `hangar port forward <env> 5432 --local-port 15432` opens a local listener and tunnels each connection over the
+- `islet port forward <env> 5432 --local-port 15432` opens a local listener and tunnels each connection over the
   control runtime's `tcp` channel. Nothing is exposed publicly.
 
 Built in phase 2e as above (docs/architecture.md, "Ports and previews"), with these decisions: a preview is the
@@ -312,7 +312,7 @@ from a deleted environment that has a snapshot.
   is also shown verbatim. EC2 hibernation, for example, needs a supported instance
   type, an encrypted root volume large enough for RAM, and the option set at launch. `archive` needs
   only snapshots to be on, so it works on every provider.
-- `hangar pause` uses the policy default, then the provider's `default`, then the cheapest level
+- `islet pause` uses the policy default, then the provider's `default`, then the cheapest level
   whose `survives` is `memory` or `disk`, by `billing` and then `costHourly`. `--mode` picks one; `archive` must be asked for or set by
   policy.
 - Policy escalates over time with `lifecycle.pause`. For example
@@ -365,13 +365,13 @@ returns what works:
 ```jsonc
 {
   "checkedAt": "2026-11-28T10:00:00Z",
-  "scope": { "namespace": "hangar-alice", "storageClass": "ceph-rbd" },
+  "scope": { "namespace": "islet-alice", "storageClass": "ceph-rbd" },
   "results": {
     "fork.volume-clone":    { "available": true },
     "fork.volume-snapshot": { "available": false, "reason": "no VolumeSnapshotClass for driver rbd.csi.ceph.com" },
-    "snapshots.disk":       { "available": false, "reason": "RBAC: cannot create volumesnapshots in hangar-alice" },
+    "snapshots.disk":       { "available": false, "reason": "RBAC: cannot create volumesnapshots in islet-alice" },
     "estimate":             { "available": true, "source": "ratecard" },
-    "snapshotStore":        { "available": true, "store": "s3://hangar-snapshots-…" }
+    "snapshotStore":        { "available": true, "store": "s3://islet-snapshots-…" }
   }
 }
 ```
@@ -390,11 +390,11 @@ cloned from a 1 GiB PVC, or an S3 put/get/delete.
 - whenever the provider's config or credentials change;
 - the first time a new scope is used, such as a template that picks a different storage class or a
   user with their own namespace on a shared provider;
-- on demand: a "Re-check" button in the console, and `hangar provider check <name>`.
+- on demand: a "Re-check" button in the console, and `islet provider check <name>`.
 
 Results are stored per `(provider, scope)` in Postgres. The console's provider page lists them with
 the provider's `reason` text, unchanged. Capability names map to generic labels in one shared table
-in `@hangar/protocol`, not in the UI. The CLI's `hangar new` and `hangar fork` print the fork and snapshot fidelity ahead of time
+in `@islet/protocol`, not in the UI. The CLI's `islet new` and `islet fork` print the fork and snapshot fidelity ahead of time
 when it is lower than disk.
 
 **Choosing a method.** The broker reads the stored results for the environment's scope and picks the
@@ -405,7 +405,7 @@ provider that hits a method it can't use returns `unsupported` with `retryable: 
 That is a new `ErrorCode`, distinct from `failed`. The broker marks that result unavailable,
 schedules a re-probe of the scope, and falls back to the next method in the same request. That
 should be rare, and it is logged and counted
-(`hangar_capability_drift_total{provider,kind}`).
+(`islet_capability_drift_total{provider,kind}`).
 
 **The response says what happened:** `{ envId, name, method: "volume-clone" | "light" | …,
 fidelity: "disk" | "workspace", notes: [...] }`.
@@ -439,7 +439,7 @@ Users see what their snapshots take, so they can keep it in check themselves:
   It sorts by size by default, largest first. From the row you can delete the environment, or
   only its snapshots. A bar at the top shows use against the hosted quota (billing.md) when the
   hosted store is in use.
-- `hangar storage` prints the same table; `hangar list --sort storage` sorts environments by it.
+- `islet storage` prints the same table; `islet list --sort storage` sorts environments by it.
 - Each environment's detail view shows its snapshot sizes next to its cost.
 - At 80% of a quota, owners get a warning (console banner, webhook `storage.warning`). At 100%:
   - nothing already saved is deleted;
@@ -456,21 +456,21 @@ built-in manifests are:
 | --- | --- | --- |
 | `control` | no | always on, section 3; never listed in `connect` |
 | `agents` | no | Claude Code, Codex and OpenCode CLIs, with config materialized as today |
-| `sshd` | yes | skipped with a message when the entrypoint is not root; `hangar ssh` reaches it |
+| `sshd` | yes | skipped with a message when the entrypoint is not root; `islet ssh` reaches it |
 | `code-server` | no | browser VS Code at `<envId>--code-server.<suffix>` (one name in the URL and the runtime, so the gateway needs no alias); its component is opt-in at bundle build (`--code-server`, about 740 MB) |
 | `t3-server` | no | T3 Code; opt-in, no longer a default |
 
 The default runtime set for a new environment is `agents` (plus `control`). Templates and
-`customizations.hangar.runtimes` choose others; a create's `runtimes` replaces what they chose. An empty list
+`customizations.islet.runtimes` choose others; a create's `runtimes` replaces what they chose. An empty list
 in a template or repo is control alone; in a create request it chooses nothing (the template, repo or default
-set decide), and `["control"]` (`hangar new --runtime control`) asks for control alone. A runtime needing root is refused before create where the provider's
+set decide), and `["control"]` (`islet new --runtime control`) asks for control alone. A runtime needing root is refused before create where the provider's
 entrypoint is not root (`capabilities.root`), and skipped with a reason where a provider cannot tell. Built in
 phase 2d; [architecture.md](../architecture.md#runtimes) has the details.
 
 ## 8. Auth providers
 
 Sign-in becomes a list of configured providers rather than LDAP only. Set it in `broker.yaml` or
-through `HANGAR_AUTH_PROVIDERS`, with per-provider settings in env vars or files for secrets.
+through `ISLET_AUTH_PROVIDERS`, with per-provider settings in env vars or files for secrets.
 
 ```yaml
 auth:
@@ -482,12 +482,12 @@ auth:
 ```
 
 - `oidc` covers Google, GitHub (through its OAuth flow with a small adapter), ADFS, Entra ID, Okta and
-  Keycloak. Users are keyed by `(providerId, subject)` and linked to one Hangar user by verified email
+  Keycloak. Users are keyed by `(providerId, subject)` and linked to one Islet user by verified email
   when the operator allows linking.
 - **No SAML.** SAML depends on XML signature verification, which has a long history of
   authentication bypasses. In March 2025, two critical bugs in ruby-saml (CVE-2025-25291 and
   CVE-2025-25292, CVSS 9.8) let attackers sign in as any user, because two XML parsers disagreed about
-  the same document. Hangar stays OIDC-only. An organisation whose identity provider speaks only SAML
+  the same document. Islet stays OIDC-only. An organisation whose identity provider speaks only SAML
   puts Keycloak, Entra ID or Okta in front of it to bridge SAML to OIDC, and the docs show how.
 - `password`: local accounts with argon2id hashes, rate limits in Postgres, and optional self-signup.
   Email verification and password reset need SMTP. Without SMTP, signup is off and admins invite
@@ -501,7 +501,7 @@ auth:
 Built in phase 4: `oidc` (authorization code with PKCE, state, nonce and a browser-bound flow cookie;
 issuer, audience and clock-skew checks; `linkByEmail` for verified emails), `ldap` and `password` (argon2id,
 admin invites), in any combination and order, plus static tokens; the console signs in with an HttpOnly
-cookie and a CSRF header, the CLI with a bearer token (`hangar login --provider <id>`). The Postgres
+cookie and a CSRF header, the CLI with a bearer token (`islet login --provider <id>`). The Postgres
 limiter counts per username and address and per username alone. Not built: GitHub's OAuth adapter,
 self-signup, email verification and password reset (all wait for SMTP), SCIM. architecture.md, "Broker
 state, accounts and tokens", has the details.
@@ -523,7 +523,7 @@ scheduled again. `ProviderKind` gains only `aws` and `hetzner` for now.
 
 Every provider below is first-class once built. Each one:
 
-- implements the 8 environment verbs through `@hangar/provider-kit`, in-process and as a CLI;
+- implements the 8 environment verbs through `@islet/provider-kit`, in-process and as a CLI;
 - meets the environment contract (section 19): portable sizes, regions and arch, the same user,
   paths and variables, and says before create what it cannot meet;
 - describes in `capabilities.network.direct` which scopes its environments can reach directly, for
@@ -533,8 +533,8 @@ Every provider below is first-class once built. Each one:
 - ships a fake API for tests, passes the conformance suite (including its cross-provider part,
   section 19), and has an opt-in real-cloud e2e test that is gated by env vars, runs paired with
   `docker`, and never runs in `bun run check`;
-- tags or labels everything it creates with `hangar-managed`, `hangar-env`, `hangar-owner` and
-  `hangar-template` (in each cloud's own label syntax), so cleanup and cost reports find it.
+- tags or labels everything it creates with `islet-managed`, `islet-env`, `islet-owner` and
+  `islet-template` (in each cloud's own label syntax), so cleanup and cost reports find it.
 
 Zone verbs are optional and not part of the first version of any of these.
 
@@ -549,9 +549,9 @@ environment networks; everything else uses the relay (section 19).
 
 ### AWS (EC2 + EBS)
 
-- **Auth:** an IAM role created from a CloudFormation template Hangar generates, linked with a
-  Quick-Create URL. Hangar assumes it with a unique `ExternalId`. Write actions are scoped to
-  resources tagged `hangar-managed=true`. Describe, Pricing and Cost Explorer actions cannot be scoped
+- **Auth:** an IAM role created from a CloudFormation template Islet generates, linked with a
+  Quick-Create URL. Islet assumes it with a unique `ExternalId`. Write actions are scoped to
+  resources tagged `islet-managed=true`. Describe, Pricing and Cost Explorer actions cannot be scoped
   by tag. The template and the docs say so plainly, and the provider returns that as a note in its
   connection-test result, so the wizard shows it like any other note. The connection test checks `AssumeRole` and
   simulates each required action. IAM Identity Center device flow is an option for interactive use,
@@ -562,13 +562,13 @@ environment networks; everything else uses the relay (section 19).
   the bundle. Inputs are delivered over SSM or the control channel, never in user data, so secrets
   never reach the console output or the instance metadata service.
 - **Disk:** one encrypted `gp3` data volume per persistent environment (`DeleteOnTermination: false`,
-  tagged `hangar-env`, `hangar-owner`, `hangar-template`) holding `$HOME` and the workspace.
+  tagged `islet-env`, `islet-owner`, `islet-template`) holding `$HOME` and the workspace.
   Pause levels: `suspend` (EC2 hibernate, where `probe` confirms the instance type and root volume
   allow it) and `stop` (stop the instance). Neither bills compute. A Spot interruption maps to `evicted`; recovery launches a replacement in
   the volume's AZ and reattaches it.
 - **Fork and disk snapshots:** EBS snapshot, then a new volume from it.
 - **Snapshot bucket:** either **use an existing bucket** (checked with a put, get and delete through
-  the assumed role) or **create one for me**: `hangar-snapshots-<account>-<region>-<suffix>` with
+  the assumed role) or **create one for me**: `islet-snapshots-<account>-<region>-<suffix>` with
   Block Public Access, SSE-S3 (or a KMS key), a TLS-only bucket policy, and a lifecycle rule
   matching `snapshots.retention` that leaves named snapshots alone (they use their own prefix).
 - **Pricing:** `live` from the Price List API and Spot price history. Billed cost from Cost Explorer
@@ -576,10 +576,10 @@ environment networks; everything else uses the relay (section 19).
 
 ### Google Cloud (Compute Engine + Persistent Disk)
 
-- **Auth:** Workload Identity Federation, so Hangar holds no key: the broker's identity is trusted
+- **Auth:** Workload Identity Federation, so Islet holds no key: the broker's identity is trusted
   by a service account in the customer's project. A service-account key is an option when federation
-  isn't possible. Hangar generates a setup script (`gcloud`) and a Terraform module that create the
-  service account with a custom role limited to the Hangar resources.
+  isn't possible. Islet generates a setup script (`gcloud`) and a Terraform module that create the
+  service account with a custom role limited to the Islet resources.
 - **Compute:** `e2`, `n2`, `c3` and `t2a` (Arm) types by cpus, memory and arch. Spot VMs for
   `capacity: spot`.
 - **Disk:** a `pd-balanced` data disk per persistent environment.
@@ -598,7 +598,7 @@ environment networks; everything else uses the relay (section 19).
 
 - **Auth:** a service principal with a federated credential, so there is no secret. A client secret
   is an option. A "Deploy to Azure" template creates a resource group and a role assignment scoped
-  to it. Everything Hangar makes lives in that group, which is a tighter boundary than tags.
+  to it. Everything Islet makes lives in that group, which is a tighter boundary than tags.
 - **Compute:** `B`, `D` and `Dp` (Arm) series by cpus, memory and arch. Spot for `capacity: spot`.
 - **Disk:** a Premium SSD v2 or Standard SSD data disk per persistent environment.
 - **Pause levels:**
@@ -619,7 +619,7 @@ Built in phase 6c (docs/hetzner.md).
 - An API token, tested and encrypted. `cx`, `cpx`, `cax` and `ccx` types by cpus, memory and arch,
   across locations (fsn1, nbg1, hel1, ash, hil, sin), with what each location sells read from the API.
 - A Hetzner Volume per persistent environment for `$HOME` and the workspace.
-- Commands over SSH with a key per environment forced to Hangar's helpers, the host key pinned at
+- Commands over SSH with a key per environment forced to Islet's helpers, the host key pinned at
   create; a firewall admitting the gateway and broker alone; environments cut off from the metadata
   service. IPv4, or IPv6-only or private with a NAT server.
 - Hetzner bills powered-off servers at the full rate, so the provider describes `park` as its
@@ -672,20 +672,20 @@ Checked against Boat's API docs and terms (effective 2026-10-12).
   so the provider rounds up and says so in a note. Regions are EU only (Germany, Finland, France) and
   cannot be chosen, which is also a note.
 - **Bootstrap:** no custom images and no user data. The provider installs the bundle with Boat's
-  setup file, and runs `hangar environment boot` as a systemd service, which Boat restarts on
+  setup file, and runs `islet environment boot` as a systemd service, which Boat restarts on
   resume. So the image is always Boat's Ubuntu: `devcontainer.json` `image` is unsupported (an
   `unsupported_field` error), and features and lifecycle hooks still apply.
 - **Pause levels:** only `stop`. It removes the machine and keeps the disk, with no machine time
   billed. Boat says a resume within about 10 minutes often gets the same machine with memory intact,
-  but this isn't guaranteed, so Hangar describes it as `survives: disk`, with a note.
+  but this isn't guaranteed, so Islet describes it as `survives: disk`, with a note.
 - **Fork:** native. A fork of a running sandbox uses its last automatic snapshot (taken every
   minute), so the provider stops the source first or uses a saved snapshot, and reports which.
 - **Pricing:** per-second rates, shipped as `bundled`. Boat also has a $20 monthly minimum and
   charges for extra saved snapshots, both stated as notes.
-- **Terms.** Hangar is a client acting on the customer's own Boat account with the customer's own
+- **Terms.** Islet is a client acting on the customer's own Boat account with the customer's own
   credentials. It never resells Boat compute or hands one customer's access to another. That matches
   TOS section 8 (building on top of Boat). Two practical rules follow from the terms:
-  - Hangar asks for a dedicated account key with an expiry, and uses Boat OAuth instead if Boat
+  - Islet asks for a dedicated account key with an expiry, and uses Boat OAuth instead if Boat
     offers it. The wizard shows how to create the key and when it expires, and the probe warns
     before it does.
   - The provider stays within Boat's rate limits (TOS section 6) and queues instead of retrying hard.
@@ -704,7 +704,7 @@ The store is chosen per environment: the provider's bucket if it has one and the
 owns the environment, otherwise the owner's bucket, otherwise the hosted store in cloud mode
 (billing.md), otherwise the broker's `snapshots.store`. The chosen store is recorded on each snapshot
 row, so a later config change does not move existing archives. A store can still stop answering
-(keys revoked, a bucket deleted outside Hangar): its snapshots are then kept and marked unreachable
+(keys revoked, a bucket deleted outside Islet): its snapshots are then kept and marked unreachable
 until the keys are fixed, or until someone forgets them, confirming that the archive may remain.
 A restore streams its archive from the store; an upload and a hosted save's copy still hold one
 whole archive (up to `snapshots.maxSize`) in the broker's memory each. Streaming those too (an
@@ -728,9 +728,9 @@ keys.
 - **Ledger:** one row per state interval: `(envId, state, startedAt, endedAt, computeRate,
   storageRate, diskGb, source)`. Accrued cost is computed from that, which is where
   `so far $0.0014` comes from. The UI and CLI label it an estimate.
-- **Billed cost (optional):** a daily sync of what the cloud actually charged for resources with Hangar's
+- **Billed cost (optional):** a daily sync of what the cloud actually charged for resources with Islet's
   labels, so the console shows estimated next to billed. Sources:
-  - AWS: Cost Explorer `GetCostAndUsage`, per environment by the `hangar-env` tag. Its `GetCostForecast` cannot
+  - AWS: Cost Explorer `GetCostAndUsage`, per environment by the `islet-env` tag. Its `GetCostForecast` cannot
     filter by tag, so it would forecast the whole account: the billed forecast is the owner's billed days, plus
     each environment's ledger amounts since its own last billed day, plus the current rate from now to the
     month's end, of the environments a cloud bills;
@@ -756,7 +756,7 @@ keys.
 
 ## 11. Deployment modes and background work
 
-- `HANGAR_MODE=self-hosted` (default) or `cloud`. Section 14 covers what differs; the rest is in
+- `ISLET_MODE=self-hosted` (default) or `cloud`. Section 14 covers what differs; the rest is in
   billing.md.
 - **Background loops** (reaper, recovery, OAuth refresh, webhook delivery, pricing refresh, billing
   sync) become plain functions, each run under a Postgres advisory lock:
@@ -768,26 +768,26 @@ keys.
     claim row taken with the database's clock rather than an advisory lock, which is tied to one
     connection (PGlite has one). Webhook delivery, pricing refresh and billing sync join when they exist.
     The end-to-end suite runs with two brokers behind one URL and with external ticks
-    (`HANGAR_E2E_BROKERS=2`, `HANGAR_E2E_BACKGROUND=external`).
+    (`ISLET_E2E_BROKERS=2`, `ISLET_E2E_BACKGROUND=external`).
 - **Gateway on Vercel:** WebSockets are supported on Vercel Functions, with each connection ending at
   the function's max duration. That is acceptable because:
-  - the gateway already gives clean reconnect signals (`X-Hangar-Gateway`);
+  - the gateway already gives clean reconnect signals (`X-Islet-Gateway`);
   - the control runtime's shell sessions resume with replay (section 3);
   - gateway JWTs (15 min) are refreshed on reconnect.
 
-  Raw SSH is never needed, because `hangar ssh` tunnels over the WebSocket. Proxy bandwidth is metered per owner for guardrails,
+  Raw SSH is never needed, because `islet ssh` tunnels over the WebSocket. Proxy bandwidth is metered per owner for guardrails,
   because on the hosted service it is the main cost.
 - **What the gateway carries.** The broker API (create, list, pause) never goes through it. The
   gateway carries every connection between a client and the inside of an environment:
   - T3 Code's WebSocket, which carries chat, diffs, the files you attach, and its terminal;
   - `code-server`;
-  - `hangar shell`, `run`, `ssh` and `port forward`;
+  - `islet shell`, `run`, `ssh` and `port forward`;
   - preview URLs.
 
   So whoever runs the gateway sees that traffic (inside TLS) and pays for the bandwidth.
 - **Bring your own gateway.** The gateway is stateless: it only verifies the broker's JWTs against its
-  JWKS and proxies. So a user or org can run their own: `hangar gateway start --broker
-  https://hangar.example`, one container, anywhere that can reach their environments. Register it with
+  JWKS and proxies. So a user or org can run their own: `islet gateway start --broker
+  https://islet.example`, one container, anywhere that can reach their environments. Register it with
   `POST /v1/gateways` (`{ url, hostSuffix }`) and attach it to providers. `connect` then returns URLs
   on that gateway.
 
@@ -824,25 +824,25 @@ keys.
 ## 12. SDKs and webhooks
 
 - **OpenAPI 3.1** (`docs/api/openapi.json`) is generated from the broker's route table (`API_ROUTES`) and
-  the `@hangar/protocol` Zod schemas: no path is written by hand. Each route's auth (bearer token with its
+  the `@islet/protocol` Zod schemas: no path is written by hand. Each route's auth (bearer token with its
   scope, console session plus CSRF header, gateway or cron secret, environment credential, or none) comes
   from the same code that enforces it. The broker serves the document at `GET /v1/openapi.json`, without
   credentials. `bun run generate` writes it and the generated SDK code; `bun run check` fails when any of
   them drifts (`bun run generate:check` alone).
-- **`@hangar/sdk` (TypeScript, `packages/sdk`):** `new Hangar({ url, token })`, with `environments`
+- **`@islet/sdk` (TypeScript, `packages/sdk`):** `new Islet({ url, token })`, with `environments`
   (`create`, `list`, `get`, `run`, `runStream`, `waitFor`, `pause`, `resume`, `fork`, `snapshot`, `restore`,
   `share`, `preview`, `ports`, ...), `zones`, `webhooks`, `templates` and `providers`, a typed `call(operation,
-  args)` for every other route, `HangarError` (status, code, retryable, path, request id), and
+  args)` for every other route, `IsletError` (status, code, retryable, path, request id), and
   `verifyWebhook`. The types and the operation table are generated from the document; the layer on top is
-  hand-written. `env.shell()`, `env.forward(port)`, `env.move()` and `hangar.networks` are not built (they
+  hand-written. `env.shell()`, `env.forward(port)`, `env.move()` and `islet.networks` are not built (they
   need the control channel's WebSocket and phase 4b).
-- **`hangar-sdk` (Python, `sdks/python`):** `Hangar` and `AsyncHangar`, the same layer, standard library
+- **`islet-sdk` (Python, `sdks/python`):** `Islet` and `AsyncIslet`, the same layer, standard library
   only (`urllib`; the async client runs it in a thread), with `TypedDict`s generated from the document.
   No `httpx` or `pydantic`: one less thing to pin in CI images and air gaps.
 - **Webhooks:** per user (personal) or per org (its admins manage it, and it gets the org's events). Each
   one has a URL, an event filter, and a secret (`whsec_...`, shown when it is made or rotated, never
-  again). Deliveries are signed `X-Hangar-Signature: t=<ts>,v1=<hmac-sha256(secret, ts.body)>` and carry
-  `X-Hangar-Event`, `X-Hangar-Delivery` and `X-Hangar-Webhook`. A delivery that does not get a 2xx is
+  again). Deliveries are signed `X-Islet-Signature: t=<ts>,v1=<hmac-sha256(secret, ts.body)>` and carry
+  `X-Islet-Event`, `X-Islet-Delivery` and `X-Islet-Webhook`. A delivery that does not get a 2xx is
   retried with exponential backoff (30 s doubling to 6 h, 14 attempts, a little over a day); a test
   delivery (`webhook.test`) is sent once. Each attempt is logged (kept 30 days), and a failed or waiting
   delivery can be sent again by hand. Deliveries go only to public addresses, checked after DNS and
@@ -855,8 +855,8 @@ keys.
   `webhooks.rotationOverlapHours` (24 h). A webhook whose last 3 events (`webhooks.disableAfterFailedEvents`)
   failed every attempt is paused, saying why on the console's Webhooks page; so is an org's whose maker
   left the org or is no longer an admin. At most 25 per owner (`webhooks.maxPerOwner`), one per URL.
-- **Managed from** `hangar webhook` (section 2), the console's Webhooks page, the SDKs and
-  `hangar_webhook` (section 18).
+- **Managed from** `islet webhook` (section 2), the console's Webhooks page, the SDKs and
+  `islet_webhook` (section 18).
 
 ## 13. Observability (`packages/telemetry`)
 
@@ -867,7 +867,7 @@ keys.
   known secrets through every log, trace and error path and assert that none come out.
 - **Traces:** OpenTelemetry spans from HTTP through the resolver, policy, Postgres, provider calls,
   bootstrap steps, gateway upgrades, runs, snapshots, zones, webhooks and billing. W3C `traceparent`
-  is passed to CLI providers through an env var and to `hangar environment boot` through inputs. Tracing does
+  is passed to CLI providers through an env var and to `islet environment boot` through inputs. Tracing does
   nothing when `OTEL_EXPORTER_OTLP_ENDPOINT` is unset.
 - **Metrics:** Prometheus `GET /metrics` and an optional OTLP push. Request and gateway latency by
   route and error code, active WebSockets, bytes proxied, environments by state and provider,
@@ -917,7 +917,7 @@ that no request leaves the host, every entitlement check allows, and `/docs` ser
 - `/` in `cloud` mode: the landing page. It has a three-step terminal demo (`new`, then
   `run`/`port preview`/`fork`, then `resume` with the accrued-cost line) and a cost calculator using
   `bundled` prices. Pricing follows billing.md, including the note that self-hosting unlocks
-  everything. The design is Hangar's own, matching the console. No external CDNs.
+  everything. The design is Islet's own, matching the console. No external CDNs.
 - `/docs` in both modes: a static build shipped with the broker. It covers getting started, the CLI
   reference, the API reference rendered from the OpenAPI spec (curl, TS and Python tabs), SDKs,
   webhooks, CI recipes, provider guides, air gap, zone plugins and operations. Client-side search
@@ -926,7 +926,7 @@ that no request leaves the host, every entitlement check allows, and `/docs` ser
 
 ## 16. One binary
 
-Everything a person, script or container runs is the one `hangar` binary. The command tree is in
+Everything a person, script or container runs is the one `islet` binary. The command tree is in
 section 2.
 
 **Runtime: Bun, everywhere.** The broker, gateway, providers, CLI, environment bundle and tests all
@@ -949,21 +949,21 @@ bundle ships that compiled binary instead of a Node runtime plus scripts.
 
 | Today | Becomes |
 | --- | --- |
-| `hangar-broker` | `hangar server start` |
-| (the gateway inside the broker) | `hangar gateway start`, or inside `hangar server start` as today |
-| `hangar-provider-docker`, `-kubernetes`, `-ssh`, `-devpod` | built into `hangar server`; `hangar provider serve <kind>` runs one as a standalone CLI or HTTP provider |
-| `hangar-zone` | `hangar zone` |
-| `hangar-pkg` | `hangar package` (its MCP server: `hangar package mcp`) |
-| `hangar-init` (the container entrypoint) | `hangar environment boot`, hidden from help. `hangar init` is the project setup command people expect |
-| `hangar mirror`, `hangar import` | `hangar airgap mirror`, `hangar airgap import` |
-| `hangar create`, `delete`, `start`, `connect`, `events` | `new`, `delete`, `resume`, `open`, and `status` (which now shows events) |
-| `--provider` direct mode | removed; `hangar server start --local` replaces it |
+| `islet-broker` | `islet server start` |
+| (the gateway inside the broker) | `islet gateway start`, or inside `islet server start` as today |
+| `islet-provider-docker`, `-kubernetes`, `-ssh`, `-devpod` | built into `islet server`; `islet provider serve <kind>` runs one as a standalone CLI or HTTP provider |
+| `islet-zone` | `islet zone` |
+| `islet-pkg` | `islet package` (its MCP server: `islet package mcp`) |
+| `islet-init` (the container entrypoint) | `islet environment boot`, hidden from help. `islet init` is the project setup command people expect |
+| `islet mirror`, `islet import` | `islet airgap mirror`, `islet airgap import` |
+| `islet create`, `delete`, `start`, `connect`, `events` | `new`, `delete`, `resume`, `open`, and `status` (which now shows events) |
+| `--provider` direct mode | removed; `islet server start --local` replaces it |
 
 - The environment bundle ships a slim build of the same binary: the same tree without `server`,
   `gateway`, `provider` and `airgap`.
 - Third-party providers stay whatever executable speaks the provider protocol; that is the point of
   the protocol.
-- `hangar server start --local` runs a broker and gateway on localhost with the Docker provider and
+- `islet server start --local` runs a broker and gateway on localhost with the Docker provider and
   an embedded Postgres. That is the 2-minute quickstart, and every feature is present.
 
 ## 17. Sharing, orgs, tokens and retention
@@ -984,7 +984,7 @@ needs the user role, like connecting to a runtime, and an API token needs `envs:
 channel of the viewer's choosing; but what a port serves is the environment's to decide, and it can be
 a shell (code-server, a dev server's console, an app that runs what it is sent) running as its Linux
 user. So a viewer sees the exposed ports and opens none. A viewer may not expose, close or forward a port either:
-`hangar port forward` is a tcp channel into the environment through the control runtime (`:connect
+`islet port forward` is a tcp channel into the environment through the control runtime (`:connect
 {runtime: "control"}`, the user role). Share links put a preview in front of anyone holding one, so
 making a port `link`-visible, and making or revoking its links, are the admin role's, and a scoped API
 token needs `admin` for the links routes (exposing and closing need `envs:run`).
@@ -1033,7 +1033,7 @@ stay theirs.
 - a required expiry (maximum set by policy).
 
 The token shows its scopes when listed, and every audit entry records which token acted. A CI token
-for `hangar run --temporary` is `envs:create,envs:run,envs:delete` limited to one template. An
+for `islet run --temporary` is `envs:create,envs:run,envs:delete` limited to one template. An
 `envs:create` token can fork (with the `snapshots` role on the source), and the fresh light snapshot a fork
 takes of a running source needs no `snapshots:write`. Roles and scopes are checked when a fork starts,
 not during it.
@@ -1047,12 +1047,12 @@ everything 30 days after an account is closed.
 work) and the paths runtimes declare: agent histories, `CLAUDE.md` and agent config, T3 Code's thread
 database. None of that depends on the provider, so a snapshot taken on Docker resumes on AWS. Build
 output in those paths (`node_modules`, virtualenvs) is excluded, and `postCreateCommand` rebuilds
-it. `hangar move` and `fork --provider` build on this (section 19). When source and target differ in architecture, the broker returns a note saying anything in
+it. `islet move` and `fork --provider` build on this (section 19). When source and target differ in architecture, the broker returns a note saying anything in
 `$HOME` compiled for the old one may need rebuilding.
 
 ## 18. Infrastructure as code
 
-Platform teams set up Hangar and its backends the same way they set up everything else. Terraform is
+Platform teams set up Islet and its backends the same way they set up everything else. Terraform is
 the main path. Helm and each cloud's native template are offered where people expect them.
 
 ### Setting up a backend
@@ -1069,47 +1069,47 @@ never grant less (or more) than the provider uses.
 
 | Backend | Terraform module | Also |
 | --- | --- | --- |
-| Kubernetes, OpenShift | `hangar-kubernetes`: namespace, service account, Role and RoleBinding from `access.ts`, plus optional ClusterRole for dynamic zone namespaces, optional `VolumeSnapshotClass`, optional NetworkPolicy for the broker and gateway | Helm chart `hangar-kubernetes` with the same values; plain YAML via `helm template` |
-| AWS | `hangar-aws`: the IAM role with `ExternalId`, optional snapshot bucket, optional VPC and security group | CloudFormation template and Quick-Create link (section 9) |
-| GCP (deferred) | `hangar-gcp`: service account, custom role, Workload Identity Federation binding, optional GCS bucket | `gcloud` setup script |
-| Azure (deferred) | `hangar-azure`: resource group, service principal with federated credential, role assignment, optional storage account | "Deploy to Azure" template |
-| Hetzner | none needed beyond a token in a project of Hangar's own; the bucket is made on the connection test when asked | |
+| Kubernetes, OpenShift | `islet-kubernetes`: namespace, service account, Role and RoleBinding from `access.ts`, plus optional ClusterRole for dynamic zone namespaces, optional `VolumeSnapshotClass`, optional NetworkPolicy for the broker and gateway | Helm chart `islet-kubernetes` with the same values; plain YAML via `helm template` |
+| AWS | `islet-aws`: the IAM role with `ExternalId`, optional snapshot bucket, optional VPC and security group | CloudFormation template and Quick-Create link (section 9) |
+| GCP (deferred) | `islet-gcp`: service account, custom role, Workload Identity Federation binding, optional GCS bucket | `gcloud` setup script |
+| Azure (deferred) | `islet-azure`: resource group, service principal with federated credential, role assignment, optional storage account | "Deploy to Azure" template |
+| Hetzner | none needed beyond a token in a project of Islet's own; the bucket is made on the connection test when asked | |
 | DigitalOcean, Fly.io, Boat (deferred) | none needed beyond a token; modules for the optional bucket where the cloud has one | |
 
-Every module outputs exactly what the matching `hangar_provider` resource needs, so the two chain
+Every module outputs exactly what the matching `islet_provider` resource needs, so the two chain
 together in one plan.
 
-### Configuring Hangar: the `hangar/hangar` Terraform provider
+### Configuring Islet: the `islet/islet` Terraform provider
 
 A thin client over the REST API. It is generated from the same OpenAPI spec as the SDKs (section 12)
-and published to the Terraform Registry. For air gaps, `hangar airgap mirror` includes it as a
+and published to the Terraform Registry. For air gaps, `islet airgap mirror` includes it as a
 filesystem mirror.
 
 Resources:
 
-- `hangar_provider` (credentials from variables, marked sensitive, never in plan output);
-- `hangar_template`;
-- `hangar_policy` (the operator `policy.yaml`, in self-hosted mode);
-- `hangar_storage_volume`;
-- `hangar_zone_rule`;
-- `hangar_webhook`;
-- `hangar_budget`;
-- `hangar_org`, `hangar_org_member`;
-- `hangar_share`;
-- `hangar_token` (scoped, with expiry; the secret is output once);
-- `hangar_gateway` (section 11);
-- `hangar_network` and `hangar_network_member` (section 19), so a network's membership is declared next to the providers it spans.
+- `islet_provider` (credentials from variables, marked sensitive, never in plan output);
+- `islet_template`;
+- `islet_policy` (the operator `policy.yaml`, in self-hosted mode);
+- `islet_storage_volume`;
+- `islet_zone_rule`;
+- `islet_webhook`;
+- `islet_budget`;
+- `islet_org`, `islet_org_member`;
+- `islet_share`;
+- `islet_token` (scoped, with expiry; the secret is output once);
+- `islet_gateway` (section 11);
+- `islet_network` and `islet_network_member` (section 19), so a network's membership is declared next to the providers it spans.
 
-Data sources: `hangar_provider_probe`, so a plan can fail when a needed capability is missing;
-`hangar_template`; `hangar_user`.
+Data sources: `islet_provider_probe`, so a plan can fail when a needed capability is missing;
+`islet_template`; `islet_user`.
 
 Built in phase 5 (`sdks/terraform`, terraform-plugin-framework, its client generated from the OpenAPI
-document): `hangar_template`, `hangar_provider`, `hangar_token`, `hangar_share`, `hangar_org`,
-`hangar_org_member`, `hangar_webhook` and `hangar_gateway`, and the data sources `hangar_environment`,
-`hangar_template`, `hangar_user` and `hangar_provider_probe`. Not built, each waiting for what it manages:
-`hangar_policy` (policy is a file the operator deploys; there is no policy API), `hangar_storage_volume`
-(no volume API), `hangar_zone_rule` (zone rules live in policy), `hangar_budget` (phase 7),
-`hangar_network` and `hangar_network_member` (phase 4b). Tokens and gateways cannot be changed, so any
+document): `islet_template`, `islet_provider`, `islet_token`, `islet_share`, `islet_org`,
+`islet_org_member`, `islet_webhook` and `islet_gateway`, and the data sources `islet_environment`,
+`islet_template`, `islet_user` and `islet_provider_probe`. Not built, each waiting for what it manages:
+`islet_policy` (policy is a file the operator deploys; there is no policy API), `islet_storage_volume`
+(no volume API), `islet_zone_rule` (zone rules live in policy), `islet_budget` (phase 7),
+`islet_network` and `islet_network_member` (phase 4b). Tokens and gateways cannot be changed, so any
 change makes a new one; secrets (a token, a webhook's secret, a gateway token) are in the state when
 Terraform makes them and null after an import. A provider's credentials are never read back, so a
 credential changed outside Terraform is not seen as drift. An org deleted outside Terraform cannot be
@@ -1119,15 +1119,15 @@ made again under the same slug (slugs are not reused), so the plan shows it and 
   webhook, gateway), or `<org>/<user>` and `<environment>/<with>` (org member, share).
 - Every resource is read back from the API on refresh, so changes made in the console show up as
   drift.
-- In cloud mode, resources respect entitlements. A `hangar_zone_rule` on a Personal account fails at
+- In cloud mode, resources respect entitlements. A `islet_zone_rule` on a Personal account fails at
   plan time with the same `plan_required` message the CLI shows.
 
 **Environments are not Terraform resources.** They change state all day (pause, resume, fork) and are
 often short-lived, so Terraform would report constant drift. Long-lived shared environments are
-modelled as templates plus `hangar new` in automation. The provider has a read-only
-`hangar_environment` data source for referencing an existing one.
+modelled as templates plus `islet new` in automation. The provider has a read-only
+`islet_environment` data source for referencing an existing one.
 
-**Hangar never runs Terraform itself.** Providers call cloud and Kubernetes APIs directly. Running
+**Islet never runs Terraform itself.** Providers call cloud and Kubernetes APIs directly. Running
 Terraform per environment would mean state files to store and lock, slower create and pause, and a
 Terraform binary in the broker and in air-gapped installs.
 
@@ -1135,42 +1135,42 @@ Terraform binary in the broker and in air-gapped installs.
 
 ```hcl
 module "cluster" {
-  source    = "hangar/kubernetes/hangar"
-  namespace = "hangar-envs"
+  source    = "islet/kubernetes/islet"
+  namespace = "islet-envs"
   zones     = { dynamic = true }
 }
 
-resource "hangar_provider" "prod_k8s" {
+resource "islet_provider" "prod_k8s" {
   name       = "prod-k8s"
   kind       = "kubernetes"
   cluster    = module.cluster.connection   # API URL, CA, service-account token
   warm_pools = { default = 2 }
 }
 
-data "hangar_provider_probe" "prod_k8s" {
-  provider_id = hangar_provider.prod_k8s.id
+data "islet_provider_probe" "prod_k8s" {
+  provider_id = islet_provider.prod_k8s.id
   require     = ["fork.volume-clone", "pause.stop"]
 }
 ```
 
-As built, `hangar_provider` takes the connection as attributes (`api_server`, `namespace`,
+As built, `islet_provider` takes the connection as attributes (`api_server`, `namespace`,
 `ca_certificate`, and one of `token`, `kubeconfig` or `client_certificate` with `client_key`) until the
-module exists (phase 6a), and warm pools are not settable. `hangar_provider_probe` takes `provider_name`
+module exists (phase 6a), and warm pools are not settable. `islet_provider_probe` takes `provider_name`
 and answers `available` (a set) and `unavailable` (each with its reason); a plan that needs a
 capability checks it with a `precondition`:
 
 ```hcl
-data "hangar_provider_probe" "lab" {
-  provider_name = hangar_provider.lab.name
+data "islet_provider_probe" "lab" {
+  provider_name = islet_provider.lab.name
 }
 
-resource "hangar_template" "ci" {
+resource "islet_template" "ci" {
   name   = "ci"
   source = file("ci.devcontainer.json")
   lifecycle {
     precondition {
-      condition     = contains(data.hangar_provider_probe.lab.available, "fork.volume-clone")
-      error_message = lookup(data.hangar_provider_probe.lab.unavailable, "fork.volume-clone", "the probe did not report fork.volume-clone")
+      condition     = contains(data.islet_provider_probe.lab.available, "fork.volume-clone")
+      error_message = lookup(data.islet_provider_probe.lab.unavailable, "fork.volume-clone", "the probe did not report fork.volume-clone")
     }
   }
 }
@@ -1196,18 +1196,18 @@ that breaks one fails conformance (section 9).
 | Item | Contract |
 | --- | --- |
 | Size | `cpus`, `memory`, `disk`, `arch` (`amd64` or `arm64`) and `capacity` (`on-demand`, `spot` or `spot-with-fallback`) mean the same everywhere. A provider picks the smallest size that meets every value. When it rounds up, it returns the real size and a note. It never gives less. |
-| Region | A portable region: `eu`, `us`, `asia`, or a country such as `eu-de` or `us-east`. Each provider maps it to its own locations and returns the one it picked. A provider's own location name is accepted too, but makes the template work only there, and `hangar spec` says so. |
-| Image | The devcontainer image, features and lifecycle hooks run as written. A provider that cannot run them (Boat cannot run a custom image) fails at `hangar spec` and in the New Environment form, with `unsupported_field`, not halfway through a create. |
+| Region | A portable region: `eu`, `us`, `asia`, or a country such as `eu-de` or `us-east`. Each provider maps it to its own locations and returns the one it picked. A provider's own location name is accepted too, but makes the template work only there, and `islet spec` says so. |
+| Image | The devcontainer image, features and lifecycle hooks run as written. A provider that cannot run them (Boat cannot run a custom image) fails at `islet spec` and in the New Environment form, with `unsupported_field`, not halfway through a create. |
 | User | `remoteUser`, uid 1000 unless the image says otherwise, home `/home/<user>`. Never root unless the template asks and policy allows. |
 | Paths | The workspace is `/workspaces/<repo>` (or `/workspace`); `$HOME` persists. The same paths survive pause, fork and move. |
-| Variables | `HANGAR_ENV_ID`, `HANGAR_ENV_NAME`, `HANGAR_OWNER`, `HANGAR_URL`, `HANGAR_REGION`, `HANGAR_NETWORKS`, and `TZ=UTC` unless the template sets it. No variable names the provider. |
+| Variables | `ISLET_ENV_ID`, `ISLET_ENV_NAME`, `ISLET_OWNER`, `ISLET_URL`, `ISLET_REGION`, `ISLET_NETWORKS`, and `TZ=UTC` unless the template sets it. No variable names the provider. |
 | Egress | Outbound traffic follows the policy's network profile. When a proxy is in use, `HTTPS_PROXY`, `NO_PROXY` and the CA bundle are set the same way on every provider. |
 | Runtimes | The control runtime and the template's runtimes listen on the same ports and get the same URLs. |
 | Lifecycle | The same states, the same pause enums (section 5), the same error codes, the same webhook events. |
-| Labels | `hangar-managed`, `hangar-env`, `hangar-owner`, `hangar-template`, in each cloud's own syntax. |
+| Labels | `islet-managed`, `islet-env`, `islet-owner`, `islet-template`, in each cloud's own syntax. |
 
-`hangar spec --provider <name>` checks a template against a provider before anything is created, and
-lists every item the provider cannot meet. `hangar spec --portable` checks it against every provider
+`islet spec --provider <name>` checks a template against a provider before anything is created, and
+lists every item the provider cannot meet. `islet spec --portable` checks it against every provider
 you can use, and prints a table of where it runs and why not elsewhere.
 
 ### Environment networks
@@ -1216,16 +1216,16 @@ Environments can reach each other across providers and clouds: an API on Hetzner
 database on AWS, a test runner on Kubernetes calls a service on Fly.io.
 
 - **A network** is a named group of environments owned by a user or an org:
-  `hangar network create staging`, `hangar network add staging api`. An environment can be in more
+  `islet network create staging`, `islet network add staging api`. An environment can be in more
   than one. Adding one needs the `admin` role on it (section 17). In cloud mode, org networks are a
   Team feature, and personal networks are free.
 - **Nothing is reachable by default.** A member publishes a port to its networks with
-  `hangar network expose api 8080`. Only published ports are reachable, and only by members.
-- **Names.** Each member is `<env-name>.<network>.hangar` inside the others. Each peer gets its own
-  loopback address (`127.77.x.y`), so ports keep their real numbers: `psql -h db.staging.hangar` works
+  `islet network expose api 8080`. Only published ports are reachable, and only by members.
+- **Names.** Each member is `<env-name>.<network>.islet` inside the others. Each peer gets its own
+  loopback address (`127.77.x.y`), so ports keep their real numbers: `psql -h db.staging.islet` works
   unchanged. Binding a loopback address needs no root. Writing the names to `/etc/hosts` does, so when
-  bootstrap is not root (OpenShift restricted), the names are in `HANGAR_PEERS` and
-  `hangar network hosts` instead. The environment's status says which applies, as data.
+  bootstrap is not root (OpenShift restricted), the names are in `ISLET_PEERS` and
+  `islet network hosts` instead. The environment's status says which applies, as data.
 - **Transport.** The control runtimes connect to each other with the `tcp` channel (section 3). The
   broker picks the path for each pair, best first:
   - `direct`: both ends share a private network (the same cluster, VPC, Fly org or tailnet). The
@@ -1233,7 +1233,7 @@ database on AWS, a test runner on Kubernetes calls a service on Fly.io.
     `probe` checks it. The Kubernetes provider adds the NetworkPolicy rule for the control port;
     Docker puts the containers on one network.
   - `relay`: through the gateway. It works on every provider, because it uses the same path as
-    `hangar shell`.
+    `islet shell`.
 
   Traffic is encrypted end to end between the two control runtimes (Noise, with keys registered with
   the broker), so neither the gateway nor the private network sees the bytes.
@@ -1253,8 +1253,8 @@ Every environment gets a short-lived identity token that clouds accept directly,
 provider can call any cloud without a stored key.
 
 - The broker is an OIDC issuer (`/.well-known/openid-configuration` and a JWKS, with its own key,
-  not the gateway's). The control runtime keeps a fresh token at `$HANGAR_HOME/identity/token`
-  (15 minutes, refreshed at 10), and `hangar identity token --audience <aud>` prints one for any
+  not the gateway's). The control runtime keeps a fresh token at `$ISLET_HOME/identity/token`
+  (15 minutes, refreshed at 10), and `islet identity token --audience <aud>` prints one for any
   audience.
 - Claims: `sub` = `env:<owner>/<envId>` (the envId moves with the environment, stays through a rename and is never reused, so a new environment with a deleted one's name is another subject), plus `env_id`, `env_name` (its name now), `owner`, `org`, `template` and `networks`.
   There is no provider claim, so a trust policy written for an environment keeps working when the
@@ -1267,10 +1267,10 @@ provider can call any cloud without a stored key.
 
 ### Moving between providers
 
-`hangar move <env> --provider gcp [--region eu]` moves an environment: a light snapshot, a resume on
+`islet move <env> --provider gcp [--region eu]` moves an environment: a light snapshot, a resume on
 the target, then the old compute and disk are deleted once the target is ready. The envId, name,
 shares, ports, network memberships and identity `sub` stay, so links, peers and trust policies keep
-working. If the target fails, the source is untouched and resumes as before. `hangar fork <env> <new>
+working. If the target fails, the source is untouched and resumes as before. `islet fork <env> <new>
 --provider aws` does the same into a new environment and keeps the source.
 
 Light snapshots carry the workspace and the runtime paths only (cross-provider resume, section 17),
@@ -1297,7 +1297,7 @@ token: the broker and the bundle do those, so `test/networks.e2e.test.ts` checks
 | memory × memory | labels; inside (the memory provider's own view: user, workspace, CPUs, memory, variables); move and back | anything a machine does: it has none |
 | docker × docker, real bundle (`packages/bundle/src/contract.test.ts`) | labels; inside by `exec`: user, workspace, CPU and memory limits (cgroup v1 or v2), the contract's and the spec's variables, the same on both and after the move | |
 | docker × docker, networks e2e | names; direct on a shared bridge and relayed otherwise; published ports answer, unpublished ones are refused (direct and relayed); a relayed connection across a gateway restart; identity token claims and a role assumed on the fake AWS; a move that carries what was written up to its pause | |
-| docker × kubernetes (k3s) | names (`/etc/hosts`, and `HANGAR_PEERS` in a restricted pod); relayed both ways; a move from docker to kubernetes keeping envId, shares, network ports and files; then direct inside the cluster | unpublished ports refused, a relay reconnect, the identity token from a pod, and the inside checks paired (the single-provider contract suite covers user and variables on a real cluster) |
+| docker × kubernetes (k3s) | names (`/etc/hosts`, and `ISLET_PEERS` in a restricted pod); relayed both ways; a move from docker to kubernetes keeping envId, shares, network ports and files; then direct inside the cluster | unpublished ports refused, a relay reconnect, the identity token from a pod, and the inside checks paired (the single-provider contract suite covers user and variables on a real cluster) |
 | docker × memory, ssh × memory | labels; move and back at the provider level | inside checks (not wired for these runs); ssh takes no moved environment (`adoptsEnvId: false`) and names no private network, so its members always relay and it is not in the networks e2e |
 | any pair, fork | a cross-provider fork runs the move's light path into a new environment | comparing the workspace before and after a cross-provider fork end to end (the move's file checks cover the same path) |
 
@@ -1313,11 +1313,11 @@ protections against AI slop, verification).
 | 0 | Merge both branches into `master` | one history, all tests green |
 | 1 | Telemetry: logs, redaction, traces, metrics, `/readyz`, no personal data | a secret-leak test and a personal-data leak test cover every path; a trace runs from the API through to a bootstrap step |
 | B | Move to Bun: runtime, `bun install` workspaces, `bun test`, `bun build --compile` for the CLI and the bundle, the build guide's commands | `bun run check` green with Docker, the leak test and its mutation checks green on Bun, k3s conformance green with the compiled bundle |
-| 2 | Names, pause levels (`stop` and `archive` on existing providers, `lifecycle.pause`), the control runtime (run, shell and tcp channels), the single `hangar` binary and the section 2 command set, `hangar ssh`, ports and previews, runtimes made opt-in, the environment contract (section 19) and its conformance checks | `hangar new`, `run`, `shell`, `ssh` and `port` work on docker, ssh and kubernetes restricted, as non-root |
+| 2 | Names, pause levels (`stop` and `archive` on existing providers, `lifecycle.pause`), the control runtime (run, shell and tcp channels), the single `islet` binary and the section 2 command set, `islet ssh`, ports and previews, runtimes made opt-in, the environment contract (section 19) and its conformance checks | `islet new`, `run`, `shell`, `ssh` and `port` work on docker, ssh and kubernetes restricted, as non-root |
 | 3 | Light named snapshots and fork; `snapshots`/`fork` capabilities; the `probe` verb and stored results per scope; the `unsupported` safety net; Kubernetes VolumeSnapshot and PVC clone | probe on a cluster without VolumeSnapshot reports it unavailable with a reason, and fork picks light without a failed attempt; revoking RBAC after a probe still forks via fallback and triggers a re-probe |
 | 4 | Auth providers (OIDC, password, LDAP), sharing roles, scoped tokens, optional orgs, retention settings, state moved from memory to Postgres, deployment modes, external ticks, bring-your-own gateway | two broker instances behind one URL pass the e2e suite; the same suite passes with external ticks |
 | 4b | Environment networks, workload identity, `move` and cross-provider fork, the cross-provider conformance suite (section 19) | an environment on docker and one on kubernetes in one network reach each other by name, directly and through the relay, and an open connection survives a gateway restart; `move` from docker to kubernetes keeps the envId, shares and network; an identity token assumes a role on the fake AWS |
-| 5 | OpenAPI generation, TS and Python SDKs, the `hangar/hangar` Terraform provider (the resources whose APIs exist, section 18), webhooks (API, `hangar webhook`, the console's Webhooks page) | SDK e2e tests against the docker provider; the Terraform provider's acceptance tests create, import and drift-check every resource; signature verification examples tested |
+| 5 | OpenAPI generation, TS and Python SDKs, the `islet/islet` Terraform provider (the resources whose APIs exist, section 18), webhooks (API, `islet webhook`, the console's Webhooks page) | SDK e2e tests against the docker provider; the Terraform provider's acceptance tests create, import and drift-check every resource; signature verification examples tested |
 | 6a | Generalized user providers (schema-driven wizard), the permission lists as data, the generated Kubernetes Terraform module and Helm chart, snapshot store routing (the S3-compatible adapter only), hosted store and storage usage | the wizard adds a provider kind with no console change; the module and chart applied to k3s give exactly the access the probe requires, and CI fails on drift; the Storage page lists and sorts real snapshots |
 | 6b | `aws` in full: EC2 + EBS, every verb and pause level, snapshots and fork, spot with fallback, placement, the probe, live pricing, the IAM permission list, its Terraform module and CloudFormation template | conformance green on the fake, including the cross-provider part paired with docker; opt-in real e2e passes when credentials are given; the module and CloudFormation template are generated from the same list. Built (docs/aws.md); what the build machine could not run is under Known follow-ups |
 | 6c | `hetzner` in full: servers and Volumes over SSH, park and stop, IPv4, IPv6-only and private addresses with a NAT server, light snapshots and fork to Object Storage, the probe, live pricing; amounts kept in US dollars with ECB or operator rates and a display currency per person and org | conformance green on the fake, including the cross-provider part paired with docker; the SSH lock-down checked on a real container; opt-in real e2e passes when a token is given. Built (docs/hetzner.md); what the build machine could not run is under Known follow-ups |
@@ -1338,19 +1338,19 @@ Found in review, not blocking, each owned by the phase named:
   (7) and storage usage (6a). An event is written once per webhook that wants it, in the request that caused
   it; a broker that dies between the change and that write loses the event (no outbox).
 - Phase 5: the OpenAPI document describes NDJSON and SSE streams, the gzip snapshot upload and the WebSocket
-  routes by their media type only; their messages are in `@hangar/protocol`, not in the document.
+  routes by their media type only; their messages are in `@islet/protocol`, not in the document.
   Responses are open (`additionalProperties` is not false) so new fields do not break generated clients;
   requests are closed. The SDKs have no `shell()` or `forward()` (they need the control channel's
   WebSocket, which the CLI has).
-- Phase 5: the Terraform provider is not published to the registry, and `hangar airgap mirror` does not
-  carry it yet. Its acceptance tests are opt-in (`HANGAR_TF_ACC=1` with a Terraform binary; they fetch Go
+- Phase 5: the Terraform provider is not published to the registry, and `islet airgap mirror` does not
+  carry it yet. Its acceptance tests are opt-in (`ISLET_TF_ACC=1` with a Terraform binary; they fetch Go
   modules) and run against the memory provider and a fake Kubernetes API, not a real cluster.
 - Phase 5: the console's Webhooks page has no edit form for a webhook's URL, events or description (pause,
-  resume, rotate, test and remove are there); `hangar webhook` has none either. The API, the SDKs and
+  resume, rotate, test and remove are there); `islet webhook` has none either. The API, the SDKs and
   Terraform change them.
 
-- Phase 3, not built: `hangar new` does not print the snapshot and fork fidelity ahead of time (section 6);
-  `hangar fork` and the console's fork do, from a dry run. `ForkRequest.overrides` (section 6, Fork API) is
+- Phase 3, not built: `islet new` does not print the snapshot and fork fidelity ahead of time (section 6);
+  `islet fork` and the console's fork do, from a dry run. `ForkRequest.overrides` (section 6, Fork API) is
   not taken: a fork has its source's spec; with `move` (4b), which needs the same "a copy, but changed"
   path. Docker and ssh advertise no disk methods, so they fork and snapshot light only; a disk copy of
   their own would be theirs to add.
@@ -1379,13 +1379,13 @@ Found in review, not blocking, each owned by the phase named:
   `limit(subject, "hosted_storage_bytes")` is passed as `hostedLimit`.
 - Phase 6b (docs/aws.md) built `aws`:
   - as a provider (providers/aws) and as a built-in kind given as data (apps/broker/src/broker/aws-kind.ts);
-  - a shared @hangar/aws signer and client, used by the snapshot store, billed cost and the provider;
+  - a shared @islet/aws signer and client, used by the snapshot store, billed cost and the provider;
   - keyless sign-in, the default: AssumeRoleWithWebIdentity with a token from the broker's identity issuer
     (subject `provider:<ExternalId>`), and the issuer's key optionally in AWS KMS (broker.yaml
     `identitySigning.kms`);
   - the connection test (keyless, or AssumeRole with a per-user ExternalId, then IAM's simulator for every action);
   - the generated Terraform module, CloudFormation template and permissions page, with a drift check;
-  - live pricing, and `hangar provider serve aws`.
+  - live pricing, and `islet provider serve aws`.
 
   Not built, or not verified here:
   - The tests that need Docker were skipped on the build machine: conformance and the contract inside real
@@ -1401,12 +1401,12 @@ Found in review, not blocking, each owned by the phase named:
     rotate a KMS key.
   - A spot interruption is noticed on the next status poll, not from the two-minute warning (EventBridge).
   - The Quick-Create link needs the operator to publish the template to S3 (`userProviders.aws.templateUrl`).
-  - The `hangar-*` tags must be activated as cost allocation tags in Billing before Cost Explorer splits by them.
+  - The `islet-*` tags must be activated as cost allocation tags in Billing before Cost Explorer splits by them.
   - One provider is one region, and GPU types are not in the size table.
 
 - Phase 6c (docs/hetzner.md) built `hetzner`:
   - as a provider (providers/hetzner) and as a built-in kind given as data (apps/broker/src/broker/hetzner-kind.ts);
-  - commands over SSH with the host key pinned at create, a per-environment key forced to Hangar's helpers, and
+  - commands over SSH with the host key pinned at create, a per-environment key forced to Islet's helpers, and
     the engine's output never relayed (the docker engine's `quietOutput`);
   - park and stop, location fallback, IPv6-only and private addresses with a NAT server, light snapshots to
     Object Storage or any S3-compatible bucket, the probe, live pricing;
@@ -1431,40 +1431,40 @@ Found in review, not blocking, each owned by the phase named:
   - The docker engine's `quietOutput` is on for Hetzner only; AWS's instance still relays the engine's output
     for failures other than its helper's own refusals.
 
-- Phase 2d: the sshd runtime needs root, so a restricted environment has no sshd for `hangar ssh`
+- Phase 2d: the sshd runtime needs root, so a restricted environment has no sshd for `islet ssh`
   (phase 2b tests it against an sshd the user starts); sshd also refuses an assigned uid without a
   passwd entry, which shell, run and tcp do not need.
 - Tests (from phase B): some depend on running in file order and fail under `bun test --randomize`
   (the console's NewEnvironment test, the kubernetes fake-API tests, keys.test); they fail with
   vitest's shuffle on master too. `http.test` and `metrics.test` fail when `apps/web/dist` exists.
 - Bundle (from phase B): the components (Node, Python, uv, the agents, T3 Code, gh, glab) are
-  linux-x64 builds, so an arm64 environment gets Hangar's program alone; the arm64 bundle image has
+  linux-x64 builds, so an arm64 environment gets Islet's program alone; the arm64 bundle image has
   been built and inspected but not run on arm64 hardware. musl images (Alpine) are not supported.
 - Phase 2e: one tcp channel (a WebSocket to the control runtime) per preview request; a page of many small
   files pays a handshake each. Pooling channels per token would cut it. Sharing roles (phase 4) should decide
   who may expose ports and make share links (today anyone who may connect).
 - Phase 2b (from 2c): `shell`, `run`, `ssh` and `logs` (the `port` verbs came in 2e) are `planned(...)` lines in
   `apps/cli/src/commands/planned.ts`; each is replaced by its command in place, and `new`, `resume` and
-  `status` then name `hangar shell` as the next step on their own (`workNext`). The old `connect --ssh`
+  `status` then name `islet shell` as the next step on their own (`workNext`). The old `connect --ssh`
   (a direct ssh endpoint with its certificate, `sshArgs` and `writeSshFiles` in
-  `apps/cli/src/commands/env.ts` at abe89cf) went with `connect`; `hangar ssh` brings the direct path back.
+  `apps/cli/src/commands/env.ts` at abe89cf) went with `connect`; `islet ssh` brings the direct path back.
 - CLI (from 2c): every command listed is built. (`webhook` came with phase 5; `provider add` and `storage` with
   phase 6a; the hourly rate in `new` and `pause`, `cost` and `budget` with phase 7; `fork`, `snapshot save|restore|delete`
   and `delete --keep-snapshots` with phase 3; `move`, `network`, `fork --provider`, and inside an environment
-  `network hosts` and `identity token`, with phase 4b.) `hangar init` asks only for
+  `network hosts` and `identity token`, with phase 4b.) `islet init` asks only for
   the image and the user.
   `recreate` (a deleted environment's spec, without its snapshot) left the CLI; the route and the console
   keep it. `list --everyone` (admins) is not in section 2.
-- `hangar server start --local` (from 2c) uses PGlite: one connection, so one person on one machine. Outside
+- `islet server start --local` (from 2c) uses PGlite: one connection, so one person on one machine. Outside
   a checkout it mounts the published bundle image, which is not published yet (it says so and stops before
   serving; `--bundle` names another). Each CLI provider call now loads the CLI's command tree first, about
   25 ms more per verb than the old provider binary. Its Docker provider has no egress control, so only the
   `open` network profile is mapped: a spec asking for `restricted` is refused before create, not run open.
-- `hangar list --all` (from 2c) adds the deleted environments a snapshot can bring back and, since phase 4,
+- `islet list --all` (from 2c) adds the deleted environments a snapshot can bring back and, since phase 4,
   environments shared with you; plain `list` asks for your own only (`scope=own`).
-- Phase 2b (from 2c review): inside an environment the user CLI cannot sign in by itself. HANGAR_URL is in
+- Phase 2b (from 2c review): inside an environment the user CLI cannot sign in by itself. ISLET_URL is in
   hooks', runtimes' and login shells' environments (not `docker exec`'s), and the environment credential
-  only reaches `/v1/environment/*`; `hangar status` there needs `hangar login`, or a route that lets the
+  only reaches `/v1/environment/*`; `islet status` there needs `islet login`, or a route that lets the
   environment read itself.
 - Contract (found in the 2c review, same on master, not reproduced in 2c): on Docker, a remoteUser uid with no passwd entry (uid 1000 in
   a plain image) gets HOME=/ and boot fails with EACCES on `mkdir /.local`; Kubernetes restricted passes.
@@ -1526,14 +1526,14 @@ Found in review, not blocking, each owned by the phase named:
   fork"), where it differs from section 19:
   - The peer channel is Noise_KK_25519_AESGCM_SHA256, not ChaChaPoly: WebCrypto has AES-GCM, and the bundle adds
     no dependency for it.
-  - The identity token file is `/run/hangar/identity/token` (`HANGAR_IDENTITY_TOKEN_FILE`), not
-    `$HANGAR_HOME/identity/token` (`$HANGAR_HOME` is the read-only bundle), and is for the audience `hangar`,
+  - The identity token file is `/run/islet/identity/token` (`ISLET_IDENTITY_TOKEN_FILE`), not
+    `$ISLET_HOME/identity/token` (`$ISLET_HOME` is the read-only bundle), and is for the audience `islet`,
     refreshed when 5 minutes of it remain; other audiences come from the broker each time.
   - The identity subject is the owner and the envId (`env:<owner>/<envId>`), not the name, so a name reused after a
     delete does not inherit a trust policy written for the old environment, and a rename keeps it; the name is the
     `env_name` claim.
-  - `HANGAR_PEERS` is always set (the file is always written), whether or not `/etc/hosts` is too.
-  - A move to another region of the same provider is refused with a pointer at `hangar fork --region`: one
+  - `ISLET_PEERS` is always set (the file is always written), whether or not `/etc/hosts` is too.
+  - A move to another region of the same provider is refused with a pointer at `islet fork --region`: one
     provider cannot hold one envId twice while the target starts.
   - A move onto ssh from another provider is refused (`unsupported`): ssh envIds name their host. Fork there.
     Moving off ssh works: providers say which envIds they adopt (`envIds`: the ssh form too, and how long), and

@@ -4,18 +4,18 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
-import { resolveSpec } from "@hangar/core";
-import { cliClient, inProcessClient, runConformance, runContractConformance, runCrossProviderConformance, waitForState } from "@hangar/provider-kit";
+import { resolveSpec } from "@islet/core";
+import { cliClient, inProcessClient, runConformance, runContractConformance, runCrossProviderConformance, waitForState } from "@islet/provider-kit";
 import { memoryProvider } from "../../memory/src/index.ts";
 import { buildBundle } from "../../../packages/bundle/src/build.ts";
-import type { VerbResponse } from "@hangar/protocol";
+import type { VerbResponse } from "@islet/protocol";
 import { parseEnvId, sshProvider, type SshConfigInput } from "./index.ts";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 
 const dockerAvailable = spawnSync("docker", ["info", "--format", "{{.ServerVersion}}"], { encoding: "utf8" }).status === 0;
 if (!dockerAvailable) console.warn("skipping ssh provider e2e tests: `docker info` failed (no docker daemon)");
 
-const HOST_IMAGE = "hangar-test-ssh-host:dev";
+const HOST_IMAGE = "islet-test-ssh-host:dev";
 const HOST_DOCKERFILE = `FROM mirror.gcr.io/library/debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-server docker.io && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd
 COPY --chmod=755 <<'EOF' /start.sh
@@ -30,11 +30,11 @@ EOF
 CMD ["/start.sh"]
 `;
 const tag = randomBytes(3).toString("hex");
-const prefix = `hangar-test-ssh-${tag}`;
+const prefix = `islet-test-ssh-${tag}`;
 const echoBundle = join(import.meta.dirname, "..", "..", "docker", "test", "fixture-bundle");
 const sshdBundle = join(import.meta.dirname, "..", "test", "sshd-bundle");
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
-const dir = mkdtempSync(join(tmpdir(), "hangar-test-ssh-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-test-ssh-"));
 const logger = silentLogger;
 
 const hosts: { name: string; container: string; port: number }[] = [];
@@ -99,7 +99,7 @@ describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", () => {
   it("passes conformance over the CLI transport", async () => {
     const configFile = join(dir, "config.json");
     writeFileSync(configFile, JSON.stringify(base));
-    const client = cliClient([process.execPath, join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts"), "provider", "serve", "ssh"], { env: { ...process.env, HANGAR_SSH_CONFIG: configFile }, timeoutMs: 120_000 });
+    const client = cliClient([process.execPath, join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts"), "provider", "serve", "ssh"], { env: { ...process.env, ISLET_SSH_CONFIG: configFile }, timeoutMs: 120_000 });
     const { spec } = resolveSpec({ defaults: { image: "mirror.gcr.io/library/busybox" } });
     const results = await runConformance(client, { spec, runtimes: [{ name: "echo" }], checkConnect, timeoutMs: 60_000 });
     expect(results.filter((r) => !r.ok)).toEqual([]);
@@ -118,9 +118,9 @@ describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", () => {
 
   it("meets the environment contract with the real bundle, checked from inside", async () => {
     // The hosts share this machine's Docker daemon, so a bundle built here is at the same path for them.
-    const out = mkdtempSync(join(tmpdir(), "hangar-test-ssh-bundle-"));
+    const out = mkdtempSync(join(tmpdir(), "islet-test-ssh-bundle-"));
     await buildBundle({ agents: [], t3: false, python: false, forgeClis: false, outDir: out });
-    const client = inProcessClient(sshProvider({ ...base, bundleDir: join(out, "opt", "hangar"), region: "eu-de" }, { logger }));
+    const client = inProcessClient(sshProvider({ ...base, bundleDir: join(out, "opt", "islet"), region: "eu-de" }, { logger }));
     const { spec } = resolveSpec({ defaults: { image: "mirror.gcr.io/library/debian:bookworm-slim", remoteUser: "dev" } });
     const exec = async (envId: string, argv: string[]) => {
       const r = spawnSync("docker", ["exec", `${prefix}-${parseEnvId(envId)!.inner}`, ...argv], { encoding: "utf8" });
@@ -138,7 +138,7 @@ describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", () => {
     }
     expect(status).toMatchObject({ state: "ready", running: [{ name: "control", kind: "ws", healthy: true }] });
     expect((await client.call("connect", { envId })).endpoints.map((e) => e.runtime)).toEqual(["control"]);
-    const uid = await exec(envId, ["sh", "-c", 'for p in /proc/[0-9]*; do case "$(tr "\\0" " " < $p/cmdline 2>/dev/null)" in *"$1$2"*) awk "/^Uid:/ {print \\$2}" $p/status;; esac; done | sort -u', "sh", "linux-x64/ha", "ngar environment control"]);
+    const uid = await exec(envId, ["sh", "-c", 'for p in /proc/[0-9]*; do case "$(tr "\\0" " " < $p/cmdline 2>/dev/null)" in *"$1$2"*) awk "/^Uid:/ {print \\$2}" $p/status;; esac; done | sort -u', "sh", "linux-x64/is", "let environment control"]);
     expect(uid.stdout.trim()).toBe((await exec(envId, ["id", "-u", "dev"])).stdout.trim());
     await client.call("delete", { envId });
     rmSync(out, { recursive: true, force: true });
@@ -155,7 +155,7 @@ describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", () => {
     const caKey = join(dir, "ca");
     execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", caKey]);
     const client = inProcessClient(sshProvider({ ...base, bundleDir: sshdBundle, caKey }, { logger }));
-    const spec = { image: HOST_IMAGE, remoteUser: "dev", customizations: { hangar: { schemaVersion: 1 as const } } };
+    const spec = { image: HOST_IMAGE, remoteUser: "dev", customizations: { islet: { schemaVersion: 1 as const } } };
     const { envId } = await client.call("create", { requestId: `${prefix}-sshd`, owner: "alice", spec, specHash: "sha256:e2e", runtimes: [{ name: "sshd" }] });
     await waitForState(client, envId, ["ready"], { timeoutMs: 60_000 });
     const { endpoints } = await client.call("connect", { envId });

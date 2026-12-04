@@ -2,8 +2,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import type { ComponentName } from "@hangar/protocol";
-import { neededComponents } from "@hangar/core";
+import type { ComponentName } from "@islet/protocol";
+import { neededComponents } from "@islet/core";
 import { profileScript } from "./bootstrap.ts";
 import { componentDirs, componentPath, componentStatus, componentsText, parseDetected, selectComponents, type BundleComponent } from "./components.ts";
 import { bundlePaths } from "./paths.ts";
@@ -13,7 +13,7 @@ const ENTRIES: Record<ComponentName, [string, string?]> = { node: ["bin/node", "
 
 /** A bundle home with the given components present on disk. */
 function bundle(present: readonly ComponentName[]) {
-  const home = mkdtempSync(join(tmpdir(), "hangar-components-"));
+  const home = mkdtempSync(join(tmpdir(), "islet-components-"));
   const components = (Object.keys(RANGES) as ComponentName[]).map((name): BundleComponent => {
     const [entry, bin] = ENTRIES[name];
     if (present.includes(name)) {
@@ -57,12 +57,12 @@ describe("component selection", () => {
     expect(choices[1]!.note).toBe("neither the image nor the bundle has codex");
   });
 
-  it("follows customizations.hangar.tools: bundle goes ahead of the image on PATH, image wins at any version", () => {
+  it("follows customizations.islet.tools: bundle goes ahead of the image on PATH, image wins at any version", () => {
     const { home, components } = bundle(ALL);
     const choices = selectComponents({ home, needed: ["node", "python", "uv"], bundle: components, image, tools: { node: "image", python: "bundle" } });
     expect(choices.map(componentStatus)).toMatchObject([
-      { name: "node", source: "image", path: "/usr/bin/node", note: "forced by customizations.hangar.tools; >=22.18 is expected" },
-      { name: "python", source: "bundle", note: "forced by customizations.hangar.tools" },
+      { name: "node", source: "image", path: "/usr/bin/node", note: "forced by customizations.islet.tools; >=22.18 is expected" },
+      { name: "python", source: "bundle", note: "forced by customizations.islet.tools" },
       { name: "uv", source: "bundle" },
     ]);
     expect(componentPath("/usr/bin", home, componentDirs(choices))).toBe(`${home}/components/python/bin:/usr/bin:${home}/components/uv/bin`);
@@ -76,7 +76,7 @@ describe("component selection", () => {
   });
 
   it("drops bundle dirs an earlier start left on PATH", () => {
-    expect(componentPath("/opt/hangar/components/node/bin:/usr/bin:/opt/hangar/tools/bin", "/opt/hangar", { head: [], tail: ["/opt/hangar/components/uv/bin"] })).toBe("/usr/bin:/opt/hangar/components/uv/bin");
+    expect(componentPath("/opt/islet/components/node/bin:/usr/bin:/opt/islet/tools/bin", "/opt/islet", { head: [], tail: ["/opt/islet/components/uv/bin"] })).toBe("/usr/bin:/opt/islet/components/uv/bin");
   });
 
   it("needs python and uv always, and a runtime's components only when it is requested (node with the agents)", () => {
@@ -90,8 +90,8 @@ describe("component selection", () => {
   it("writes components.txt for the sh side and a login profile with the same PATH order", () => {
     const { components } = bundle([]);
     expect(componentsText(components.slice(0, 2))).toBe("node >=22.18\nt3 =0.1.13-dev.abc\n");
-    const profile = profileScript(bundlePaths({ HANGAR_HOME: "/opt/hangar" }), { head: ["/opt/hangar/components/python/bin"], tail: ["/opt/hangar/components/uv/bin"], forge: false });
-    expect(profile).toContain(`PATH='/opt/hangar/components/python/bin:'"$PATH"':/opt/hangar/components/uv/bin'`);
-    expect(profileScript(bundlePaths({ HANGAR_HOME: "/opt/hangar" }), { head: [], tail: [], forge: false })).not.toContain("PATH");
+    const profile = profileScript(bundlePaths({ ISLET_HOME: "/opt/islet" }), { head: ["/opt/islet/components/python/bin"], tail: ["/opt/islet/components/uv/bin"], forge: false });
+    expect(profile).toContain(`PATH='/opt/islet/components/python/bin:'"$PATH"':/opt/islet/components/uv/bin'`);
+    expect(profileScript(bundlePaths({ ISLET_HOME: "/opt/islet" }), { head: [], tail: [], forge: false })).not.toContain("PATH");
   });
 });

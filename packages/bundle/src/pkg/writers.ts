@@ -2,7 +2,7 @@ import type { PkgCredentials } from "./config.ts";
 
 /**
  * Tool configs as text. Each takes the file's current text (ours on tmpfs, else the user's own) and
- * returns it with Hangar's keys set and everything else kept, so rewriting is idempotent and a user's
+ * returns it with Islet's keys set and everything else kept, so rewriting is idempotent and a user's
  * `npm config set` or their own ~/.npmrc survives.
  */
 
@@ -10,7 +10,7 @@ export const pypiIndex = (url: string, repo: string) => `${url}/api/pypi/${repo}
 export const npmRegistry = (url: string, repo: string) => `${url}/api/npm/${repo}/`;
 export const goProxy = (url: string, repo: string) => `${url}/api/go/${repo}`;
 
-const MARK = "# hangar";
+const MARK = "# islet";
 
 /** INI `[section] key = value` set in place (undefined removes the key); other sections, keys and comments are kept. */
 export function setIni(existing: string | undefined, section: string, values: Record<string, string | undefined>): string {
@@ -76,7 +76,7 @@ export function uvToml(existing: string | undefined, index: string): string {
   }
   endBlock();
   const body = kept.join("\n").replace(/\s+$/, "");
-  return `${body ? `${body}\n\n` : ""}[[index]] ${MARK}: Artifactory, the only index\nname = "hangar"\nurl = ${JSON.stringify(index)}\ndefault = true\n`;
+  return `${body ? `${body}\n\n` : ""}[[index]] ${MARK}: Artifactory, the only index\nname = "islet"\nurl = ${JSON.stringify(index)}\ndefault = true\n`;
 }
 
 /** .npmrc: `registry`, the token for every npm repository on the host, and the CA; other lines kept. */
@@ -141,7 +141,7 @@ export function goEnv(existing: string | undefined, proxy: string): string {
 const xml = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /** The repository id `find` tells Maven users to give a non-default repository: unmirrored, with the credential. */
-export const MAVEN_EXTRA = "hangar-extra";
+export const MAVEN_EXTRA = "islet-extra";
 
 /**
  * Maven global settings (MAVEN_ARGS --global-settings). Maven merges the user's ~/.m2/settings.xml over
@@ -149,13 +149,13 @@ export const MAVEN_EXTRA = "hangar-extra";
  */
 export function mavenSettings(url: string, repo: string, credentials: PkgCredentials | undefined): string {
   const server = (id: string) => `    <server>\n      <id>${id}</id>\n      <username>${xml(credentials!.username ?? "token")}</username>\n      <password>${xml(credentials!.token)}</password>\n    </server>`;
-  const servers = credentials ? `\n  <servers>\n${server("hangar")}\n${server(MAVEN_EXTRA)}\n  </servers>` : "";
+  const servers = credentials ? `\n  <servers>\n${server("islet")}\n${server(MAVEN_EXTRA)}\n  </servers>` : "";
   return `<?xml version="1.0" encoding="UTF-8"?>
-<!-- Written by hangar package: every Maven repository but ${MAVEN_EXTRA} is mirrored by Artifactory's ${xml(repo)}. -->
+<!-- Written by islet package: every Maven repository but ${MAVEN_EXTRA} is mirrored by Artifactory's ${xml(repo)}. -->
 <settings xmlns="http://maven.apache.org/SETTINGS/1.2.0">${servers}
   <mirrors>
     <mirror>
-      <id>hangar</id>
+      <id>islet</id>
       <mirrorOf>*,!${MAVEN_EXTRA}</mirrorOf>
       <url>${xml(`${url}/${repo}`)}</url>
     </mirror>
@@ -164,7 +164,7 @@ export function mavenSettings(url: string, repo: string, credentials: PkgCredent
 `;
 }
 
-/** What in the user's own settings.xml takes precedence over Hangar's global one (Maven lets user settings win). */
+/** What in the user's own settings.xml takes precedence over Islet's global one (Maven lets user settings win). */
 export function mavenOverrides(userSettings: string): string[] {
   const text = userSettings.replace(/<!--[\s\S]*?-->/g, "");
   const field = (block: string, tag: string) => new RegExp(`<${tag}>\\s*([^<]*?)\\s*</${tag}>`).exec(block)?.[1] ?? "";
@@ -172,19 +172,19 @@ export function mavenOverrides(userSettings: string): string[] {
   for (const [block] of text.matchAll(/<mirror>[\s\S]*?<\/mirror>/g)) {
     const id = field(block, "id");
     const of = field(block, "mirrorOf").split(",").map((entry) => entry.trim());
-    if (id === "hangar") found.push("a <mirror> with id hangar replaces Hangar's");
-    else if (of.some((entry) => ["*", "external:*", "external:http:*", "central"].includes(entry))) found.push(`mirror ${id || "(no id)"} (mirrorOf ${of.join(",")}) is used instead of Hangar's`);
+    if (id === "islet") found.push("a <mirror> with id islet replaces Islet's");
+    else if (of.some((entry) => ["*", "external:*", "external:http:*", "central"].includes(entry))) found.push(`mirror ${id || "(no id)"} (mirrorOf ${of.join(",")}) is used instead of Islet's`);
   }
   for (const [block] of text.matchAll(/<server>[\s\S]*?<\/server>/g)) {
     const id = field(block, "id");
-    if (id === "hangar" || id === MAVEN_EXTRA) found.push(`a <server> with id ${id} replaces Hangar's Artifactory credential`);
+    if (id === "islet" || id === MAVEN_EXTRA) found.push(`a <server> with id ${id} replaces Islet's Artifactory credential`);
   }
   return found;
 }
 
 /** deb822 source for the Artifactory Debian repository, signed by the operator's key or the system keyring. */
-export function aptSources(url: string, repo: string, suite: string, components: readonly string[], signedBy: string | undefined, comment = "the only apt source; the image's own are moved aside (*.hangar-disabled)"): string {
-  return `# Written by hangar package: ${comment}.
+export function aptSources(url: string, repo: string, suite: string, components: readonly string[], signedBy: string | undefined, comment = "the only apt source; the image's own are moved aside (*.islet-disabled)"): string {
+  return `# Written by islet package: ${comment}.
 Types: deb
 URIs: ${url}/${repo}
 Suites: ${suite}
@@ -198,8 +198,8 @@ export function aptAuth(host: string, credentials: PkgCredentials | undefined): 
 
 export function yumRepo(url: string, repo: string, credentials: PkgCredentials | undefined, gpgKey: string | undefined, cacert: string | undefined, extra?: { id: string; includepkgs: readonly string[] }): string {
   const header = extra
-    ? `# Written by hangar package install for one install, then removed: only ${extra.includepkgs.join(" ")} may come from ${repo}.\n[${extra.id}]\nname=Artifactory ${repo} (hangar package install)\nbaseurl=${url}/${repo}\nenabled=0\nincludepkgs=${extra.includepkgs.join(" ")}`
-    : `# Written by hangar package: the only yum/dnf repository; the image's own are moved aside (*.hangar-disabled).\n[hangar-${repo}]\nname=Artifactory ${repo}\nbaseurl=${url}/${repo}\nenabled=1`;
+    ? `# Written by islet package install for one install, then removed: only ${extra.includepkgs.join(" ")} may come from ${repo}.\n[${extra.id}]\nname=Artifactory ${repo} (islet package install)\nbaseurl=${url}/${repo}\nenabled=0\nincludepkgs=${extra.includepkgs.join(" ")}`
+    : `# Written by islet package: the only yum/dnf repository; the image's own are moved aside (*.islet-disabled).\n[islet-${repo}]\nname=Artifactory ${repo}\nbaseurl=${url}/${repo}\nenabled=1`;
   return `${header}
 ${gpgKey ? `gpgcheck=1\ngpgkey=file://${gpgKey}` : "gpgcheck=1"}
 ${credentials ? `username=${credentials.username ?? "token"}\npassword=${credentials.token}\n` : ""}${cacert ? `sslcacert=${cacert}\n` : ""}`;
@@ -210,7 +210,7 @@ ${credentials ? `username=${credentials.username ?? "token"}\npassword=${credent
  * apt applies a package's own stanza before `Package: *`.
  */
 export function aptPin(release: string, packages: readonly string[]): string {
-  return `# Written by hangar package install for one install, then removed.
+  return `# Written by islet package install for one install, then removed.
 Package: ${packages.join(" ")}
 Pin: release ${release}
 Pin-Priority: 990

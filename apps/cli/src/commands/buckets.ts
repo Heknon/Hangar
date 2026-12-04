@@ -1,20 +1,20 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { StoreView, switchValue, type StoreUpdate } from "@hangar/protocol";
+import { StoreView, switchValue, type StoreUpdate } from "@islet/protocol";
 import { clientFor } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { interactive, json, next, UsageError, type Ctx } from "../io.ts";
 import type { Command } from "../registry.ts";
 
 /**
- * `hangar bucket update <name>`: a snapshot bucket of your own (PATCH /v1/stores/{name}), for keys rotated at the
+ * `islet bucket update <name>`: a snapshot bucket of your own (PATCH /v1/stores/{name}), for keys rotated at the
  * bucket, or a moved endpoint. The broker tests the bucket with what is given (a put, get and delete) before it
  * saves anything; snapshots it kept because the bucket could not be reached can then be deleted again.
  */
-const bucketUpdateUsage = `usage: hangar bucket update <name> [options]
+const bucketUpdateUsage = `usage: islet bucket update <name> [options]
 
 Change one of your snapshot buckets: new keys (rotated at the bucket), or a
-new endpoint or region. Hangar tries a put, a get and a delete with what you
+new endpoint or region. Islet tries a put, a get and a delete with what you
 give before it saves anything; a value you leave out stays as it is. The
 bucket and folder of one that holds snapshots cannot change.
 
@@ -73,7 +73,7 @@ async function bucketUpdate(argv: string[], ctx: Ctx): Promise<number> {
   if (!Object.keys(body).length) throw new UsageError("nothing to change: give new keys or settings", bucketUpdateUsage);
   const saved = await clientFor(ctx).json(StoreView.loose(), "PATCH", `/v1/stores/${encodeURIComponent(name!)}`, { body, query: { org: values.org } });
   if (values.json) ctx.out(json(saved));
-  else ctx.out(`bucket ${saved.name} updated: it worked with what you gave (a put, a get and a delete)\n${next("hangar storage, to delete snapshots kept while it could not be reached")}`);
+  else ctx.out(`bucket ${saved.name} updated: it worked with what you gave (a put, a get and a delete)\n${next("islet storage, to delete snapshots kept while it could not be reached")}`);
   return 0;
 }
 

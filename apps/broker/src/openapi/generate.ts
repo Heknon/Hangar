@@ -18,7 +18,7 @@ export function generated(): Record<string, string> {
   return {
     "docs/api/openapi.json": `${JSON.stringify(document, null, 2)}\n`,
     "packages/sdk/src/generated.ts": typescript(doc),
-    "sdks/python/hangar_sdk/_generated.py": python(doc),
+    "sdks/python/islet_sdk/_generated.py": python(doc),
     "sdks/terraform/internal/client/generated.go": go(doc),
   };
 }

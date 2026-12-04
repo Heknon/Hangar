@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync } from "node:fs";
-import { ECOSYSTEMS, type EnvironmentArtifactory, type OperatorEnvironment } from "@hangar/protocol";
-import { fillPlaceholders } from "@hangar/core";
+import { ECOSYSTEMS, type EnvironmentArtifactory, type OperatorEnvironment } from "@islet/protocol";
+import { fillPlaceholders } from "@islet/core";
 import type { UserInfo } from "../user.ts";
 import { artifactoryClient } from "./client.ts";
 import { pkgEnv, usable, writePrivate, type OsPackages, type PkgConfig, type PkgPaths } from "./config.ts";
@@ -25,7 +25,7 @@ export interface Packages {
   osPackages: OsPackages;
 }
 
-/** Bootstrap's packages step: the CA, the OS package rule (sudo), and hangar package's config. Tool configs follow in `configure`. */
+/** Bootstrap's packages step: the CA, the OS package rule (sudo), and islet package's config. Tool configs follow in `configure`. */
 export function preparePackages(options: PackagesOptions): Packages {
   const { operator, user, isRoot, paths, log } = options;
   const owner = { uid: user.uid, gid: user.gid };

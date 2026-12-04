@@ -1,18 +1,18 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { testBroker, TOKENS } from "../../../broker/src/testkit.ts";
 import { cli } from "../test-helpers.ts";
 
-/** hangar webhook add, list, test, deliveries, redeliver, rotate and remove, against a real broker and receiver. */
+/** islet webhook add, list, test, deliveries, redeliver, rotate and remove, against a real broker and receiver. */
 
 let t: Awaited<ReturnType<typeof testBroker>>;
 let receiver: Server;
 let url = "";
 let status = 204;
-const as = (token: string) => ({ env: { HANGAR_URL: t.url, HANGAR_TOKEN: token } });
+const as = (token: string) => ({ env: { ISLET_URL: t.url, ISLET_TOKEN: token } });
 
 beforeAll(async () => {
   receiver = createServer((req, res) => (req.resume(), req.on("end", () => res.writeHead(status).end())));
@@ -25,12 +25,12 @@ afterAll(async () => {
   await new Promise((done) => receiver.close(done));
 });
 
-describe("hangar webhook", () => {
+describe("islet webhook", () => {
   it("adds one, printing its secret once, lists it, tests it, and shows and resends its deliveries", async () => {
     const added = await cli(["webhook", "add", url, "--events", "env.ready,env.failed", "--events", "env.deleted", "--description", "ops"], as(TOKENS.alice));
     expect(added.code, added.err).toBe(0);
     const id = /^webhook (wh-\S+) sends env\.ready, env\.failed, env\.deleted to /.exec(added.out)![1]!;
-    expect(added.out).toMatch(/\nsecret whsec_\S+\nThis secret is shown once\. Your receiver checks X-Hangar-Signature with it\.\nnext: hangar webhook test wh-\S+\n$/);
+    expect(added.out).toMatch(/\nsecret whsec_\S+\nThis secret is shown once\. Your receiver checks X-Islet-Signature with it\.\nnext: islet webhook test wh-\S+\n$/);
 
     const listed = await cli(["webhook", "list"], as(TOKENS.alice));
     expect(listed.out).toMatch(new RegExp(`^ID\\s+OWNER\\s+URL\\s+EVENTS\\s+LAST DELIVERY\\n${id}\\s+alice\\s+${url.replace(/[.]/g, "\\.")}\\s+env\\.ready,env\\.failed,env\\.deleted\\s+-\\n$`));
@@ -42,16 +42,16 @@ describe("hangar webhook", () => {
 
     status = 503;
     const failed = await cli(["webhook", "test", id], as(TOKENS.alice));
-    expect([failed.code, failed.out]).toEqual([1, expect.stringMatching(/\nresult    failed: answered 503\n.*next: check the receiver, then hangar webhook test wh-/s)]);
+    expect([failed.code, failed.out]).toEqual([1, expect.stringMatching(/\nresult    failed: answered 503\n.*next: check the receiver, then islet webhook test wh-/s)]);
     const tests = await cli(["webhook", "deliveries", id], as(TOKENS.alice));
     // A failed test is not sent again: a new test is.
-    expect(tests.out).toMatch(/^DELIVERY\s+EVENT\s+ATTEMPTS\s+RESULT\s+WHEN\nwhd-\S+\s+webhook\.test\s+1\s+failed: answered 503\s+\d+s ago\nwhd-\S+\s+webhook\.test\s+1\s+delivered 204\s+\d+s ago\nnext: hangar webhook test wh-\S+\n$/);
+    expect(tests.out).toMatch(/^DELIVERY\s+EVENT\s+ATTEMPTS\s+RESULT\s+WHEN\nwhd-\S+\s+webhook\.test\s+1\s+failed: answered 503\s+\d+s ago\nwhd-\S+\s+webhook\.test\s+1\s+delivered 204\s+\d+s ago\nnext: islet webhook test wh-\S+\n$/);
     // An event the receiver failed waits for its next attempt; it is the one to send again.
     await t.broker.webhooks.emit("alice", "env.ready", { environment: { envId: "env-cli" } });
     await t.broker.webhooks.deliverDue(100);
     const log = await cli(["webhook", "deliveries", id], as(TOKENS.alice));
-    expect(log.out).toMatch(/^DELIVERY\s+EVENT\s+ATTEMPTS\s+RESULT\s+WHEN\nwhd-\S+\s+env\.ready\s+1\s+retrying: answered 503\s+\d+s ago\n.*next: hangar webhook redeliver wh-\S+ whd-\S+\n$/s);
-    const stuck = /next: hangar webhook redeliver \S+ (whd-\S+)/.exec(log.out)![1]!;
+    expect(log.out).toMatch(/^DELIVERY\s+EVENT\s+ATTEMPTS\s+RESULT\s+WHEN\nwhd-\S+\s+env\.ready\s+1\s+retrying: answered 503\s+\d+s ago\n.*next: islet webhook redeliver wh-\S+ whd-\S+\n$/s);
+    const stuck = /next: islet webhook redeliver \S+ (whd-\S+)/.exec(log.out)![1]!;
     status = 200;
     expect(await cli(["webhook", "redeliver", id, stuck], as(TOKENS.alice))).toMatchObject({ code: 0, out: `${stuck} delivered 200\n` });
 
@@ -63,7 +63,7 @@ describe("hangar webhook", () => {
     expect(await cli(["webhook", "test", id], as(TOKENS.bob))).toMatchObject({ code: 3, err: `error not_found: no webhook ${id}\n` });
     expect(await cli(["webhook", "remove", id], as(TOKENS.alice))).toMatchObject({ code: 2, err: expect.stringContaining("pass --yes when there is no terminal") });
     expect(JSON.parse((await cli(["webhook", "remove", id, "--yes", "--json"], as(TOKENS.alice))).out)).toEqual({ id, removed: true });
-    expect((await cli(["webhook", "list"], as(TOKENS.alice))).err).toBe("you have no webhooks\nnext: hangar webhook add <url> --events env.ready,env.failed\n");
+    expect((await cli(["webhook", "list"], as(TOKENS.alice))).err).toBe("you have no webhooks\nnext: islet webhook add <url> --events env.ready,env.failed\n");
   });
 
   it("refuses unknown events and a missing --events before calling the broker, and says why the broker refuses a URL", async () => {

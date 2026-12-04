@@ -1,8 +1,8 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { Policy, type Readiness } from "@hangar/protocol";
-import { capturingLogger, LEAK_SECRETS } from "@hangar/telemetry/testing";
+import { Policy, type Readiness } from "@islet/protocol";
+import { capturingLogger, LEAK_SECRETS } from "@islet/telemetry/testing";
 import { testBroker, testDb, testPolicy } from "../testkit.ts";
 import type { Db } from "./db.ts";
 import { filesystemStore, type SnapshotStore } from "./snapshot-store.ts";
@@ -61,7 +61,7 @@ describe("GET /readyz", () => {
   it("is not ready when Postgres fails or does not answer within a second, and reuses one answer for five seconds", async () => {
     let now = Date.parse("2026-11-28T10:00:00Z");
     const db = flakyDb();
-    const t = await testBroker({ db, now: () => now, env: { HANGAR_METRICS_TOKEN: METRICS_TOKEN }, config: { telemetry: { metrics: { tokenEnv: "HANGAR_METRICS_TOKEN" } } } });
+    const t = await testBroker({ db, now: () => now, env: { ISLET_METRICS_TOKEN: METRICS_TOKEN }, config: { telemetry: { metrics: { tokenEnv: "ISLET_METRICS_TOKEN" } } } });
     try {
       db.mode = "down";
       const down = await readyz(t.url, METRICS_TOKEN);
@@ -100,7 +100,7 @@ describe("GET /readyz", () => {
 
   it("reports a failing snapshot store and stays ready, unless readiness.snapshotStore is require; errors only with the token, never with secrets", async () => {
     for (const mode of ["report", "require"] as const) {
-      const t = await testBroker({ policy: withSnapshots(), snapshotStore: failingStore(), env: { HANGAR_METRICS_TOKEN: METRICS_TOKEN }, config: { readiness: { snapshotStore: mode }, telemetry: { metrics: { tokenEnv: "HANGAR_METRICS_TOKEN" } } } });
+      const t = await testBroker({ policy: withSnapshots(), snapshotStore: failingStore(), env: { ISLET_METRICS_TOKEN: METRICS_TOKEN }, config: { readiness: { snapshotStore: mode }, telemetry: { metrics: { tokenEnv: "ISLET_METRICS_TOKEN" } } } });
       try {
         const anonymous = await readyz(t.url);
         expect(anonymous.status).toBe(mode === "report" ? 200 : 503);
@@ -164,6 +164,6 @@ describe("GET /readyz", () => {
   });
 
   it("refuses to start when telemetry.metrics.tokenEnv names an empty variable", async () => {
-    await expect(testBroker({ env: {}, config: { telemetry: { metrics: { tokenEnv: "HANGAR_METRICS_TOKEN" } } } })).rejects.toThrow("HANGAR_METRICS_TOKEN is empty");
+    await expect(testBroker({ env: {}, config: { telemetry: { metrics: { tokenEnv: "ISLET_METRICS_TOKEN" } } } })).rejects.toThrow("ISLET_METRICS_TOKEN is empty");
   });
 });

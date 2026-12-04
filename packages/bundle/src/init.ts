@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { durationMs, HangarError } from "@hangar/protocol";
-import { addContext, addEnvironmentNames, addPersonal, capped, contextFromCarrier, createLogger, initTracing, linkTo, registerSecret, TRACING_OFF, withContext, withSpan, type Tracing } from "@hangar/telemetry";
+import { durationMs, IsletError } from "@islet/protocol";
+import { addContext, addEnvironmentNames, addPersonal, capped, contextFromCarrier, createLogger, initTracing, linkTo, registerSecret, TRACING_OFF, withContext, withSpan, type Tracing } from "@islet/telemetry";
 import { ACTIVITY_POLL_MS, pollActivity } from "./activity.ts";
 import { bootstrap, StepFailed, type Snapshotter } from "./bootstrap.ts";
 import { parseInputs, personalNames, type Inputs } from "./inputs.ts";
@@ -17,14 +17,14 @@ const GRACE_MS = 3000;
 const TELEMETRY_FLUSH_MS = 1000;
 const paths = bundlePaths();
 /**
- * The bundle's process log, read by people: `hangar: …` lines on stdout, which the platform collects
+ * The bundle's process log, read by people: `islet: …` lines on stdout, which the platform collects
  * (docker logs, kubectl logs) and providers show in diagnostics. It stays inside the user's own
  * environment, so only secrets are removed; what leaves (OTLP) is the scrubbed, structured channel.
  */
-const logger = createLogger({ service: "hangar-bundle", mode: "local", write: (line) => process.stdout.write(`${line}\n`) });
+const logger = createLogger({ service: "islet-bundle", mode: "local", write: (line) => process.stdout.write(`${line}\n`) });
 /**
  * The image's environment as it started: what hooks and runtimes get. OTEL_* variables in it are the
- * user's, for their own apps; they are taken out of init's own process so Hangar's exporters never read
+ * user's, for their own apps; they are taken out of init's own process so Islet's exporters never read
  * them (headers with a vendor key, a sampler that turns spans off).
  */
 const userProcessEnv: NodeJS.ProcessEnv = { ...process.env };
@@ -38,7 +38,7 @@ let snapshotter: Snapshotter | undefined;
 let inFlight: Promise<unknown> | undefined;
 let tracing: Tracing = TRACING_OFF;
 /** Enough for a snapshot within the providers' stop grace period. */
-const SNAPSHOT_ON_STOP_MS = Number(process.env.HANGAR_SNAPSHOT_TIMEOUT_MS ?? 20_000);
+const SNAPSHOT_ON_STOP_MS = Number(process.env.ISLET_SNAPSHOT_TIMEOUT_MS ?? 20_000);
 /** On tmpfs that survives a container restart in the same pod: the traceparent a boot already used. */
 const TRACE_MARKER = join(paths.run, ".traceparent-used");
 
@@ -53,20 +53,20 @@ const snapshot = (reason: "pause" | "periodic") => {
   if (!snapshotter) return Promise.resolve();
   return takeInTurn(reason).then(
     () => logger.info("Snapshot uploaded"),
-    (error: unknown) => logger.warn("Snapshot failed; the next one tries again", { error: HangarError.wrap(error) }),
+    (error: unknown) => logger.warn("Snapshot failed; the next one tries again", { error: IsletError.wrap(error) }),
   );
 };
 
 // The broker's requests for a snapshot now (a named one, a fork's), through the control runtime.
 serveSnapshotRequests(join(paths.control, "snapshots"), async () => {
-  if (shuttingDown) throw new HangarError("conflict", "the environment is stopping");
-  if (!snapshotter) throw new HangarError("conflict", "the environment is not ready, or snapshots are off");
+  if (shuttingDown) throw new IsletError("conflict", "the environment is stopping");
+  if (!snapshotter) throw new IsletError("conflict", "the environment is not ready, or snapshots are off");
   return takeInTurn("manual");
 }, {
   report: (event, error) => {
     if (event === "uploaded") logger.info("A requested snapshot was uploaded");
-    else if (event === "failed") logger.warn("A requested snapshot failed", { error: HangarError.wrap(error) });
-    else logger.warn("Reading snapshot requests failed", { error: HangarError.wrap(error) });
+    else if (event === "failed") logger.warn("A requested snapshot failed", { error: IsletError.wrap(error) });
+    else logger.warn("Reading snapshot requests failed", { error: IsletError.wrap(error) });
   },
 });
 
@@ -118,9 +118,9 @@ async function waitForInputs(path: string): Promise<Inputs> {
 async function stepMetrics(endpoint: string | undefined) {
   if (!endpoint) return undefined;
   try {
-    const { createMetrics, SECONDS_BUCKETS } = await import("@hangar/telemetry/metrics");
-    const metrics = createMetrics({ service: "hangar-bundle", prometheus: false, otlpEndpoint: endpoint, otlpIntervalMs: 24 * 3600_000, env: {} });
-    const histogram = metrics.histogram("hangar_bootstrap_step_duration_seconds", "How long each bootstrap step took", { unit: "s", buckets: SECONDS_BUCKETS });
+    const { createMetrics, SECONDS_BUCKETS } = await import("@islet/telemetry/metrics");
+    const metrics = createMetrics({ service: "islet-bundle", prometheus: false, otlpEndpoint: endpoint, otlpIntervalMs: 24 * 3600_000, env: {} });
+    const histogram = metrics.histogram("islet_bootstrap_step_duration_seconds", "How long each bootstrap step took", { unit: "s", buckets: SECONDS_BUCKETS });
     return { record: histogram.record, done: () => capped(metrics.shutdown(), TELEMETRY_FLUSH_MS) };
   } catch (error) {
     logger.warn("Bootstrap step metrics are off", { error });
@@ -144,20 +144,20 @@ function traceOf(inputs: Inputs) {
 
 async function main(): Promise<void> {
   for (const dir of [paths.run, paths.logs, paths.activity, paths.control, paths.network, paths.identity]) mkdirSync(dir, { recursive: true });
-  pollActivity({ dir: paths.activity, onActive: (at) => ((lastActive = at), reporter.activity(at)), intervalMs: Number(process.env.HANGAR_ACTIVITY_POLL_MS ?? ACTIVITY_POLL_MS) });
+  pollActivity({ dir: paths.activity, onActive: (at) => ((lastActive = at), reporter.activity(at)), intervalMs: Number(process.env.ISLET_ACTIVITY_POLL_MS ?? ACTIVITY_POLL_MS) });
   reporter.step("inputs");
   let inputs: Inputs;
   try {
     inputs = await waitForInputs(paths.inputs);
   } catch (cause) {
-    const error = HangarError.wrap(cause);
+    const error = IsletError.wrap(cause);
     reporter.fail("inputs", error.message, []);
     logger.error("Reading inputs failed: the provider wrote an invalid inputs.json", { error });
     return;
   }
   secretValues = Object.values(inputs.secrets);
   // Every value the environment was given is a secret of this process: no line, span or report carries it.
-  for (const value of [...secretValues, inputs.hangar?.token]) registerSecret(value);
+  for (const value of [...secretValues, inputs.islet?.token]) registerSecret(value);
   addContext({ env_id: inputs.envId });
   addPersonal(personalNames(inputs));
   addEnvironmentNames([inputs.context?.name]);
@@ -171,15 +171,15 @@ async function main(): Promise<void> {
 
   // Spans and the step metric go only where inputs say, with nothing from the image's env.
   const endpoint = inputs.telemetry?.otlpEndpoint;
-  tracing = await initTracing({ service: "hangar-bundle", endpoint, env: {}, headers: {}, exportTimeoutMs: TELEMETRY_FLUSH_MS });
+  tracing = await initTracing({ service: "islet-bundle", endpoint, env: {}, headers: {}, exportTimeoutMs: TELEMETRY_FLUSH_MS });
   const metrics = await stepMetrics(endpoint);
 
-  const readyTimeoutMs = Number(process.env.HANGAR_READY_TIMEOUT ?? 300) * 1000;
+  const readyTimeoutMs = Number(process.env.ISLET_READY_TIMEOUT ?? 300) * 1000;
   try {
-    snapshotter = await withSpan("bootstrap", { ...traceOf(inputs), attributes: { "hangar.env_id": inputs.envId } }, () =>
+    snapshotter = await withSpan("bootstrap", { ...traceOf(inputs), attributes: { "islet.env_id": inputs.envId } }, () =>
       bootstrap({ inputs, paths, reporter, logger, env: userProcessEnv, readyTimeoutMs, supervised, onStep: (step, seconds, result) => metrics?.record(seconds, { step, result }) }),
     );
-    const interval = inputs.spec.customizations?.hangar?.snapshots?.interval;
+    const interval = inputs.spec.customizations?.islet?.snapshots?.interval;
     if (snapshotter && interval) {
       // Periodic snapshots only while something happened since the last one, so idle environments cost nothing.
       let snapshotAt = "";
@@ -192,7 +192,7 @@ async function main(): Promise<void> {
   } catch (error) {
     if (shuttingDown) return;
     if (!(error instanceof StepFailed)) {
-      const wrapped = HangarError.wrap(error);
+      const wrapped = IsletError.wrap(error);
       reporter.fail(reporter.current.step ?? "bootstrap", wrapped.message, []);
       logger.error("Bootstrap failed", { step: reporter.current.step, error: wrapped });
     }

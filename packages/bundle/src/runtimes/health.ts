@@ -1,5 +1,5 @@
 import { connect } from "node:net";
-import type { RuntimeManifest } from "@hangar/protocol";
+import type { RuntimeManifest } from "@islet/protocol";
 
 function tcp(port: number, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {

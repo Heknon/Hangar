@@ -14,7 +14,7 @@ export type PricingSource = z.infer<typeof PricingSource>;
 export const ProviderPricingSource = z.enum(["live", "bundled"]);
 export type ProviderPricingSource = z.infer<typeof ProviderPricingSource>;
 
-/** Three upper-case letters (ISO 4217). Every amount Hangar shows is in one currency per deployment. */
+/** Three upper-case letters (ISO 4217). Every amount Islet shows is in one currency per deployment. */
 export const Currency = z.string().regex(/^[A-Z]{3}$/);
 
 /** What an estimate priced: the size it assumed (the spec's, or the defaults it says it used), where and how. */
@@ -46,7 +46,7 @@ export const RatesSource = z.enum(["ecb", "fixed"]);
 export type RatesSource = z.infer<typeof RatesSource>;
 
 /**
- * An estimate's amounts as its source priced them, before they were converted to US dollars (Hangar stores and
+ * An estimate's amounts as its source priced them, before they were converted to US dollars (Islet stores and
  * computes every amount in USD): Hetzner's euros, with the rate used.
  */
 export const OriginalAmounts = z.object({

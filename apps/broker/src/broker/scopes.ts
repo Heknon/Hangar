@@ -1,4 +1,4 @@
-import { HangarError, type TokenLimits, type TokenScope } from "@hangar/protocol";
+import { IsletError, type TokenLimits, type TokenScope } from "@islet/protocol";
 import type { Principal } from "./auth.ts";
 
 /**
@@ -125,7 +125,7 @@ export function requiredScope(method: string, route: string): TokenScope | "any"
   return ROUTES[`${method} ${route}`] ?? "admin";
 }
 
-/** Scopes that act on environments: each lets its token see them too, since nothing acts blind (`hangar run --temporary` waits for ready). */
+/** Scopes that act on environments: each lets its token see them too, since nothing acts blind (`islet run --temporary` waits for ready). */
 const SEES: readonly TokenScope[] = ["envs:create", "envs:run", "envs:pause", "envs:delete", "snapshots:write", "zones:request"];
 
 /** Whether the principal's scopes cover `scope`. */
@@ -136,7 +136,7 @@ export function hasScope(user: Principal, scope: TokenScope | "any"): boolean {
 
 export function requireScope(user: Principal, scope: TokenScope | "any", what: string): void {
   if (hasScope(user, scope)) return;
-  throw new HangarError("forbidden", `this token's scopes (${user.scopes!.join(", ")}) do not include ${scope}, which ${what} needs; create a token with it: hangar token create --scope ${scope}`);
+  throw new IsletError("forbidden", `this token's scopes (${user.scopes!.join(", ")}) do not include ${scope}, which ${what} needs; create a token with it: islet token create --scope ${scope}`);
 }
 
 /** Whether an environment is within a token's limits: its template, provider and name prefix. */
@@ -152,13 +152,13 @@ export function withinLimits(limits: TokenLimits | undefined, env: { template?: 
 export function narrower(maker: Principal, scopes: TokenScope[], limits: TokenLimits | undefined): void {
   if (maker.scopes && !maker.scopes.includes("admin")) {
     const extra = scopes.filter((scope) => !maker.scopes!.includes(scope));
-    if (extra.length) throw new HangarError("forbidden", `a token cannot make a token with scopes it does not have (${extra.join(", ")})`, { path: "scopes" });
+    if (extra.length) throw new IsletError("forbidden", `a token cannot make a token with scopes it does not have (${extra.join(", ")})`, { path: "scopes" });
   }
   const from = maker.limits;
   if (!from) return;
   const keeps = (key: "template" | "provider") => !from[key] || limits?.[key] === from[key];
   const prefix = !from.name || (limits?.name !== undefined && limits.name.slice(0, -1).startsWith(from.name.slice(0, -1)));
   if (!keeps("template") || !keeps("provider") || !prefix) {
-    throw new HangarError("forbidden", "a token cannot make a token with wider limits than its own (template, provider, name)", { path: "limits" });
+    throw new IsletError("forbidden", "a token cannot make a token with wider limits than its own (template, provider, name)", { path: "limits" });
   }
 }

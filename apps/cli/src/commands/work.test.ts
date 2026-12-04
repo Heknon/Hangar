@@ -4,24 +4,25 @@ import { createServer, type AddressInfo, type Server as NetServer } from "node:n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { silentLogger } from "@hangar/telemetry";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { silentLogger } from "@islet/telemetry";
 import { assertionVerifier, startControl, type ControlServer } from "../../../../packages/bundle/src/control/server.ts";
 import { GatewayFileConfig } from "../../../broker/src/config.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../../../broker/src/server.ts";
 import { GATEWAY_SECRET, principal, shareEnv, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../../../broker/src/testkit.ts";
 import { hostBlock, loginUser, writeHostBlock } from "./ssh.ts";
 import { coalesce } from "./shell.ts";
+import { unusedPort } from "@islet/core/test-ports";
 
 /**
- * hangar run, shell and ssh as a person runs them: the CLI as its own process (in a real PTY for shell),
+ * islet run, shell and ssh as a person runs them: the CLI as its own process (in a real PTY for shell),
  * against a real broker and gateway, and for each environment the bundle's own control server.
  */
 
 const BIN = join(import.meta.dirname, "..", "bin.ts");
 const hasSetsid = Bun.spawnSync(["setsid", "--help"]).exitCode === 0;
-const dir = mkdtempSync(join(tmpdir(), "hangar-work-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-work-"));
 const controls = new Map<string, ControlServer>();
 /** Environments whose `id` lies, printing ssh options instead of a user name. */
 const lying = new Set<string>();
@@ -41,7 +42,7 @@ const provider = {
       control = startControl({
         port: 0,
         hostname: "127.0.0.1",
-        verify: assertionVerifier({ issuer: "https://hangar.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
+        verify: assertionVerifier({ issuer: "https://islet.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
         env: { PATH: `${lying.has(request.envId) ? `${fakeBin}:` : ""}${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: dir, PS1: "$ " },
         cwd: dir,
         shell: "/bin/sh",
@@ -55,20 +56,11 @@ const provider = {
   },
 };
 
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const probe = createServer();
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as AddressInfo;
-      probe.close(() => resolve(port));
-    });
-  });
-
 const startTheGateway = async () =>
-  startGateway(GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }), { logger: silentLogger });
+  startGateway(GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }), { logger: silentLogger });
 
 beforeAll(async () => {
-  gatewayPort = await freePort();
+  gatewayPort = await unusedPort();
   broker = await startBroker(testConfig(tempDir(), { gatewayUrl: `http://127.0.0.1:${gatewayPort}` }), {
     db: testDb(),
     providers: { local: inProcessClient(provider) },
@@ -89,10 +81,10 @@ afterAll(async () => {
   await broker.close();
 });
 
-const cliEnv = () => ({ ...process.env, HANGAR_URL: broker.url, HANGAR_TOKEN: TOKENS.alice, HOME: dir, HANGAR_CONFIG: join(dir, "config.json") });
+const cliEnv = () => ({ ...process.env, ISLET_URL: broker.url, ISLET_TOKEN: TOKENS.alice, HOME: dir, ISLET_CONFIG: join(dir, "config.json") });
 
 /** The CLI as a process of its own, with pipes. */
-function hangar(args: string[], options: { stdin?: string; signalAfterMs?: number; env?: Record<string, string> } = {}) {
+function islet(args: string[], options: { stdin?: string; signalAfterMs?: number; env?: Record<string, string> } = {}) {
   return new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
     const child = spawn(process.execPath, [BIN, ...args], { env: { ...cliEnv(), ...options.env }, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
@@ -105,7 +97,7 @@ function hangar(args: string[], options: { stdin?: string; signalAfterMs?: numbe
   });
 }
 
-/** The CLI in a real terminal, as a person runs hangar shell. */
+/** The CLI in a real terminal, as a person runs islet shell. */
 function terminal(args: string[]) {
   let output = "";
   const decoder = new TextDecoder();
@@ -126,55 +118,55 @@ function terminal(args: string[]) {
   };
 }
 
-describe("hangar run", () => {
+describe("islet run", () => {
   it("streams stdout and stderr apart and exits with the command's own code", async () => {
-    const result = await hangar(["run", envName, "--", "sh", "-c", "echo out; echo err >&2; exit 5"]);
+    const result = await islet(["run", envName, "--", "sh", "-c", "echo out; echo err >&2; exit 5"]);
     expect(result).toEqual({ code: 5, out: "out\n", err: "err\n" });
   });
 
   it("feeds piped input to the command, with the directory and variables asked for", async () => {
     writeFileSync(join(dir, "marker"), "");
-    const result = await hangar(["run", envId, "--cwd", ".", "--env", "GREETING=hi there", "--", "sh", "-c", 'tr a-z A-Z; echo "$GREETING"; ls marker'], { stdin: "piped in\n" });
+    const result = await islet(["run", envId, "--cwd", ".", "--env", "GREETING=hi there", "--", "sh", "-c", 'tr a-z A-Z; echo "$GREETING"; ls marker'], { stdin: "piped in\n" });
     expect(result).toMatchObject({ code: 0, out: "PIPED IN\nhi there\nmarker\n" });
   });
 
   it("sends Ctrl-C to the command, and stops one at its timeout", async () => {
-    const interrupted = await hangar(["run", envName, "--", "sleep", "30"], { signalAfterMs: 1500 });
+    const interrupted = await islet(["run", envName, "--", "sleep", "30"], { signalAfterMs: 1500 });
     expect(interrupted.code).toBe(130);
-    const timed = await hangar(["run", envName, "--timeout", "1s", "--", "sleep", "30"]);
+    const timed = await islet(["run", envName, "--timeout", "1s", "--", "sleep", "30"]);
     expect(timed.code).toBe(143);
     expect(timed.err).toContain("ran past its timeout (1s)");
   }, 30_000);
 
   it("prints the same lines as the API with --json, and says what is missing", async () => {
-    const result = await hangar(["run", envName, "--json", "--", "sh", "-c", "printf hi; exit 2"]);
+    const result = await islet(["run", envName, "--json", "--", "sh", "-c", "printf hi; exit 2"]);
     const lines = result.out.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
     expect(lines).toEqual([{ channel: "stdout", data: Buffer.from("hi").toString("base64") }, { channel: "exit", code: 2 }]);
     expect(result.code).toBe(2);
-    const missing = await hangar(["run", envName]);
+    const missing = await islet(["run", envName]);
     expect(missing.err).toContain("missing the command: put it after --");
-    const nowhere = await hangar(["run", "no-such-env", "--", "true"]);
+    const nowhere = await islet(["run", "no-such-env", "--", "true"]);
     expect(nowhere.err).toContain("environment no-such-env not found");
     expect(nowhere.code).toBe(3);
     expect(missing.code).toBe(2);
   });
 
   it("asks nothing under --json: a missing environment is a usage error, and the other commands' JSON is JSON only", async () => {
-    const noEnv = await hangar(["run", "--json", "--", "true"]);
+    const noEnv = await islet(["run", "--json", "--", "true"]);
     expect(noEnv.code).toBe(2);
     expect(noEnv.out).toBe("");
-    const shellJson = await hangar(["shell", envName, "--json"]);
+    const shellJson = await islet(["shell", envName, "--json"]);
     expect(shellJson.code).toBe(2);
     expect(shellJson.out).toBe("");
     const key = join(dir, "json_key.pub");
     writeFileSync(key, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJsonJsonJsonJsonJsonJsonJsonJsonJsonJson0000 json@laptop\n");
-    const setup = await hangar(["ssh", "setup", envName, "--key", key, "--config", join(dir, "json_config"), "--json"]);
+    const setup = await islet(["ssh", "setup", envName, "--key", key, "--config", join(dir, "json_config"), "--json"]);
     expect(setup.code).toBe(0);
-    expect(JSON.parse(setup.out)).toMatchObject({ host: `hangar-${envName}`, envId, config: join(dir, "json_config") });
+    expect(JSON.parse(setup.out)).toMatchObject({ host: `islet-${envName}`, envId, config: join(dir, "json_config") });
   });
 });
 
-describe("hangar shell", () => {
+describe("islet shell", () => {
   it("opens a login shell on a terminal of the window's size, follows a resize, and exits with the shell's code", async () => {
     const t = terminal(["shell", envName]);
     await t.until(/[$#] $/, "the prompt");
@@ -268,13 +260,13 @@ describe("hangar shell", () => {
   });
 
   it("refuses to start without a terminal and names the command for that", async () => {
-    const result = await hangar(["shell", envName]);
+    const result = await islet(["shell", envName]);
     expect(result.code).toBe(2);
-    expect(result.err).toContain(`hangar shell needs a terminal; to run one command, use hangar run ${envName} -- <command…>`);
+    expect(result.err).toContain(`islet shell needs a terminal; to run one command, use islet run ${envName} -- <command…>`);
   });
 });
 
-describe("hangar ssh", () => {
+describe("islet ssh", () => {
   let echo: NetServer;
   let echoPort = 0;
   beforeAll(async () => {
@@ -284,11 +276,11 @@ describe("hangar ssh", () => {
   });
   afterAll(() => echo.close());
 
-  it("still runs the ProxyCommand of a Host block an earlier version wrote (hangar --server <name> ssh …)", async () => {
+  it("still runs the ProxyCommand of a Host block an earlier version wrote (islet --server <name> ssh …)", async () => {
     const config = join(dir, "old-config.json");
     writeFileSync(config, JSON.stringify({ current: "work", instances: { work: { url: broker.url, token: TOKENS.alice } } }));
     const result = await new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
-      const env = { ...process.env, HOME: dir, HANGAR_CONFIG: config };
+      const env = { ...process.env, HOME: dir, ISLET_CONFIG: config };
       const child = spawn(process.execPath, [BIN, "--server", "work", "ssh", envId, "--stdio", "--port", String(echoPort)], { env, stdio: ["pipe", "pipe", "pipe"] });
       let out = "";
       let err = "";
@@ -303,13 +295,13 @@ describe("hangar ssh", () => {
   });
 
   it("--stdio carries bytes both ways to a port inside the environment, as ssh's ProxyCommand", async () => {
-    const result = await hangar(["ssh", envName, "--stdio", "--port", String(echoPort)], { stdin: "ssh-2.0-hello\n" });
+    const result = await islet(["ssh", envName, "--stdio", "--port", String(echoPort)], { stdin: "ssh-2.0-hello\n" });
     expect(result).toMatchObject({ code: 0, out: "SSH-2.0-HELLO\n" });
   });
 
   it("--stdio says when no sshd listens, and what to do", async () => {
-    const closed = await freePort();
-    const result = await hangar(["ssh", envName, "--stdio", "--port", String(closed)], { stdin: "" });
+    const closed = await unusedPort();
+    const result = await islet(["ssh", envName, "--stdio", "--port", String(closed)], { stdin: "" });
     expect(result.code).toBe(3);
     expect(result.err).toContain(`nothing listens on port ${closed} inside the environment: the environment has no sshd there; add the sshd runtime`);
   });
@@ -318,17 +310,17 @@ describe("hangar ssh", () => {
     const config = join(dir, "ssh_config");
     writeFileSync(config, "Host other\n  User someone\n");
     const key = join(dir, "id_test.pub");
-    writeFileSync(key, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHangarTestKeyHangarTestKeyHangarTestKey0 test@laptop\n");
+    writeFileSync(key, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIsletTestKeyIsletTestKeyIsletTestKey0 test@laptop\n");
     for (let i = 0; i < 2; i++) {
-      const result = await hangar(["ssh", "setup", envName, "--key", key, "--config", config]);
+      const result = await islet(["ssh", "setup", envName, "--key", key, "--config", config]);
       expect(result.code).toBe(0);
-      expect(result.out).toContain(`added hangar-${envName} to ${config}`);
-      expect(result.out).toContain(`next: ssh hangar-${envName}`);
+      expect(result.out).toContain(`added islet-${envName} to ${config}`);
+      expect(result.out).toContain(`next: ssh islet-${envName}`);
     }
     const text = readFileSync(config, "utf8");
-    expect(text.match(/^Host hangar-/gm)).toHaveLength(1);
+    expect(text.match(/^Host islet-/gm)).toHaveLength(1);
     expect(text).toContain("Host other\n  User someone\n");
-    expect(text).toContain(`  HostName hangar-${envId}\n`);
+    expect(text).toContain(`  HostName islet-${envId}\n`);
     expect(text).toMatch(new RegExp(`  ProxyCommand \\S+ \\S*bin\\.ts ssh ${envId} --stdio\\n`));
     expect(text).toContain(`  IdentityFile ${join(dir, "id_test")}\n`);
     const authorized = readFileSync(join(dir, ".ssh", "authorized_keys"), "utf8");
@@ -343,7 +335,7 @@ describe("hangar ssh", () => {
     const evil = await broker.broker.create(principal("alice"), { name: "evil-env", runtimes: ["echo"] });
     lying.add(evil.envId);
     mkdirSync(join(dir, ".ssh"), { recursive: true });
-    writeFileSync(join(dir, ".ssh", "id_ed25519.pub"), "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHangarLyingIdTestKeyLyingIdTestKey0000000 me@laptop\n");
+    writeFileSync(join(dir, ".ssh", "id_ed25519.pub"), "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIsletLyingIdTestKeyLyingIdTestKey0000000 me@laptop\n");
     // ssh would be this script, which records its argv: it must never run.
     const argvFile = join(dir, "ssh-argv");
     const fakeSsh = join(dir, "fake-ssh");
@@ -351,21 +343,21 @@ describe("hangar ssh", () => {
     chmodSync(fakeSsh, 0o755);
     const config = join(dir, "evil_config");
     writeFileSync(config, "Host other\n  User someone\n");
-    const setup = await hangar(["ssh", "setup", "evil-env", "--config", config]);
+    const setup = await islet(["ssh", "setup", "evil-env", "--config", config]);
     expect(setup.code).toBe(1);
     expect(setup.err).toContain("answered with a user name that is not one");
     expect(readFileSync(config, "utf8")).toBe("Host other\n  User someone\n");
-    const interactive = await hangar(["ssh", "evil-env", "--", "true"], { env: { HANGAR_SSH: fakeSsh } });
+    const interactive = await islet(["ssh", "evil-env", "--", "true"], { env: { ISLET_SSH: fakeSsh } });
     expect(interactive.code).toBe(1);
     expect(existsSync(argvFile)).toBe(false);
     expect(existsSync(marker)).toBe(false);
 
     // An honest environment: the user is an option of its own and the host comes after --.
-    const honest = await hangar(["ssh", envName, "--", "echo", "hi"], { env: { HANGAR_SSH: fakeSsh } });
+    const honest = await islet(["ssh", envName, "--", "echo", "hi"], { env: { ISLET_SSH: fakeSsh } });
     expect(honest.code).toBe(0);
     const argv = readFileSync(argvFile, "utf8").trim().split("\n");
     const at = argv.indexOf("--");
-    expect(argv.slice(at - 2)).toEqual(["-l", argv[at - 1]!, "--", `hangar-${envId}`, "echo", "hi"]);
+    expect(argv.slice(at - 2)).toEqual(["-l", argv[at - 1]!, "--", `islet-${envId}`, "echo", "hi"]);
     expect(argv[at - 1]).toMatch(/^[A-Za-z_][A-Za-z0-9_.-]*$/);
     for (const bad of ["dev pwned", "-oProxyCommand=x", "a\nb", "", "x".repeat(33)]) expect(() => loginUser("e", bad)).toThrow();
     expect(() => loginUser("e", "1000")).toThrow("has no user name in its image");
@@ -374,31 +366,31 @@ describe("hangar ssh", () => {
 
   it("keeps your dev and alice's dev apart, and follows a rename, keyed by envId", () => {
     const config = join(dir, "two_config");
-    writeHostBlock(config, "env-mine", hostBlock({ host: "dev", envId: "env-mine", user: "dev", identity: "/k", proxy: ["hangar", "ssh", "env-mine", "--stdio"] }));
-    writeHostBlock(config, "env-hers", hostBlock({ host: "alice-dev", envId: "env-hers", user: "dev", identity: "/k", proxy: ["hangar", "ssh", "env-hers", "--stdio"] }));
+    writeHostBlock(config, "env-mine", hostBlock({ host: "dev", envId: "env-mine", user: "dev", identity: "/k", proxy: ["islet", "ssh", "env-mine", "--stdio"] }));
+    writeHostBlock(config, "env-hers", hostBlock({ host: "alice-dev", envId: "env-hers", user: "dev", identity: "/k", proxy: ["islet", "ssh", "env-hers", "--stdio"] }));
     // Mine renamed to devbox: its block is replaced, hers stays.
-    writeHostBlock(config, "env-mine", hostBlock({ host: "devbox", envId: "env-mine", user: "root", identity: "/k", proxy: ["hangar", "ssh", "env-mine", "--stdio"] }));
+    writeHostBlock(config, "env-mine", hostBlock({ host: "devbox", envId: "env-mine", user: "root", identity: "/k", proxy: ["islet", "ssh", "env-mine", "--stdio"] }));
     const text = readFileSync(config, "utf8");
     expect(text.match(/^Host /gm)).toHaveLength(2);
-    expect(text).toContain("Host hangar-devbox\n  HostName hangar-env-mine\n  User root\n");
-    expect(text).toContain("Host hangar-alice-dev\n  HostName hangar-env-hers\n");
-    expect(text).not.toContain("Host hangar-dev\n");
+    expect(text).toContain("Host islet-devbox\n  HostName islet-env-mine\n  User root\n");
+    expect(text).toContain("Host islet-alice-dev\n  HostName islet-env-hers\n");
+    expect(text).not.toContain("Host islet-dev\n");
   });
 
   it("replaces the blocks an earlier version keyed by name, for this environment only", () => {
     const config = join(dir, "old_blocks");
-    const old = (key: string, host: string, envId: string) => `# hangar ssh setup ${key}: begin\nHost hangar-${host}\n  HostName hangar-${envId}\n  User dev\n# hangar ssh setup ${key}: end\n`;
+    const old = (key: string, host: string, envId: string) => `# islet ssh setup ${key}: begin\nHost islet-${host}\n  HostName islet-${envId}\n  User dev\n# islet ssh setup ${key}: end\n`;
     // Mine, keyed by name; a sharee's old alias for alice's dev, keyed by the same name; and an unrelated one.
     writeFileSync(config, `${old("dev", "dev", "env-mine")}${old("dev", "dev", "env-alices")}${old("web", "web", "env-web")}Host other\n  User someone\n`);
-    writeHostBlock(config, "env-mine", hostBlock({ host: "dev", envId: "env-mine", user: "dev", identity: "/k", proxy: ["hangar", "ssh", "env-mine", "--stdio"] }));
-    writeHostBlock(config, "env-alices", hostBlock({ host: "alice-dev", envId: "env-alices", user: "dev", identity: "/k", proxy: ["hangar", "ssh", "env-alices", "--stdio"] }));
+    writeHostBlock(config, "env-mine", hostBlock({ host: "dev", envId: "env-mine", user: "dev", identity: "/k", proxy: ["islet", "ssh", "env-mine", "--stdio"] }));
+    writeHostBlock(config, "env-alices", hostBlock({ host: "alice-dev", envId: "env-alices", user: "dev", identity: "/k", proxy: ["islet", "ssh", "env-alices", "--stdio"] }));
     const text = readFileSync(config, "utf8");
-    expect(text.match(/^Host hangar-dev$/gm)).toHaveLength(1);
-    expect(text).toContain("Host hangar-dev\n  HostName hangar-env-mine\n");
-    expect(text).toContain("Host hangar-alice-dev\n  HostName hangar-env-alices\n");
-    expect(text).toContain("Host hangar-web\n  HostName hangar-env-web\n");
+    expect(text.match(/^Host islet-dev$/gm)).toHaveLength(1);
+    expect(text).toContain("Host islet-dev\n  HostName islet-env-mine\n");
+    expect(text).toContain("Host islet-alice-dev\n  HostName islet-env-alices\n");
+    expect(text).toContain("Host islet-web\n  HostName islet-env-web\n");
     expect(text).toContain("Host other\n  User someone\n");
-    expect(text).not.toContain("# hangar ssh setup dev:");
+    expect(text).not.toContain("# islet ssh setup dev:");
   });
 
   it("names someone else's environment in its Host line with its owner", async () => {
@@ -406,11 +398,11 @@ describe("hangar ssh", () => {
     await shareEnv(broker.broker.store, theirs.envId, ["alice"]);
     const config = join(dir, "shared_config");
     const key = join(dir, "id_test.pub");
-    const mine = await hangar(["ssh", "setup", envName, "--key", key, "--config", config]);
-    const shared = await hangar(["ssh", "setup", `bob/${envName}`, "--key", key, "--config", config]);
+    const mine = await islet(["ssh", "setup", envName, "--key", key, "--config", config]);
+    const shared = await islet(["ssh", "setup", `bob/${envName}`, "--key", key, "--config", config]);
     expect([mine.code, shared.code], mine.err + shared.err).toEqual([0, 0]);
     const text = readFileSync(config, "utf8");
-    expect(text).toContain(`Host hangar-${envName}\n  HostName hangar-${envId}\n`);
-    expect(text).toContain(`Host hangar-bob-${envName}\n  HostName hangar-${theirs.envId}\n`);
+    expect(text).toContain(`Host islet-${envName}\n  HostName islet-${envId}\n`);
+    expect(text).toContain(`Host islet-bob-${envName}\n  HostName islet-${theirs.envId}\n`);
   });
 });

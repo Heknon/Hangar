@@ -3,9 +3,9 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { capturingLogger, LEAK_SECRETS, otlpCollector } from "@hangar/telemetry/testing";
+import { capturingLogger, LEAK_SECRETS, otlpCollector } from "@islet/telemetry/testing";
 import { testBroker, TOKENS } from "../testkit.ts";
-import { forgetSecrets, registerSecret } from "@hangar/telemetry";
+import { forgetSecrets, registerSecret } from "@islet/telemetry";
 import { BrokerConfig } from "../config.ts";
 import { auditSinks } from "./audit.ts";
 
@@ -72,7 +72,7 @@ describe("audit sinks", () => {
     }
     expect(received).toEqual([{ authorization: "Bearer audit-receiver-token", body: expect.objectContaining({ user: "alice", action: "overrides.put", result: "ok" }) }]);
     const logs = collector.bodies.filter((entry) => entry.path === "/v1/logs").map((entry) => entry.body).join("\n");
-    expect(logs).toContain("hangar.audit");
+    expect(logs).toContain("islet.audit");
     expect(logs).toContain("overrides.put");
     expect(logs).toContain("alice");
     expect(logger.text()).not.toContain("overrides.put");

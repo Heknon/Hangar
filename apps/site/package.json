@@ -1,5 +1,5 @@
 {
-  "name": "@hangar/site",
+  "name": "@islet/site",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -13,17 +13,17 @@
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^5.3.0",
-    "@hangar/broker": "workspace:*",
-    "@hangar/cli": "workspace:*",
-    "@hangar/pricing": "workspace:*",
-    "@hangar/protocol": "workspace:*",
-    "@hangar/provider-aws": "workspace:*",
-    "@hangar/provider-docker": "workspace:*",
-    "@hangar/provider-hetzner": "workspace:*",
-    "@hangar/provider-kubernetes": "workspace:*",
-    "@hangar/provider-memory": "workspace:*",
-    "@hangar/provider-kit": "workspace:*",
-    "@hangar/provider-ssh": "workspace:*",
-    "@hangar/telemetry": "workspace:*"
+    "@islet/broker": "workspace:*",
+    "@islet/cli": "workspace:*",
+    "@islet/pricing": "workspace:*",
+    "@islet/protocol": "workspace:*",
+    "@islet/provider-aws": "workspace:*",
+    "@islet/provider-docker": "workspace:*",
+    "@islet/provider-hetzner": "workspace:*",
+    "@islet/provider-kubernetes": "workspace:*",
+    "@islet/provider-memory": "workspace:*",
+    "@islet/provider-kit": "workspace:*",
+    "@islet/provider-ssh": "workspace:*",
+    "@islet/telemetry": "workspace:*"
   }
 }

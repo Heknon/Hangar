@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { HangarError, Policy, type Environment, type VerbRequest } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { IsletError, Policy, type Environment, type VerbRequest } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
-import { capturingLogger } from "@hangar/telemetry/testing";
+import { capturingLogger } from "@islet/telemetry/testing";
 import { api, readAudit, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 
 const HOUR = 3_600_000;
@@ -28,12 +28,12 @@ async function setup(options: { snapshots?: boolean; lifecycle?: Record<string, 
       // `before`: the provider refuses without acting; otherwise it acts and the answer is lost.
       if (options.fail?.before && options.fail.verb === verb && failures > 0) {
         failures--;
-        throw new HangarError("backend_unavailable", `${verb} failed`);
+        throw new IsletError("backend_unavailable", `${verb} failed`);
       }
       const out = await inner.call(verb, request);
       if (options.fail?.verb === verb && failures > 0) {
         failures--;
-        throw new HangarError("backend_unavailable", `${verb} timed out`);
+        throw new IsletError("backend_unavailable", `${verb} timed out`);
       }
       return out;
     },
@@ -49,10 +49,10 @@ async function setup(options: { snapshots?: boolean; lifecycle?: Record<string, 
   const alice = api(broker.url, TOKENS.alice);
   /** What the bundle does as the environment pauses: upload a snapshot with its own credential. */
   const snapshot = async (envId: string, body = "workspace") => {
-    const token = [...provider.calls].reverse().find((c) => (c.verb === "create" || c.verb === "resume") && (c.request as VerbRequest<"create">).hangar && ((c.request as { envId?: string }).envId === envId || c.verb === "create"))!;
+    const token = [...provider.calls].reverse().find((c) => (c.verb === "create" || c.verb === "resume") && (c.request as VerbRequest<"create">).islet && ((c.request as { envId?: string }).envId === envId || c.verb === "create"))!;
     const response = await fetch(`${broker.url}/v1/environment/snapshot?reason=pause`, {
       method: "PUT",
-      headers: { authorization: `Bearer ${(token.request as VerbRequest<"create">).hangar!.token}`, "content-type": "application/gzip" },
+      headers: { authorization: `Bearer ${(token.request as VerbRequest<"create">).islet!.token}`, "content-type": "application/gzip" },
       body: new Uint8Array(Buffer.from(body)),
     });
     expect(response.status).toBe(201);
@@ -97,7 +97,7 @@ describe("pause levels", () => {
 
   it("warns on every level that keeps a disk when the spec wipes it", async () => {
     const t = await setup();
-    const env = await t.create({ spec: { customizations: { hangar: { lifecycle: { persistent: false } } } } });
+    const env = await t.create({ spec: { customizations: { islet: { lifecycle: { persistent: false } } } } });
     expect(env.pauseLevels.find((l) => l.level === "stop")!.notes).toContainEqual({ severity: "warning", text: expect.stringContaining("wiped when it pauses") });
     expect(env.pauseLevels.find((l) => l.level === "archive")!.notes.every((n) => n.severity === "info")).toBe(true);
   });
@@ -132,7 +132,7 @@ describe("pause levels", () => {
     expect(resumed.pause).toBeUndefined();
     const recreated = t.calls("create").at(-1)!.request as VerbRequest<"create">;
     expect(recreated).toMatchObject({ envId: env.envId, owner: "alice" });
-    const restore = await fetch(`${t.url}/v1/environment/snapshot`, { headers: { authorization: `Bearer ${recreated.hangar!.token}` } });
+    const restore = await fetch(`${t.url}/v1/environment/snapshot`, { headers: { authorization: `Bearer ${recreated.islet!.token}` } });
     expect([restore.status, await restore.text()]).toEqual([200, "the work"]);
     expect((await t.alice<Environment>("GET", `/v1/environments/${env.envId}`)).body.state).toBe("ready");
   });
@@ -172,10 +172,10 @@ describe("pause levels", () => {
   it("escalates with lifecycle.pause: pause when idle, archive later, and ttl still deletes", async () => {
     const t = await setup();
     const lifecycle = { pause: [{ idle: "2h" }, { after: "3d", level: "archive" }], ttl: "30d" };
-    const env = await t.create({ spec: { customizations: { hangar: { lifecycle } } } });
-    const spec = (await t.alice<{ spec: { customizations: { hangar: { lifecycle: unknown } } } }>("GET", `/v1/environments/${env.envId}`)).body.spec;
+    const env = await t.create({ spec: { customizations: { islet: { lifecycle } } } });
+    const spec = (await t.alice<{ spec: { customizations: { islet: { lifecycle: unknown } } } }>("GET", `/v1/environments/${env.envId}`)).body.spec;
     // idleTimeout is the first step's shorthand, so the template's 1h gave way to the spec's steps.
-    expect(spec.customizations.hangar.lifecycle).toEqual({ ...lifecycle, idleTimeout: "2h" });
+    expect(spec.customizations.islet.lifecycle).toEqual({ ...lifecycle, idleTimeout: "2h" });
 
     t.advance(2 * HOUR + 60_000);
     expect(await t.broker.reap()).toEqual([env.envId]);
@@ -200,7 +200,7 @@ describe("pause levels", () => {
     // The memory provider reports pausing for a third of readyAfterMs, as a pod shutting down does.
     const t = await setup({ readyAfterMs: 60_000 });
     t.advance(60_000);
-    const env = await t.create({ spec: { customizations: { hangar: { lifecycle: { pause: [{ idle: "1h" }, { after: "5s", level: "archive" }] } } } } });
+    const env = await t.create({ spec: { customizations: { islet: { lifecycle: { pause: [{ idle: "1h" }, { after: "5s", level: "archive" }] } } } } });
     t.advance(60_000);
     await t.alice("POST", `/v1/environments/${env.envId}:pause`, {});
     const since = (await t.broker.store.getEnv(env.envId))!.pause!.since;
@@ -270,16 +270,16 @@ describe("pause levels", () => {
   it("lists each environment with its own pause levels", async () => {
     const t = await setup();
     await t.create();
-    await t.create({ spec: { customizations: { hangar: { lifecycle: { persistent: false } } } } });
+    await t.create({ spec: { customizations: { islet: { lifecycle: { persistent: false } } } } });
     const items = (await t.alice<{ items: Environment[] }>("GET", "/v1/environments")).body.items;
     const warned = items.map((e) => e.pauseLevels.find((l) => l.level === "stop")!.notes.some((n) => n.severity === "warning"));
     expect(warned.sort()).toEqual([false, true]);
   });
 
   it("drops a pause step for an environment that failed instead of re-arming it, and says so", async () => {
-    const logger = capturingLogger("hangar-broker");
+    const logger = capturingLogger("islet-broker");
     const t = await setup({ logger });
-    const env = await t.create({ spec: { customizations: { hangar: { lifecycle: { pause: [{ idle: "1h" }, { after: "1h", level: "archive" }] } } } } });
+    const env = await t.create({ spec: { customizations: { islet: { lifecycle: { pause: [{ idle: "1h" }, { after: "1h", level: "archive" }] } } } } });
     await t.alice("POST", `/v1/environments/${env.envId}:pause`, {});
     await t.broker.store.setState(env.envId, "failed");
     t.advance(2 * HOUR);
@@ -308,7 +308,7 @@ describe("pause levels", () => {
     providers.forEnv = async (row) => {
       if (armed && failOnce) {
         failOnce = false;
-        throw new HangarError("backend_unavailable", "provider lookup failed");
+        throw new IsletError("backend_unavailable", "provider lookup failed");
       }
       return forEnv(row);
     };
@@ -367,7 +367,7 @@ describe("pause levels", () => {
   });
 
   it("keeps the disk when the provider keeps failing the archive's delete, and lets a resume through", async () => {
-    const logger = capturingLogger("hangar-broker");
+    const logger = capturingLogger("islet-broker");
     const t = await setup({ fail: { verb: "delete", times: 1000, before: true }, logger });
     const env = await t.create();
     await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "archive" });
@@ -388,7 +388,7 @@ describe("pause levels", () => {
 
   it("restores the snapshot of an archive that kept the disk, when the disk is gone after all, and steps on from where it was", async () => {
     const t = await setup({ fail: { verb: "delete", times: 1000, before: true } });
-    const env = await t.create({ spec: { customizations: { hangar: { lifecycle: { pause: [{ idle: "1h" }, { after: "1h", level: "archive" }, { after: "2d" }] } } } } });
+    const env = await t.create({ spec: { customizations: { islet: { lifecycle: { pause: [{ idle: "1h" }, { after: "1h", level: "archive" }, { after: "2d" }] } } } } });
     await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "archive" });
     await t.snapshot(env.envId);
     await t.broker.reap();
@@ -408,8 +408,8 @@ describe("pause levels", () => {
 
   it("audits and counts only what the reaper did: an environment another change holds, or used since, is neither", async () => {
     const t = await setup();
-    const idle = await t.create({ spec: { customizations: { hangar: { lifecycle: { idleTimeout: "1h", ttl: "2h" } } } } });
-    const expired = await t.create({ spec: { customizations: { hangar: { lifecycle: { ttl: "2h" } } } } });
+    const idle = await t.create({ spec: { customizations: { islet: { lifecycle: { idleTimeout: "1h", ttl: "2h" } } } } });
+    const expired = await t.create({ spec: { customizations: { islet: { lifecycle: { ttl: "2h" } } } } });
     t.advance(90 * 60_000);
     // The expired one was used since the reaper listed it: past its ttl no more.
     const store = t.broker.store;

@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { ConnectResponse, Environment, ExposedPort, GatewayCreated, GatewayView, ProviderView } from "@hangar/protocol";
+import type { ConnectResponse, Environment, ExposedPort, GatewayCreated, GatewayView, ProviderView } from "@islet/protocol";
 import { decodeJwt } from "jose";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import type { KubeObject } from "@hangar/provider-kubernetes";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import type { KubeObject } from "@islet/provider-kubernetes";
 import { FakeKubeApi } from "../../../../providers/kubernetes/src/fake-api.ts";
 import { startGateway, startRegisteredGateway, type RunningGateway } from "../server.ts";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 import { readAudit, testBroker, TOKENS } from "../testkit.ts";
 import { GATEWAY_CHECK_FAILED } from "./gateways.ts";
 import { allowList, isPublic, resolveAllowed } from "./outbound.ts";
@@ -47,7 +47,7 @@ const provider = (extra: Record<string, unknown> = {}) => ({ name: "team-a", kin
 async function upstream(): Promise<{ url: string; server: Server }> {
   const server = createServer((req, res) => {
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ path: req.url, user: req.headers["x-hangar-user"] }));
+    res.end(JSON.stringify({ path: req.url, user: req.headers["x-islet-user"] }));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   closers.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
@@ -97,7 +97,7 @@ describe("gateways people run", () => {
     const allowed = await setup(["127.0.0.1/32"]);
     const made = (await allowed.bob<GatewayCreated>("POST", "/v1/gateways", { url: `http://127.0.0.1:${port}/redirect` })).body;
     expect((await allowed.bob<GatewayView>("POST", `/v1/gateways/${made.id}:check`)).body.lastError).toBe(GATEWAY_CHECK_FAILED);
-    expect(seen).toEqual([`127.0.0.1:${port} /redirect/.hangar/check`]);
+    expect(seen).toEqual([`127.0.0.1:${port} /redirect/.islet/check`]);
   });
 
   it("are registered with a token shown once, kept to their owner, and used only after a signed round trip works", async () => {
@@ -105,7 +105,7 @@ describe("gateways people run", () => {
     // Registered at the address it will listen on: start it first on a port of its own choosing.
     const placeholder = (await t.alice<GatewayCreated>("POST", "/v1/gateways", { url: "http://127.0.0.1:9" })).body;
     expect(placeholder.token).toStartWith("hgw_");
-    expect(placeholder.command).toBe("HANGAR_GATEWAY_TOKEN=<token> hangar gateway start --broker https://hangar.test --listen 0.0.0.0:8081");
+    expect(placeholder.command).toBe("ISLET_GATEWAY_TOKEN=<token> islet gateway start --broker https://islet.test --listen 0.0.0.0:8081");
     const gateway = await registered(t, placeholder.token);
     const real = (await t.alice<GatewayCreated>("POST", "/v1/gateways", { url: gateway.url })).body;
 
@@ -142,14 +142,14 @@ describe("gateways people run", () => {
     const created = (await t.alice<GatewayCreated>("POST", "/v1/gateways", { url: "http://127.0.0.1:9" })).body;
     const mine = await registered(t, created.token);
     const theirs = await registered(t, (await t.bob<GatewayCreated>("POST", "/v1/gateways", { url: "http://127.0.0.1:9" })).body.token);
-    const operators = await startGateway({ publicUrl: "https://hangar.test", gatewaySecret: "gateway-secret-0123456789", gateway: { brokerUrl: t.url, listen: { host: "127.0.0.1", port: 0 }, idleTimeoutMinutes: 60, activityIntervalSeconds: 30 }, telemetry: { hashKey: "a-hash-key-of-sixteen", metrics: {} } }, { logger: silentLogger });
+    const operators = await startGateway({ publicUrl: "https://islet.test", gatewaySecret: "gateway-secret-0123456789", gateway: { brokerUrl: t.url, listen: { host: "127.0.0.1", port: 0 }, idleTimeoutMinutes: 60, activityIntervalSeconds: 30 }, telemetry: { hashKey: "a-hash-key-of-sixteen", metrics: {} } }, { logger: silentLogger });
     closers.push(operators.close);
     const envId = "env-0a1b2c3d";
     const expires = new Date(Date.now() + 60_000);
     const sign = (gw?: string) => t.broker.signer.sign({ envId, user: "alice", upstream: app.url, runtime: "code", ...(gw ? { gw } : {}) }, expires);
     const get = async (at: RunningGateway, token: string) => {
       const response = await fetch(`${at.url}/e/${envId}/code/x`, { headers: { authorization: `Bearer ${token}` } });
-      return [response.status, response.headers.get("x-hangar-gateway")];
+      return [response.status, response.headers.get("x-islet-gateway")];
     };
     expect(await get(mine, await sign(created.id))).toEqual([200, null]);
     expect(await get(theirs, await sign(created.id))).toEqual([401, "token-rejected"]);
@@ -157,7 +157,7 @@ describe("gateways people run", () => {
     expect(await get(operators, await sign(created.id))).toEqual([401, "token-rejected"]);
     expect(await get(operators, await sign())).toEqual([200, null]);
     // A check token is for checks only: no gateway opens an environment with it.
-    const check = await t.broker.signer.sign({ envId: "hangar-gateway-check", user: "alice", upstream: app.url, runtime: "code", gw: created.id, nonce: "n" }, expires);
+    const check = await t.broker.signer.sign({ envId: "islet-gateway-check", user: "alice", upstream: app.url, runtime: "code", gw: created.id, nonce: "n" }, expires);
     expect(await get(mine, check)).toEqual([401, "token-rejected"]);
   });
 

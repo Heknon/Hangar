@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { pseudonym } from "@hangar/telemetry";
-import { capturingLogger, memoryTracing, type MemoryTracing } from "@hangar/telemetry/testing";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { pseudonym } from "@islet/telemetry";
+import { capturingLogger, memoryTracing, type MemoryTracing } from "@islet/telemetry/testing";
 import { spyClient, testBroker, TOKENS } from "../testkit.ts";
 import { routeTemplate } from "./http.ts";
 
@@ -33,11 +33,11 @@ describe("broker tracing", () => {
     const spans = (await tracing.spans());
     const server = spans.find((span) => span.name === "POST /v1/environments")!;
     expect(server.parentSpanContext?.spanId).toBe(CALLER_SPAN);
-    expect(server.attributes).toMatchObject({ "http.route": "/v1/environments", "http.response.status_code": 202, "hangar.user_id": pseudonym("alice") });
+    expect(server.attributes).toMatchObject({ "http.route": "/v1/environments", "http.response.status_code": 202, "islet.user_id": pseudonym("alice") });
     const inTrace = spans.filter((span) => span.spanContext().traceId === CALLER_TRACE).map((span) => span.name);
     expect(inTrace).toEqual(expect.arrayContaining(["POST /v1/environments", "resolve spec", "check policy", "db SELECT", "db INSERT", "provider create", "serve create"]));
     const call = spans.find((span) => span.name === "provider create")!;
-    expect(call.attributes["hangar.provider"]).toBe("local");
+    expect(call.attributes["islet.provider"]).toBe("local");
     // The provider is told which trace the environment's bootstrap continues (providers put their own span in between), and where to send it.
     const create = provider.calls.find((c) => c.verb === "create")!.request as { telemetry?: { traceparent: string; otlpEndpoint: string } };
     expect(create.telemetry).toEqual({ traceparent: `00-${CALLER_TRACE}-${server.spanContext().spanId}-01`, otlpEndpoint: "http://otel.internal:4318" });

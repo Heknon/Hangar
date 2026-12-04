@@ -1,13 +1,13 @@
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "bun:test";
-import { Policy, type ApiToken, type BudgetStatus, type CostReport, type Environment, type EnvironmentCostDetail, type ResolvedSpec, type SpecCheckResponse } from "@hangar/protocol";
-import { accrued, BUNDLED_LABEL, bundledSheet, httpLivePricing } from "@hangar/pricing";
-import { startPriceServer } from "@hangar/pricing/testing";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { silentLogger } from "@hangar/telemetry";
-import { capturingLogger } from "@hangar/telemetry/testing";
+import { Policy, type ApiToken, type BudgetStatus, type CostReport, type Environment, type EnvironmentCostDetail, type ResolvedSpec, type SpecCheckResponse } from "@islet/protocol";
+import { accrued, BUNDLED_LABEL, bundledSheet, httpLivePricing } from "@islet/pricing";
+import { startPriceServer } from "@islet/pricing/testing";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { silentLogger } from "@islet/telemetry";
+import { capturingLogger } from "@islet/telemetry/testing";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { api, shareEnv, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 import type { BudgetAlert } from "./costs.ts";
@@ -268,7 +268,7 @@ describe("budgets", () => {
     // Capped: no new environment, no resume; the one running goes on.
     const refused = await t.as("alice")("POST", "/v1/environments", { template: "default" });
     expect(refused.status).toBe(429);
-    expect(refused.body.error!.message).toMatch(/^your monthly budget of \$1\.00 is used up \(\$1\.\d\d spent in \d{4}-\d\d\): raise it \(hangar budget set user <amount>\), or pause environments and wait for next month$/);
+    expect(refused.body.error!.message).toMatch(/^your monthly budget of \$1\.00 is used up \(\$1\.\d\d spent in \d{4}-\d\d\): raise it \(islet budget set user <amount>\), or pause environments and wait for next month$/);
     expect((await t.as("alice")("POST", `/v1/environments/${paused.envId}:resume`, {})).status).toBe(429);
     expect((await t.as("alice")<Environment>("GET", `/v1/environments/${env.envId}`)).body.state).toBe("ready");
     // Someone else's environments are not hers to spend.
@@ -318,8 +318,8 @@ describe("billed cost", () => {
         if (target.endsWith("GetCostForecast")) return res.end(JSON.stringify({ Total: { Amount: "12.5", Unit: "USD" } }));
         const day = new Date().toISOString().slice(0, 10);
         const group = (key: string, amount: string) => ({ Keys: [key], Metrics: { UnblendedCost: { Amount: amount, Unit: "USD" } } });
-        if (!body.NextPageToken) return res.end(JSON.stringify({ ResultsByTime: [{ TimePeriod: { Start: day }, Groups: [group(`hangar-env$${envId}`, "0.75"), group("hangar-env$", "9.99")] }], NextPageToken: "page-2" }));
-        res.end(JSON.stringify({ ResultsByTime: [{ TimePeriod: { Start: day }, Groups: [group(`hangar-env$${envId}`, "0.25")] }] }));
+        if (!body.NextPageToken) return res.end(JSON.stringify({ ResultsByTime: [{ TimePeriod: { Start: day }, Groups: [group(`islet-env$${envId}`, "0.75"), group("islet-env$", "9.99")] }], NextPageToken: "page-2" }));
+        res.end(JSON.stringify({ ResultsByTime: [{ TimePeriod: { Start: day }, Groups: [group(`islet-env$${envId}`, "0.25")] }] }));
       });
     });
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
@@ -333,7 +333,7 @@ describe("billed cost", () => {
       expect(await t.broker.broker.jobs.tick("cost-sync")).toMatchObject({ ran: true, counts: { days: 1, failed: 0 } });
       expect(seen.map((each) => each.target)).toEqual(["AWSInsightsIndexService.GetCostAndUsage", "AWSInsightsIndexService.GetCostAndUsage"]);
       expect(seen[0]!.headers.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE\/\d{8}\/us-east-1\/ce\/aws4_request, SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date;x-amz-target, Signature=[0-9a-f]{64}$/);
-      expect(seen[0]!.body).toMatchObject({ Granularity: "DAILY", Metrics: ["UnblendedCost"], GroupBy: [{ Type: "TAG", Key: "hangar-env" }], Filter: { Tags: { Key: "hangar-managed", Values: ["true"] } } });
+      expect(seen[0]!.body).toMatchObject({ Granularity: "DAILY", Metrics: ["UnblendedCost"], GroupBy: [{ Type: "TAG", Key: "islet-env" }], Filter: { Tags: { Key: "islet-managed", Values: ["true"] } } });
       const report = (await t.as("alice")<CostReport>("GET", "/v1/costs")).body;
       expect(report.byEnvironment[0]!.billed).toBe(1);
       expect(report.billed).toMatchObject({ amount: 1, sources: ["aws-cost-explorer"] });
@@ -378,7 +378,7 @@ async function fakeCostExplorer(billed: () => Record<string, number>, first?: { 
       // The whole account's forecast, should anything ask: never one person's.
       if (target.endsWith("GetCostForecast")) return res.end(JSON.stringify({ Total: { Amount: "500.00", Unit: "USD" } }));
       const day = new Date().toISOString().slice(0, 10);
-      const groups = Object.entries(billed()).map(([envId, amount]) => ({ Keys: [`hangar-env$${envId}`], Metrics: { UnblendedCost: { Amount: String(amount), Unit: "USD" } } }));
+      const groups = Object.entries(billed()).map(([envId, amount]) => ({ Keys: [`islet-env$${envId}`], Metrics: { UnblendedCost: { Amount: String(amount), Unit: "USD" } } }));
       res.end(JSON.stringify({ ResultsByTime: [{ TimePeriod: { Start: day }, Groups: groups }] }));
     });
   });
@@ -442,13 +442,13 @@ describe("review round 1", () => {
     expect(member.body.error!.message).not.toMatch(/\d\.\d\d/);
     // Its admin may: the amounts, and the command that raises it.
     const admin = await t.as("frank")("POST", "/v1/environments", { template: "default", org: "acme" });
-    expect(admin.body.error!.message).toMatch(/^org acme's monthly budget of \$1\.25 is used up \(\$\d+\.\d\d spent in \d{4}-\d\d\): raise it \(hangar budget set org:acme <amount>\), or pause environments to stop spending$/);
+    expect(admin.body.error!.message).toMatch(/^org acme's monthly budget of \$1\.25 is used up \(\$\d+\.\d\d spent in \d{4}-\d\d\): raise it \(islet budget set org:acme <amount>\), or pause environments to stop spending$/);
     // A template's budget covers everyone's spend on it: only an operator admin reads its amounts.
     expect((await t.as("root")("PUT", "/v1/budgets/template/default", { amount: 1.5, hardCap: true })).status).toBe(200);
     const bob = await t.as("bob")("POST", "/v1/environments", { template: "default" });
     expect(bob.body.error!.message).toBe("template default's monthly budget is used up: an operator admin can raise it");
     const root = await t.as("root")("POST", "/v1/environments", { template: "default" });
-    expect(root.body.error!.message).toMatch(/^template default's monthly budget of \$1\.50 is used up \(\$\d+\.\d\d spent in \d{4}-\d\d\): raise it \(hangar budget set template:default <amount>\)$/);
+    expect(root.body.error!.message).toMatch(/^template default's monthly budget of \$1\.50 is used up \(\$\d+\.\d\d spent in \d{4}-\d\d\): raise it \(islet budget set template:default <amount>\)$/);
   });
 
   it("lists no budget to a token with limits, as its report shows none (S1)", async () => {
@@ -519,7 +519,7 @@ describe("review round 1", () => {
   });
 
   it("keeps a short amount out of a failed alert's log line (S5)", async () => {
-    const logger = capturingLogger("hangar-broker");
+    const logger = capturingLogger("islet-broker");
     const t = await setup({ logger, notify: async (alert) => { throw new Error(`hook answered 400 to ${JSON.stringify({ amount: alert.budget.amount, spent: Number(alert.budget.spent.toFixed(2)) })}`); } });
     const env = await t.create();
     await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 250, thresholds: [1] });
@@ -555,7 +555,7 @@ async function fakeBilledDays(days: () => Array<[string, string, number]>, unit 
       res.writeHead(200, { "content-type": "application/x-amz-json-1.1" });
       const byDay = new Map<string, Array<[string, number]>>();
       for (const [day, envId, amount] of days()) byDay.set(day, [...(byDay.get(day) ?? []), [envId, amount]]);
-      const results = [...byDay].map(([day, groups]) => ({ TimePeriod: { Start: day }, Groups: groups.map(([envId, amount]) => ({ Keys: [`hangar-env$${envId}`], Metrics: { UnblendedCost: { Amount: String(amount), Unit: unit } } })) }));
+      const results = [...byDay].map(([day, groups]) => ({ TimePeriod: { Start: day }, Groups: groups.map(([envId, amount]) => ({ Keys: [`islet-env$${envId}`], Metrics: { UnblendedCost: { Amount: String(amount), Unit: unit } } })) }));
       res.end(JSON.stringify({ ResultsByTime: results }));
     });
   });
@@ -692,7 +692,7 @@ describe("review round 2", () => {
     const refused = await t.as("alice")("POST", "/v1/environments", { template: "default", name: "another" });
     expect(refused.status).toBe(429);
     expect(refused.body.error!.message).toBe(
-      "your monthly budget is in EUR, but this month's spend in its scope includes USD, which cannot be counted against it: new environments and resumes are refused until next month, or drop the hard cap (hangar budget set user <amount> --no-hard-cap)",
+      "your monthly budget is in EUR, but this month's spend in its scope includes USD, which cannot be counted against it: new environments and resumes are refused until next month, or drop the hard cap (islet budget set user <amount> --no-hard-cap)",
     );
     // Warn only: nothing refused.
     expect((await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1000, hardCap: false })).status).toBe(200);
@@ -703,7 +703,7 @@ describe("review round 2", () => {
     let calls = 0;
     const inner = inProcessClient(memoryProvider({ readyAfterMs: 0, pricing: { cloud: "aws", region: "us-east-1" } }));
     const counting = { description: inner.description, call: ((verb: string, request: unknown) => (verb === "estimate" && calls++, (inner.call as (v: string, r: unknown) => Promise<unknown>)(verb, request))) as typeof inner.call };
-    const logger = capturingLogger("hangar-broker");
+    const logger = capturingLogger("islet-broker");
     const t = await setup({ logger, policy: { cost: { currency: "EUR" } }, providers: { euro: counting } });
     const env = await t.create("alice", { provider: "euro" });
     expect(env.cost).toBeUndefined();
@@ -765,7 +765,7 @@ describe("review round 2", () => {
     const limited = (await t.as("alice")<ApiToken & { token: string }>("POST", "/v1/me/tokens", { name: "ci", scopes: ["envs:read", "envs:create", "envs:pause"], expiresIn: "1d", limits: { name: "ci-*" } })).body.token;
     const viaToken = await t.as(limited)("POST", "/v1/environments", { template: "default", name: "ci-y" });
     expect(viaToken.status).toBe(429);
-    expect(viaToken.body.error!.message).toBe("your monthly budget is used up: you can raise it (hangar budget set user <amount>) signed in, or with a token without limits; or pause environments and wait for next month");
+    expect(viaToken.body.error!.message).toBe("your monthly budget is used up: you can raise it (islet budget set user <amount>) signed in, or with a token without limits; or pause environments and wait for next month");
     await shareEnv(t.broker.broker.store, env.envId, ["bob"], "admin");
     const bob = await t.as("bob")("POST", `/v1/environments/${env.envId}:resume`, {});
     expect(bob.status).toBe(429);
@@ -826,7 +826,7 @@ describe("follow-up", () => {
     await t.db.query("update cost_ledger set started_at = date_trunc('month', now()) - interval '10 days', ended_at = date_trunc('month', now()) - interval '5 days' where currency = 'USD'");
     const refused = await t.as("alice")("POST", "/v1/environments", { template: "default", name: "next-month" });
     expect(refused.status).toBe(429);
-    expect(refused.body.error!.message).toBe("your monthly budget is in USD, but policy prices in EUR now: set it again to move it to EUR (hangar budget set user <amount>)");
+    expect(refused.body.error!.message).toBe("your monthly budget is in USD, but policy prices in EUR now: set it again to move it to EUR (islet budget set user <amount>)");
     // Doing what it says: the same amount, the cap kept.
     expect((await t.as("alice")<BudgetStatus>("PUT", "/v1/budgets/user/alice", { amount: 1_000_000 })).body).toMatchObject({ currency: "EUR", hardCap: true });
     expect((await t.as("alice")("POST", "/v1/environments", { template: "default", name: "next-month" })).status).toBe(202);
@@ -849,7 +849,7 @@ describe("follow-up", () => {
     const viaToken = await t.as(limited)("POST", "/v1/environments", { template: "default", name: "ci-y" });
     expect(viaToken.status).toBe(429);
     expect(viaToken.body.error!.message).toBe(
-      "your monthly budget cannot be checked this month (part of its spend is in another currency): you can drop its hard cap (hangar budget set user <amount> --no-hard-cap) signed in, or with a token without limits; or wait for next month",
+      "your monthly budget cannot be checked this month (part of its spend is in another currency): you can drop its hard cap (islet budget set user <amount> --no-hard-cap) signed in, or with a token without limits; or wait for next month",
     );
     const member = await t.as("alice")("POST", "/v1/environments", { template: "default", org: "acme", name: "x" });
     expect(member.status).toBe(429);
@@ -961,7 +961,7 @@ describe("follow-up", () => {
   });
 
   it("logs a source in another currency with its kind and a provider's name only when it is shared (nit)", async () => {
-    const logger = capturingLogger("hangar-broker");
+    const logger = capturingLogger("islet-broker");
     const t = await setup({ logger, policy: { cost: { currency: "EUR" } } });
     const client = inProcessClient(memoryProvider({ readyAfterMs: 0, pricing: { cloud: "aws", region: "us-east-1" } }));
     const capabilities = await t.broker.broker.providers.capabilities(client);
@@ -1014,7 +1014,7 @@ describe("follow-up 2", () => {
     expect(typeof providerSettingsDigest).toBe("function");
     const digest = providerSettingsDigest!;
     const http = (token: string) => ({ remote: { http: "https://provider.internal", token } });
-    const cli = (env: Record<string, string>) => ({ local: { cli: ["hangar-provider-x"], env, inheritEnv: true } });
+    const cli = (env: Record<string, string>) => ({ local: { cli: ["islet-provider-x"], env, inheritEnv: true } });
     expect(digest(http("token-one"))).toBe(digest(http("token-two")));
     expect(digest(cli({ API_KEY: "one" }))).toBe(digest(cli({ API_KEY: "two" })));
     expect(digest(cli({ API_KEY: "one" }))).not.toBe(digest(cli({ OTHER_KEY: "one" })));
@@ -1073,7 +1073,7 @@ describe("follow-up 2", () => {
     const refused = await t.as("alice")("POST", "/v1/environments", { template: "default", name: "more" });
     expect(refused.status).toBe(429);
     expect(refused.body.error!.message).toBe(
-      "your monthly budget is in USD, but policy prices in EUR now, and this month's spend in its scope includes USD, which a budget in EUR cannot count: drop the hard cap (hangar budget set user <amount> --no-hard-cap), or wait for next month and set it again",
+      "your monthly budget is in USD, but policy prices in EUR now, and this month's spend in its scope includes USD, which a budget in EUR cannot count: drop the hard cap (islet budget set user <amount> --no-hard-cap), or wait for next month and set it again",
     );
     // Doing what it says.
     await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1_000_000, hardCap: false });

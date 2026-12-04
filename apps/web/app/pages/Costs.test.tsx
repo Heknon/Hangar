@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, mock } from "bun:test";
-import type { BudgetStatus, CostReport, Estimate } from "@hangar/protocol";
+import type { BudgetStatus, CostReport, Estimate } from "@islet/protocol";
 import { createClient } from "../lib/api.ts";
 import { money, recentMonths } from "../lib/format.ts";
 import { ApiError } from "../lib/api.ts";
@@ -8,7 +8,7 @@ import { BudgetCallout, CostSection, EstimateText, pressingBudget } from "../com
 import { billingText } from "../components/Pause.tsx";
 import { BadMonth, budgetErrorText, budgetProblems, BudgetMeter, DisplayCurrencySelect, Report } from "./Costs.tsx";
 import { CurrencyViewProvider } from "../lib/currency.tsx";
-import type { Environment } from "@hangar/protocol";
+import type { Environment } from "@islet/protocol";
 
 const budget: BudgetStatus = {
   kind: "user",
@@ -51,7 +51,7 @@ describe("costs", () => {
     const html = render(report);
     expect(html).toContain("$41.20");
     expect(html).toContain("by the end of the month, if what runs now keeps running");
-    expect(html).toContain("Prices shipped with Hangar");
+    expect(html).toContain("Prices shipped with Islet");
     expect(html).toContain("checkout-cache");
     expect(html).toContain("$0.0427/hr");
     // Not priced is said in words, not shown as a zero rate.

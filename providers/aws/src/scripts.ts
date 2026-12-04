@@ -8,12 +8,12 @@
  * SSM agent (as a snap), python3, openssl 3 and cloud-init, and runs user data as root once at first boot; an EBS
  * volume on a Nitro instance shows up as /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol<id without the dash>.
  */
-import { DOCKER, diskHelper, engineSetup, heredoc, metadataRules } from "@hangar/vm";
+import { DOCKER, diskHelper, engineSetup, heredoc, metadataRules } from "@islet/vm";
 
 export { DOCKER };
 
 /** Where the helpers keep their state on the instance. */
-export const STATE_DIR = "/var/lib/hangar";
+export const STATE_DIR = "/var/lib/islet";
 /** The most of a sealed request one SSM command carries; a larger one is staged in parts (an assumption: SSM's
  *  documented limits are on the whole SendCommand request, and this keeps each well under them). */
 export const COMMAND_CHUNK = 12_000;
@@ -21,17 +21,17 @@ export const COMMAND_CHUNK = 12_000;
 export const OUTPUT_CHUNK = 20_000;
 
 /**
- * hangar-ssm-exec: opens a sealed request (seal.ts), runs it (only the helpers below, never an arbitrary
- * program), and prints the sealed answer as `HANGAR1 <parts> <first part>`; larger answers are kept in the spool
+ * islet-ssm-exec: opens a sealed request (seal.ts), runs it (only the helpers below, never an arbitrary
+ * program), and prints the sealed answer as `ISLET1 <parts> <first part>`; larger answers are kept in the spool
  * for `--chunk`. Requests too large for one command are staged with `--stage` and run with `--run`.
  */
 export const SSM_EXEC = `#!/usr/bin/env python3
 import base64, gzip, hashlib, hmac, json, os, re, subprocess, sys, tempfile, time
-STATE = os.environ.get("HANGAR_STATE", "${STATE_DIR}")
+STATE = os.environ.get("ISLET_STATE", "${STATE_DIR}")
 SPOOL = os.path.join(STATE, "spool")
 SEEN = os.path.join(STATE, "seen")
 CHUNK = ${OUTPUT_CHUNK}
-ALLOWED = ("hangar-docker", "hangar-disk")
+ALLOWED = ("islet-docker", "islet-disk")
 ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 
 def ossl(args, data=None):
@@ -46,7 +46,7 @@ def open_request(blob):
             f.write(eph)
         ossl(["pkey", "-pubin", "-inform", "DER", "-in", os.path.join(d, "eph.der"), "-out", os.path.join(d, "eph.pem")])
         shared = ossl(["pkeyutl", "-derive", "-inkey", os.path.join(STATE, "ssm.key"), "-peerkey", os.path.join(d, "eph.pem")])
-    keys = hashlib.sha512(shared + eph + b"hangar-ssm-v1").digest()
+    keys = hashlib.sha512(shared + eph + b"islet-ssm-v1").digest()
     if not hmac.compare_digest(hmac.new(keys[32:], iv + body, "sha256").digest(), tag):
         raise ValueError("the request is not sealed to this instance")
     plain = ossl(["enc", "-d", "-aes-256-ctr", "-K", keys[:32].hex(), "-iv", iv.hex()], body)
@@ -87,25 +87,25 @@ def emit(rid, data):
     if len(parts) > 1:
         with open(os.path.join(SPOOL, rid + ".out"), "w") as f:
             f.write(text)
-    print("HANGAR1 %d %s" % (len(parts), parts[0]))
+    print("ISLET1 %d %s" % (len(parts), parts[0]))
 
 def main(args):
     os.makedirs(SPOOL, mode=0o700, exist_ok=True)
     if args[:1] == ["--pubkey"]:
         with open(os.path.join(STATE, "ssm.pub")) as f:
-            print("HANGAR1 KEY " + base64.b64encode(f.read().encode()).decode())
+            print("ISLET1 KEY " + base64.b64encode(f.read().encode()).decode())
         return
     if args[:1] == ["--stage"] and len(args) == 4 and ID.match(args[1]) and args[2].isdigit():
         with open(os.path.join(SPOOL, "%s.in.%06d" % (args[1], int(args[2]))), "w") as f:
             f.write(args[3])
-        print("HANGAR1 STAGED")
+        print("ISLET1 STAGED")
         return
     if args[:1] == ["--chunk"] and len(args) == 3 and ID.match(args[1]) and args[2].isdigit():
         path = os.path.join(SPOOL, args[1] + ".out")
         with open(path) as f:
             text = f.read()
         i = int(args[2])
-        print("HANGAR1 PART " + text[i * CHUNK:(i + 1) * CHUNK])
+        print("ISLET1 PART " + text[i * CHUNK:(i + 1) * CHUNK])
         if (i + 1) * CHUNK >= len(text):
             os.unlink(path)
         return
@@ -119,22 +119,22 @@ def main(args):
     elif len(args) == 1:
         blob = args[0]
     else:
-        print("HANGAR1 ERR usage")
+        print("ISLET1 ERR usage")
         return
     try:
         request = open_request(base64.b64decode(blob))
     except Exception as error:
-        print("HANGAR1 ERR " + type(error).__name__)
+        print("ISLET1 ERR " + type(error).__name__)
         return
     rid, argv = request["id"], request["argv"]
     if not ID.match(rid) or not argv or argv[0] not in ALLOWED:
-        print("HANGAR1 ERR refused")
+        print("ISLET1 ERR refused")
         return
     if not fresh(request.get("at")):
-        print("HANGAR1 ERR stale")
+        print("ISLET1 ERR stale")
         return
     if not first_use(rid):
-        print("HANGAR1 ERR replayed")
+        print("ISLET1 ERR replayed")
         return
     try:
         done = subprocess.run(argv, input=(request.get("stdin") or "").encode(), capture_output=True, timeout=request.get("timeoutSec") or None)
@@ -149,7 +149,7 @@ main(sys.argv[1:])
 `;
 
 /**
- * hangar-disk (@hangar/vm's diskHelper) for EBS: a Nitro instance shows the volume as an NVMe device whose serial
+ * islet-disk (@islet/vm's diskHelper) for EBS: a Nitro instance shows the volume as an NVMe device whose serial
  * is the volume id without its dash; a Xen one as the name it was attached as.
  */
 export const DISK = diskHelper({
@@ -171,20 +171,20 @@ const METADATA = { ip: ["169.254.169.254"], ip6: ["fd00:ec2::254"] };
 
 /**
  * The instance metadata service hands out the instance role's credentials to whoever asks from the instance; the
- * SSM agent (root) keeps it, environments do not (@hangar/vm's metadataRules).
+ * SSM agent (root) keeps it, environments do not (@islet/vm's metadataRules).
  */
 export const imdsRules = (uids: string): string => metadataRules(uids, METADATA);
 
 /** The part of user data that installs the helpers and makes the sealing key; the fake runs this part too. */
 export function helpersScript(): string {
   return [
-    `BIN="\${HANGAR_BIN:-/usr/local/bin}"`,
-    `STATE="\${HANGAR_STATE:-${STATE_DIR}}"`,
+    `BIN="\${ISLET_BIN:-/usr/local/bin}"`,
+    `STATE="\${ISLET_STATE:-${STATE_DIR}}"`,
     `install -d -m 0700 "$STATE" "$STATE/spool"`,
     `install -d -m 0755 "$STATE/envs"`,
-    heredoc("$BIN/hangar-ssm-exec", SSM_EXEC, "0755"),
-    heredoc("$BIN/hangar-disk", DISK, "0755"),
-    heredoc("$BIN/hangar-docker", DOCKER, "0755"),
+    heredoc("$BIN/islet-ssm-exec", SSM_EXEC, "0755"),
+    heredoc("$BIN/islet-disk", DISK, "0755"),
+    heredoc("$BIN/islet-docker", DOCKER, "0755"),
     // The sealing key: made here, never leaves the instance.
     `[ -f "$STATE/ssm.key" ] || { (umask 077; openssl genpkey -algorithm X25519 -out "$STATE/ssm.key"); openssl pkey -in "$STATE/ssm.key" -pubout -out "$STATE/ssm.pub"; }`,
     `touch "$STATE/ready"`,

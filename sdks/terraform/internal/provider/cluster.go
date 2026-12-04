@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/hangar/terraform-provider-hangar/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -15,9 +14,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/islet/terraform-provider-islet/internal/client"
 )
 
-// providerResource is hangar_provider: a Kubernetes or OpenShift namespace of the user's, where their
+// providerResource is islet_provider: a Kubernetes or OpenShift namespace of the user's, where their
 // environments can run.
 type providerResource struct{ configured }
 
@@ -63,10 +63,10 @@ func (r *providerResource) Metadata(_ context.Context, req resource.MetadataRequ
 func (r *providerResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	// The credential: write-only (Terraform 1.11 and later: never in the plan or state, so an import plans no
 	// change; change credentials_wo_version to send a new one), or sensitive (any Terraform: kept in the state,
-	// and since Hangar never returns it, an imported provider plans an update that sends it).
+	// and since Islet never returns it, an imported provider plans an update that sends it).
 	credential := func(description string) schema.StringAttribute {
 		return schema.StringAttribute{
-			Optional: true, Sensitive: true, Description: description + " Kept in the state; Hangar never returns it, so an import plans an update that sends it. Prefer the _wo form on Terraform 1.11 and later.",
+			Optional: true, Sensitive: true, Description: description + " Kept in the state; Islet never returns it, so an import plans an update that sends it. Prefer the _wo form on Terraform 1.11 and later.",
 			Validators: []validator.String{stringvalidator.LengthAtLeast(1), stringvalidator.ExactlyOneOf(credentialPaths...)},
 		}
 	}
@@ -96,7 +96,7 @@ func (r *providerResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"bundle_image":             plain("The bundle image, when it is not the broker's."),
 			"storage_class":            plain("The storage class for environments' disks."),
 			"runtime_class_name":       plain("The runtime class environments' pods use."),
-			"gateway":                  plain("A gateway of yours (hangar_gateway) that previews go through."),
+			"gateway":                  plain("A gateway of yours (islet_gateway) that previews go through."),
 			"image_pull_secrets":       schema.ListAttribute{ElementType: types.StringType, Optional: true, Computed: true, Description: "Secrets in the namespace for pulling images."},
 			"token":                    credential("A service account token."),
 			"kubeconfig":               credential("A kubeconfig."),

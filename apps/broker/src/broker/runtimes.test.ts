@@ -1,10 +1,10 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
-import { HangarError, Policy, type Template } from "@hangar/protocol";
-import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { silentLogger } from "@hangar/telemetry";
+import { IsletError, Policy, type Template } from "@islet/protocol";
+import { inProcessClient, type ProviderClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { silentLogger } from "@islet/telemetry";
 import { runtimesFromBundle } from "../config.ts";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { principal, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates } from "../testkit.ts";
@@ -31,8 +31,8 @@ async function setup(extra: Record<string, unknown> = {}) {
   const cluster = nonRoot(inProcessClient(memoryProvider({ readyAfterMs: 0 })));
   const templates = new Map<string, Template>([
     ...testTemplates(),
-    ["web", { name: "web", spec: { image: "registry.internal/base:1", customizations: { hangar: { runtimes: ["t3-server"] } } } }],
-    ["bare", { name: "bare", spec: { image: "registry.internal/base:1", customizations: { hangar: { runtimes: [] } } } }],
+    ["web", { name: "web", spec: { image: "registry.internal/base:1", customizations: { islet: { runtimes: ["t3-server"] } } } }],
+    ["bare", { name: "bare", spec: { image: "registry.internal/base:1", customizations: { islet: { runtimes: [] } } } }],
   ]);
   const started = await startBroker(testConfig(tempDir(), { providers: { local: { cli: ["unused"] }, cluster: { cli: ["unused"] } }, ...extra }), {
     db: testDb(),
@@ -51,7 +51,7 @@ const refusal = async (promise: Promise<unknown>) => {
   try {
     await promise;
   } catch (error) {
-    if (error instanceof HangarError) return { code: error.code, message: error.message, path: error.path };
+    if (error instanceof IsletError) return { code: error.code, message: error.message, path: error.path };
     throw error;
   }
   throw new Error("expected a refusal");
@@ -98,16 +98,16 @@ describe("runtimes made opt-in", () => {
     expect(check.providers).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ provider: "local", ok: true }),
-        expect.objectContaining({ provider: "cluster", ok: false, unsupported: [{ field: "customizations.hangar.runtimes", reason }] }),
+        expect.objectContaining({ provider: "cluster", ok: false, unsupported: [{ field: "customizations.islet.runtimes", reason }] }),
       ]),
     );
-    expect(await refusal(broker.create(alice, { template: "default", runtimes: ["sshd"], provider: "cluster" }))).toEqual({ code: "unsupported_field", message: reason, path: "customizations.hangar.runtimes" });
+    expect(await refusal(broker.create(alice, { template: "default", runtimes: ["sshd"], provider: "cluster" }))).toEqual({ code: "unsupported_field", message: reason, path: "customizations.islet.runtimes" });
     expect(names((await broker.create(alice, { template: "default", runtimes: ["control"], provider: "cluster" })).runtimes)).toEqual(["control"]);
   });
 
   it("tells consoles what each runtime needs: root, the default set, and control as always on", async () => {
     const { broker } = await setup();
-    const hello = await broker.hello(alice, { client: { name: "t", version: "1" }, protocols: ["hangar/1"] });
+    const hello = await broker.hello(alice, { client: { name: "t", version: "1" }, protocols: ["islet/1"] });
     const by = Object.fromEntries(hello.runtimes.map((r) => [r.name, r]));
     expect(by.control).toMatchObject({ always: true, hidden: true });
     expect(by.agents).toMatchObject({ default: true, kind: "none" });
@@ -131,7 +131,7 @@ describe("runtimes made opt-in", () => {
   it("falls back to what it offers and policy allows when nothing names runtimes: control alone when that is nothing", async () => {
     const noAgents = await setup({ runtimes: [{ name: "control", version: "0.1.0", kind: "ws" }, { name: "t3-server", version: "0.1.13", kind: "ws" }] });
     expect(names((await noAgents.broker.create(alice, { template: "default" })).runtimes)).toEqual(["control"]);
-    const hello = await noAgents.broker.hello(alice, { client: { name: "t", version: "1" }, protocols: ["hangar/1"] });
+    const hello = await noAgents.broker.hello(alice, { client: { name: "t", version: "1" }, protocols: ["islet/1"] });
     expect(hello.runtimes.filter((r) => r.default)).toEqual([]);
 
     const local = inProcessClient(memoryProvider({ readyAfterMs: 0 }));
@@ -144,7 +144,7 @@ describe("runtimes made opt-in", () => {
   it("knows the built-in runtimes' needs in a list written by hand that leaves them out", async () => {
     // Written without control: the broker offers it anyway, since every environment runs it.
     const { broker } = await setup({ runtimes: [{ name: "agents", version: "0.1.0", kind: "none" }, { name: "sshd", version: "0.1.0", kind: "ssh" }] });
-    const hello = await broker.hello(alice, { client: { name: "t", version: "1" }, protocols: ["hangar/1"] });
+    const hello = await broker.hello(alice, { client: { name: "t", version: "1" }, protocols: ["islet/1"] });
     expect(hello.runtimes.find((r) => r.name === "sshd")).toMatchObject({ root: true });
     expect(hello.runtimes.find((r) => r.name === "control")).toMatchObject({ always: true, hidden: true });
     expect(await refusal(broker.create(alice, { template: "default", runtimes: ["sshd"], provider: "cluster" }))).toMatchObject({ code: "unsupported_field" });
@@ -167,7 +167,7 @@ describe("runtimes made opt-in", () => {
     );
     expect(runtimesFromBundle(path).map((r) => [r.name, r.hidden])).toEqual([["control", true], ["agents", false], ["echo", true], ["sshd", false]]);
     const { broker } = await setup({ bundleManifest: path });
-    const hello = await broker.hello(alice, { client: { name: "t", version: "1" }, protocols: ["hangar/1"] });
+    const hello = await broker.hello(alice, { client: { name: "t", version: "1" }, protocols: ["islet/1"] });
     expect(hello.runtimes.find((r) => r.name === "agents")).toMatchObject({ size: 300_000_000, default: true });
     expect(await refusal(broker.create(alice, { template: "default", runtimes: ["t3-server"] }))).toMatchObject({ message: "runtime t3-server is not available on this broker; it offers agents, sshd" });
   });

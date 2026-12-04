@@ -1,0 +1,31 @@
+#!/bin/sh
+# Test stand-in for the bundle's islet environment boot: honors the bundle contract with busybox only.
+R=/run/islet
+child=
+term() { [ -n "$child" ] && kill "$child" 2>/dev/null; exit 0; }
+trap term TERM INT
+report() {
+  printf '{"state":"%s","step":"%s","message":"%s","log":[],"runtimes":[],"updatedAt":"%s"}\n' \
+    "$1" "$2" "${3:-}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$R/.bootstrap.tmp" && mv "$R/.bootstrap.tmp" "$R/bootstrap.json"
+}
+while [ ! -s "$R/inputs.json" ]; do sleep 0.1 & wait $!; done
+report running secrets
+inputs=$(cat "$R/inputs.json")
+ws=$(printf '%s' "$inputs" | sed -n 's/.*"workspaceFolder":"\([^"]*\)".*/\1/p')
+if [ "${ISLET_FIXTURE_FAIL:-}" = yes ]; then report failed clone "fixture asked to fail"; while :; do sleep 1 & wait $!; done; fi
+mkdir -p "$R/secrets" && printf '%s' "$inputs" > "$R/secrets/inputs" && chmod 400 "$R/secrets/inputs"
+printf '{"envId":"redacted"}\n' > "$R/inputs.json"
+report running workspace
+mkdir -p "${ws:-/workspace}" /tmp/www && chown nobody "${ws:-/workspace}" /tmp/www || { report failed workspace "chown failed"; exit 1; }
+echo ok > /tmp/www/index.html
+report running runtimes
+su -s /bin/sh nobody -c 'exec httpd -f -p 0.0.0.0:8080 -h /tmp/www' &
+child=$!
+until wget -q -O /dev/null http://127.0.0.1:8080/; do
+  kill -0 "$child" 2>/dev/null || { report failed runtimes "echo exited"; exit 1; }
+  sleep 0.1 & wait $!
+done
+report ready runtimes
+wait "$child"
+report failed runtimes "echo exited"
+exit 1

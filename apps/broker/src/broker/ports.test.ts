@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { decodeJwt } from "jose";
-import { Policy, type ConnectResponse, type ExposedPort, type PreviewLink, type RedeemPreviewLinkResponse } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { Policy, type ConnectResponse, type ExposedPort, type PreviewLink, type RedeemPreviewLinkResponse } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { GATEWAY_SECRET, readAudit, spyClient, testBroker, testPolicy, TOKENS } from "../testkit.ts";
 import { forwardedPorts } from "./ports.ts";
 
@@ -44,7 +44,7 @@ describe("exposed ports", () => {
     expect((await alice()<{ items: ExposedPort[] }>("GET", `/v1/environments/${envId}/ports`)).body.items.map((p) => p.port)).toEqual([3000]);
     expect((await alice()("DELETE", `/v1/environments/${envId}/ports/3000`)).status).toBe(200);
     const again = await alice()<{ error: { message: string } }>("DELETE", `/v1/environments/${envId}/ports/3000`);
-    expect([again.status, again.body.error.message]).toEqual([404, `port 3000 of ${envId} is not exposed; preview it first: hangar port preview ${envId} 3000`]);
+    expect([again.status, again.body.error.message]).toEqual([404, `port 3000 of ${envId} is not exposed; preview it first: islet port preview ${envId} 3000`]);
     // Each change is in the audit trail, under its action.
     expect(readAudit(t.dataDir).filter((e) => e.envId === envId).map((e) => e.action)).toEqual(expect.arrayContaining(["ports.expose", "ports.list", "ports.close"]));
   });
@@ -81,7 +81,7 @@ describe("exposed ports", () => {
     await alice()("DELETE", `/v1/environments/${envId}`);
     const { rows } = await t.broker.store.db.query("select 1 from env_ports where env_id = $1 union all select 1 from env_port_links where env_id = $1", [envId]);
     expect(rows).toEqual([]);
-    expect((await redeem({ envId, port: 3000, link: new URL(link.url).searchParams.get("hangar_link") })).status).toBe(401);
+    expect((await redeem({ envId, port: 3000, link: new URL(link.url).searchParams.get("islet_link") })).status).toBe(401);
   });
 
   it("come back from forwardPorts when a deleted environment is recreated", async () => {
@@ -109,13 +109,13 @@ describe("a private preview's token", () => {
   it("is refused for a port that is not exposed, a paused environment, and someone it is not shared with", async () => {
     const envId = await create();
     const unexposed = await alice()<{ error: { message: string } }>("POST", `/v1/environments/${envId}:connect`, { runtime: "p3000" });
-    expect([unexposed.status, unexposed.body.error.message]).toEqual([404, `port 3000 of ${envId} is not exposed; preview it first: hangar port preview ${envId} 3000`]);
+    expect([unexposed.status, unexposed.body.error.message]).toEqual([404, `port 3000 of ${envId} is not exposed; preview it first: islet port preview ${envId} 3000`]);
     await alice()("POST", `/v1/environments/${envId}/ports`, { port: 3000 });
     expect((await t.as(TOKENS.bob)("POST", `/v1/environments/${envId}:connect`, { runtime: "p3000" })).status).toBe(404);
     expect((await alice()("POST", `/v1/environments/${envId}:pause`, {})).status).toBe(202);
     const paused = await alice()<{ error: { message: string } }>("POST", `/v1/environments/${envId}:connect`, { runtime: "p3000" });
     expect(paused.status).toBe(409);
-    expect(paused.body.error.message).toContain("hangar resume");
+    expect(paused.body.error.message).toContain("islet resume");
   });
 });
 
@@ -124,7 +124,7 @@ describe("share links", () => {
     const envId = await create();
     await alice()("POST", `/v1/environments/${envId}/ports`, { port: 3000, visibility: "link" });
     const link = (await alice()<PreviewLink>("POST", `/v1/environments/${envId}/ports/3000/links`, {})).body;
-    const secret = new URL(link.url).searchParams.get("hangar_link");
+    const secret = new URL(link.url).searchParams.get("islet_link");
     const again = await alice()<ExposedPort>("POST", `/v1/environments/${envId}/ports`, { port: 3000 });
     expect([again.status, again.body.visibility, again.body.links.length]).toEqual([200, "link", 1]);
     expect((await redeem({ envId, port: 3000, link: secret })).status).toBe(200);
@@ -144,7 +144,7 @@ describe("share links", () => {
     await alice()("POST", `/v1/environments/${envId}/ports`, { port: 3000, visibility: "link" });
     const made = await alice()<PreviewLink>("POST", `/v1/environments/${envId}/ports/3000/links`, {});
     expect(made.status).toBe(201);
-    expect(made.body.url).toMatch(new RegExp(`^https://${envId}--p3000\\.envs\\.test/\\?hangar_link=hgl_[A-Za-z0-9_-]{43}$`));
+    expect(made.body.url).toMatch(new RegExp(`^https://${envId}--p3000\\.envs\\.test/\\?islet_link=hgl_[A-Za-z0-9_-]{43}$`));
     expect(Date.parse(made.body.expiresAt) - clock).toBe(3600_000);
     expect((await alice()<PreviewLink>("POST", `/v1/environments/${envId}/ports/3000/links`, { expiresIn: "24h" })).status).toBe(201);
     const tooLong = await alice()<{ error: { code: string } }>("POST", `/v1/environments/${envId}/ports/3000/links`, { expiresIn: "25h" });
@@ -160,7 +160,7 @@ describe("share links", () => {
   it("are redeemed by the gateway alone, for a short token whose user is the link, until revoked, made private or expired", async () => {
     const envId = await create();
     await alice()("POST", `/v1/environments/${envId}/ports`, { port: 3000, visibility: "link" });
-    const make = async () => new URL((await alice()<PreviewLink>("POST", `/v1/environments/${envId}/ports/3000/links`, { expiresIn: "2h" })).body.url).searchParams.get("hangar_link")!;
+    const make = async () => new URL((await alice()<PreviewLink>("POST", `/v1/environments/${envId}/ports/3000/links`, { expiresIn: "2h" })).body.url).searchParams.get("islet_link")!;
     const secret = await make();
     expect((await redeem({ envId, port: 3000, link: secret }, TOKENS.alice)).status).toBe(401);
     const ok = await redeem({ envId, port: 3000, link: secret });
@@ -197,7 +197,7 @@ describe("share links", () => {
     expect((await alice()("POST", `/v1/environments/${envId}/shares`, { with: "bob", role: "admin" })).status).toBe(200);
     const make = async (as: ReturnType<typeof alice>) => (await as<PreviewLink>("POST", `/v1/environments/${envId}/ports/3000/links`, { expiresIn: "2h" })).body;
     const [bobs, alices] = [await make(t.as(TOKENS.bob)), await make(alice())];
-    const secret = (link: PreviewLink) => new URL(link.url).searchParams.get("hangar_link")!;
+    const secret = (link: PreviewLink) => new URL(link.url).searchParams.get("islet_link")!;
     expect((await redeem({ envId, port: 3000, link: secret(bobs) })).status).toBe(200);
     // Lowered to user, bob may no longer make links: those he made stop, the owner's do not.
     expect((await alice()("POST", `/v1/environments/${envId}/shares`, { with: "bob", role: "user" })).status).toBe(200);

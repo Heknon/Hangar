@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-/** Package ecosystems Hangar configures tools for. apt is Debian/Ubuntu, rpm is yum/dnf (RHEL, Rocky, Fedora). */
+/** Package ecosystems Islet configures tools for. apt is Debian/Ubuntu, rpm is yum/dnf (RHEL, Rocky, Fedora). */
 export const ECOSYSTEMS = ["pypi", "npm", "docker", "apt", "rpm", "maven", "go"] as const;
 export const Ecosystem = z.enum(ECOSYSTEMS);
 export type Ecosystem = z.infer<typeof Ecosystem>;
@@ -42,7 +42,7 @@ export const ArtifactoryPolicy = z.strictObject({
 });
 export type ArtifactoryPolicy = z.infer<typeof ArtifactoryPolicy>;
 
-/** `customizations.hangar.packages`: a template's own default repository per ecosystem, within policy's allowRepos. */
+/** `customizations.islet.packages`: a template's own default repository per ecosystem, within policy's allowRepos. */
 export const PackageOverrides = z.strictObject({
   pypi: Single.optional(),
   npm: Single.optional(),
@@ -55,7 +55,7 @@ export const PackageOverrides = z.strictObject({
 export type PackageOverrides = z.infer<typeof PackageOverrides>;
 
 /**
- * `customizations.hangar.operator`: what policy gives the environment, stamped in at resolution.
+ * `customizations.islet.operator`: what policy gives the environment, stamped in at resolution.
  * Whatever a layer sets here is replaced; bootstrap reads it.
  */
 export const OperatorEnvironment = z.strictObject({

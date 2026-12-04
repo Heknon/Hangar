@@ -1,20 +1,20 @@
 /**
  * An in-memory stand-in for the broker's console API, for developing and screenshotting the web
  * console without a cluster. It implements the contract in packages/protocol (console.ts, api.ts)
- * with realistic data, and uses the real resolver and policy checks from @hangar/core for
+ * with realistic data, and uses the real resolver and policy checks from @islet/core for
  * `POST /v1/specs:preview`, so builder errors look exactly like the broker's.
  *
  *   bun apps/web/dev/mock-broker.ts             # listens on 127.0.0.1:8787 (MOCK_BROKER_PORT)
  *
- * Sign in as alice / hangar. Username `ldap-down` simulates an unreachable LDAP server; five bad
+ * Sign in as alice / islet. Username `ldap-down` simulates an unreachable LDAP server; five bad
  * passwords in a minute trigger the rate limit.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 import { text } from "node:stream/consumers";
-import { checkPolicy, fillPlaceholders, INSTRUCTIONS_TITLE, operatorInstructions, parseSpecText, resolveSpec, specHash } from "@hangar/core";
+import { checkPolicy, fillPlaceholders, INSTRUCTIONS_TITLE, operatorInstructions, parseSpecText, resolveSpec, specHash } from "@islet/core";
 import {
-  HangarError,
+  IsletError,
   Policy,
   sortStorage,
   StorageSort,
@@ -28,7 +28,7 @@ import {
   type Spec,
   type State,
   type TemplateView,
-} from "@hangar/protocol";
+} from "@islet/protocol";
 
 const PORT = Number(process.env.MOCK_BROKER_PORT ?? 8787);
 const HOST = process.env.MOCK_BROKER_HOST ?? "127.0.0.1";
@@ -43,17 +43,17 @@ const id = (prefix: string) => `${prefix}-${randomBytes(3).toString("hex")}`;
 // Data
 
 const USERS: Record<string, { password: string; name: string; email: string; admin: boolean }> = {
-  alice: { password: "hangar", name: "Alice Varga", email: "alice@corp.example", admin: false },
-  admin: { password: "hangar", name: "Hangar operator", email: "platform@corp.example", admin: true },
-  bob: { password: "hangar", name: "Bob Okafor", email: "bob@corp.example", admin: false },
+  alice: { password: "islet", name: "Alice Varga", email: "alice@corp.example", admin: false },
+  admin: { password: "islet", name: "Islet operator", email: "platform@corp.example", admin: true },
+  bob: { password: "islet", name: "Bob Okafor", email: "bob@corp.example", admin: false },
   dana: { password: "", name: "Dana Ito", email: "dana@corp.example", admin: false },
 };
 
-/** Sign-in methods (GET /v1/auth/providers): an identity provider, the directory, and Hangar's own accounts. */
+/** Sign-in methods (GET /v1/auth/providers): an identity provider, the directory, and Islet's own accounts. */
 const SIGN_IN = [
   { id: "corp", kind: "oidc", label: "Corp SSO" },
   { id: "ldap", kind: "ldap", label: "Corporate directory" },
-  { id: "local", kind: "password", label: "Hangar account" },
+  { id: "local", kind: "password", label: "Islet account" },
 ] as const;
 /** One-time invite links: /invite#demo-invite sets dana's password. */
 const invites = new Map<string, string>([["demo-invite", "dana"]]);
@@ -111,7 +111,7 @@ const retentionView = (settings: Record<string, number>) => ({
 });
 
 const POLICY = Policy.parse({
-  apiVersion: "hangar/1",
+  apiVersion: "islet/1",
   kind: "Policy",
   images: { allow: ["mirror.gcr.io/**", "docker.io/library/**", "registry.internal/**", "ghcr.io/corp/**", "nvcr.io/nvidia/**"] },
   features: { allow: ["ghcr.io/devcontainers/features/**"] },
@@ -153,7 +153,7 @@ const DEFAULTS: Spec = {
   image: "mirror.gcr.io/library/buildpack-deps:bookworm-scm",
   remoteUser: "dev",
   hostRequirements: { cpus: 2, memory: "4gb", storage: "20gb" },
-  customizations: { hangar: { schemaVersion: 1, agents: ["claude-code"], lifecycle: { idleTimeout: "2h", persistent: true } } },
+  customizations: { islet: { schemaVersion: 1, agents: ["claude-code"], lifecycle: { idleTimeout: "2h", persistent: true } } },
 };
 
 const RUNTIMES = [
@@ -162,7 +162,7 @@ const RUNTIMES = [
   { name: "t3-server", version: "0.0.40", kind: "ws" as const, description: "T3 Code's server: connect from the T3 Code app." },
   { name: "code-server", version: "4.146.0", kind: "ws" as const, description: "VS Code in the browser, opened on the workspace." },
   { name: "echo", version: "0.1.0", kind: "ws" as const, hidden: true },
-  { name: "sshd", version: "0.1.0", kind: "ssh" as const, description: "The image's OpenSSH server, for hangar ssh and editors' Remote-SSH.", root: true },
+  { name: "sshd", version: "0.1.0", kind: "ssh" as const, description: "The image's OpenSSH server, for islet ssh and editors' Remote-SSH.", root: true },
 ];
 
 const src = (lines: string) => lines.trim() + "\n";
@@ -181,7 +181,7 @@ const templates: (TemplateView & { owner?: string })[] = [
   "image": "mirror.gcr.io/library/buildpack-deps:bookworm-scm",
   "remoteUser": "dev",
   "customizations": {
-    "hangar": {
+    "islet": {
       "schemaVersion": 1,
       "agents": ["claude-code", "codex", "opencode"],
       "lifecycle": { "idleTimeout": "2h", "persistent": true },
@@ -202,7 +202,7 @@ const templates: (TemplateView & { owner?: string })[] = [
 {
   "image": "nvcr.io/nvidia/pytorch:24.10-py3",
   "hostRequirements": { "cpus": 8, "memory": "32gb", "gpu": true },
-  "customizations": { "hangar": { "schemaVersion": 1, "agents": ["claude-code"], "network": "restricted" } }
+  "customizations": { "islet": { "schemaVersion": 1, "agents": ["claude-code"], "network": "restricted" } }
 }`),
   },
   {
@@ -229,7 +229,7 @@ const templates: (TemplateView & { owner?: string })[] = [
   },
   "customizations": {
     "vscode": { "extensions": ["ms-python.python"] },
-    "hangar": {
+    "islet": {
       "schemaVersion": 1,
       "agents": ["claude-code", "opencode"],
       "secrets": ["llm-key", "gitlab-token"],
@@ -264,7 +264,7 @@ const templates: (TemplateView & { owner?: string })[] = [
   "image": "mirror.gcr.io/library/node:22-bookworm",
   "postCreateCommand": "corepack enable && pnpm install",
   "forwardPorts": [5173],
-  "customizations": { "hangar": { "schemaVersion": 1, "agents": ["claude-code", "codex"] } }
+  "customizations": { "islet": { "schemaVersion": 1, "agents": ["claude-code", "codex"] } }
 }`),
   },
   ...(
@@ -274,22 +274,22 @@ const templates: (TemplateView & { owner?: string })[] = [
   "hostRequirements": { "cpus": 8, "memory": "16gb" },
   "containerEnv": { "RUSTC_WRAPPER": "sccache" },
   "postCreateCommand": "rustup component add clippy rustfmt",
-  "customizations": { "hangar": { "schemaVersion": 1, "agents": ["claude-code", "codex"], "lifecycle": { "persistent": true } } }
+  "customizations": { "islet": { "schemaVersion": 1, "agents": ["claude-code", "codex"], "lifecycle": { "persistent": true } } }
 }`],
       ["carol", "go-microservices", "Go 1.23 with buf, golangci-lint and a Postgres sidecar-free test setup", ["go", "grpc"], 96, `{
   "image": "mirror.gcr.io/library/golang:1.23-bookworm",
   "postCreateCommand": "go mod download",
-  "customizations": { "hangar": { "schemaVersion": 1, "agents": ["opencode", "codex"], "skills": ["git+https://git.corp.example/skills.git#v2.1/go-review"] } }
+  "customizations": { "islet": { "schemaVersion": 1, "agents": ["opencode", "codex"], "skills": ["git+https://git.corp.example/skills.git#v2.1/go-review"] } }
 }`],
       ["dana", "data-science", "Jupyter-free data science: pandas, polars, duckdb; GPU optional", ["python", "data", "gpu"], 143, `{
   "image": "registry.internal/datasci:2026.11",
   "hostRequirements": { "cpus": 4, "memory": "16gb", "gpu": "optional" },
-  "customizations": { "hangar": { "schemaVersion": 1, "agents": ["claude-code"], "secrets": ["llm-key"] } }
+  "customizations": { "islet": { "schemaVersion": 1, "agents": ["claude-code"], "secrets": ["llm-key"] } }
 }`],
       ["erin", "t3-fullstack", "T3 stack (Next.js, tRPC, Prisma) with T3 Code server ready to connect", ["node", "t3", "nextjs"], 388, `{
   "image": "mirror.gcr.io/library/node:22-bookworm",
   "postCreateCommand": "pnpm install",
-  "customizations": { "hangar": { "schemaVersion": 1, "agents": ["claude-code", "codex", "opencode"], "runtimes": ["t3-server"] } }
+  "customizations": { "islet": { "schemaVersion": 1, "agents": ["claude-code", "codex", "opencode"], "runtimes": ["t3-server"] } }
 }`],
     ] as const
   ).map(([author, name, description, tags, uses, body]) => ({
@@ -335,7 +335,7 @@ const kubeKind = (kind: "kubernetes" | "openshift", label: string, cli: string):
     { key: "auth.kubeconfig", label: "Kubeconfig", type: "multiline", required: true, code: true, file: true, masked: true, when: { key: "auth.method", in: ["kubeconfig"] } },
     { key: "auth.context", label: "Context", type: "text", code: true, when: { key: "auth.method", in: ["kubeconfig"] }, hint: "Leave empty for the kubeconfig's current context.", choicesFrom: { key: "auth.kubeconfig", read: "kubeconfigContexts" } },
     { key: "apiServer", label: "API server", type: "url", required: true, code: true, when: { key: "auth.method", in: ["token", "clientCertificate"] }, pattern: { regex: "^https://.+", message: "An https:// URL" }, placeholder: "https://api.cluster.example:6443" },
-    { key: "namespace", label: "Namespace", type: "text", required: true, code: true, pattern: { regex: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", message: "A namespace name" }, placeholder: "hangar-envs" },
+    { key: "namespace", label: "Namespace", type: "text", required: true, code: true, pattern: { regex: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", message: "A namespace name" }, placeholder: "islet-envs" },
     { key: "caCertificate", label: "CA certificate", type: "multiline", code: true, file: true },
     { key: "insecureSkipTlsVerify", label: "Skip TLS verification", type: "boolean", hint: "Not recommended.", caution: { title: "Credentials can be intercepted", text: "Paste the cluster's CA certificate instead." } },
     { key: "storageClass", label: "Storage class", type: "text", code: true, advanced: true, placeholder: "gp3" },
@@ -343,19 +343,19 @@ const kubeKind = (kind: "kubernetes" | "openshift", label: string, cli: string):
   ],
   setup: {
     title: "Create a service account",
-    defaults: { namespace: "hangar-envs" },
-    steps: [{ text: "Create the namespace and a service account with a Role in it, then mint a token:", code: `${cli} create namespace {{namespace}}\n${cli} apply -f hangar-rbac.yaml\n${cli} create token hangar -n {{namespace}}`, copy: "Copy commands" }],
+    defaults: { namespace: "islet-envs" },
+    steps: [{ text: "Create the namespace and a service account with a Role in it, then mint a token:", code: `${cli} create namespace {{namespace}}\n${cli} apply -f islet-rbac.yaml\n${cli} create token islet -n {{namespace}}`, copy: "Copy commands" }],
   },
   permissions: [{ name: "pods", need: "required", why: "Each environment is a pod.", scope: "namespace", group: "", resource: "pods", verbs: ["create", "get", "list", "patch", "delete"] }],
 });
 /** Buckets of people's own for snapshots (GET /v1/stores). */
-const stores: StoreView[] = [{ id: "st-mockarchive1", name: "team-archive", kind: "s3", owner: "bob", ref: "bucket:st-mockarchive1", endpoint: "https://s3.eu-central-1.amazonaws.com", region: "eu-central-1", bucket: "acme-hangar", prefix: "snapshots/", forcePathStyle: false, createdAt: ago(60 * 24 * 30), snapshots: 4, bytes: 210_000_000 }];
+const stores: StoreView[] = [{ id: "st-mockarchive1", name: "team-archive", kind: "s3", owner: "bob", ref: "bucket:st-mockarchive1", endpoint: "https://s3.eu-central-1.amazonaws.com", region: "eu-central-1", bucket: "acme-islet", prefix: "snapshots/", forcePathStyle: false, createdAt: ago(60 * 24 * 30), snapshots: 4, bytes: 210_000_000 }];
 
 const PROVIDER_KINDS: ProviderKindView[] = [kubeKind("kubernetes", "Kubernetes", "kubectl"), kubeKind("openshift", "OpenShift", "oc")];
 const passingChecks = (kind: string) => [
   { name: "API server reachable", ok: true, message: "TLS verified, Kubernetes v1.31.4" },
-  { name: "Credentials accepted", ok: true, message: "authenticated as system:serviceaccount:hangar-envs:hangar" },
-  { name: "Namespace", ok: true, message: "hangar-envs exists" },
+  { name: "Credentials accepted", ok: true, message: "authenticated as system:serviceaccount:islet-envs:islet" },
+  { name: "Namespace", ok: true, message: "islet-envs exists" },
   { name: "RBAC", ok: true, message: "can manage pods, persistentvolumeclaims, secrets, services, networkpolicies and pods/exec" },
   ...(kind === "openshift" ? [{ name: "Security context", ok: true, message: "restricted-v2 SCC: environments run as a random non-root UID" }] : []),
 ];
@@ -379,7 +379,7 @@ const providers: StoredProvider[] = [
     owner: "alice",
     description: "EKS us-east-1, team namespace",
     apiServer: "https://4F2A9C.gr7.us-east-1.eks.amazonaws.com",
-    namespace: "hangar-envs",
+    namespace: "islet-envs",
     authMethod: "token",
     insecureSkipTlsVerify: false,
     storageClass: "gp3",
@@ -505,14 +505,14 @@ const environments: StoredEnv[] = [
       retryable: false,
       phase: "bootstrap:postCreateCommand",
       since: ago(44),
-      detail: "log: /run/hangar/logs/postCreateCommand.log",
+      detail: "log: /run/islet/logs/postCreateCommand.log",
     },
     message:
       "postCreateCommand exited with status 1 after 38s\n" +
       "  info: downloading component 'clippy'\n" +
       "  error: could not create temp directory: Permission denied (os error 13)\n" +
       "  hint: the image writes to /usr/local/rustup; under OpenShift's restricted SCC the UID is random and non-root.\n" +
-      "  log: /run/hangar/logs/postCreateCommand.log",
+      "  log: /run/islet/logs/postCreateCommand.log",
   }),
   env({ envId: "env-4a77e1", state: "paused", template: "default", provider: "docker-local", createdAt: ago(60 * 24 * 4), lastActiveAt: ago(60 * 20), runtimes: [{ name: "echo" }] }),
   env({ envId: "env-d03f99", state: "provisioning", phase: "pulling image", template: "gpu-pytorch", labels: { experiment: "lora-sweep" }, createdAt: ago(1), lastActiveAt: ago(1), plan: BOOT.slice(2) }),
@@ -553,7 +553,7 @@ const forgeAccounts = new Map<string, Map<string, Record<string, unknown>>>([
 ]);
 const credentials = new Map<string, Map<string, string>>([["alice", new Map([["anthropic", "sk-…"], ["gitlab", "glpat-…"]])]]);
 const overrides = new Map<string, Spec>([
-  ["alice", { remoteEnv: { EDITOR: "vim" }, customizations: { hangar: { skills: ["oci://registry.internal/skills/alice-style:2.0"] } } }],
+  ["alice", { remoteEnv: { EDITOR: "vim" }, customizations: { islet: { skills: ["oci://registry.internal/skills/alice-style:2.0"] } } }],
 ]);
 
 const sessions = new Map<string, { user: string; expiresAt: number; csrf: string }>();
@@ -602,8 +602,8 @@ function send(res: ServerResponse, status: number, body: unknown, headers: Recor
   res.end(JSON.stringify(body));
 }
 
-const fail = (code: ConstructorParameters<typeof HangarError>[0], message: string, path?: string): never => {
-  throw new HangarError(code, message, path ? { path } : {});
+const fail = (code: ConstructorParameters<typeof IsletError>[0], message: string, path?: string): never => {
+  throw new IsletError(code, message, path ? { path } : {});
 };
 
 async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -616,14 +616,14 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
   }
 }
 
-const cookieSession = (req: IncomingMessage) => /(?:^|;\s*)hangar_session=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
+const cookieSession = (req: IncomingMessage) => /(?:^|;\s*)islet_session=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
 
 function principal(req: IncomingMessage): string {
   // The console's HttpOnly cookie, with the CSRF header on changes; or a bearer token (CLI, scripts).
   const cookie = cookieSession(req);
   const fromCookie = cookie ? sessions.get(cookie) : undefined;
   if (fromCookie && fromCookie.expiresAt > Date.now()) {
-    if (!["GET", "HEAD"].includes(req.method ?? "GET") && req.headers["x-hangar-csrf"] !== fromCookie.csrf) return fail("forbidden", "this change needs the session's CSRF token (X-Hangar-CSRF)");
+    if (!["GET", "HEAD"].includes(req.method ?? "GET") && req.headers["x-islet-csrf"] !== fromCookie.csrf) return fail("forbidden", "this change needs the session's CSRF token (X-Islet-CSRF)");
     return fromCookie.user;
   }
   const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
@@ -690,7 +690,7 @@ function testProvider(input: Record<string, unknown>): ProviderTestResult {
       add("Credentials accepted", false, "401 Unauthorized: the token was rejected (expired, or for another cluster)");
       skip("Namespace", "RBAC");
     } else {
-      add("Credentials accepted", true, auth.method === "kubeconfig" ? `authenticated via context ${auth.context ?? "(current)"}` : "authenticated as system:serviceaccount:" + namespace + ":hangar");
+      add("Credentials accepted", true, auth.method === "kubeconfig" ? `authenticated via context ${auth.context ?? "(current)"}` : "authenticated as system:serviceaccount:" + namespace + ":islet");
       if (namespace.includes("missing")) {
         add("Namespace", false, `namespaces "${namespace}" not found`);
         skip("RBAC");
@@ -724,22 +724,22 @@ function preview(source: string, providerName: string | undefined, user: string)
     }
     const { spec } = resolveSpec({ defaults: DEFAULTS, template: { name: "this-template", spec: template }, user: overrides.get(user) });
     const resolved = checkPolicy(spec, POLICY, { user, runtimes: [] });
-    const hangar = resolved.customizations.hangar;
+    const islet = resolved.customizations.islet;
     const placeholders: Record<string, string> = {
       "artifactory.url": POLICY.artifactory!.url,
-      "artifactory.pypi.default": hangar.operator?.artifactory?.ecosystems.pypi?.default ?? "not configured",
-      "artifactory.npm.default": hangar.operator?.artifactory?.ecosystems.npm?.default ?? "not configured",
-      "artifactory.docker.default": hangar.operator?.artifactory?.ecosystems.docker?.default ?? "not configured",
-      "network.profile": hangar.network ?? "the default",
+      "artifactory.pypi.default": islet.operator?.artifactory?.ecosystems.pypi?.default ?? "not configured",
+      "artifactory.npm.default": islet.operator?.artifactory?.ecosystems.npm?.default ?? "not configured",
+      "artifactory.docker.default": islet.operator?.artifactory?.ecosystems.docker?.default ?? "not configured",
+      "network.profile": islet.network ?? "the default",
       forges: FORGES.map((f) => f.host).join(", "),
       osPackages: "allowed with `sudo apt-get install` / `sudo dnf install` when the environment starts as root and the image has sudo",
       workspace: resolved.workspaceFolder ?? "/workspace",
     };
-    const instructions = typeof hangar.instructions === "string" ? { text: `${INSTRUCTIONS_TITLE}\n\n${fillPlaceholders(hangar.instructions, placeholders)}`, operator: operatorInstructions(POLICY), placeholders } : undefined;
+    const instructions = typeof islet.instructions === "string" ? { text: `${INSTRUCTIONS_TITLE}\n\n${fillPlaceholders(islet.instructions, placeholders)}`, operator: operatorInstructions(POLICY), placeholders } : undefined;
     const artifactory = { url: POLICY.artifactory!.url, defaults: Object.fromEntries(Object.entries(POLICY.artifactory!.ecosystems).map(([k, v]) => [k, (v as { default: unknown }).default])), allowRepos: POLICY.artifactory!.allowRepos, osPackages: POLICY.osPackages };
     return { ok: true, resolved, specHash: specHash(resolved), unsupported, ...(instructions ? { instructions } : {}), artifactory };
   } catch (cause) {
-    const error = HangarError.wrap(cause);
+    const error = IsletError.wrap(cause);
     return { ok: false, error: { code: error.code, message: error.message, ...(error.path ? { path: error.path } : {}) }, unsupported };
   }
 }
@@ -753,8 +753,8 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   await delay(120);
 
   if (method === "GET" && path === "/healthz") return send(res, 200, { ok: true });
-  if (method === "GET" && path === "/.well-known/hangar") {
-    return send(res, 200, { name: "hangar", instanceName: "dev-eu1", protocols: ["hangar/1"], apiBase: "/v1", auth: { kind: "token" } });
+  if (method === "GET" && path === "/.well-known/islet") {
+    return send(res, 200, { name: "islet", instanceName: "dev-eu1", protocols: ["islet/1"], apiBase: "/v1", auth: { kind: "token" } });
   }
   if (method === "GET" && path === "/v1/auth/providers") return send(res, 200, { items: SIGN_IN });
   const startSession = (username: string, remember: boolean) => {
@@ -763,7 +763,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     const expiresAt = Date.now() + 12 * 3600e3;
     sessions.set(token, { user: username, expiresAt, csrf });
     const u = USERS[username]!;
-    const cookie = `hangar_session=${token}; Path=/; HttpOnly; SameSite=Lax${remember ? `; Max-Age=${12 * 3600}` : ""}`;
+    const cookie = `islet_session=${token}; Path=/; HttpOnly; SameSite=Lax${remember ? `; Max-Age=${12 * 3600}` : ""}`;
     return { cookie, body: { user: { id: username, name: u.name, email: u.email, admin: u.admin, via: "session" }, expiresAt: new Date(expiresAt).toISOString(), csrf } };
   };
   if (method === "POST" && path === "/v1/auth/session") {
@@ -847,7 +847,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   }
   if (method === "DELETE" && path === "/v1/auth/session") {
     sessions.delete(cookieSession(req) ?? "");
-    return send(res, 200, {}, { "set-cookie": "hangar_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" });
+    return send(res, 200, {}, { "set-cookie": "islet_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" });
   }
   if (method === "POST" && path === "/v1/auth/invites") {
     if (!u.admin) return fail("forbidden", "only admins invite people");
@@ -886,7 +886,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     members: n.members.flatMap((m) => {
       const e = environments.find((x) => x.envId === m.envId);
       if (!e) return [];
-      return [{ envId: e.envId, name: e.name, ref: e.owner === n.owner ? e.name : `${e.owner}/${e.name}`, host: `${e.name}.${n.name}.hangar`, ports: networkPorts.get(`${n.id} ${e.envId}`) ?? [], provider: e.provider, joined: m.joined, ...(m.names ? { names: m.names } : {}), addedAt: m.addedAt }];
+      return [{ envId: e.envId, name: e.name, ref: e.owner === n.owner ? e.name : `${e.owner}/${e.name}`, host: `${e.name}.${n.name}.islet`, ports: networkPorts.get(`${n.id} ${e.envId}`) ?? [], provider: e.provider, joined: m.joined, ...(m.names ? { names: m.names } : {}), addedAt: m.addedAt }];
     }),
     ...(withPairs ? { pairs: n.pairs } : {}),
   });
@@ -953,7 +953,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     if (!to) return fail("invalid_spec", `no provider ${input.provider}`, "provider");
     if (to.name === e.provider) return fail("conflict", `${e.name} is already on ${e.provider}`, "provider");
     if (to.adoptsEnvId === false) return fail("invalid_spec", `${to.name} cannot start an environment under an id it did not choose, so nothing can be moved onto it`, "provider");
-    const result = { envId: e.envId, name: e.name, from: e.provider, to: to.name, fidelity: "workspace", notes: to.name === "ocp-lab" ? ["ocp-lab runs it as the user OpenShift assigns: peers' names go in HANGAR_PEERS, not /etc/hosts."] : [] };
+    const result = { envId: e.envId, name: e.name, from: e.provider, to: to.name, fidelity: "workspace", notes: to.name === "ocp-lab" ? ["ocp-lab runs it as the user OpenShift assigns: peers' names go in ISLET_PEERS, not /etc/hosts."] : [] };
     if (input.dryRun) return send(res, 200, { ...result, dryRun: true });
     e.provider = to.name;
     setPlan(e, BOOT);
@@ -1005,7 +1005,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   if (method === "POST" && path === "/v1/hello") {
     const mine = environments.filter((e) => e.owner === user);
     return send(res, 200, {
-      protocol: "hangar/1",
+      protocol: "islet/1",
       user: { id: user, name: u.name },
       quotas: { running: 4, total: 20, used: { running: mine.filter((e) => !["paused", "failed", "deleted"].includes(e.state)).length, total: mine.length } },
       runtimes: RUNTIMES,
@@ -1096,9 +1096,9 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     if (method === "GET") return send(res, 200, overrides.get(user) ?? {});
     if (method === "PUT") {
       const spec = await body(req);
-      const allowed = ["customizations.hangar.mcp", "customizations.hangar.skills", "remoteEnv"];
+      const allowed = ["customizations.islet.mcp", "customizations.islet.skills", "remoteEnv"];
       const walk = (value: unknown, prefix: string): void => {
-        if (allowed.includes(prefix) || prefix === "customizations.hangar.schemaVersion") return;
+        if (allowed.includes(prefix) || prefix === "customizations.islet.schemaVersion") return;
         if (value && typeof value === "object" && !Array.isArray(value) && (prefix === "" || allowed.some((a) => a.startsWith(`${prefix}.`)))) {
           for (const [k, v] of Object.entries(value)) walk(v, prefix ? `${prefix}.${k}` : k);
           return;
@@ -1253,7 +1253,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     if (!p) return fail("not_found", "no such provider");
     if (provMatch[2] && method === "POST") {
       await delay(900);
-      const result = p.scope === "shared" ? { ok: true, testedAt: now(), checks: [{ name: "Provider responds", ok: true, message: "capabilities: docker 0.1.0, hangar/1" }] } : testProvider({ ...p, auth: (p.secret as object) ?? { method: p.authMethod } });
+      const result = p.scope === "shared" ? { ok: true, testedAt: now(), checks: [{ name: "Provider responds", ok: true, message: "capabilities: docker 0.1.0, islet/1" }] } : testProvider({ ...p, auth: (p.secret as object) ?? { method: p.authMethod } });
       p.lastTest = result;
       return send(res, 200, result);
     }
@@ -1300,7 +1300,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     if (!templates.some((t) => t.ref === templateRef || (t.owner === user && t.name === templateRef))) fail("not_found", `no template ${templateRef}`, "template");
     const providerName = input.provider ?? "prod-k8s";
     if (!providers.some((p) => p.name === providerName)) fail("not_found", `no provider ${providerName}`, "provider");
-    const spec = resolvedFor(templateRef, input.repo ? { customizations: { hangar: { repo: input.repo } } } : {});
+    const spec = resolvedFor(templateRef, input.repo ? { customizations: { islet: { repo: input.repo } } } : {});
     const e = env({
       envId: id("env"),
       state: "pending",
@@ -1372,7 +1372,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
       if (e.state !== "ready") fail("conflict", `environment is ${e.state}; connect needs ready`);
       const expiresAt = new Date(Date.now() + 15 * 60e3).toISOString();
       const jwt = (runtime: string) =>
-        [{ alg: "ES256", typ: "JWT" }, { iss: "https://hangar.corp.example", aud: e.envId, sub: user, runtime, exp: Math.floor(Date.now() / 1000) + 900 }]
+        [{ alg: "ES256", typ: "JWT" }, { iss: "https://islet.corp.example", aud: e.envId, sub: user, runtime, exp: Math.floor(Date.now() / 1000) + 900 }]
           .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
           .join(".") + "." + randomBytes(32).toString("base64url");
       const endpoints = e.runtimes.flatMap((r): object[] => {
@@ -1384,7 +1384,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
       });
       // One that runs on a user's own provider whose ssh address needs a local command: the broker leaves it out, and says so.
       const notes = e.runtimes.some((r) => r.name === "sshd") && e.envId === "env-7f3a2c"
-        ? ["the direct ssh address of this environment's provider (laptop-kind) needs a local command (ProxyCommand), which only its owner's hangar ssh runs; hangar ssh reaches it through the gateway"]
+        ? ["the direct ssh address of this environment's provider (laptop-kind) needs a local command (ProxyCommand), which only its owner's islet ssh runs; islet ssh reaches it through the gateway"]
         : [];
       return send(res, 200, { endpoints, notes });
     }
@@ -1448,7 +1448,7 @@ function streamAll(user: string, req: IncomingMessage, res: ServerResponse) {
 export function startMockBroker(port = PORT, host = HOST) {
   const server = createServer((req, res) => {
     route(req, res).catch((cause) => {
-      const error = HangarError.wrap(cause);
+      const error = IsletError.wrap(cause);
       if (res.headersSent) return res.end();
       send(res, error.httpStatus, { error: error.toBody() });
     });
@@ -1459,5 +1459,5 @@ export function startMockBroker(port = PORT, host = HOST) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const server = await startMockBroker();
   const address = server.address();
-  console.log(`mock broker on http://${typeof address === "object" && address ? `${address.address}:${address.port}` : PORT} (sign in as alice / hangar)`);
+  console.log(`mock broker on http://${typeof address === "object" && address ? `${address.address}:${address.port}` : PORT} (sign in as alice / islet)`);
 }

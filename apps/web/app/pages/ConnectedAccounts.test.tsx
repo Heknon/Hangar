@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, mock } from "bun:test";
-import type { ForgeView } from "@hangar/protocol";
+import type { ForgeView } from "@islet/protocol";
 import { createClient } from "../lib/api.ts";
 import { ArtifactoryRow, ForgeList, oauthOutcome } from "./ConnectedAccounts.tsx";
 

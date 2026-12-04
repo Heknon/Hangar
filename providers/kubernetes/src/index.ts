@@ -2,7 +2,7 @@ import {
   envIdAdoptable,
   BootstrapReport,
   CONTROL_RUNTIME,
-  HangarError,
+  IsletError,
   OPTIONAL_FIELDS,
   REQUIRED_FIELDS,
   type DiagnosticEvent,
@@ -13,11 +13,11 @@ import {
   type ResolvedSpec,
   type RuntimeRequest,
   type Status,
-} from "@hangar/protocol";
+} from "@islet/protocol";
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { placementFor, sha256 } from "@hangar/core";
-import { boundDiagnostics, defineProvider, startedRuntimes, inputsContext, inputsTelemetry, latest, MAX_LOG_LINES, pauseLevel, refuseUnmet, type Provider } from "@hangar/provider-kit";
+import { placementFor, sha256 } from "@islet/core";
+import { boundDiagnostics, defineProvider, startedRuntimes, inputsContext, inputsTelemetry, latest, MAX_LOG_LINES, pauseLevel, refuseUnmet, type Provider } from "@islet/provider-kit";
 import { explain, logTargets, newestFirst, podSummary, toEvent, type KubeEvent } from "./diagnose.ts";
 import { parseConfig, type KubernetesConfig, type KubernetesConfigInput } from "./config.ts";
 import { kubeClient, loadKubeAuth, type KubeClient, type KubeObject } from "./kube.ts";
@@ -68,7 +68,7 @@ const SUPPORTED: string[] = [...REQUIRED_FIELDS];
 const SLOW_MS = 20_000;
 /**
  * The envIds it takes: its own, and the ssh provider's `env-<host>-<id>` (a move from ssh keeps one), up to 48
- * characters, so `hangar-<envId>-cleanup` stays within a label's 63.
+ * characters, so `islet-<envId>-cleanup` stays within a label's 63.
  */
 const ENV_IDS = { hosted: true, maxLength: 48 } as const;
 /** Diagnostics are a handful of API calls; reuse them across the console's once-a-second polls. */
@@ -129,7 +129,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     try {
       return await kube.request("POST", `${path}?fieldValidation=Strict`, object);
     } catch (error) {
-      if (error instanceof HangarError && error.code === "conflict") return undefined;
+      if (error instanceof IsletError && error.code === "conflict") return undefined;
       throw error;
     }
   };
@@ -148,7 +148,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
   };
   const mustFind = async (envId: string) => {
     const env = await findEnv(envId);
-    if (!env || env.anchor.metadata.deletionTimestamp) throw new HangarError("not_found", `environment ${envId} not found`);
+    if (!env || env.anchor.metadata.deletionTimestamp) throw new IsletError("not_found", `environment ${envId} not found`);
     return env;
   };
 
@@ -163,11 +163,11 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
   const deliverInputs = async (envId: string, pod: KubeObject) => {
     const secret = await get(`${paths.secrets(ns)}/${inputsSecretName(envId)}`);
     const data = secret?.data?.["inputs.json"];
-    if (!data) throw new HangarError("internal", `inputs Secret for ${envId} is missing`);
+    if (!data) throw new IsletError("internal", `inputs Secret for ${envId} is missing`);
     const json = Buffer.from(data, "base64");
     const script = `set -e; umask 077; [ -e ${DELIVERED} ] && exit 0; head -c ${json.length} > ${RUN_DIR}/.inputs.tmp; mv ${RUN_DIR}/.inputs.tmp ${RUN_DIR}/inputs.json; touch ${DELIVERED}`;
     const result = await kube.exec(ns, pod.metadata.name, MAIN, ["/bin/sh", "-c", script], json.toString("utf8"));
-    if (result.exitCode !== 0) throw new HangarError("backend_unavailable", `delivering inputs to ${envId} failed: ${result.stderr.trim()}`);
+    if (result.exitCode !== 0) throw new IsletError("backend_unavailable", `delivering inputs to ${envId} failed: ${result.stderr.trim()}`);
   };
 
   const placementOf = (env: Env): { placement?: Placement } => {
@@ -199,7 +199,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       if (env.warm && (!report || (report.state === "running" && report.step === "inputs"))) await deliverInputs(env.envId, env.pod);
       return { observed: withBootstrap(observed, report, env.warm), ...(report ? { report } : {}) };
     } catch (error) {
-      if (error instanceof HangarError && (error.code === "forbidden" || error.code === "backend_unavailable")) {
+      if (error instanceof IsletError && (error.code === "forbidden" || error.code === "backend_unavailable")) {
         if (observed.state === "ready") return { observed: { state: "ready" } };
         return { observed: { state: "bootstrapping", phase: "init", message: `cannot read bootstrap state: ${error.message}` } };
       }
@@ -215,7 +215,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
   const note = (what: string, error: unknown): DiagnosticEvent => ({
     type: "Warning",
     reason: "DiagnosticsUnavailable",
-    message: `cannot read ${what}: ${error instanceof HangarError && error.code === "forbidden" ? "forbidden" : error instanceof Error ? error.message : String(error)}`,
+    message: `cannot read ${what}: ${error instanceof IsletError && error.code === "forbidden" ? "forbidden" : error instanceof Error ? error.message : String(error)}`,
     object: `Namespace/${ns}`,
   });
   const secretValues = (env: Env): string[] => {
@@ -250,7 +250,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
               const text = await kube.request<string>("GET", `${paths.pods(ns)}/${pod.metadata.name}/log?${query}`, undefined, { raw: true });
               return [{ source: `${pod.metadata.name}/${container}${previous ? " (previous)" : ""}`, lines: text.split("\n").filter((line) => line !== "") }];
             } catch (error) {
-              if (error instanceof HangarError && (error.code === "forbidden" || error.code === "unauthorized")) logsDenied ??= error;
+              if (error instanceof IsletError && (error.code === "forbidden" || error.code === "unauthorized")) logsDenied ??= error;
               return [];
             }
           }),
@@ -309,7 +309,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     for (;;) {
       const pod = await get(path);
       if (!pod || pod.metadata.labels?.[LABEL.envId] !== env.envId) return;
-      if (now() > deadline) throw new HangarError("backend_unavailable", `environment ${env.envId} did not finish stopping within ${config.suspendTimeoutSeconds}s; try again`);
+      if (now() > deadline) throw new IsletError("backend_unavailable", `environment ${env.envId} did not finish stopping within ${config.suspendTimeoutSeconds}s; try again`);
       await sleep(config.suspendPollMs);
     }
   };
@@ -327,7 +327,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       const going = (await Promise.all(leftovers.map((path) => get(path)))).filter((object) => object?.metadata.deletionTimestamp);
       if (!going.length) return;
       if (now() > deadline) {
-        throw new HangarError("conflict", `environment ${envId} is still being deleted (${going.map((o) => o!.kind?.toLowerCase() ?? "object").join(", ")}); try again shortly`, { retryable: true });
+        throw new IsletError("conflict", `environment ${envId} is still being deleted (${going.map((o) => o!.kind?.toLowerCase() ?? "object").join(", ")}); try again shortly`, { retryable: true });
       }
       await sleep(config.suspendPollMs);
     }
@@ -347,7 +347,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     } catch (error) {
       // Admission (quota, SCC, PodSecurity) refused the pod: keep the reason on the anchor for status to explain.
       // An RBAC denial is the operator's to fix and fails the call.
-      if (!(error instanceof HangarError && error.code === "forbidden" && !/cannot create resource/.test(error.message))) throw error;
+      if (!(error instanceof IsletError && error.code === "forbidden" && !/cannot create resource/.test(error.message))) throw error;
       const reason = error.message.replace(/^kubernetes RBAC denied POST [^:]+: /, "");
       await annotate(envId, { [ANNOTATION.podError]: reason });
     }
@@ -359,7 +359,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       (p) => p.metadata.labels?.[LABEL.envId] !== envId && !p.metadata.deletionTimestamp && !isPodDone(p),
     );
     const other = users[0]?.metadata.labels?.[LABEL.envId];
-    if (other) throw new HangarError("conflict", `storage volume ${claim} is exclusive and environment ${other} is using it; stop that environment first, or ask the operator for a shared volume`);
+    if (other) throw new IsletError("conflict", `storage volume ${claim} is exclusive and environment ${other} is using it; stop that environment first, or ask the operator for a shared volume`);
   };
 
   /** Shared volumes are not deleted with an environment: a short pod removes the environment's directory from it. */
@@ -373,7 +373,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
   const fillPool = async (template: string, shape: string, spec: ResolvedSpec, replicas: number, persistent: boolean) => {
     const pool = poolName(template, shape);
     await createOrKeep(paths.networkPolicies(ns), poolNetworkPolicy(pool, spec, config));
-    const members = (await listBy(paths.pods(ns), `${LABEL.managed}=true,${LABEL.role}=pool`)).filter((p) => p.metadata.annotations?.["hangar.dev/template"] === template);
+    const members = (await listBy(paths.pods(ns), `${LABEL.managed}=true,${LABEL.role}=pool`)).filter((p) => p.metadata.annotations?.["islet.dev/template"] === template);
     const drop = members.filter((p) => p.metadata.labels?.[LABEL.shape] !== shape || isPodDone(p));
     await Promise.all(drop.flatMap((p) => [remove(`${paths.pods(ns)}/${p.metadata.name}`), remove(`${paths.pvcs(ns)}/${diskName(p.metadata.name)}`)]));
     const live = members.filter((p) => !drop.includes(p) && !p.metadata.deletionTimestamp).length;
@@ -404,7 +404,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
           won = true;
           break;
         } catch (error) {
-          if (!(error instanceof HangarError && (error.code === "conflict" || error.code === "not_found"))) throw error;
+          if (!(error instanceof IsletError && (error.code === "conflict" || error.code === "not_found"))) throw error;
           candidate = await get(`${paths.pods(ns)}/${candidate.metadata.name}`);
         }
       }
@@ -421,7 +421,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
 
   const capabilities = (): Capabilities => ({
     provider: { name: "kubernetes", version: VERSION },
-    protocols: ["hangar/1"],
+    protocols: ["islet/1"],
     supportedFields: SUPPORTED,
     connectKinds: ["ws"],
     maxResources: {},
@@ -455,13 +455,13 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     async snapshotCreate({ envId, snapshotId }) {
       const env = await mustFind(envId);
       const disk = ownDisk(env);
-      if (!disk) throw new HangarError("unsupported", `environment ${envId} has no disk of its own to snapshot (it is on a shared volume, or not persistent)`, { retryable: false });
-      const name = `hangar-disk-${sha256(snapshotId).slice(0, 20)}`;
+      if (!disk) throw new IsletError("unsupported", `environment ${envId} has no disk of its own to snapshot (it is on a shared volume, or not persistent)`, { retryable: false });
+      const name = `islet-disk-${sha256(snapshotId).slice(0, 20)}`;
       const taken = await snapshotOf(disks, disk, name, { [LABEL.managed]: "true", [LABEL.role]: "disk-snapshot" });
       const ready = taken.ready ? { ready: true } : await snapshotReady(disks, name, diskWaitMs);
       if ("error" in ready && ready.error) {
         await kube.request("DELETE", `${volumeSnapshots(ns)}/${name}`, undefined, { allow404: true }).catch(() => undefined);
-        throw new HangarError("backend_unavailable", `the disk snapshot failed: ${ready.error}`);
+        throw new IsletError("backend_unavailable", `the disk snapshot failed: ${ready.error}`);
       }
       const size = "size" in ready && ready.size ? Math.round(quantityBytes(ready.size)) : taken.size ? Math.round(quantityBytes(taken.size)) : undefined;
       return { handle: name, state: ready.ready ? ("ready" as const) : ("pending" as const), ...(size !== undefined ? { size } : {}) };
@@ -469,7 +469,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
 
     async snapshotStatus({ handle }) {
       const vs = await kube.request<KubeObject | undefined>("GET", `${volumeSnapshots(ns)}/${handle}`, undefined, { allow404: true });
-      if (!vs) throw new HangarError("not_found", `disk snapshot ${handle} not found`);
+      if (!vs) throw new IsletError("not_found", `disk snapshot ${handle} not found`);
       const state = vs.status as { readyToUse?: boolean; restoreSize?: string; error?: { message?: string } } | undefined;
       if (state?.readyToUse) return { state: "ready" as const, ...(state.restoreSize ? { size: Math.round(quantityBytes(state.restoreSize)) } : {}) };
       // The snapshot controller retries some errors itself, but one it reports is what the user sees.
@@ -484,9 +484,9 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
 
     async snapshotRestore({ envId, handle }) {
       const env = await mustFind(envId);
-      if (env.anchor.metadata.annotations?.[ANNOTATION.desired] !== "paused") throw new HangarError("conflict", `environment ${envId} must be paused before its disk is replaced`);
+      if (env.anchor.metadata.annotations?.[ANNOTATION.desired] !== "paused") throw new IsletError("conflict", `environment ${envId} must be paused before its disk is replaced`);
       const disk = ownDisk(env);
-      if (!disk) throw new HangarError("unsupported", `environment ${envId} has no disk of its own to restore onto`, { retryable: false });
+      if (!disk) throw new IsletError("unsupported", `environment ${envId} has no disk of its own to restore onto`, { retryable: false });
       const from = await prepareSource(disks, { method: "volume-snapshot", handle }, envId, async () => disk, objectName(envId));
       await untilPodGone(env);
       // The restored disk is a new claim under a new name; the environment points at it only once it exists,
@@ -512,12 +512,12 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       return { state: (await status(envId)).state };
     },
 
-    async create({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, secrets, assertion, git, hangar, telemetry, context, source }) {
+    async create({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, secrets, assertion, git, islet, telemetry, context, source }) {
       for (const field of OPTIONAL_FIELDS) {
-        if (spec[field] !== undefined) throw new HangarError("unsupported_field", `the kubernetes provider does not support ${field}`, { path: field });
+        if (spec[field] !== undefined) throw new IsletError("unsupported_field", `the kubernetes provider does not support ${field}`, { path: field });
       }
       const requested = spec as ResolvedSpec;
-      if (!requested.customizations?.hangar) throw new HangarError("invalid_spec", "create needs a resolved spec with customizations.hangar");
+      if (!requested.customizations?.islet) throw new IsletError("invalid_spec", "create needs a resolved spec with customizations.islet");
       refuseUnmet(requested, capabilities());
       const placement = placementFor(requested, capabilities());
       // The pod ships only the components of the runtimes this request names, and is held (a node selector)
@@ -526,14 +526,14 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
         ...requested,
         customizations: {
           ...requested.customizations,
-          hangar: { ...requested.customizations.hangar, runtimes: runtimes.map((r) => r.name), ...(placement.arch ? { arch: placement.arch } : {}) },
+          islet: { ...requested.customizations.islet, runtimes: runtimes.map((r) => r.name), ...(placement.arch ? { arch: placement.arch } : {}) },
         },
       };
-      if (reuse !== undefined && !envIdAdoptable(ENV_IDS, reuse)) throw new HangarError("invalid_spec", `envId ${reuse} is not one this provider gives`, { path: "envId" });
+      if (reuse !== undefined && !envIdAdoptable(ENV_IDS, reuse)) throw new IsletError("invalid_spec", `envId ${reuse} is not one this provider gives`, { path: "envId" });
       const envId = reuse ?? `env-${sha256(`${owner}\n${requestId}`).slice(0, 12)}`;
       const existing = await findEnv(envId);
       if (existing) {
-        if (existing.anchor.metadata.annotations?.[ANNOTATION.requestId] !== requestId) throw new HangarError("conflict", `${envId} belongs to another request`);
+        if (existing.anchor.metadata.annotations?.[ANNOTATION.requestId] !== requestId) throw new IsletError("conflict", `${envId} belongs to another request`);
         return { envId, state: (await observeEnv(existing)).observed.state };
       }
       if (reuse !== undefined) await untilLeftoversGone(envId);
@@ -543,10 +543,10 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       // that does not work here is `unsupported` with nothing left behind.
       let from: PreparedSource | undefined;
       if (source) {
-        if (plan?.shared || !persistent) throw new HangarError("unsupported", "a disk copy needs a disk of its own, and this environment's spec puts it on a shared volume or none", { retryable: false });
+        if (plan?.shared || !persistent) throw new IsletError("unsupported", "a disk copy needs a disk of its own, and this environment's spec puts it on a shared volume or none", { retryable: false });
         from = await prepareSource(disks, source, envId, async () => {
           const of = await findEnv(source.envId!);
-          if (!of) throw new HangarError("not_found", `environment ${source.envId} not found`);
+          if (!of) throw new IsletError("not_found", `environment ${source.envId} not found`);
           return ownDisk(of);
         }, objectName(envId));
       }
@@ -554,12 +554,12 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       const childLabels = envLabels(envId, owner);
       const trace = inputsTelemetry(telemetry);
       const about = inputsContext(context, placement);
-      const inputs: InputsFile = { envId, owner, spec: resolved, runtimes, secrets, ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}), ...(trace ? { telemetry: trace } : {}), ...(about ? { context: about } : {}) };
+      const inputs: InputsFile = { envId, owner, spec: resolved, runtimes, secrets, ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(islet ? { islet } : {}), ...(trace ? { telemetry: trace } : {}), ...(about ? { context: about } : {}) };
 
       // The policy comes first: a claimed warm pod leaves its pool's policy the moment it is relabelled.
       await createOrKeep(paths.networkPolicies(ns), networkPolicy(envId, resolved, config, { labels: childLabels }));
 
-      const template = resolved.customizations.hangar.template;
+      const template = resolved.customizations.islet.template;
       const pool = template === undefined ? undefined : config.warmPools[template];
       const shape = shapeHash(resolved, config);
       // Warm pods bring a disk of their own: a template on a shared volume always starts cold.
@@ -594,12 +594,12 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       return { envId, state: "pending" };
     },
 
-    async resume({ envId, secrets, assertion, git, hangar, telemetry, context }) {
+    async resume({ envId, secrets, assertion, git, islet, telemetry, context }) {
       const env = await mustFind(envId);
       const about = context ? inputsContext(context, placementOf(env).placement) : undefined;
       const inputs = JSON.parse(Buffer.from(env.anchor.data?.["inputs.json"] ?? "", "base64").toString("utf8") || "{}") as InputsFile;
       // A context keeps each field this resume does not give (a rename changes only the name).
-      const fresh = { ...(secrets ? { secrets } : {}), ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}), ...(about ? { context: { ...inputs.context, ...about } } : {}) };
+      const fresh = { ...(secrets ? { secrets } : {}), ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(islet ? { islet } : {}), ...(about ? { context: { ...inputs.context, ...about } } : {}) };
       const path = `${paths.secrets(ns)}/${inputsSecretName(envId)}`;
       // This start's trace replaces the create's; none at all when this call has none.
       const trace = inputsTelemetry(telemetry);
@@ -615,7 +615,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
         const owner = identity(env).owner;
         const prefix = env.anchor.metadata.annotations?.[ANNOTATION.diskPrefix];
         const spec = specOf(env);
-        if (env.disk && prefix && spec.customizations.hangar.volume?.access === "exclusive") await assertVolumeFree(env.disk, envId);
+        if (env.disk && prefix && spec.customizations.islet.volume?.access === "exclusive") await assertVolumeFree(env.disk, envId);
         await annotate(envId, { [ANNOTATION.pod]: objectName(envId), [ANNOTATION.desired]: "running", [ANNOTATION.delivery]: null, [ANNOTATION.podError]: null });
         await createEnvPod(envId, owner, spec, env.disk ? { claimName: env.disk, ...(prefix ? { subPathPrefix: prefix } : {}) } : undefined);
       }
@@ -638,9 +638,9 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       // A shared volume is never the environment's to delete: only its directory goes, unless the disk is kept.
       const kept = keepDisk && !sharedDisk ? env?.disk : undefined;
       if (kept) {
-        // Kept disks leave the environment: no env-id label, so nothing sweeps them, but still marked as Hangar's.
-        await kube.request("PATCH", `${paths.pvcs(ns)}/${kept}`, { metadata: { labels: { [LABEL.envId]: null, "hangar.dev/kept-from": envId } } }, MERGE).catch((error: unknown) => {
-          if (!(error instanceof HangarError && error.code === "not_found")) throw error;
+        // Kept disks leave the environment: no env-id label, so nothing sweeps them, but still marked as Islet's.
+        await kube.request("PATCH", `${paths.pvcs(ns)}/${kept}`, { metadata: { labels: { [LABEL.envId]: null, "islet.dev/kept-from": envId } } }, MERGE).catch((error: unknown) => {
+          if (!(error instanceof IsletError && error.code === "not_found")) throw error;
         });
       }
       await Promise.all([
@@ -653,7 +653,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       if (sharedDisk && !keepDisk) await cleanUpShared(envId, sharedDisk);
       // The snapshot a disk fork was made from goes with the fork. A cluster without the API has none.
       const forkSources = await listBy(volumeSnapshots(ns), selector).catch((error: unknown) => {
-        if (error instanceof HangarError && (error.code === "not_found" || error.code === "forbidden")) return [];
+        if (error instanceof IsletError && (error.code === "not_found" || error.code === "forbidden")) return [];
         throw error;
       });
       await Promise.all(forkSources.map((s) => remove(`${volumeSnapshots(ns)}/${s.metadata.name}`)));
@@ -665,7 +665,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
     async connect({ envId }) {
       const env = await mustFind(envId);
       const { observed, report: seen } = await observeEnv(env);
-      if (observed.state !== "ready") throw new HangarError("conflict", `environment ${envId} is ${observed.state}, not ready`);
+      if (observed.state !== "ready") throw new IsletError("conflict", `environment ${envId} is ${observed.state}, not ready`);
       const report = seen ?? (env.pod ? await readBootstrap(env.pod).catch(() => undefined) : undefined);
       const { runtimes } = identity(env);
       const ports = new Map<string, number>();
@@ -704,7 +704,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       const items = await Promise.all(
         [...new Set(envIds)].map((envId) =>
           status(envId).catch((error: unknown) => {
-            if (error instanceof HangarError && error.code === "not_found") return undefined;
+            if (error instanceof IsletError && error.code === "not_found") return undefined;
             throw error;
           }),
         ),

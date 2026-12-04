@@ -1,7 +1,7 @@
-import { resolveSpec } from "@hangar/core";
-import { inProcessClient } from "@hangar/provider-kit";
+import { resolveSpec } from "@islet/core";
+import { inProcessClient } from "@islet/provider-kit";
 import { kubernetesProvider } from "./src/index.ts";
-const config = { warmPools: { warm: { replicas: 1 } }, kubeconfig: "/tmp/claude-0/ns-admin.kubeconfig", namespace: "hangar-test", bundleImage: "hangar-bundle:dev", networkProfiles: { open: { egress: ["0.0.0.0/0"] } }, defaultNetworkProfile: "open", gateway: { podSelector: { "app.kubernetes.io/name": "hangar-gateway" } } };
+const config = { warmPools: { warm: { replicas: 1 } }, kubeconfig: "/tmp/claude-0/ns-admin.kubeconfig", namespace: "islet-test", bundleImage: "islet-bundle:dev", networkProfiles: { open: { egress: ["0.0.0.0/0"] } }, defaultNetworkProfile: "open", gateway: { podSelector: { "app.kubernetes.io/name": "islet-gateway" } } };
 const c = inProcessClient(kubernetesProvider({ config }));
 const spec = resolveSpec({ defaults: { image: "mirror.gcr.io/library/debian:bookworm-slim", hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" } }, ...(process.env.WARM ? { template: { name: "warm", spec: {} } } : {}) }).spec;
 const [cmd, arg] = process.argv.slice(2);

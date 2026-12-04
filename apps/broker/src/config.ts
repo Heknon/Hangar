@@ -3,8 +3,8 @@ import { isIP } from "node:net";
 import { dirname, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { parseOrThrow } from "@hangar/core";
-import { KubernetesConfig } from "@hangar/provider-kubernetes";
+import { parseOrThrow } from "@islet/core";
+import { KubernetesConfig } from "@islet/provider-kubernetes";
 
 const Listen = z.strictObject({ host: z.string().default("0.0.0.0"), port: z.number().int().min(0).default(8080) });
 
@@ -101,7 +101,7 @@ const PasswordProviderConfig = z.strictObject({ kind: z.literal("password"), id:
 export const AuthProviderConfig = z.union([OidcProviderConfig, LdapProviderConfig, PasswordProviderConfig]);
 export type AuthProviderConfig = z.infer<typeof AuthProviderConfig>;
 
-/** Any combination of sign-in methods; at least one. HANGAR_AUTH_PROVIDERS (a JSON list) replaces `providers`. */
+/** Any combination of sign-in methods; at least one. ISLET_AUTH_PROVIDERS (a JSON list) replaces `providers`. */
 const Auth = z
   .strictObject({
     /** Static bearer tokens (CI, a bootstrap admin). */
@@ -125,11 +125,11 @@ const Selector = z.strictObject({ namespaceSelector: z.record(z.string(), z.stri
 const UserProviders = z.strictObject({
   enabled: z.boolean().default(false),
   /** Bundle image for user providers that do not name one. */
-  bundleImage: z.string().default("ghcr.io/heknon/hangar-bundle:0.1.0"),
+  bundleImage: z.string().default("ghcr.io/heknon/islet-bundle:0.1.0"),
   /** Who may reach environments on user clusters (the gateway's pods there). */
   gateway: Selector.default({
-    namespaceSelector: { "kubernetes.io/metadata.name": "hangar" },
-    podSelector: { "app.kubernetes.io/name": "hangar-gateway" },
+    namespaceSelector: { "kubernetes.io/metadata.name": "islet" },
+    podSelector: { "app.kubernetes.io/name": "islet-gateway" },
   }),
   /** Let users skip TLS verification and use plain-http API servers. Development only. */
   allowInsecureTls: z.boolean().default(false),
@@ -144,19 +144,19 @@ const UserProviders = z.strictObject({
        * The broker's own AWS identity, which users may let assume their role instead of giving an access key
        * (`auth.method: broker`): the variables holding its keys. Unset variables: that method is refused.
        */
-      accessKeyIdEnv: z.string().default("HANGAR_AWS_ACCESS_KEY_ID"),
-      secretAccessKeyEnv: z.string().default("HANGAR_AWS_SECRET_ACCESS_KEY"),
-      sessionTokenEnv: z.string().default("HANGAR_AWS_SESSION_TOKEN"),
+      accessKeyIdEnv: z.string().default("ISLET_AWS_ACCESS_KEY_ID"),
+      secretAccessKeyEnv: z.string().default("ISLET_AWS_SECRET_ACCESS_KEY"),
+      sessionTokenEnv: z.string().default("ISLET_AWS_SESSION_TOKEN"),
       /** That identity's ARN, shown in the setup steps as the principal the role trusts. */
       principalArn: z.string().optional(),
-      /** The CloudFormation template (deploy/cloudformation/hangar-aws) published to S3, for the setup's Quick-Create link. */
+      /** The CloudFormation template (deploy/cloudformation/islet-aws) published to S3, for the setup's Quick-Create link. */
       templateUrl: z.url().optional(),
       /** Non-public addresses AWS calls may reach (VPC endpoints), as CIDRs; every other private address is refused. */
       allowPrivate: z.array(z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8")).default([]),
       /** Service endpoints instead of AWS's public ones (VPC endpoints): `{ ec2: "https://vpce-...ec2.eu-central-1.vpce.amazonaws.com" }`. */
       endpoints: z.record(z.string(), z.url()).default({}),
     })
-    .default({ accessKeyIdEnv: "HANGAR_AWS_ACCESS_KEY_ID", secretAccessKeyEnv: "HANGAR_AWS_SECRET_ACCESS_KEY", sessionTokenEnv: "HANGAR_AWS_SESSION_TOKEN", allowPrivate: [], endpoints: {} }),
+    .default({ accessKeyIdEnv: "ISLET_AWS_ACCESS_KEY_ID", secretAccessKeyEnv: "ISLET_AWS_SECRET_ACCESS_KEY", sessionTokenEnv: "ISLET_AWS_SESSION_TOKEN", allowPrivate: [], endpoints: {} }),
   /** The `hetzner` kind (next.md section 9, "Hetzner Cloud"). */
   hetzner: z
     .strictObject({
@@ -240,12 +240,12 @@ export type RuntimeInfo = z.output<typeof RuntimeInfo>;
 
 /** What a bundle built with every runtime carries; `bundleManifest` takes the list from the bundle itself instead. */
 export const DEFAULT_RUNTIMES: RuntimeInfo[] = [
-  { name: "control", version: "0.1.0", kind: "ws", description: "Hangar's own channel into the environment (run, shell, tcp).", hidden: true, always: true, root: false },
+  { name: "control", version: "0.1.0", kind: "ws", description: "Islet's own channel into the environment (run, shell, tcp).", hidden: true, always: true, root: false },
   { name: "echo", version: "0.1.0", kind: "ws", hidden: true, always: false, root: false },
   { name: "agents", version: "0.1.0", kind: "none", description: "Claude Code, Codex and OpenCode, set up with the environment's MCP servers and skills.", hidden: false, always: false, root: false },
   { name: "t3-server", version: "0.1.13", kind: "ws", description: "T3 Code's server: connect from the T3 Code app.", hidden: false, always: false, root: false, requires: ["agents"] },
   { name: "code-server", version: "4.146.0", kind: "ws", description: "VS Code in the browser, opened on the workspace.", hidden: false, always: false, root: false },
-  { name: "sshd", version: "0.1.0", kind: "ssh", description: "The image's OpenSSH server, for hangar ssh and editors' Remote-SSH.", hidden: false, always: false, root: true },
+  { name: "sshd", version: "0.1.0", kind: "ssh", description: "The image's OpenSSH server, for islet ssh and editors' Remote-SSH.", hidden: false, always: false, root: true },
 ];
 
 /** Test runtimes a bundle carries that consoles do not offer. */
@@ -279,7 +279,7 @@ const Telemetry = z.strictObject({
 /** A price as a decimal string in the plan's currency: `"5.00"`. */
 const Price = z.string().regex(/^\d{1,6}(\.\d{2})?$/, "a decimal price like 5.00");
 const Cidr = z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8");
-/** The ECB's daily reference rates (as @hangar/pricing's ECB_DAILY_URL). */
+/** The ECB's daily reference rates (as @islet/pricing's ECB_DAILY_URL). */
 const ECB_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml";
 
 /** Paddle Billing (API v2): the account's API key and webhook secret come from the environment, never broker.yaml. */
@@ -297,7 +297,7 @@ const PaddleConfig = z.strictObject({
   toleranceSeconds: z.number().int().min(1).max(3600).default(5),
   /**
    * The client-side token (`test_…` or `live_…`, public by design) the payment link page loads Paddle.js with. Paddle
-   * opens a checkout on the account's default payment link, which must be this Hangar's /v1/billing/paddle/pay on a
+   * opens a checkout on the account's default payment link, which must be this Islet's /v1/billing/paddle/pay on a
    * domain approved in Paddle (billing.md, "Turning payments on").
    */
   clientToken: z.string().regex(/^(test|live)_[A-Za-z0-9]{8,64}$/, "a Paddle client-side token: test_… or live_…").optional(),
@@ -369,7 +369,7 @@ export const BrokerConfig = z.strictObject({
   /**
    * Start though gatewayUrl and publicUrl share a host name. Cookies ignore ports, so an environment's app served
    * there could be sent the console's session cookie: only for a broker whose console nobody signs in to (the CLI's
-   * single-user `hangar server`, tests), or where the operator has decided that risk is theirs.
+   * single-user `islet server`, tests), or where the operator has decided that risk is theirs.
    */
   allowSharedHost: z.boolean().default(false),
   /** When set, connect returns `<scheme>://<envId>--<runtime>.<suffix>[:port]/` instead of the path form. */
@@ -388,9 +388,9 @@ export const BrokerConfig = z.strictObject({
   alsoListen: z.array(z.strictObject({ host: z.string(), port: z.number().int().min(0).optional() })).default([]),
   /** Audit log and, without encryptionKey, the generated encryption key. */
   dataDir: z.string(),
-  /** Postgres. HANGAR_DATABASE_URL takes precedence. */
+  /** Postgres. ISLET_DATABASE_URL takes precedence. */
   database: z.strictObject({ url: z.string().optional() }).default({}),
-  /** AES-256-GCM key for secrets at rest. HANGAR_ENCRYPTION_KEY takes precedence; without either, `dataDir/credentials.key`. */
+  /** AES-256-GCM key for secrets at rest. ISLET_ENCRYPTION_KEY takes precedence; without either, `dataDir/credentials.key`. */
   encryptionKey: Base64Key.optional(),
   auth: Auth,
   providers: z.record(z.string(), ProviderConfig).refine((p) => Object.keys(p).length > 0, "at least one provider is required"),
@@ -413,7 +413,7 @@ export const BrokerConfig = z.strictObject({
   /** Browser origins allowed to call the API (harnesses like T3 Code's web app). Bearer auth only, so "*" is safe. */
   corsOrigins: z.array(z.string()).default(["*"]),
   /**
-   * `self-hosted` (default) or `cloud` (next.md section 14, billing.md). HANGAR_MODE takes precedence. In
+   * `self-hosted` (default) or `cloud` (next.md section 14, billing.md). ISLET_MODE takes precedence. In
    * cloud mode, sharing is between members of the same org.
    */
   mode: z.enum(["self-hosted", "cloud"]).default("self-hosted"),
@@ -523,12 +523,12 @@ export const BrokerConfig = z.strictObject({
     .default({ allowPrivate: [], timeoutSeconds: 10, maxPerOwner: 25, testsPerMinute: 6, rotationOverlapHours: 24, disableAfterFailedEvents: 3 }),
   userProviders: UserProviders.default({
     enabled: false,
-    bundleImage: "ghcr.io/heknon/hangar-bundle:0.1.0",
-    gateway: { namespaceSelector: { "kubernetes.io/metadata.name": "hangar" }, podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
+    bundleImage: "ghcr.io/heknon/islet-bundle:0.1.0",
+    gateway: { namespaceSelector: { "kubernetes.io/metadata.name": "islet" }, podSelector: { "app.kubernetes.io/name": "islet-gateway" } },
     allowInsecureTls: false,
     networkProfiles: {},
     brokerEgress: [],
-    aws: { accessKeyIdEnv: "HANGAR_AWS_ACCESS_KEY_ID", secretAccessKeyEnv: "HANGAR_AWS_SECRET_ACCESS_KEY", sessionTokenEnv: "HANGAR_AWS_SESSION_TOKEN", allowPrivate: [], endpoints: {} },
+    aws: { accessKeyIdEnv: "ISLET_AWS_ACCESS_KEY_ID", secretAccessKeyEnv: "ISLET_AWS_SECRET_ACCESS_KEY", sessionTokenEnv: "ISLET_AWS_SESSION_TOKEN", allowPrivate: [], endpoints: {} },
     hetzner: { endpoint: "https://api.hetzner.cloud/v1", allowPrivate: [], sshBin: "ssh" },
   }),
   /**
@@ -545,7 +545,7 @@ export const BrokerConfig = z.strictObject({
             endpoint: z.url(),
             region: z.string().default("us-east-1"),
             bucket: z.string().min(1),
-            prefix: z.string().default("hangar/snapshots/"),
+            prefix: z.string().default("islet/snapshots/"),
             forcePathStyle: z.boolean().default(true),
             accessKeyIdEnv: z.string().default("AWS_ACCESS_KEY_ID"),
             secretAccessKeyEnv: z.string().default("AWS_SECRET_ACCESS_KEY"),
@@ -574,7 +574,7 @@ export const BrokerConfig = z.strictObject({
           endpoint: z.url(),
           region: z.string().default("us-east-1"),
           bucket: z.string().min(1),
-          prefix: z.string().default("hangar/hosted/"),
+          prefix: z.string().default("islet/hosted/"),
           forcePathStyle: z.boolean().default(true),
           accessKeyIdEnv: z.string().default("HOSTED_SNAPSHOTS_ACCESS_KEY_ID"),
           secretAccessKeyEnv: z.string().default("HOSTED_SNAPSHOTS_SECRET_ACCESS_KEY"),
@@ -610,9 +610,9 @@ export const BrokerConfig = z.strictObject({
           keyArn: z.string().regex(/^arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:key\/[\w-]+$/, "expected a KMS key ARN like arn:aws:kms:eu-central-1:123456789012:key/<id>"),
           /** Keys that signed before keyArn (a rotation): their public halves stay in the JWKS so tokens they signed verify. */
           previousKeyArns: z.array(z.string().regex(/^arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:key\/[\w-]+$/, "expected a KMS key ARN")).default([]),
-          accessKeyIdEnv: z.string().default("HANGAR_KMS_ACCESS_KEY_ID"),
-          secretAccessKeyEnv: z.string().default("HANGAR_KMS_SECRET_ACCESS_KEY"),
-          sessionTokenEnv: z.string().default("HANGAR_KMS_SESSION_TOKEN"),
+          accessKeyIdEnv: z.string().default("ISLET_KMS_ACCESS_KEY_ID"),
+          secretAccessKeyEnv: z.string().default("ISLET_KMS_SECRET_ACCESS_KEY"),
+          sessionTokenEnv: z.string().default("ISLET_KMS_SESSION_TOKEN"),
           /** KMS's URL instead of the region's public one (a VPC endpoint). */
           endpoint: z.url().optional(),
           allowPrivate: z.array(z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8")).default([]),
@@ -675,25 +675,25 @@ function readYaml(path: string): unknown {
   return parseYaml(readFileSync(path, "utf8"));
 }
 
-/** Load broker.yaml; relative paths resolve against the file's directory, and HANGAR_DATABASE_URL / HANGAR_ENCRYPTION_KEY override the file. */
+/** Load broker.yaml; relative paths resolve against the file's directory, and ISLET_DATABASE_URL / ISLET_ENCRYPTION_KEY override the file. */
 export function loadBrokerConfig(path: string, env: NodeJS.ProcessEnv = process.env): BrokerConfig {
   const config = parseOrThrow(BrokerConfig, readYaml(path), path);
   const base = dirname(resolve(path));
   const rel = (p: string | undefined) => (p === undefined ? undefined : resolve(base, p));
-  const encryptionKey = env.HANGAR_ENCRYPTION_KEY ? parseOrThrow(Base64Key, env.HANGAR_ENCRYPTION_KEY, "HANGAR_ENCRYPTION_KEY") : config.encryptionKey;
-  const providers = env.HANGAR_AUTH_PROVIDERS ? parseOrThrow(z.array(AuthProviderConfig), JSON.parse(env.HANGAR_AUTH_PROVIDERS), "HANGAR_AUTH_PROVIDERS") : config.auth.providers;
+  const encryptionKey = env.ISLET_ENCRYPTION_KEY ? parseOrThrow(Base64Key, env.ISLET_ENCRYPTION_KEY, "ISLET_ENCRYPTION_KEY") : config.encryptionKey;
+  const providers = env.ISLET_AUTH_PROVIDERS ? parseOrThrow(z.array(AuthProviderConfig), JSON.parse(env.ISLET_AUTH_PROVIDERS), "ISLET_AUTH_PROVIDERS") : config.auth.providers;
   return {
     ...config,
     dataDir: resolve(base, config.dataDir),
     templates: rel(config.templates),
     ...(config.bundleManifest ? { bundleManifest: rel(config.bundleManifest) } : {}),
     policy: rel(config.policy),
-    database: { url: env.HANGAR_DATABASE_URL || config.database.url },
+    database: { url: env.ISLET_DATABASE_URL || config.database.url },
     audit: { sinks: config.audit.sinks.map((sink) => (sink.kind === "file" && sink.path ? { ...sink, path: resolve(base, sink.path) } : sink)) },
     ...(encryptionKey ? { encryptionKey } : {}),
     // A client secret file is read relative to broker.yaml, like every other path in it.
     auth: { ...config.auth, providers: providers.map((p) => (p.kind === "oidc" && p.clientSecretFile ? { ...p, clientSecretFile: resolve(base, p.clientSecretFile) } : p)) },
-    ...(env.HANGAR_MODE ? { mode: parseOrThrow(BrokerConfig.shape.mode, env.HANGAR_MODE, "HANGAR_MODE") } : {}),
+    ...(env.ISLET_MODE ? { mode: parseOrThrow(BrokerConfig.shape.mode, env.ISLET_MODE, "ISLET_MODE") } : {}),
     ui: { ...(config.ui.dir ? { dir: resolve(base, config.ui.dir) } : {}) },
     snapshots: config.snapshots.store.kind === "filesystem" && config.snapshots.store.dir ? { ...config.snapshots, store: { kind: "filesystem", dir: resolve(base, config.snapshots.store.dir) } } : config.snapshots,
   };

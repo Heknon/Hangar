@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { CONTROL_RUNTIME, HangarError, OS_ECOSYSTEMS, Policy, type ResolvedVolume, type ArtifactoryEcosystems, type Ecosystem, type OperatorEnvironment, type PackageOverrides, type ResolvedSpec, type RuntimeRequest } from "@hangar/protocol";
+import { CONTROL_RUNTIME, IsletError, OS_ECOSYSTEMS, Policy, type ResolvedVolume, type ArtifactoryEcosystems, type Ecosystem, type OperatorEnvironment, type PackageOverrides, type ResolvedSpec, type RuntimeRequest } from "@islet/protocol";
 import { joinInstructions, operatorInstructions } from "./instructions.ts";
 import { parseOrThrow } from "./parse.ts";
 
@@ -39,7 +39,7 @@ export function parsePolicyText(text: string, source = "policy.yaml"): Policy {
 /** A permissive policy for local, single-user setups. */
 export function permissivePolicy(): Policy {
   return Policy.parse({
-    apiVersion: "hangar/1",
+    apiVersion: "islet/1",
     kind: "Policy",
     images: { allow: ["**"] },
     features: { allow: ["**"] },
@@ -50,7 +50,7 @@ export function permissivePolicy(): Policy {
 }
 
 const deny = (path: string, message: string): never => {
-  throw new HangarError("policy_denied", message, { path });
+  throw new IsletError("policy_denied", message, { path });
 };
 
 export function defaultNetworkProfile(policy: Policy): string | undefined {
@@ -63,13 +63,13 @@ export function stdioIdentity(command: string, args: readonly string[] = []): st
   if (command.startsWith("/")) return command;
   if (command === "uvx" || command === "npx") {
     const pkg = args.find((arg) => !arg.startsWith("-"));
-    if (!pkg) throw new HangarError("invalid_spec", `${command} needs a package argument`);
+    if (!pkg) throw new IsletError("invalid_spec", `${command} needs a package argument`);
     const pinned = command === "uvx" ? /^[^=<>@]+==[\w.]+$/.test(pkg) || /^[^@]+@[\w.]+$/.test(pkg) : /^(@[^/]+\/)?[^@]+@\d[\w.-]*$/.test(pkg);
-    if (!pinned) throw new HangarError("policy_denied", `${command} package ${pkg} is not pinned to a version`);
+    if (!pinned) throw new IsletError("policy_denied", `${command} package ${pkg} is not pinned to a version`);
     const name = command === "uvx" ? pkg.split(/==|@/)[0]! : pkg.replace(/@[^@]+$/, "");
     return `${command}:${name}`;
   }
-  throw new HangarError("policy_denied", `stdio command ${command} must be an absolute path or a pinned uvx/npx package`);
+  throw new IsletError("policy_denied", `stdio command ${command} must be an absolute path or a pinned uvx/npx package`);
 }
 
 /** Skill refs must be pinned: an OCI tag or digest, or a git tag-like ref. Branch names are refused. */
@@ -95,7 +95,7 @@ export interface PolicyContext {
  * (default network profile, clamped resources).
  */
 export function checkPolicy(spec: ResolvedSpec, policy: Policy, context: PolicyContext): ResolvedSpec {
-  const hangar = { ...spec.customizations.hangar };
+  const islet = { ...spec.customizations.islet };
 
   if (spec.image !== undefined && !globAny(policy.images.allow, spec.image)) {
     deny("image", `image ${spec.image} is not allowed by policy`);
@@ -103,26 +103,26 @@ export function checkPolicy(spec: ResolvedSpec, policy: Policy, context: PolicyC
   for (const feature of Object.keys(spec.features ?? {})) {
     if (!globAny(policy.features.allow, feature)) deny(`features.${feature}`, `feature ${feature} is not allowed by policy`);
   }
-  if (hangar.repo && !globAny(policy.repos.allow, hangar.repo.url)) {
-    deny("customizations.hangar.repo.url", `repo ${hangar.repo.url} is not allowed by policy`);
+  if (islet.repo && !globAny(policy.repos.allow, islet.repo.url)) {
+    deny("customizations.islet.repo.url", `repo ${islet.repo.url} is not allowed by policy`);
   }
 
-  hangar.network ??= defaultNetworkProfile(policy);
-  if (hangar.network === undefined || !(hangar.network in policy.networkProfiles)) {
-    deny("customizations.hangar.network", `network profile ${hangar.network ?? "(none)"} is not defined by policy`);
+  islet.network ??= defaultNetworkProfile(policy);
+  if (islet.network === undefined || !(islet.network in policy.networkProfiles)) {
+    deny("customizations.islet.network", `network profile ${islet.network ?? "(none)"} is not defined by policy`);
   }
 
-  for (const name of hangar.secrets ?? []) {
+  for (const name of islet.secrets ?? []) {
     const secret = policy.secrets[name];
-    if (!secret) deny("customizations.hangar.secrets", `secret ${name} is not defined by policy`);
+    if (!secret) deny("customizations.islet.secrets", `secret ${name} is not defined by policy`);
     else if (!secret.allow.includes("*") && !secret.allow.includes(context.user)) {
-      deny("customizations.hangar.secrets", `user ${context.user} may not use secret ${name}`);
+      deny("customizations.islet.secrets", `user ${context.user} may not use secret ${name}`);
     }
   }
 
-  for (const [name, server] of Object.entries(hangar.mcp ?? {})) {
+  for (const [name, server] of Object.entries(islet.mcp ?? {})) {
     if (!server) continue;
-    const path = `customizations.hangar.mcp.${name}`;
+    const path = `customizations.islet.mcp.${name}`;
     if (server.type === "http") {
       if (!globAny(policy.mcp.allowHttp, server.url)) deny(path, `MCP server ${name} (${server.url}) is not allowed by policy`);
     } else {
@@ -131,54 +131,54 @@ export function checkPolicy(spec: ResolvedSpec, policy: Policy, context: PolicyC
     }
   }
 
-  for (const skill of hangar.skills ?? []) {
+  for (const skill of islet.skills ?? []) {
     checkSkillRef(skill);
     if (!globAny(policy.skills.allow, skill.replace(/[#@:][^/]*$/, "")) && !globAny(policy.skills.allow, skill)) {
-      deny("customizations.hangar.skills", `skill ${skill} is not allowed by policy`);
+      deny("customizations.islet.skills", `skill ${skill} is not allowed by policy`);
     }
   }
 
   for (const runtime of context.runtimes) {
-    // Control is in every environment: it is how Hangar itself reaches one, not a runtime policy chooses.
+    // Control is in every environment: it is how Islet itself reaches one, not a runtime policy chooses.
     if (runtime.name === CONTROL_RUNTIME) continue;
     if (!globAny(policy.runtimes.allow, runtime.name)) deny("runtimes", `runtime ${runtime.name} is not allowed by policy`);
   }
 
-  for (const host of hangar.forges ?? []) {
-    if (!globAny(policy.forges.allow, host)) deny("customizations.hangar.forges", `forge ${host} is not allowed by policy`);
+  for (const host of islet.forges ?? []) {
+    if (!globAny(policy.forges.allow, host)) deny("customizations.islet.forges", `forge ${host} is not allowed by policy`);
   }
 
   // The volume and snapshot settings are policy's to describe: whatever a layer wrote there is replaced.
-  delete hangar.volume;
-  delete hangar.snapshots;
+  delete islet.volume;
+  delete islet.snapshots;
   if (policy.snapshots.enabled) {
     parseSize(policy.snapshots.maxSize);
-    hangar.snapshots = { interval: policy.snapshots.interval, maxSize: policy.snapshots.maxSize };
+    islet.snapshots = { interval: policy.snapshots.interval, maxSize: policy.snapshots.maxSize };
   }
-  if (hangar.storage !== undefined) hangar.volume = resolveVolume(hangar.storage, hangar.template, policy, context.user);
+  if (islet.storage !== undefined) islet.volume = resolveVolume(islet.storage, islet.template, policy, context.user);
 
-  const operator = operatorEnvironment(policy, hangar.packages);
-  delete hangar.packages;
-  if (operator) hangar.operator = operator;
-  else delete hangar.operator;
-  const joined = joinInstructions(operatorInstructions(policy), hangar.instructions);
-  const instructions = hangar.zones ? [joined, zonesInstructions(hangar.zones)].filter(Boolean).join("\n\n") : joined;
-  if (instructions) hangar.instructions = instructions;
-  else delete hangar.instructions;
+  const operator = operatorEnvironment(policy, islet.packages);
+  delete islet.packages;
+  if (operator) islet.operator = operator;
+  else delete islet.operator;
+  const joined = joinInstructions(operatorInstructions(policy), islet.instructions);
+  const instructions = islet.zones ? [joined, zonesInstructions(islet.zones)].filter(Boolean).join("\n\n") : joined;
+  if (instructions) islet.instructions = instructions;
+  else delete islet.instructions;
 
-  const lifecycle = lifecycleWithin(hangar.lifecycle ?? {}, policy);
-  if (Object.keys(lifecycle).length) hangar.lifecycle = lifecycle;
+  const lifecycle = lifecycleWithin(islet.lifecycle ?? {}, policy);
+  if (Object.keys(lifecycle).length) islet.lifecycle = lifecycle;
 
   const hostRequirements = clampResources(spec.hostRequirements ?? {}, policy.limits.perEnv);
   return {
     ...spec,
     ...(Object.keys(hostRequirements).length ? { hostRequirements } : {}),
-    customizations: { ...spec.customizations, hangar },
+    customizations: { ...spec.customizations, islet },
   };
 }
 
 /** What agents read about zones when their template allows them. */
-function zonesInstructions(ceiling: NonNullable<ResolvedSpec["customizations"]["hangar"]["zones"]>): string {
+function zonesInstructions(ceiling: NonNullable<ResolvedSpec["customizations"]["islet"]["zones"]>): string {
   const caps = [
     `${ceiling.max.count} zone(s)`,
     ...(ceiling.max.cpus !== undefined ? [`${ceiling.max.cpus} CPUs`] : []),
@@ -188,14 +188,14 @@ function zonesInstructions(ceiling: NonNullable<ResolvedSpec["customizations"]["
   const kinds = ceiling.kinds ? ` (kinds: ${ceiling.kinds.join(", ")})` : "";
   return `## Zones
 
-This environment can request zones${kinds}: a place of its own to deploy into, test against or debug in, such as a Kubernetes namespace, a Docker network for compose apps, or VMs and devices from a lab. Up to ${caps} in total. Run \`hangar zone kinds\` to see what you may ask for here, then \`hangar zone --help\`. Small requests are granted at once; larger ones wait for a human approver, so give a real reason.
+This environment can request zones${kinds}: a place of its own to deploy into, test against or debug in, such as a Kubernetes namespace, a Docker network for compose apps, or VMs and devices from a lab. Up to ${caps} in total. Run \`islet zone kinds\` to see what you may ask for here, then \`islet zone --help\`. Small requests are granted at once; larger ones wait for a human approver, so give a real reason.
 
-\`hangar zone connect <zone>\` writes what reaches the zone (a kubeconfig, SSH keys, a device address) and prints the variables to export. For kinds that hold apps, deploy with \`hangar zone deploy <zone> <app> --file <file>\` (Kubernetes manifests, or a compose file; \`-f -\` for stdin, e.g. \`helm template … | hangar zone deploy <zone> <app> -f -\`). Hangar is the only writer there, so it removes exactly what you deployed when you remove the app or the zone goes; your own credentials can read, follow logs, exec and port-forward, but not write. A zone in state \`checkpoint\` must be extended (\`hangar zone extend <zone> --by 4h --reason …\`) or released before its deadline, or it is released for you. Release zones when you are done.`;
+\`islet zone connect <zone>\` writes what reaches the zone (a kubeconfig, SSH keys, a device address) and prints the variables to export. For kinds that hold apps, deploy with \`islet zone deploy <zone> <app> --file <file>\` (Kubernetes manifests, or a compose file; \`-f -\` for stdin, e.g. \`helm template … | islet zone deploy <zone> <app> -f -\`). Islet is the only writer there, so it removes exactly what you deployed when you remove the app or the zone goes; your own credentials can read, follow logs, exec and port-forward, but not write. A zone in state \`checkpoint\` must be extended (\`islet zone extend <zone> --by 4h --reason …\`) or released before its deadline, or it is released for you. Release zones when you are done.`;
 }
 
 /** The volume a spec's `storage` names, keyed for its scope. */
 function resolveVolume(name: string, template: string | undefined, policy: Policy, user: string): ResolvedVolume {
-  const path = "customizations.hangar.storage";
+  const path = "customizations.islet.storage";
   const volume = policy.storage[name];
   if (!volume) return deny(path, `storage volume ${name} is not defined by policy`);
   if (!volume.allow.includes("*") && !volume.allow.includes(user)) deny(path, `user ${user} may not use storage volume ${name}`);
@@ -212,7 +212,7 @@ function resolveVolume(name: string, template: string | undefined, policy: Polic
   };
 }
 
-type Lifecycle = NonNullable<ResolvedSpec["customizations"]["hangar"]["lifecycle"]>;
+type Lifecycle = NonNullable<ResolvedSpec["customizations"]["islet"]["lifecycle"]>;
 
 /**
  * Fill the operator's defaults, clamp to the caps, keep `idleTimeout` equal to the first pause step's `idle`
@@ -232,8 +232,8 @@ function lifecycleWithin(requested: Lifecycle, policy: Policy): Lifecycle {
   if (out.pause && out.idleTimeout !== out.pause[0]!.idle) out.pause = [{ ...out.pause[0]!, idle: out.idleTimeout }, ...out.pause.slice(1)];
   if (maxTtl && (!out.ttl || parseDuration(out.ttl) > parseDuration(maxTtl))) out.ttl = maxTtl;
   if (out.idleTimeout && out.ttl && parseDuration(out.ttl) <= parseDuration(out.idleTimeout)) {
-    throw new HangarError("invalid_spec", `lifecycle.ttl (${out.ttl}) must be longer than lifecycle.idleTimeout (${out.idleTimeout})`, {
-      path: "customizations.hangar.lifecycle.ttl",
+    throw new IsletError("invalid_spec", `lifecycle.ttl (${out.ttl}) must be longer than lifecycle.idleTimeout (${out.idleTimeout})`, {
+      path: "customizations.islet.lifecycle.ttl",
     });
   }
   return out;
@@ -263,11 +263,11 @@ const overrideRepos = (value: { default: string | Record<string, string> } | und
 export function operatorEnvironment(policy: Policy, overrides: PackageOverrides | undefined): OperatorEnvironment | undefined {
   const artifactory = policy.artifactory;
   const requested = Object.entries(overrides ?? {}) as [Ecosystem, { default: string | Record<string, string> } | undefined][];
-  if (requested.length && !artifactory) deny("customizations.hangar.packages", "package sources need Artifactory, which policy does not configure");
+  if (requested.length && !artifactory) deny("customizations.islet.packages", "package sources need Artifactory, which policy does not configure");
   const ecosystems: ArtifactoryEcosystems = { ...artifactory?.ecosystems };
   for (const [ecosystem, override] of requested) {
     for (const repo of overrideRepos(override)) {
-      if (!globAny(artifactory!.allowRepos, repo)) deny(`customizations.hangar.packages.${ecosystem}.default`, `repository ${repo} is not allowed by policy (artifactory.allowRepos)`);
+      if (!globAny(artifactory!.allowRepos, repo)) deny(`customizations.islet.packages.${ecosystem}.default`, `repository ${repo} is not allowed by policy (artifactory.allowRepos)`);
     }
     if (!override) continue;
     const base = ecosystems[ecosystem] as Record<string, unknown> | undefined;

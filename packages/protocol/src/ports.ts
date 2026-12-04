@@ -48,7 +48,7 @@ export const ExposedPort = z.object({
   /** The preview's URL, without a token. */
   url: z.string(),
   createdAt: z.string(),
-  /** `devcontainer.json`'s forwardPorts, or a person (`hangar port preview`, the console, the API). */
+  /** `devcontainer.json`'s forwardPorts, or a person (`islet port preview`, the console, the API). */
   source: z.enum(["forwardPorts", "user"]),
   /** Links that have not expired or been revoked. */
   links: z.array(PreviewLinkInfo),
@@ -69,7 +69,7 @@ export type PreviewLink = z.infer<typeof PreviewLink>;
 /** The prefix of a share link's secret, so the redactor knows one. */
 export const PREVIEW_LINK_PREFIX = "hgl_";
 /** The query parameter a share link carries its secret in; the gateway turns it into a cookie of the same name. */
-export const PREVIEW_LINK_PARAM = "hangar_link";
+export const PREVIEW_LINK_PARAM = "islet_link";
 
 /** The runtime name a port's preview is routed by. Runtime manifests may not take a name of this shape. */
 export const PREVIEW_RUNTIME = /^p([1-9][0-9]{0,4})$/;

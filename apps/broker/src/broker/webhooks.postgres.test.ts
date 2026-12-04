@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 import { principal, removeContainers, startPostgresContainer } from "../testkit.ts";
 import { postgresDb } from "./db.ts";
 import { secretBox } from "./secretbox.ts";
@@ -15,7 +15,7 @@ import { Webhooks } from "./webhooks.ts";
  * creates racing across them, and a webhook's deliveries go one at a time, in order, whichever broker sends them.
  */
 
-const NAME = `${process.env.HANGAR_TEST_PREFIX ?? "hangar-test"}-webhooks-pg-${process.pid}`;
+const NAME = `${process.env.ISLET_TEST_PREFIX ?? "islet-test"}-webhooks-pg-${process.pid}`;
 const dockerOk = spawnSync("docker", ["info"], { encoding: "utf8" }).status === 0;
 if (!dockerOk) console.warn("webhooks.postgres.test.ts: Docker is unavailable, skipping the real Postgres webhook tests (webhooks-delivery.test.ts runs on PGlite)");
 
@@ -64,10 +64,10 @@ describe.skipIf(!dockerOk)("webhooks with three brokers on one Postgres", () => 
     let most = 0;
     const server = createServer((req, res) => {
       posts++;
-      const hook = String(req.headers["x-hangar-webhook"]);
+      const hook = String(req.headers["x-islet-webhook"]);
       open.set(hook, (open.get(hook) ?? 0) + 1);
       most = Math.max(most, open.get(hook)!);
-      order.set(hook, [...(order.get(hook) ?? []), Number(/-(\d+)$/.exec(String(req.headers["x-hangar-delivery"]))?.[1])]);
+      order.set(hook, [...(order.get(hook) ?? []), Number(/-(\d+)$/.exec(String(req.headers["x-islet-delivery"]))?.[1])]);
       req.resume();
       setTimeout(() => (open.set(hook, open.get(hook)! - 1), res.writeHead(200).end()), 20);
     });

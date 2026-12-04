@@ -5,16 +5,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { exportJWK, generateKeyPair } from "jose";
-import { HangarError, PROTOCOL, RunEvent, type ControlOpenInput } from "@hangar/protocol";
-import { openControl } from "@hangar/core";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { silentLogger } from "@hangar/telemetry";
+import { IsletError, PROTOCOL, RunEvent, type ControlOpenInput } from "@islet/protocol";
+import { openControl } from "@islet/core";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { silentLogger } from "@islet/telemetry";
 import { assertionVerifier, startControl, type ControlServer } from "../../../../packages/bundle/src/control/server.ts";
 import { GatewayFileConfig } from "../config.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../server.ts";
 import { GATEWAY_SECRET, principal, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS, shareEnv } from "../testkit.ts";
 import type { Db } from "./db.ts";
+import { unusedPort } from "@islet/core/test-ports";
 
 /**
  * The control runtime end to end without a container: the broker, a real gateway, and for each environment
@@ -22,7 +23,7 @@ import type { Db } from "./db.ts";
  */
 
 const decoder = new TextDecoder();
-const dir = mkdtempSync(join(tmpdir(), "hangar-run-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-run-"));
 const controls = new Map<string, ControlServer>();
 let broker: RunningBroker;
 let gateway: RunningGateway;
@@ -36,7 +37,7 @@ const faults = { status: false, pause: false, listOmits: new Set<string>(), noCo
 const withControl = {
   ...memory,
   async status(request: Parameters<typeof memory.status>[0]) {
-    if (faults.status) throw new HangarError("backend_unavailable", "the backend is down");
+    if (faults.status) throw new IsletError("backend_unavailable", "the backend is down");
     statusCalls.set(request.envId, (statusCalls.get(request.envId) ?? 0) + 1);
     if (faults.slowStatus.has(request.envId)) await Bun.sleep(30_000);
     return memory.status(request);
@@ -47,7 +48,7 @@ const withControl = {
     return { items: items.filter((item) => !faults.listOmits.has(item.envId)) };
   },
   async pause(request: Parameters<typeof memory.pause>[0]) {
-    if (faults.pause) throw new HangarError("backend_unavailable", "the backend is down");
+    if (faults.pause) throw new IsletError("backend_unavailable", "the backend is down");
     return memory.pause(request);
   },
   async connect(request: Parameters<typeof memory.connect>[0]) {
@@ -61,8 +62,8 @@ const withControl = {
       control = startControl({
         port: 0,
         hostname: "127.0.0.1",
-        verify: assertionVerifier({ issuer: "https://hangar.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
-        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, HANGAR_ENV_NAME: "before" },
+        verify: assertionVerifier({ issuer: "https://islet.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, ISLET_ENV_NAME: "before" },
         cwd: dir,
         shell: "/bin/sh",
         stateDir: join(dir, request.envId),
@@ -73,17 +74,8 @@ const withControl = {
   },
 };
 
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const probe = createServer();
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as AddressInfo;
-      probe.close(() => resolve(port));
-    });
-  });
-
 beforeAll(async () => {
-  const gatewayPort = await freePort();
+  const gatewayPort = await unusedPort();
   db = testDb();
   broker = await startBroker(testConfig(tempDir(), { gatewayUrl: `http://127.0.0.1:${gatewayPort}` }), {
     db,
@@ -94,7 +86,7 @@ beforeAll(async () => {
     logger: silentLogger,
   });
   gateway = await startGateway(
-    GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }),
+    GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }),
     { logger: silentLogger },
   );
 });
@@ -193,8 +185,8 @@ describe("POST /v1/environments/{id}:run", () => {
 
 describe("a broker that cannot reach the public gateway name (host routing)", () => {
   it("dials gatewayInternalUrl, and without it says what to set", async () => {
-    const port = await freePort();
-    const closed = await freePort();
+    const port = await unusedPort();
+    const closed = await unusedPort();
     const start = (internal: boolean) =>
       startBroker(testConfig(tempDir(), { gatewayUrl: `http://127.0.0.1:${closed}`, gatewayHostSuffix: "envs.invalid", ...(internal ? { gatewayInternalUrl: `http://127.0.0.1:${port}` } : {}) }), {
         db: testDb(),
@@ -207,13 +199,13 @@ describe("a broker that cannot reach the public gateway name (host routing)", ()
     for (const internal of [true, false]) {
       const other = await start(internal);
       const gw = await startGateway(
-        GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gatewayHostSuffix: "envs.invalid", gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: other.url } }),
+        GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gatewayHostSuffix: "envs.invalid", gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: other.url } }),
         { logger: silentLogger },
       );
       try {
         const { envId } = await other.broker.create(alice, { runtimes: ["echo"] });
         // The control servers here verify against the first broker's keys: give this environment its own.
-        const control = startControl({ port: 0, hostname: "127.0.0.1", verify: assertionVerifier({ issuer: "https://hangar.test", audience: envId, keys: other.broker.signer.jwks.keys }), env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, cwd: dir, shell: "/bin/sh" });
+        const control = startControl({ port: 0, hostname: "127.0.0.1", verify: assertionVerifier({ issuer: "https://islet.test", audience: envId, keys: other.broker.signer.jwks.keys }), env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, cwd: dir, shell: "/bin/sh" });
         controls.set(envId, control);
         const response = await fetch(`${other.url}/v1/environments/${envId}:run`, { method: "POST", headers: { authorization: `Bearer ${TOKENS.alice}`, "content-type": "application/json" }, body: JSON.stringify({ argv: ["echo", "inside"] }) });
         const text = await response.text();
@@ -232,14 +224,14 @@ describe("a broker that cannot reach the public gateway name (host routing)", ()
     await new Promise<void>((resolve) => ingress.listen(0, "127.0.0.1", resolve));
     const ingressPort = (ingress.address() as AddressInfo).port;
     // A gateway that checks tokens against another broker's keys than the one that signs them.
-    const gwPort = await freePort();
+    const gwPort = await unusedPort();
     const mismatched = await startGateway(
-      GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gatewayHostSuffix: "envs.invalid", gateway: { listen: { host: "127.0.0.1", port: gwPort }, brokerUrl: broker.url } }),
+      GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gatewayHostSuffix: "envs.invalid", gateway: { listen: { host: "127.0.0.1", port: gwPort }, brokerUrl: broker.url } }),
       { logger: silentLogger },
     );
     const cases: [string, string, (message: string) => void][] = [
       [`http://127.0.0.1:${ingressPort}`, "ingress", (message) => {
-        expect(message).toContain(`the broker could not reach the gateway at 127.0.0.1:${ingressPort} (something there that is not Hangar's gateway answered 502)`);
+        expect(message).toContain(`the broker could not reach the gateway at 127.0.0.1:${ingressPort} (something there that is not Islet's gateway answered 502)`);
         expect(message).not.toContain("control runtime");
       }],
       [`https://127.0.0.1:${ingressPort}`, "tls", (message) => expect(message).toContain(`the broker could not reach the gateway at 127.0.0.1:${ingressPort}`)],
@@ -274,7 +266,7 @@ describe("a broker that cannot reach the public gateway name (host routing)", ()
     const envId = await create();
     const { publicKey } = await generateKeyPair("ES256");
     const stale = { ...(await exportJWK(publicKey)), kid: "stale", alg: "ES256" };
-    controls.set(envId, startControl({ port: 0, hostname: "127.0.0.1", verify: assertionVerifier({ issuer: "https://hangar.test", audience: envId, keys: [stale] }), env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, cwd: dir, shell: "/bin/sh" }));
+    controls.set(envId, startControl({ port: 0, hostname: "127.0.0.1", verify: assertionVerifier({ issuer: "https://islet.test", audience: envId, keys: [stale] }), env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, cwd: dir, shell: "/bin/sh" }));
     const result = await runOver(envId, { argv: ["true"] });
     expect([result.status, result.error?.code]).toEqual([503, "backend_unavailable"]);
     expect(result.error?.message).toContain("the environment's control runtime did not accept the broker's token");
@@ -339,7 +331,7 @@ describe("rename, drift and gone environments", () => {
     await broker.broker.connect(alice, envId, { runtime: "control" });
     await broker.broker.rename(alice, envId, { name: "renamed-live" });
     expect(readFileSync(join(dir, envId, "name"), "utf8")).toBe("renamed-live\n");
-    expect((await runOver(envId, { argv: ["sh", "-c", "echo $HANGAR_ENV_NAME"] })).stdout).toBe("renamed-live\n");
+    expect((await runOver(envId, { argv: ["sh", "-c", "echo $ISLET_ENV_NAME"] })).stdout).toBe("renamed-live\n");
   });
 
   it("pauses again an environment its provider runs while the user wants it paused and its last lease ran out", async () => {
@@ -365,8 +357,8 @@ describe("rename, drift and gone environments", () => {
     faults.noControl.add(envId);
     const result = await runOver(name, { argv: ["true"] });
     expect(result.status).toBe(404);
-    expect(result.error?.message).toContain(`${name} has no control runtime, which hangar shell, run and ssh need: it was created before Hangar had one`);
-    expect(result.error?.message).toContain(`hangar pause ${name} --level archive, then hangar resume ${name}`);
+    expect(result.error?.message).toContain(`${name} has no control runtime, which islet shell, run and ssh need: it was created before Islet had one`);
+    expect(result.error?.message).toContain(`islet pause ${name} --level archive, then islet resume ${name}`);
     await expect(broker.broker.connect(alice, name, { runtime: "control" })).rejects.toThrow("has no control runtime");
   });
 
@@ -409,8 +401,8 @@ describe("rename, drift and gone environments", () => {
     const { name } = await broker.broker.get(alice, envId);
     await broker.broker.pause(alice, envId, {});
     const result = await runOver(name, { argv: ["true"] });
-    expect([result.status, result.error?.message]).toEqual([409, `${name} is paused; resume it first: hangar resume ${name}`]);
-    await expect(broker.broker.connect(alice, name, { runtime: "control" })).rejects.toThrow(`${name} is paused; resume it first: hangar resume ${name}`);
+    expect([result.status, result.error?.message]).toEqual([409, `${name} is paused; resume it first: islet resume ${name}`]);
+    await expect(broker.broker.connect(alice, name, { runtime: "control" })).rejects.toThrow(`${name} is paused; resume it first: islet resume ${name}`);
   });
 
   it("ends on the last name when renames race", async () => {

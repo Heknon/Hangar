@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { EnvironmentName, HangarError, parseRuntimeRef, PauseLevel, SpecCheckResponse, StorageUsage, type Spec, type WsEndpoint } from "@hangar/protocol";
-import { parseSpecText } from "@hangar/core";
+import { EnvironmentName, IsletError, parseRuntimeRef, PauseLevel, SpecCheckResponse, StorageUsage, type Spec, type WsEndpoint } from "@islet/protocol";
+import { parseSpecText } from "@islet/core";
 import { clientFor, environments, type ApiEnvironment } from "../api.ts";
 import { parse, parseLabels, parseSeconds, positionals, splitCommand } from "../args.ts";
 import { age, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
@@ -11,12 +11,12 @@ import { previewLines } from "./ports.ts";
 import { bytesText } from "./storage.ts";
 import { confirmByName, describe, envArg, hourlyLine, madeLine, money, nextForState, pauseLine, renderEnvironment, SOURCE, stateText, waitFor, workNext } from "./common.ts";
 
-const newUsage = `usage: hangar new [<name>] [options]
+const newUsage = `usage: islet new [<name>] [options]
 
-Create an environment and wait until it is ready. Without a name, Hangar picks
+Create an environment and wait until it is ready. Without a name, Islet picks
 one (brisk-otter). Names are lower case letters, digits and hyphens.
 
-  --template <name>       the template to start from (hangar template list)
+  --template <name>       the template to start from (islet template list)
   --repo <url>            a repository to clone into the workspace
   --ref <ref>             the branch, tag or commit of --repo
   --no-repo-config        ignore the repository's own devcontainer.json
@@ -28,17 +28,17 @@ one (brisk-otter). Names are lower case letters, digits and hyphens.
   --arch <arch>           amd64 or arm64
   --region <region>       a region: eu, us, asia, or narrower (eu-de)
   --capacity <kind>       on-demand, spot or spot-with-fallback
-  --provider <name>       where it runs (hangar provider list)
+  --provider <name>       where it runs (islet provider list)
   --runtime <name@range>  a runtime to start, e.g. t3-server (repeatable);
                           without one, the template's or the agent CLIs;
-                          --runtime control: nothing but hangar shell and run
+                          --runtime control: nothing but islet shell and run
   --label <key=value>     a label (repeatable)
-  --no-wait               return once Hangar has accepted it
+  --no-wait               return once Islet has accepted it
   --timeout <seconds>     how long to wait until it is ready (default 600)
   --json                  print the environment as JSON
 
 Before it creates, it prints what it is estimated to cost an hour there;
-hangar spec shows that for each provider without creating anything.
+islet spec shows that for each provider without creating anything.
 `;
 
 /** `estimate: $0.0416/hr on aws (sample prices as of 2026-11-01)`, from a spec check of the same request: before anything bills. */
@@ -94,8 +94,8 @@ async function createEnvironment(argv: string[], ctx: Ctx): Promise<number> {
   if (Object.keys(host).length) spec = { ...spec, hostRequirements: { ...spec?.hostRequirements, ...host } };
   const placement = { ...(values.arch ? { arch: values.arch } : {}), ...(values.region ? { region: values.region } : {}), ...(values.capacity ? { capacity: values.capacity } : {}) };
   if (Object.keys(placement).length) {
-    const hangar = (spec?.customizations as { hangar?: Record<string, unknown> } | undefined)?.hangar;
-    spec = { ...spec, customizations: { ...spec?.customizations, hangar: { ...hangar, ...placement } } } as Spec;
+    const islet = (spec?.customizations as { islet?: Record<string, unknown> } | undefined)?.islet;
+    spec = { ...spec, customizations: { ...spec?.customizations, islet: { ...islet, ...placement } } } as Spec;
   }
 
   const api = environments(clientFor(ctx));
@@ -112,7 +112,7 @@ async function createEnvironment(argv: string[], ctx: Ctx): Promise<number> {
   // Once the broker took it (a budget's hard cap may refuse it), before it is ready.
   if (estimate) ctx.err(`${estimate}\n`);
   if (values["no-wait"]) {
-    ctx.out(values.json ? json(env) : `${env.name} is being created on ${env.provider}\n${next(`hangar status ${env.name} --watch`)}`);
+    ctx.out(values.json ? json(env) : `${env.name} is being created on ${env.provider}\n${next(`islet status ${env.name} --watch`)}`);
     return 0;
   }
   env = await waitFor(ctx, api, env.envId, ["ready"], `creating ${env.name} on ${env.provider}`, timeoutMs);
@@ -124,7 +124,7 @@ async function createEnvironment(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-const listUsage = `usage: hangar list [--all] [options]
+const listUsage = `usage: islet list [--all] [options]
 
 Your environments and your orgs', newest first.
 
@@ -136,7 +136,7 @@ Your environments and your orgs', newest first.
   --label <key=value>   only those with this label (repeatable)
   --search <text>       a part of the name, the envId, a label or template
   --everyone            everyone's environments (admins)
-  --sort storage        largest snapshot storage first (hangar storage)
+  --sort storage        largest snapshot storage first (islet storage)
   --json                print the API's { items }; with --all, also its
                         { resumable } entries (environment, latest snapshot)
 `;
@@ -202,7 +202,7 @@ async function listEnvironments(argv: string[], ctx: Ctx): Promise<number> {
   }
   const me = items.find((e) => e.owner)?.owner;
   if (!items.length && !resumable.length) {
-    ctx.err(`no environments${values.state || values.template || values.provider || values.label || values.search ? " match" : " yet"}\n${next("hangar new <name>")}`);
+    ctx.err(`no environments${values.state || values.template || values.provider || values.label || values.search ? " match" : " yet"}\n${next("islet new <name>")}`);
     return 0;
   }
   if (items.length) {
@@ -215,13 +215,13 @@ async function listEnvironments(argv: string[], ctx: Ctx): Promise<number> {
     );
   }
   if (resumable.length) {
-    ctx.out(`${items.length ? "\n" : ""}Deleted, and a snapshot can bring them back (hangar resume <name>):\n`);
+    ctx.out(`${items.length ? "\n" : ""}Deleted, and a snapshot can bring them back (islet resume <name>):\n`);
     ctx.out(table(["name", "deleted", "snapshot", "id"], resumable.map((r) => [r.environment.name, r.environment.deletedAt ? `${age(r.environment.deletedAt)} ago` : "-", `${age(r.latest.createdAt)} ago`, r.environment.envId])));
   }
   return 0;
 }
 
-const statusUsage = `usage: hangar status [<env>] [--watch] [--json]
+const statusUsage = `usage: islet status [<env>] [--watch] [--json]
 
 Show an environment: its state, pause level, size, problem and recent events.
 
@@ -253,10 +253,10 @@ async function statusCommand(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-const pauseUsage = `usage: hangar pause [<env>] [--level <level>] [options]
+const pauseUsage = `usage: islet pause [<env>] [--level <level>] [options]
 
 Pause an environment. Each level keeps a different amount, and costs a
-different amount while paused; hangar status shows the levels it has. Archive
+different amount while paused; islet status shows the levels it has. Archive
 is charged on its snapshot's real size, which can be less than the disk the
 estimate prices.
 
@@ -278,14 +278,14 @@ async function pauseCommand(argv: string[], ctx: Ctx): Promise<number> {
   let env = await api.pause(ref, level?.data);
   if (!values["no-wait"]) env = await waitFor(ctx, api, env.envId, ["paused"], `pausing ${env.name}`, timeoutMs);
   const soFar = env.cost ? `so far ${money(env.cost.soFar, env.cost.currency)} (estimate)\n` : "";
-  ctx.out(values.json ? json(env) : `${env.state === "paused" ? pauseLine(env) : describe(env)}\n${soFar}${next(`hangar resume ${env.name}`)}`);
+  ctx.out(values.json ? json(env) : `${env.state === "paused" ? pauseLine(env) : describe(env)}\n${soFar}${next(`islet resume ${env.name}`)}`);
   return 0;
 }
 
-const resumeUsage = `usage: hangar resume [<env>] [options]
+const resumeUsage = `usage: islet resume [<env>] [options]
 
 Bring back a paused environment, at any pause level, or a deleted one from its
-latest snapshot (hangar list --all shows those).
+latest snapshot (islet list --all shows those).
 
   --no-wait             return once the resume has started
   --timeout <seconds>   how long to wait until it is ready (default 600)
@@ -308,11 +308,11 @@ async function resumeCommand(argv: string[], ctx: Ctx): Promise<number> {
   const restored = !before || before.envId !== env.envId || before.pause?.survives === "snapshot";
   const how = restored ? "restored from its snapshot" : before?.pause?.survives === "memory" ? "where it left off" : "same files";
   const cost = env.state === "ready" && env.cost ? `cost: ${hourlyLine(env.cost)} · so far ${money(env.cost.soFar, env.cost.currency)}\n` : "";
-  ctx.out(`${env.state === "ready" ? `${env.name} is running again, ${how}` : describe(env)}\n${cost}${next(env.state === "ready" ? await workNext(env, api.client) : `hangar status ${env.name} --watch`)}`);
+  ctx.out(`${env.state === "ready" ? `${env.name} is running again, ${how}` : describe(env)}\n${cost}${next(env.state === "ready" ? await workNext(env, api.client) : `islet status ${env.name} --watch`)}`);
   return 0;
 }
 
-const renameUsage = `usage: hangar rename <env> <new-name> [--json]
+const renameUsage = `usage: islet rename <env> <new-name> [--json]
 
 Rename an environment. Its envId stays the same, so links keep working.
 `;
@@ -327,7 +327,7 @@ async function renameCommand(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, renameUsage);
   const api = environments(clientFor(ctx));
   // One argument is the new name: of this environment inside one, else of one picked at a terminal.
-  if (rest.length === 1 && ctx.env.HANGAR_ENV_ID) rest.unshift(ctx.env.HANGAR_ENV_ID);
+  if (rest.length === 1 && ctx.env.ISLET_ENV_ID) rest.unshift(ctx.env.ISLET_ENV_ID);
   else if (rest.length === 1 && interactive(ctx)) rest.unshift(await envArg(ctx, undefined, renameUsage, api));
   else if (rest.length === 0 && interactive(ctx)) {
     rest.push(await envArg(ctx, undefined, renameUsage, api));
@@ -337,18 +337,18 @@ async function renameCommand(argv: string[], ctx: Ctx): Promise<number> {
   checkName(name!, renameUsage);
   const before = await api.get(ref!);
   const env = await api.rename(before.envId, name!);
-  ctx.out(values.json ? json(env) : `${before.name} is now ${env.name}\n${next(`hangar status ${env.name}`)}`);
+  ctx.out(values.json ? json(env) : `${before.name} is now ${env.name}\n${next(`islet status ${env.name}`)}`);
   return 0;
 }
 
-const deleteUsage = `usage: hangar delete [<env>] [options]
+const deleteUsage = `usage: islet delete [<env>] [options]
 
 Delete an environment. It shows what goes and asks you to type the name.
 Its named snapshots go with it unless you keep them; automatic snapshots
-stay for a while either way, so hangar resume can bring it back.
+stay for a while either way, so islet resume can bring it back.
 
   --keep-disk        keep its disk on the provider
-  --keep-snapshots   keep its named snapshots (hangar snapshot list)
+  --keep-snapshots   keep its named snapshots (islet snapshot list)
   -y, --yes          do not ask (needed without a terminal)
   --json             print the deleted environment as JSON
 `;
@@ -372,18 +372,18 @@ async function deleteCommand(argv: string[], ctx: Ctx): Promise<number> {
         "  - the environment, and everything running in it",
         values["keep-disk"] ? "  - but not its disk, which stays on the provider (--keep-disk)" : "  - its disk",
         ...(named.length ? [keepNamed ? `  - but not its ${plural(named.length)} (--keep-snapshots)` : `  - its ${plural(named.length)} (${named.map((s) => s.name).join(", ")}); --keep-snapshots keeps them`] : []),
-        kept ? `It keeps ${kept} snapshot${kept === 1 ? "" : "s"}: hangar resume ${env.name} brings it back.` : "It has no snapshot left, so it cannot be brought back.",
+        kept ? `It keeps ${kept} snapshot${kept === 1 ? "" : "s"}: islet resume ${env.name} brings it back.` : "It has no snapshot left, so it cannot be brought back.",
         "",
       ].join("\n"),
     );
   }
-  await confirmByName(ctx, env.name, values.yes, deleteUsage, `hangar delete ${env.name}`);
+  await confirmByName(ctx, env.name, values.yes, deleteUsage, `islet delete ${env.name}`);
   const gone = await api.delete(env.envId, { keepDisk: values["keep-disk"] ?? false, keepSnapshots: keepNamed });
-  ctx.out(values.json ? json(gone) : `${env.name} deleted\n${next(kept ? `hangar resume ${env.name}, to bring it back` : "hangar new <name>")}`);
+  ctx.out(values.json ? json(gone) : `${env.name} deleted\n${next(kept ? `islet resume ${env.name}, to bring it back` : "islet new <name>")}`);
   return 0;
 }
 
-const openUsage = `usage: hangar open [<env>] [<runtime>] [--print] [--json]
+const openUsage = `usage: islet open [<env>] [<runtime>] [--print] [--json]
 
 Open a runtime of the environment in your browser: T3 Code, code-server or
 another web runtime. Without <runtime>, the first one it has.
@@ -402,7 +402,7 @@ async function openCommand(argv: string[], ctx: Ctx): Promise<number> {
   const endpoint = web.find((e) => e.runtime === "t3-server") ?? web[0];
   if (!endpoint) {
     const has = endpoints.map((e) => e.runtime);
-    throw new HangarError("not_found", `${ref} has no ${runtime ? `web runtime named ${runtime}` : "web runtime"}${has.length ? `; it has ${has.join(", ")}` : ""}`);
+    throw new IsletError("not_found", `${ref} has no ${runtime ? `web runtime named ${runtime}` : "web runtime"}${has.length ? `; it has ${has.join(", ")}` : ""}`);
   }
   if (values.json) {
     ctx.out(json(endpoint));
@@ -414,10 +414,10 @@ async function openCommand(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-/** The ws endpoint as an http(s) URL with the gateway token in `?hangar_token=`. */
+/** The ws endpoint as an http(s) URL with the gateway token in `?islet_token=`. */
 export function browserUrl(endpoint: WsEndpoint): string {
   const url = new URL(endpoint.url.replace(/^ws(s?):/, "http$1:"));
-  if (endpoint.token) url.searchParams.set("hangar_token", endpoint.token);
+  if (endpoint.token) url.searchParams.set("islet_token", endpoint.token);
   return url.toString();
 }
 
@@ -434,7 +434,7 @@ export const environmentCommands: Command[] = [
   { path: ["new"], args: "[<name>]", section: "Environments", summary: "create an environment and wait until it is ready", usage: newUsage, run: createEnvironment },
   { path: ["list"], section: "Environments", summary: "your environments (--all: also deleted ones)", usage: listUsage, run: listEnvironments },
   { path: ["status"], args: "[<env>]", section: "Environments", summary: "state, pause level, problem and events", usage: statusUsage, run: statusCommand },
-  { path: ["pause"], args: "[<env>]", section: "Environments", summary: "pause it; hangar resume brings it back", usage: pauseUsage, run: pauseCommand },
+  { path: ["pause"], args: "[<env>]", section: "Environments", summary: "pause it; islet resume brings it back", usage: pauseUsage, run: pauseCommand },
   { path: ["resume"], args: "[<env>]", section: "Environments", summary: "resume a paused or deleted environment", usage: resumeUsage, run: resumeCommand },
   { path: ["rename"], args: "<env> <new-name>", section: "Environments", summary: "rename it; links keep working", usage: renameUsage, run: renameCommand },
   { path: ["delete"], args: "[<env>]", section: "Environments", summary: "delete it, after showing what goes", usage: deleteUsage, run: deleteCommand },

@@ -33,7 +33,7 @@ function copyButtons(): void {
   }
 }
 
-const TAB_KEY = "hangar-docs-tab";
+const TAB_KEY = "islet-docs-tab";
 
 function tabs(): void {
   const groups = [...document.querySelectorAll<HTMLElement>("[data-tabs]")];

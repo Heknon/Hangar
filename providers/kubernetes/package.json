@@ -1,5 +1,5 @@
 {
-  "name": "@hangar/provider-kubernetes",
+  "name": "@islet/provider-kubernetes",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -8,10 +8,10 @@
     "./main": "./src/main.ts"
   },
   "dependencies": {
-    "@hangar/protocol": "workspace:*",
-    "@hangar/telemetry": "workspace:*",
-    "@hangar/core": "workspace:*",
-    "@hangar/provider-kit": "workspace:*",
+    "@islet/protocol": "workspace:*",
+    "@islet/telemetry": "workspace:*",
+    "@islet/core": "workspace:*",
+    "@islet/provider-kit": "workspace:*",
     "yaml": "^2.8.1",
     "zod": "^4.1.12"
   }

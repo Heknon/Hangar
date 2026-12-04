@@ -1,16 +1,16 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Policy, type Environment } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { Policy, type Environment } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { testBroker, testPolicy, TOKENS } from "../../../broker/src/testkit.ts";
 import { cli, tempDir } from "../test-helpers.ts";
 
-/** hangar network, move and fork --provider against a real broker; network hosts and identity token inside. */
+/** islet network, move and fork --provider against a real broker; network hosts and identity token inside. */
 
 let t: Awaited<ReturnType<typeof testBroker>>;
-const as = (token: string) => ({ env: { HANGAR_URL: t.url, HANGAR_TOKEN: token } });
+const as = (token: string) => ({ env: { ISLET_URL: t.url, ISLET_TOKEN: token } });
 const alice = () => as(TOKENS.alice);
 const credentials: Record<string, string> = {};
 
@@ -32,12 +32,12 @@ beforeAll(async () => {
 }, 30_000);
 afterAll(() => t.close());
 
-describe("hangar network", () => {
+describe("islet network", () => {
   it("makes a network, adds members, exposes a port, shows status and takes it all down", async () => {
-    expect(await cli(["network", "create", "staging"], alice())).toMatchObject({ code: 0, out: "made network staging\nnext: hangar network add staging <env>\n" });
+    expect(await cli(["network", "create", "staging"], alice())).toMatchObject({ code: 0, out: "made network staging\nnext: islet network add staging <env>\n" });
     expect((await cli(["network", "create", "staging"], alice())).code).toBe(1);
     const added = await cli(["network", "add", "staging", "api"], alice());
-    expect(added).toMatchObject({ code: 0, out: "api is in network staging as api.staging.hangar\nnext: hangar network expose api <port>, so its peers can reach a port\nnext: hangar network status staging\n" });
+    expect(added).toMatchObject({ code: 0, out: "api is in network staging as api.staging.islet\nnext: islet network expose api <port>, so its peers can reach a port\nnext: islet network status staging\n" });
     expect(JSON.parse((await cli(["network", "add", "staging", "db", "--json"], alice())).out).members.map((m: { name: string }) => m.name).sort()).toEqual(["api", "db"]);
     expect(await cli(["network", "expose", "db", "5432"], alice())).toMatchObject({ code: 0, out: "db exposes port 5432 to network staging; exposed: staging: 5432\n" });
     expect(JSON.parse((await cli(["network", "expose", "db", "6379", "--json"], alice())).out)).toMatchObject({ env: "db", ports: [5432, 6379], networks: [{ name: "staging", ports: [5432, 6379] }] });
@@ -58,13 +58,13 @@ describe("hangar network", () => {
     expect(status.code).toBe(0);
     expect(status.out).toContain("network  staging");
     expect(status.out).toMatch(/MEMBER +NAME INSIDE +PORTS +PROVIDER +JOINED +NAMES IN\n/);
-    expect(status.out).toMatch(/db +db\.staging\.hangar +5432 +local +not yet +-/);
+    expect(status.out).toMatch(/db +db\.staging\.islet +5432 +local +not yet +-/);
     expect(JSON.parse((await cli(["network", "status", "staging", "--json"], alice())).out).name).toBe("staging");
 
     const list = await cli(["network", "list"], alice());
     expect(list.out).toMatch(/^NETWORK +OWNER +MEMBERS +SINCE\nstaging +\S+ +2 /);
     expect(JSON.parse((await cli(["network", "list", "--json"], alice())).out).items).toHaveLength(1);
-    expect(await cli(["network", "list"], as(TOKENS.bob))).toMatchObject({ code: 0, err: "no networks yet\nnext: hangar network create <name>\n" });
+    expect(await cli(["network", "list"], as(TOKENS.bob))).toMatchObject({ code: 0, err: "no networks yet\nnext: islet network create <name>\n" });
 
     expect((await cli(["network", "remove", "staging", "api"], alice())).code).toBe(2);
     expect(JSON.parse((await cli(["network", "remove", "staging", "api", "--yes", "--json"], alice())).out)).toEqual({ network: "staging", env: "api", removed: true });
@@ -74,7 +74,7 @@ describe("hangar network", () => {
   });
 });
 
-describe("hangar move", () => {
+describe("islet move", () => {
   it("says what a move carries, then moves keeping the envId", async () => {
     const before = await t.as(TOKENS.alice)<Environment>("GET", "/v1/environments/api");
     expect((await cli(["move", "api"], alice())).code).toBe(2);
@@ -87,7 +87,7 @@ describe("hangar move", () => {
     expect(dry.err).toBe("");
     expect(dry.code).toBe(0);
     expect(dry.out).toStartWith("would move api from local to far: it carries the repository's files, uncommitted work included, and agent history\n");
-    expect(dry.out).toEndWith("next: hangar move api --provider far\n");
+    expect(dry.out).toEndWith("next: islet move api --provider far\n");
     expect(JSON.parse((await cli(["move", "api", "--provider", "far", "--dry-run", "--json"], alice())).out)).toMatchObject({ envId: before.body.envId, from: "local", to: "far", dryRun: true });
     // Without a terminal it asks for --yes.
     expect((await cli(["move", "api", "--provider", "far"], alice())).code).toBe(2);
@@ -98,7 +98,7 @@ describe("hangar move", () => {
   }, 30_000);
 });
 
-describe("hangar fork --provider", () => {
+describe("islet fork --provider", () => {
   it("forks onto another provider, lightly, and says why", async () => {
     const forked = await cli(["fork", "db", "db-far", "--provider", "far"], alice());
     expect(forked.code).toBe(0);
@@ -110,15 +110,15 @@ describe("hangar fork --provider", () => {
 
 describe("inside an environment", () => {
   const dir = tempDir();
-  const inside = (extra: Record<string, string> = {}) => ({ env: { HANGAR_ENV_ID: "env-x", HANGAR_RUN_DIR: dir, HANGAR_PEERS: join(dir, "hosts"), HANGAR_IDENTITY_TOKEN_FILE: join(dir, "token"), HANGAR_ACCESS_FILE: join(dir, "access.json"), ...extra } });
+  const inside = (extra: Record<string, string> = {}) => ({ env: { ISLET_ENV_ID: "env-x", ISLET_RUN_DIR: dir, ISLET_PEERS: join(dir, "hosts"), ISLET_IDENTITY_TOKEN_FILE: join(dir, "token"), ISLET_ACCESS_FILE: join(dir, "access.json"), ...extra } });
 
   it("network hosts prints the peers' names, or says there are none", async () => {
     expect((await cli(["network", "hosts"], inside())).code).toBe(3);
-    writeFileSync(join(dir, "hosts"), "127.77.0.2\tdb.staging.hangar\n127.77.0.3\tcache.staging.hangar\n");
-    expect(await cli(["network", "hosts"], inside())).toMatchObject({ code: 0, out: "127.77.0.2\tdb.staging.hangar\n127.77.0.3\tcache.staging.hangar\n" });
+    writeFileSync(join(dir, "hosts"), "127.77.0.2\tdb.staging.islet\n127.77.0.3\tcache.staging.islet\n");
+    expect(await cli(["network", "hosts"], inside())).toMatchObject({ code: 0, out: "127.77.0.2\tdb.staging.islet\n127.77.0.3\tcache.staging.islet\n" });
     expect(JSON.parse((await cli(["network", "hosts", "--json"], inside())).out)).toEqual([
-      { address: "127.77.0.2", names: ["db.staging.hangar"] },
-      { address: "127.77.0.3", names: ["cache.staging.hangar"] },
+      { address: "127.77.0.2", names: ["db.staging.islet"] },
+      { address: "127.77.0.3", names: ["cache.staging.islet"] },
     ]);
     writeFileSync(join(dir, "hosts"), "");
     expect(await cli(["network", "hosts"], inside())).toMatchObject({ code: 0, out: "", err: "this environment's networks have no other members yet\n" });
@@ -127,7 +127,7 @@ describe("inside an environment", () => {
   it("identity token prints the kept token, or one for another audience from the broker", async () => {
     mkdirSync(dir, { recursive: true });
     const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
-    const jwt = (exp: number) => `${b64({ alg: "RS256" })}.${b64({ sub: "env:alice/env-x", aud: "hangar", exp: Math.floor(exp / 1000) })}.sig`;
+    const jwt = (exp: number) => `${b64({ alg: "RS256" })}.${b64({ sub: "env:alice/env-x", aud: "islet", exp: Math.floor(exp / 1000) })}.sig`;
     const fresh = jwt(Date.now() + 10 * 60_000);
     writeFileSync(join(dir, "token"), `${fresh}\n`);
     expect(await cli(["identity", "token"], inside())).toMatchObject({ code: 0, out: `${fresh}\n` });
@@ -142,7 +142,7 @@ describe("inside an environment", () => {
     writeFileSync(join(dir, "access.json"), JSON.stringify({ url: t.url, token: credentials.db }));
     // With one, the expired kept token gives way to a fresh one from the broker.
     const renewed = (await cli(["identity", "token"], inside())).out.trim();
-    expect(JSON.parse(Buffer.from(renewed.split(".")[1]!, "base64url").toString())).toMatchObject({ aud: "hangar", sub: `env:alice/${env.envId}` });
+    expect(JSON.parse(Buffer.from(renewed.split(".")[1]!, "base64url").toString())).toMatchObject({ aud: "islet", sub: `env:alice/${env.envId}` });
     expect(JSON.parse(Buffer.from(renewed.split(".")[1]!, "base64url").toString()).exp * 1000).toBeGreaterThan(Date.now());
     const minted = await cli(["identity", "token", "--audience", "sts.amazonaws.com", "--json"], inside());
     expect(minted.code).toBe(0);

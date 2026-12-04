@@ -1,8 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { EnvRow } from "./store.ts";
-import { HangarError, type Environment } from "@hangar/protocol";
-import { addContext, addEnvironmentNames, addImageReferences, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, telemetryKey, withContext, withoutTracing, withSpan, type Logger } from "@hangar/telemetry";
+import { IsletError, type Environment } from "@islet/protocol";
+import { addContext, addEnvironmentNames, addImageReferences, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, telemetryKey, withContext, withoutTracing, withSpan, type Logger } from "@islet/telemetry";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
 import { OAUTH_CALLBACK_PATH, oauthCookieName } from "./forges.ts";
@@ -51,13 +51,13 @@ async function readJson(req: IncomingMessage, limit = JSON_BODY_LIMIT): Promise<
   if (!raw.trim()) return {};
   const type = (req.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
   if (type !== "application/json" && !/^application\/[\w.-]+\+json$/.test(type)) {
-    throw new HangarError("unsupported_protocol", "send the request body as JSON, with Content-Type: application/json");
+    throw new IsletError("unsupported_protocol", "send the request body as JSON, with Content-Type: application/json");
   }
   let body: unknown;
   try {
     body = JSON.parse(raw);
   } catch {
-    throw new HangarError("invalid_spec", "request body is not JSON");
+    throw new IsletError("invalid_spec", "request body is not JSON");
   }
   // Names chosen in the body may come back in an error message: they stay out of this request's telemetry.
   if (body && typeof body === "object" && !Array.isArray(body)) {
@@ -93,19 +93,19 @@ function decodeSegment(segment: string, what = "the path"): string {
   try {
     return decodeURIComponent(segment);
   } catch {
-    throw new HangarError("invalid_spec", `${what} has a malformed percent-escape`);
+    throw new IsletError("invalid_spec", `${what} has a malformed percent-escape`);
   }
 }
 
 /** A raw body, refused with 413 past `limit` bytes without reading the rest. */
 async function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
   const declared = Number(req.headers["content-length"] ?? "NaN");
-  if (Number.isFinite(declared) && declared > limit) throw Object.assign(new HangarError("quota_exceeded", `the body is larger than ${limit} bytes`), { statusOverride: 413 });
+  if (Number.isFinite(declared) && declared > limit) throw Object.assign(new IsletError("quota_exceeded", `the body is larger than ${limit} bytes`), { statusOverride: 413 });
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req as AsyncIterable<Buffer>) {
     size += chunk.length;
-    if (size > limit) throw Object.assign(new HangarError("quota_exceeded", `the body is larger than ${limit} bytes`), { statusOverride: 413 });
+    if (size > limit) throw Object.assign(new IsletError("quota_exceeded", `the body is larger than ${limit} bytes`), { statusOverride: 413 });
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
@@ -185,7 +185,7 @@ const BILLING_ROUTE = /^\/v1\/orgs\/([^/]+)\/billing(?::(checkout|portal)|\/(inv
 const BILLING_WEBHOOK_PATH = "/v1/billing/paddle";
 /** Paddle's default payment link: the page Paddle.js opens a checkout on (`?_ptxn=`), served with its own CSP. */
 const BILLING_PAY_PATH = "/v1/billing/paddle/pay";
-/** Operator admins (cloud mode with payments): the subscriptions Hangar's records refused, to look into. */
+/** Operator admins (cloud mode with payments): the subscriptions Islet's records refused, to look into. */
 const BILLING_CONFLICTS_PATH = "/v1/billing/conflicts";
 /** Operator admins: one conflict marked looked into, or a subscription bound to an org. */
 const BILLING_ADMIN_ROUTE = /^\/v1\/billing\/(?:conflicts\/([^/:]+):resolve|subscriptions\/([^/:]+):bind)$/;
@@ -196,7 +196,7 @@ function cookie(req: IncomingMessage, name: string): string | undefined {
   const found = cookies(req, name);
   // Two of one name: one was set by someone else (another path, or a sibling host), and which is this browser's own
   // cannot be told, so neither is taken.
-  if (found.length > 1) throw new HangarError("unauthorized", `this browser sent more than one ${name} cookie, so which is its own cannot be told; clear this site's cookies and sign in again`);
+  if (found.length > 1) throw new IsletError("unauthorized", `this browser sent more than one ${name} cookie, so which is its own cannot be told; clear this site's cookies and sign in again`);
   return found[0];
 }
 
@@ -228,7 +228,7 @@ const TICK_ROUTE = /^\/internal\/tick\/([^/]+)$/;
 
 /** Every path the API answers that has no variable part. */
 const STATIC_PATHS = new Set([
-  "/.well-known/hangar", "/.well-known/jwks.json", "/healthz", "/readyz", "/v1/internal/activity", "/v1/internal/revocations", "/v1/internal/preview-links", "/v1/environment/credentials",
+  "/.well-known/islet", "/.well-known/jwks.json", "/healthz", "/readyz", "/v1/internal/activity", "/v1/internal/revocations", "/v1/internal/preview-links", "/v1/environment/credentials",
   "/v1/environment/snapshot", "/v1/environment/zones:kinds", "/v1/environment/forge-tokens", "/v1/oauth/callback", "/v1/auth/login",
   "/v1/auth/logout", "/v1/me", "/v1/me/tokens", "/v1/forges", "/v1/artifactory", "/v1/artifactory/token", "/v1/artifactory/repositories",
   "/v1/secrets", "/v1/network-profiles", "/v1/storage-volumes", "/v1/environments/events", "/v1/zone-requests/events", "/v1/hello",
@@ -290,7 +290,7 @@ export function routeTemplate(path: string): string {
  */
 export const API_ROUTES: ReadonlySet<string> = new Set([
   // Public, or with credentials of their own (a gateway's, the scheduler's, an environment's, a sign-in flow's).
-  "GET /.well-known/hangar",
+  "GET /.well-known/islet",
   "GET /.well-known/jwks.json",
   // The workload identity issuer's discovery and keys, for clouds (next.md section 19).
   "GET /.well-known/openid-configuration",
@@ -497,12 +497,12 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
 /** Words that are part of routes, never something a user named. */
 const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "currency", "gateways", "gateway", "self", "telemetry-key", "check", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links", "networks", "network-ports", "network", "paths", "identity-token", "openid-configuration", "identity-jwks.json", "cost", "costs", "budgets", "user", "org", "template", "billing", "invoices", "subscriptions", "webhooks", "deliveries"]));
 
-/** Ids Hangar gave (environments, snapshots, zones, networks, webhooks and their deliveries): never something a user chose, and what errors name. */
-const HANGAR_ID = /^(env|snap|z|net|wh|whd)-[a-z0-9-]+$/;
+/** Ids Islet gave (environments, snapshots, zones, networks, webhooks and their deliveries): never something a user chose, and what errors name. */
+const ISLET_ID = /^(env|snap|z|net|wh|whd)-[a-z0-9-]+$/;
 
 /**
  * The names a user chose in a path (a template, a provider, a credential, an environment), decoded; they
- * stay out of this request's telemetry. Route words and Hangar's own ids are not names, so "environment
+ * stay out of this request's telemetry. Route words and Islet's own ids are not names, so "environment
  * env-abc123 not found" keeps its envId.
  */
 export function pathNames(path: string): string[] {
@@ -510,7 +510,7 @@ export function pathNames(path: string): string[] {
   return segments
     // An id only where the route puts ids (after environments, snapshots, zones): a template or provider
     // named like one before that was refused is still a name.
-    .filter((segment, i) => segment && !ROUTE_WORDS.has(segment) && !(HANGAR_ID.test(segment) && ID_ROUTES.has(segments[i - 1] ?? "")) && !((segments[i - 1] === "ports" || segments[i - 1] === "network-ports") && /^[0-9]+$/.test(segment)))
+    .filter((segment, i) => segment && !ROUTE_WORDS.has(segment) && !(ISLET_ID.test(segment) && ID_ROUTES.has(segments[i - 1] ?? "")) && !((segments[i - 1] === "ports" || segments[i - 1] === "network-ports") && /^[0-9]+$/.test(segment)))
     .flatMap((segment) => {
       try {
         const decoded = decodeURIComponent(segment);
@@ -527,7 +527,7 @@ export function pathNames(path: string): string[] {
 const ID_ROUTES = new Set(["environments", "snapshots", "zones", "apps", "zone-requests", "networks", "webhooks", "deliveries"]);
 
 /** Where a failed request's error code is kept for its log line, span and metric. */
-const ERROR_CODE = Symbol("hangar error code");
+const ERROR_CODE = Symbol("islet error code");
 type WithCode = ServerResponse & { [ERROR_CODE]?: string };
 
 /** Methods that change nothing: a cookie-authenticated request needs no CSRF token for them. */
@@ -535,7 +535,7 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 /**
  * The console's session cookie: host-only, Path=/, HttpOnly, SameSite=Lax, and persistent only when asked to be. On
- * https it is `__Host-hangar_session` and Secure (accounts.ts, SESSION_COOKIES).
+ * https it is `__Host-islet_session` and Secure (accounts.ts, SESSION_COOKIES).
  */
 function sessionCookie(broker: Broker, session: { token: string; expiresAt: string; remember: boolean } | undefined): string {
   const name = sessionCookieName(broker.config.publicUrl);
@@ -554,7 +554,7 @@ function sessionCookie(broker: Broker, session: { token: string; expiresAt: stri
  */
 function sameOriginOnly(req: IncomingMessage, broker: Broker): void {
   const refuse = () => {
-    throw new HangarError("forbidden", "sign in from this Hangar's own console page; a request from another site cannot sign anyone in");
+    throw new IsletError("forbidden", "sign in from this Islet's own console page; a request from another site cannot sign anyone in");
   };
   const origin = req.headers.origin;
   if (origin !== undefined) {
@@ -572,7 +572,7 @@ function sendSession(res: ServerResponse, broker: Broker, started: StartedSessio
   sendJson(res, 200, { user: started.user, expiresAt: started.expiresAt, csrf: broker.accounts.csrf(started.token) }, { "set-cookie": sessionCookie(broker, started) });
 }
 
-/** Thin HTTP mapping of the Hangar API onto `Broker` methods. */
+/** Thin HTTP mapping of the Islet API onto `Broker` methods. */
 export function createBrokerHandler(broker: Broker, options: HttpOptions) {
   /** Built on first ask: the routes do not change while the broker runs. */
   let openApi: ReturnType<typeof openApiDocument> | undefined;
@@ -583,7 +583,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (!app && method === "POST") return sendJson(res, 200, await zones.deploy(env, zoneId, await readJson(req, ZONE_DEPLOY_BODY_LIMIT), actor));
       if (app && logs && method === "GET") return sendJson(res, 200, await zones.logs(env, zoneId, app, Number(requestUrl(req).searchParams.get("tail") ?? 200)));
       if (app && !logs && method === "DELETE") return sendJson(res, 200, await zones.removeApp(env, zoneId, app, actor));
-      throw new HangarError("not_found", `no route ${method} ${req.url}`);
+      throw new IsletError("not_found", `no route ${method} ${req.url}`);
     };
     const url = requestUrl(req);
     const path = url.pathname;
@@ -591,10 +591,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
 
     if (!isApiPath(path) && options.ui) {
       if (options.ui(req, res)) return;
-      throw new HangarError("not_found", `no file ${path}`);
+      throw new IsletError("not_found", `no file ${path}`);
     }
-    if (!API_ROUTES.has(`${method} ${routeTemplate(path)}`)) throw new HangarError("not_found", `no route ${method} ${path}`);
-    if (method === "GET" && path === "/.well-known/hangar") return sendJson(res, 200, broker.wellKnown());
+    if (!API_ROUTES.has(`${method} ${routeTemplate(path)}`)) throw new IsletError("not_found", `no route ${method} ${path}`);
+    if (method === "GET" && path === "/.well-known/islet") return sendJson(res, 200, broker.wellKnown());
     if (method === "GET" && path === "/.well-known/jwks.json") return sendJson(res, 200, broker.signer.jwks);
     if (method === "GET" && path === "/.well-known/openid-configuration") return sendJson(res, 200, broker.identity.discovery(), { "cache-control": "public, max-age=300" });
     if (method === "GET" && path === "/.well-known/identity-jwks.json") return sendJson(res, 200, await broker.identity.jwks(), { "cache-control": "public, max-age=300" });
@@ -617,14 +617,14 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     // GET too: Vercel Cron calls with GET and `Authorization: Bearer $CRON_SECRET`.
     if (tick && (method === "POST" || method === "GET")) {
       const secret = broker.cronSecret;
-      if (!secret) throw new HangarError("not_found", `no route ${method} /internal/tick/{job}: set ${broker.config.background.cronSecretEnv} to enable ticks`);
-      if (!secretMatches(req.headers.authorization, secret)) throw new HangarError("unauthorized", "invalid tick secret");
+      if (!secret) throw new IsletError("not_found", `no route ${method} /internal/tick/{job}: set ${broker.config.background.cronSecretEnv} to enable ticks`);
+      if (!secretMatches(req.headers.authorization, secret)) throw new IsletError("unauthorized", "invalid tick secret");
       return sendJson(res, 200, await broker.jobs.tick(decodeSegment(tick[1]!)));
     }
     if (method === "POST" && path === "/v1/internal/activity") {
       // The operator's gateway (the deployment's secret), or a registered one (its own token, its own environments).
       const registered = /^Bearer\s+hgw_/i.test(req.headers.authorization ?? "") ? await broker.gateways.byToken(req.headers.authorization) : undefined;
-      if (!registered && !secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
+      if (!registered && !secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new IsletError("unauthorized", "invalid gateway secret");
       const body = (await readJson(req)) as { envIds?: unknown };
       const envIds = Array.isArray(body.envIds) ? body.envIds.filter((id): id is string => typeof id === "string") : [];
       if (registered) await broker.recordGatewayActivity(registered.id, envIds);
@@ -634,7 +634,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     // Gateways ask every few seconds whose access was taken away, to cut their tunnels and refuse their tokens.
     if (method === "GET" && path === "/v1/internal/revocations") {
       const registered = /^Bearer\s+hgw_/i.test(req.headers.authorization ?? "") ? await broker.gateways.byToken(req.headers.authorization) : undefined;
-      if (!registered && !secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
+      if (!registered && !secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new IsletError("unauthorized", "invalid gateway secret");
       return sendJson(res, 200, await broker.revocations(url.searchParams.get("after") ?? undefined, registered?.id));
     }
     // A registered gateway starting up: who it is and whose keys to trust.
@@ -642,21 +642,21 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     // The operator's own standalone gateway, without telemetry.hashKey, takes the deployment's telemetry key from
     // here so its pseudonyms match the broker's. Never a registered gateway: their owners are not the operator.
     if (method === "GET" && path === "/v1/internal/telemetry-key") {
-      if (!secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
+      if (!secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new IsletError("unauthorized", "invalid gateway secret");
       return sendJson(res, 200, { key: (broker.telemetryKey ?? telemetryKey()).toString("base64url") });
     }
     if (method === "POST" && path === "/v1/internal/preview-links") {
-      if (!secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new HangarError("unauthorized", "invalid gateway secret");
+      if (!secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new IsletError("unauthorized", "invalid gateway secret");
       return sendJson(res, 200, await broker.redeemPreviewLink(await readJson(req)));
     }
     if (method === "POST" && path === BILLING_WEBHOOK_PATH) {
       // Mounted only with a payment provider (cloud mode): otherwise there is no such route.
-      if (!broker.billing || broker.billing.payments === "none") throw new HangarError("not_found", `no route ${method} ${path}`);
+      if (!broker.billing || broker.billing.payments === "none") throw new IsletError("not_found", `no route ${method} ${path}`);
       const body = await readBody(req, BILLING_WEBHOOK_LIMIT);
       return sendJson(res, 200, await broker.billing.webhook("paddle", req.headers, body));
     }
     if (method === "GET" && path === BILLING_PAY_PATH) {
-      if (!broker.billing || broker.billing.payments === "none") throw new HangarError("not_found", `no route ${method} ${path}`);
+      if (!broker.billing || broker.billing.payments === "none") throw new IsletError("not_found", `no route ${method} ${path}`);
       const page = broker.billing.payPage();
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": page.csp, "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" });
       return void res.end(page.html);
@@ -777,13 +777,13 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         // Two flow cookies: one was set by someone else (another path, or a sibling host on plain http), and which
         // is this browser's own cannot be told, so neither is taken.
         const flows = cookies(req, oidcCookieName(broker.config.publicUrl));
-        if (flows.length > 1) throw new HangarError("unauthorized", "the sign-in did not complete: this browser sent more than one sign-in cookie, so which flow is its own cannot be told; sign in again");
+        if (flows.length > 1) throw new IsletError("unauthorized", "the sign-in did not complete: this browser sent more than one sign-in cookie, so which flow is its own cannot be told; sign in again");
         const signedIn = await broker.accounts.oidcCallback(url.searchParams, flows[0]);
         addSecrets([signedIn.token]);
         res.writeHead(302, { location: signedIn.returnTo, "cache-control": "no-store", "set-cookie": [clearFlow, sessionCookie(broker, signedIn)] });
       } catch (cause) {
         // The console's sign-in page says what failed; the message is the broker's own, never the provider's text.
-        const error = HangarError.wrap(cause);
+        const error = IsletError.wrap(cause);
         (res as WithCode)[ERROR_CODE] = error.code;
         res.writeHead(302, { location: `/?signin_error=${encodeURIComponent(redactSecrets(error.message))}`, "cache-control": "no-store", "set-cookie": clearFlow });
       }
@@ -793,7 +793,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     // Every route route-auth.ts does not call `signed-in` was answered above, before asking who is calling.
     const template = routeTemplate(path);
     const who = routeAuth(`${method} ${template}`);
-    if (who !== "signed-in") throw new HangarError("internal", `${method} ${template} is ${who} in route-auth.ts, but the router has no answer for it before sign-in`);
+    if (who !== "signed-in") throw new IsletError("internal", `${method} ${template} is ${who} in route-auth.ts, but the router has no answer for it before sign-in`);
     // The console's session cookie stands in for a bearer token, only when there is none and only for an `hgc_`
     // console session; a console session is never taken as a bearer token (accounts.ts, CONSOLE_SESSION_PREFIX).
     const fromCookie = req.headers.authorization ? undefined : cookie(req, sessionCookieName(broker.config.publicUrl));
@@ -804,7 +804,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     const user: Principal = cookieSession ? await broker.accounts.cookieSession(cookieSession) : await broker.accounts.authenticate(authorization);
     // A cookie is sent by the browser whoever made the request: anything that changes state needs the session's CSRF token too.
     if (cookieSession && !SAFE_METHODS.has(method)) {
-      const header = req.headers["x-hangar-csrf"];
+      const header = req.headers["x-islet-csrf"];
       broker.accounts.checkCsrf(cookieSession, typeof header === "string" ? header : undefined);
     }
     // An API token does only what its scopes allow, here, before any route runs: a route nobody listed needs `admin`.
@@ -857,7 +857,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     const billingAdmin = BILLING_ADMIN_ROUTE.exec(path);
     if (billingAdmin || path === BILLING_CONFLICTS_PATH) {
       // With a payment provider only: in the beta, and self-hosted, there is no such route.
-      if (!broker.billing || broker.billing.payments === "none") throw new HangarError("not_found", `no route ${method} ${path}`);
+      if (!broker.billing || broker.billing.payments === "none") throw new IsletError("not_found", `no route ${method} ${path}`);
       const [, conflict, subscription] = billingAdmin ?? [];
       if (path === BILLING_CONFLICTS_PATH && method === "GET") return sendJson(res, 200, { items: await broker.billing.conflicts(user, url.searchParams.get("all") === "true") });
       if (conflict !== undefined && method === "POST") return sendJson(res, 200, await broker.billing.resolveConflict(user, decodeSegment(conflict)));
@@ -866,7 +866,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     const billing = BILLING_ROUTE.exec(path);
     if (billing) {
       // Cloud mode only: a self-hosted broker has no billing, and no route here.
-      if (!broker.billing) throw new HangarError("not_found", `no route ${method} ${path}: billing exists only on the hosted service (cloud mode)`);
+      if (!broker.billing) throw new IsletError("not_found", `no route ${method} ${path}: billing exists only on the hosted service (cloud mode)`);
       const [, slugRaw, verb, invoices, invoiceRaw] = billing;
       const slug = decodeSegment(slugRaw!);
       if (!verb && !invoices && method === "GET") return sendJson(res, 200, await broker.billing.view(user, slug));
@@ -1114,7 +1114,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         if (!verb && !deliveries && method === "PATCH") return sendJson(res, 200, await broker.webhooks.update(user, id, await readJson(req)));
         if (!verb && !deliveries && method === "DELETE") return (await broker.webhooks.delete(user, id), sendJson(res, 200, {}));
       }
-      throw new HangarError("not_found", `no route ${method} ${path}`);
+      throw new IsletError("not_found", `no route ${method} ${path}`);
     });
   };
 
@@ -1146,7 +1146,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
 
   /** The error response; after the headers have gone (an event stream), only the end of the response. */
   const fail = (res: ServerResponse, cause: unknown) => {
-    const error = HangarError.wrap(cause);
+    const error = IsletError.wrap(cause);
     const retryAfter = (cause as { retryAfterSeconds?: unknown }).retryAfterSeconds;
     const status = (cause as { statusOverride?: number }).statusOverride ?? error.httpStatus;
     (res as WithCode)[ERROR_CODE] = error.code;
@@ -1157,7 +1157,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     }
     // The caller sees the names it chose in the message, but never a secret: the deployment's, or its own.
     const body = { ...error.toBody(), message: redactSecrets(error.message) };
-    res.setHeader("x-hangar-error-code", error.code);
+    res.setHeader("x-islet-error-code", error.code);
     sendJson(res, status, { error: body }, typeof retryAfter === "number" ? { "retry-after": String(retryAfter) } : {});
   };
 
@@ -1200,7 +1200,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
           // An event stream lives as long as the client watches: it gets no span, and its polls none either.
           return route.endsWith("/events")
             ? withoutTracing(() => handle(req, res))
-            : withSpan(`${method} ${route}`, { kind: SpanKind.SERVER, attributes: { "http.request.method": method, "http.route": route, "hangar.request_id": requestId } }, async (span) => {
+            : withSpan(`${method} ${route}`, { kind: SpanKind.SERVER, attributes: { "http.request.method": method, "http.route": route, "islet.request_id": requestId } }, async (span) => {
                 await handle(req, res);
                 span.setAttribute("http.response.status_code", res.statusCode);
                 const code = (res as WithCode)[ERROR_CODE];
@@ -1313,7 +1313,7 @@ export function createUpgradeHandler(broker: Broker, options: HttpOptions) {
       let status = 101;
       let code: string | undefined;
       try {
-        if (!match || match[2] !== "run") throw new HangarError("not_found", "only POST /v1/environments/{id}:run takes a WebSocket upgrade");
+        if (!match || match[2] !== "run") throw new IsletError("not_found", "only POST /v1/environments/{id}:run takes a WebSocket upgrade");
         addSecrets([/^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1]]);
         const user = await broker.accounts.authenticate(req.headers.authorization);
         requireScope(user, requiredScope("GET", route), `GET ${route}`);
@@ -1321,12 +1321,12 @@ export function createUpgradeHandler(broker: Broker, options: HttpOptions) {
         addPersonal([user.id, user.name, user.email, ...(user.name ? user.name.split(/\s+/) : [])]);
         await actingAs(user.tokenId, () => runUpgrade(broker, user, decodeSegment(match[1]!), req, socket, head));
       } catch (cause) {
-        const error = HangarError.wrap(cause);
+        const error = IsletError.wrap(cause);
         status = error.httpStatus;
         code = error.code;
         if (status >= 500) logger.error("Request failed", { code, error });
         const body = JSON.stringify({ error: { ...error.toBody(), message: redactSecrets(error.message) } });
-        socket.end(`HTTP/1.1 ${status} ${code}\r\ncontent-type: application/json\r\nx-hangar-error-code: ${code}\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`);
+        socket.end(`HTTP/1.1 ${status} ${code}\r\ncontent-type: application/json\r\nx-islet-error-code: ${code}\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`);
       }
       broker.metrics.httpDuration.record((performance.now() - started) / 1000, { route, method: "GET", status_class: statusClass(status), code: code ?? "ok" });
       logger.info("Request", { method: "GET", route, status, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: clientIp });

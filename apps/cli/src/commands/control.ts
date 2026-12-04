@@ -1,17 +1,17 @@
-import { ConnectResponse, HangarError, type WsEndpoint } from "@hangar/protocol";
-import { openControl, type ControlConnection, type ControlHandlers } from "@hangar/core";
-import type { ControlOpenInput } from "@hangar/protocol";
+import { ConnectResponse, IsletError, type WsEndpoint } from "@islet/protocol";
+import { openControl, type ControlConnection, type ControlHandlers } from "@islet/core";
+import type { ControlOpenInput } from "@islet/protocol";
 import type { BrokerClient } from "../broker.ts";
 
 /**
- * What `hangar run`, `shell` and `ssh` share: the environment's control runtime, reached through the
+ * What `islet run`, `shell` and `ssh` share: the environment's control runtime, reached through the
  * gateway with a token from `:connect` (asked for by name; plain `connect` leaves it out).
  */
 
 export async function controlEndpoint(client: BrokerClient, env: string): Promise<WsEndpoint & { token: string }> {
   const { endpoints } = await client.json(ConnectResponse, "POST", `/v1/environments/${encodeURIComponent(env)}:connect`, { body: { runtime: "control" } });
   const endpoint = endpoints.find((each): each is WsEndpoint => each.kind === "ws" && each.runtime === "control");
-  if (!endpoint?.token) throw new HangarError("not_found", `${env} has no control runtime to connect to; it may still be starting (see hangar status ${env})`);
+  if (!endpoint?.token) throw new IsletError("not_found", `${env} has no control runtime to connect to; it may still be starting (see islet status ${env})`);
   return endpoint as WsEndpoint & { token: string };
 }
 

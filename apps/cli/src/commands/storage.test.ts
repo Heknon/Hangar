@@ -1,19 +1,19 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { Policy, type Environment } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { Policy, type Environment } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../../../broker/src/server.ts";
 import { api, sandboxKind, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../../../broker/src/testkit.ts";
 import { cli } from "../test-helpers.ts";
 
-/** hangar provider add (a kind the CLI does not know, from the broker's data), hangar storage and list --sort storage, against a real broker. */
+/** islet provider add (a kind the CLI does not know, from the broker's data), islet storage and list --sort storage, against a real broker. */
 
 const KEY = "open-sesame-0123456789";
 let t: RunningBroker;
 const tokens = new Map<string, string>();
-const as = (token: string) => ({ env: { HANGAR_URL: t.url, HANGAR_TOKEN: token } });
+const as = (token: string) => ({ env: { ISLET_URL: t.url, ISLET_TOKEN: token } });
 
 beforeAll(async () => {
   const dir = tempDir();
@@ -34,7 +34,7 @@ async function upload(envId: string, bytes: number): Promise<void> {
   expect(response.status).toBe(201);
 }
 
-describe("hangar provider add", () => {
+describe("islet provider add", () => {
   it("lists the kinds, shows a kind's fields and setup, and refuses what its fields refuse, before any call to save", async () => {
     const none = await cli(["provider", "add"], as(TOKENS.alice));
     expect(none.code).toBe(2);
@@ -68,7 +68,7 @@ describe("hangar provider add", () => {
     writeFileSync(join(dir, "key.txt"), KEY);
     const added = await cli(["provider", "add", "sandbox", "lab", "--set", "region=lab-1", "--set", "auth.accessKey=@key.txt", "--set", "zones=a,b", "--description", "the lab"], { ...as(TOKENS.alice), cwd: dir });
     expect(added.code).toBe(0);
-    expect(added.out).toMatch(/credentials\s+ok\s+signed in to lab-1\nprovider lab added \(Sandbox\)\nnext: hangar new <name> --provider lab\n$/);
+    expect(added.out).toMatch(/credentials\s+ok\s+signed in to lab-1\nprovider lab added \(Sandbox\)\nnext: islet new <name> --provider lab\n$/);
     const saved = (await api(t.url, TOKENS.alice)<{ items: Record<string, unknown>[] }>("GET", "/v1/providers")).body.items.find((p) => p.name === "lab");
     expect(saved).toMatchObject({ kind: "sandbox", region: "lab-1", zones: ["a", "b"], description: "the lab" });
     expect(JSON.stringify(saved)).not.toContain(KEY);
@@ -90,7 +90,7 @@ describe("hangar provider add", () => {
   });
 });
 
-describe("hangar storage", () => {
+describe("islet storage", () => {
   it("prints what each environment's snapshots take, largest first or as asked, and list sorts by it", async () => {
     const created = async (name: string) => (await api(t.url, TOKENS.alice)<Environment>("POST", "/v1/environments", { template: "default", name, provider: "lab" })).body.envId;
     const [small, big, none] = [await created("small"), await created("big"), await created("bare")];
@@ -101,7 +101,7 @@ describe("hangar storage", () => {
 
     const listed = await cli(["storage"], as(TOKENS.alice));
     expect(listed.code).toBe(0);
-    expect(listed.out).toMatch(/^ENVIRONMENT\s+STATE\s+SNAPSHOTS\s+SIZE\s+STORE\s+LAST SNAPSHOT\nbig\s+\w+\s+2\s+5\.5 KB\s+This Hangar's store\s+\d{4}-\d\d-\d\d\nsmall\s+\w+\s+1\s+10 B\s+This Hangar's store\s+\d{4}-\d\d-\d\d\nbare\s+\w+\s+0\s+0 B\s+-\s+-\n\n5\.5 KB in all; new snapshots go to This Hangar's store\n$/);
+    expect(listed.out).toMatch(/^ENVIRONMENT\s+STATE\s+SNAPSHOTS\s+SIZE\s+STORE\s+LAST SNAPSHOT\nbig\s+\w+\s+2\s+5\.5 KB\s+This Islet's store\s+\d{4}-\d\d-\d\d\nsmall\s+\w+\s+1\s+10 B\s+This Islet's store\s+\d{4}-\d\d-\d\d\nbare\s+\w+\s+0\s+0 B\s+-\s+-\n\n5\.5 KB in all; new snapshots go to This Islet's store\n$/);
     expect((await cli(["storage", "--sort", "name"], as(TOKENS.alice))).out).toMatch(/\nbare\s.*\nbig\s.*\nsmall\s/);
     expect(await cli(["storage", "--sort", "colour"], as(TOKENS.alice))).toMatchObject({ code: 2, err: expect.stringContaining("--sort is one of size, name, snapshots, last") });
     const usage = JSON.parse((await cli(["storage", "--json"], as(TOKENS.alice))).out);

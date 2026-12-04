@@ -1,4 +1,4 @@
-import { HangarError, HelloResponse, PROTOCOL, type Environment, type EnvironmentCost, type PricingSource, type State } from "@hangar/protocol";
+import { IsletError, HelloResponse, PROTOCOL, type Environment, type EnvironmentCost, type PricingSource, type State } from "@islet/protocol";
 import type { BrokerClient } from "../broker.ts";
 import type { ApiEnvironment, Environments } from "../api.ts";
 import { isAvailable } from "../available.ts";
@@ -12,10 +12,10 @@ import { age, fields, interactive, UsageError, type Ctx } from "../io.ts";
  */
 export async function envArg(ctx: Ctx, given: string | undefined, usage: string, api: Environments, what = "environment"): Promise<string> {
   if (given) return given;
-  if (ctx.env.HANGAR_ENV_ID) return ctx.env.HANGAR_ENV_ID;
+  if (ctx.env.ISLET_ENV_ID) return ctx.env.ISLET_ENV_ID;
   if (!interactive(ctx)) throw new UsageError(`missing <env>: name the ${what}`, usage);
   const { items } = await api.list({});
-  if (!items.length) throw new HangarError("not_found", "you have no environments; create one with hangar new <name>");
+  if (!items.length) throw new IsletError("not_found", "you have no environments; create one with islet new <name>");
   return pick(ctx, `Which ${what}?`, items.map((env) => ({ value: env.name, label: `${env.name}  ${env.state}` })));
 }
 
@@ -89,9 +89,9 @@ export async function waitFor(ctx: Ctx, api: Environments, ref: string, targets:
         if (targets.includes(env.state)) return true;
         if (env.state === "failed") {
           const why = env.problem?.message ?? env.message ?? "no reason given";
-          throw new HangarError("internal", `${env.name} failed${env.phase ? ` during ${env.phase}` : ""}: ${why}; hangar status ${env.name} shows what happened`);
+          throw new IsletError("internal", `${env.name} failed${env.phase ? ` during ${env.phase}` : ""}: ${why}; islet status ${env.name} shows what happened`);
         }
-        if (env.state === "deleted") throw new HangarError("not_found", `${env.name} was deleted while waiting`);
+        if (env.state === "deleted") throw new IsletError("not_found", `${env.name} was deleted while waiting`);
         return false;
       },
       timeoutMs,
@@ -106,12 +106,12 @@ export async function waitFor(ctx: Ctx, api: Environments, ref: string, targets:
  * its runtimes is a web runtime (the broker's runtime list says which are); else its status.
  */
 export async function workNext(env: Environment, client: BrokerClient): Promise<string> {
-  if (isAvailable("shell")) return `hangar shell ${env.name}`;
+  if (isAvailable("shell")) return `islet shell ${env.name}`;
   const known = await client
-    .json(HelloResponse, "POST", "/v1/hello", { body: { client: { name: "hangar-cli", version: "0.1.0" }, protocols: [PROTOCOL], runtimes: [] } })
+    .json(HelloResponse, "POST", "/v1/hello", { body: { client: { name: "islet-cli", version: "0.1.0" }, protocols: [PROTOCOL], runtimes: [] } })
     .then((hello) => hello.runtimes, () => []);
   const web = env.runtimes.some((runtime) => known.find((k) => k.name === runtime.name)?.kind === "ws");
-  return web ? `hangar open ${env.name}` : `hangar status ${env.name}`;
+  return web ? `islet open ${env.name}` : `islet status ${env.name}`;
 }
 
 const UNIT_MS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
@@ -124,7 +124,7 @@ const ACTIVE: readonly State[] = ["pending", "provisioning", "bootstrapping", "r
 
 /** "pauses in 1h if idle; deleted in 13d if unused", from the last activity and the resolved lifecycle. */
 export function lifecycleLine(env: ApiEnvironment, now = Date.now()): string | undefined {
-  const lifecycle = env.spec?.customizations?.hangar?.lifecycle;
+  const lifecycle = env.spec?.customizations?.islet?.lifecycle;
   const quiet = now - Date.parse(env.lastActiveAt);
   const idle = durationMs(lifecycle?.idleTimeout);
   const ttl = durationMs(lifecycle?.ttl);
@@ -154,7 +154,7 @@ export const madeLine = (env: ApiEnvironment) => [sizeLine(env), placementLine(e
 const SURVIVES = { memory: "memory and disk kept", disk: "disk kept", snapshot: "files kept in a snapshot" } as const;
 const BILLING = { none: "not billed", storage: "billed for storage", compute: "billed as if running" } as const;
 
-/** The currency this run shows amounts in (`hangar cost`), with the rates (units per US dollar) to convert with. */
+/** The currency this run shows amounts in (`islet cost`), with the rates (units per US dollar) to convert with. */
 let shownIn: { code: string; perUsd: Record<string, number> } | undefined;
 
 /**
@@ -194,7 +194,7 @@ export function hourlyLine(cost: Pick<EnvironmentCost, "hourly" | "currency" | "
   return `${money(cost.hourly, cost.currency, 4)}/hr (estimate, ${cost.label ?? SOURCE[cost.pricingSource]})`;
 }
 
-/** `$0.12 so far, $0.10 this month (estimate)`, for `hangar status`. */
+/** `$0.12 so far, $0.10 this month (estimate)`, for `islet status`. */
 export const soFarLine = (cost: EnvironmentCost) => `${money(cost.soFar, cost.currency)} so far, ${money(cost.month, cost.currency)} this month (estimate)`;
 
 /** `paused (Park) · disk kept · billed for storage · $0.0080/hr`. */
@@ -204,7 +204,7 @@ export function pauseLine(env: Environment): string {
   return `${env.name} paused (${pause.label}) · ${SURVIVES[pause.survives]} · ${BILLING[pause.billing]}${pause.costHourly !== undefined ? ` · ${money(pause.costHourly, env.cost?.currency ?? "USD", 4)}/hr` : ""}`;
 }
 
-/** Problem, recovery and diagnostics, for `hangar status`. */
+/** Problem, recovery and diagnostics, for `islet status`. */
 export function renderDiagnostics(env: Environment, now = Date.now()): string {
   const out: string[] = [];
   const { diagnostics, problem, recovery } = env;
@@ -260,22 +260,22 @@ export function renderEnvironment(env: ApiEnvironment, now = Date.now()): string
   );
 }
 
-/** The step that follows from an environment's state, for `hangar status`. */
+/** The step that follows from an environment's state, for `islet status`. */
 export async function nextForState(env: Environment, client: BrokerClient): Promise<string | undefined> {
   switch (env.state) {
     case "ready":
-      return (await workNext(env, client)).replace(/^hangar status .*/, "") || undefined;
+      return (await workNext(env, client)).replace(/^islet status .*/, "") || undefined;
     case "paused":
-      return `hangar resume ${env.name}`;
+      return `islet resume ${env.name}`;
     case "failed":
-      return env.problem?.retryable === false ? `hangar delete ${env.name}, then hangar new` : `hangar resume ${env.name}`;
+      return env.problem?.retryable === false ? `islet delete ${env.name}, then islet new` : `islet resume ${env.name}`;
     case "pending":
     case "provisioning":
     case "bootstrapping":
     case "pausing":
-      return `hangar status ${env.name} --watch`;
+      return `islet status ${env.name} --watch`;
     case "deleted":
-      return `hangar resume ${env.name}`;
+      return `islet resume ${env.name}`;
     default:
       return undefined;
   }

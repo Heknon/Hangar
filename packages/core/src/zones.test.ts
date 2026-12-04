@@ -1,11 +1,11 @@
 import { describe, expect, it } from "bun:test";
-import type { ZoneCeiling } from "@hangar/protocol";
+import type { ZoneCeiling } from "@islet/protocol";
 import { parsePolicyText } from "./policy.ts";
 import { resolveSpec } from "./resolve.ts";
 import { canApprove, checkZoneNarrowing, mayDecide, decideExtend, decideZone, type CountedZone, type ZoneContext } from "./zones.ts";
 
 const policy = parsePolicyText(`
-apiVersion: hangar/1
+apiVersion: islet/1
 kind: Policy
 zones:
   approvers: [platform-lead]
@@ -28,7 +28,7 @@ zones:
       approval: always
 `);
 const allowAll = parsePolicyText(`
-apiVersion: hangar/1
+apiVersion: islet/1
 kind: Policy
 zones: { default: allow }
 `);
@@ -100,7 +100,7 @@ describe("zone decisions", () => {
 
 describe("who decides a request", () => {
   const withOwner = parsePolicyText(`
-apiVersion: hangar/1
+apiVersion: islet/1
 kind: Policy
 zones:
   approvers: [platform-lead]
@@ -120,7 +120,7 @@ zones:
 
 describe("zones of plugin kinds, counted in units", () => {
   const lab = parsePolicyText(`
-apiVersion: hangar/1
+apiVersion: islet/1
 kind: Policy
 zones:
   rules:
@@ -155,9 +155,9 @@ describe("zones in resolution", () => {
   const resolve = (template: object | undefined, repo?: object) =>
     resolveSpec({
       defaults: { image: "img" },
-      ...(template ? { template: { name: "perf", spec: { customizations: { hangar: { zones: template } } } } } : {}),
-      ...(repo ? { repo: { customizations: { hangar: { zones: repo } } } } : {}),
-    } as Parameters<typeof resolveSpec>[0]).spec.customizations.hangar.zones;
+      ...(template ? { template: { name: "perf", spec: { customizations: { islet: { zones: template } } } } } : {}),
+      ...(repo ? { repo: { customizations: { islet: { zones: repo } } } } : {}),
+    } as Parameters<typeof resolveSpec>[0]).spec.customizations.islet.zones;
 
   it("come from the template; later layers can only narrow them", () => {
     expect(resolve({ max: { cpus: 16, memory: "32gb", count: 2 } })).toEqual({ max: { cpus: 16, memory: "32gb", count: 2 } });

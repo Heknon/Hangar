@@ -1,5 +1,5 @@
 /**
- * dev-real in cloud mode (HANGAR_DEV_BILLING):
+ * dev-real in cloud mode (ISLET_DEV_BILLING):
  * - `beta`: the free beta (no payment provider);
  * - `notice`: payments just turned on against the fake of Paddle's API, so owners are in their 30 days' notice;
  * - `paddle`: payments on for 40 days, so Team needs a subscription, with orgs in each state the Billing page shows.
@@ -13,7 +13,7 @@ import { FakePaddle } from "../../broker/src/billing/paddle-fake.ts";
 const KEY = "pdl_sdbx_apikey_dev0fake0key";
 const SECRET = "pdl_ntfset_dev0fake0secret";
 const PRICES = { month: "pri_01devmonth", year: "pri_01devyear" };
-const which = process.env.HANGAR_DEV_BILLING;
+const which = process.env.ISLET_DEV_BILLING;
 const payments = which === "paddle" || which === "notice";
 
 export async function billingConfig(config: BrokerConfig, port: number): Promise<FakePaddle | undefined> {
@@ -43,7 +43,7 @@ export async function billingConfig(config: BrokerConfig, port: number): Promise
 export async function seedBilling(b: Broker, fake: FakePaddle | undefined): Promise<void> {
   if (!which) return;
   // The orgs are the console's alice's: her password sign-in's user (the static token's "alice" is another user).
-  const signIn = async (username: string) => (await b.accounts.login({ username, password: "hangar" }, "127.0.0.1")).user.id;
+  const signIn = async (username: string) => (await b.accounts.login({ username, password: "islet" }, "127.0.0.1")).user.id;
   const alice = { id: await signIn("alice"), admin: false, via: "session" } as never;
   const bob = await signIn("bob");
   for (const [id, name] of [["carol", "Carol Diaz"], ["dave", "Dave Okafor"], ["erin", "Erin Walsh"]] as const) {

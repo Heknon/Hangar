@@ -5,19 +5,19 @@ export * from "./generated.ts";
 export * from "./webhooks.ts";
 
 /**
- * A client for the Hangar API. Every operation in the OpenAPI document is `call(operationId, ...)`, typed from the
+ * A client for the Islet API. Every operation in the OpenAPI document is `call(operationId, ...)`, typed from the
  * generated code; the namespaces (`environments`, `webhooks`, ...) are the common ones by name.
  *
- *   const hangar = new Hangar({ url: "https://hangar.example.com", token: process.env.HANGAR_TOKEN });
- *   const env = await hangar.environments.create({ name: "ci-42", template: "default" });
- *   await hangar.environments.waitFor(env.envId, "ready");
- *   const { exitCode, stdout } = await hangar.environments.run(env.envId, ["make", "test"]);
+ *   const islet = new Islet({ url: "https://islet.example.com", token: process.env.ISLET_TOKEN });
+ *   const env = await islet.environments.create({ name: "ci-42", template: "default" });
+ *   await islet.environments.waitFor(env.envId, "ready");
+ *   const { exitCode, stdout } = await islet.environments.run(env.envId, ["make", "test"]);
  */
 
-export interface HangarOptions {
-  /** The broker's URL (what `hangar login` was given). */
+export interface IsletOptions {
+  /** The broker's URL (what `islet login` was given). */
   url: string;
-  /** An API token (`hangar token create`), or any bearer token the broker takes. */
+  /** An API token (`islet token create`), or any bearer token the broker takes. */
   token?: string;
   /** For tests, or a runtime without a global fetch. */
   fetch?: typeof fetch;
@@ -25,7 +25,7 @@ export interface HangarOptions {
   headers?: Record<string, string>;
   /**
    * How long one attempt waits for the broker's answer, in milliseconds (default 30 000): its headers and, for JSON,
-   * its body. A stream (runStream) is not limited once it has started. Running out throws HangarError `timeout`.
+   * its body. A stream (runStream) is not limited once it has started. Running out throws IsletError `timeout`.
    */
   timeoutMs?: number;
   /**
@@ -47,7 +47,7 @@ const IDEMPOTENT = new Set(["GET", "HEAD", "PUT", "DELETE", "OPTIONS"]);
 const MAX_RETRY_AFTER_MS = 10_000;
 
 /** Whether asking again may help: not after a timeout or a 409, nor when the broker asks to wait too long. */
-function worthRetrying(error: HangarError): boolean {
+function worthRetrying(error: IsletError): boolean {
   if (error.code === "timeout" || error.status === 409) return false;
   if (error.retryAfterMs !== undefined && error.retryAfterMs > MAX_RETRY_AFTER_MS) return false;
   return error.retryable || error.status >= 500;
@@ -57,7 +57,7 @@ function worthRetrying(error: HangarError): boolean {
  * An error the broker answered: its code (`not_found`, `forbidden`, ...), status and whether retrying may help. With
  * status 0 the broker did not answer: code `unreachable` (no connection; the cause is in `cause`) or `timeout`.
  */
-export class HangarError extends Error {
+export class IsletError extends Error {
   readonly code: string;
   readonly status: number;
   readonly retryable: boolean;
@@ -67,7 +67,7 @@ export class HangarError extends Error {
   retryAfterMs: number | undefined;
   constructor(status: number, body: { code?: string; message?: string; retryable?: boolean; path?: string } | undefined, requestId?: string, options?: { cause?: unknown }) {
     super(body?.message ?? `the broker answered ${status}`, options);
-    this.name = "HangarError";
+    this.name = "IsletError";
     this.status = status;
     this.code = body?.code ?? "internal";
     this.retryable = body?.retryable ?? status >= 500;
@@ -94,19 +94,19 @@ export interface RunResult {
 
 const decode = (data: string) => Buffer.from(data, "base64").toString("utf8");
 
-export class Hangar {
+export class Islet {
   readonly #url: string;
   readonly #fetch: typeof fetch;
   readonly #headers: Record<string, string>;
   readonly #timeoutMs: number;
   readonly #retries: number;
 
-  constructor(options: HangarOptions) {
+  constructor(options: IsletOptions) {
     this.#url = options.url.replace(/\/+$/, "");
     this.#fetch = options.fetch ?? fetch;
     this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.#retries = options.retries ?? DEFAULT_RETRIES;
-    this.#headers = { "user-agent": "hangar-sdk-ts/0.1", ...(options.token ? { authorization: `Bearer ${options.token}` } : {}), ...options.headers };
+    this.#headers = { "user-agent": "islet-sdk-ts/0.1", ...(options.token ? { authorization: `Bearer ${options.token}` } : {}), ...options.headers };
   }
 
   /** The URL an operation is called at. */
@@ -137,7 +137,7 @@ export class Hangar {
       try {
         return await this.#attempt(op.method, url, args, read);
       } catch (error) {
-        if (!(error instanceof HangarError) || attempt >= retries || args.signal?.aborted) throw error;
+        if (!(error instanceof IsletError) || attempt >= retries || args.signal?.aborted) throw error;
         if (!worthRetrying(error)) throw error;
         await new Promise((resolve) => setTimeout(resolve, error.retryAfterMs ?? 250 * 2 ** attempt));
       }
@@ -151,8 +151,8 @@ export class Hangar {
     const signal = args.signal ? AbortSignal.any([args.signal, timer.signal]) : timer.signal;
     const failed = (cause: unknown): never => {
       if (args.signal?.aborted) throw cause;
-      if (timer.signal.aborted) throw new HangarError(0, { code: "timeout", message: `${method} ${url} had no answer within ${this.#timeoutMs} ms`, retryable: true }, undefined, { cause });
-      throw new HangarError(0, { code: "unreachable", message: `could not reach ${url}: ${cause instanceof Error ? cause.message : String(cause)}`, retryable: true }, undefined, { cause });
+      if (timer.signal.aborted) throw new IsletError(0, { code: "timeout", message: `${method} ${url} had no answer within ${this.#timeoutMs} ms`, retryable: true }, undefined, { cause });
+      throw new IsletError(0, { code: "unreachable", message: `could not reach ${url}: ${cause instanceof Error ? cause.message : String(cause)}`, retryable: true }, undefined, { cause });
     };
     try {
       const response = await this.#fetch(url, {
@@ -169,7 +169,7 @@ export class Hangar {
         } catch {
           error = { message: text.slice(0, 500) || undefined };
         }
-        const refused = new HangarError(response.status, error, response.headers.get("x-request-id") ?? undefined);
+        const refused = new IsletError(response.status, error, response.headers.get("x-request-id") ?? undefined);
         const after = Number(response.headers.get("retry-after") ?? Number.NaN);
         if (after >= 0) refused.retryAfterMs = after * 1000;
         throw refused;
@@ -215,7 +215,7 @@ export class Hangar {
     /** One page; pass the answer's nextCursor as `cursor` for the next. */
     list: (query: Operations["listEnvironments"]["query"] & Query = {}) => this.call("listEnvironments", { query }),
     /** Every environment the query matches, page after page. */
-    all: async function* (this: Hangar, query: Operations["listEnvironments"]["query"] & Query = {}): AsyncGenerator<T.Environment> {
+    all: async function* (this: Islet, query: Operations["listEnvironments"]["query"] & Query = {}): AsyncGenerator<T.Environment> {
       let cursor: string | undefined;
       do {
         const page = await this.call("listEnvironments", { query: { ...query, ...(cursor ? { cursor } : {}) } });
@@ -241,7 +241,7 @@ export class Hangar {
       for await (const event of this.environments.runStream(env, command, options)) {
         if (event.channel === "stdout" || event.channel === "stderr") result[event.channel] += decode(event.data);
         else if (event.channel === "exit") Object.assign(result, { exitCode: event.code, ...(event.signal ? { signal: event.signal } : {}), ...(event.timedOut ? { timedOut: true } : {}) });
-        else if (event.channel === "error") throw new HangarError(500, { code: event.code, message: event.message, retryable: false });
+        else if (event.channel === "error") throw new IsletError(500, { code: event.code, message: event.message, retryable: false });
       }
       return result;
     },
@@ -255,8 +255,8 @@ export class Hangar {
       for (;;) {
         const current = await this.environments.get(env);
         if (wanted.has(current.state)) return current;
-        if (current.state === "failed") throw new HangarError(409, { code: "conflict", message: `${env} failed: ${current.message ?? "no message"}`, retryable: false });
-        if (Date.now() > deadline) throw new HangarError(0, { code: "timeout", message: `${env} is still ${current.state}`, retryable: true });
+        if (current.state === "failed") throw new IsletError(409, { code: "conflict", message: `${env} failed: ${current.message ?? "no message"}`, retryable: false });
+        if (Date.now() > deadline) throw new IsletError(0, { code: "timeout", message: `${env} is still ${current.state}`, retryable: true });
         await new Promise((resolve) => setTimeout(resolve, options.intervalMs ?? 1000));
       }
     },

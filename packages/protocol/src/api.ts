@@ -6,9 +6,9 @@ import { Placement, UnmetField } from "./placement.ts";
 import { Endpoint, Labels, RuntimeRequest, State, Status } from "./provider.ts";
 import { Spec } from "./spec.ts";
 
-/** GET /.well-known/hangar */
+/** GET /.well-known/islet */
 export const WellKnown = z.object({
-  name: z.literal("hangar"),
+  name: z.literal("islet"),
   instanceName: z.string(),
   protocols: z.array(z.string()),
   apiBase: z.string(),
@@ -146,7 +146,7 @@ export type Environment = z.infer<typeof Environment>;
 
 /**
  * POST /v1/specs:check: resolve what a create would (template, repo, spec, runtimes) and check it against one
- * provider (`provider`) or every provider the caller can use, before anything is created. `hangar spec`.
+ * provider (`provider`) or every provider the caller can use, before anything is created. `islet spec`.
  */
 export const SpecCheckRequest = CreateEnvironmentRequest.omit({ requestId: true, name: true, labels: true, restoreFrom: true });
 export type SpecCheckRequest = z.input<typeof SpecCheckRequest>;
@@ -294,7 +294,7 @@ export type EnvironmentPage = z.infer<typeof EnvironmentPage>;
 
 /**
  * POST /v1/environments/{id}:connect. Without `runtime`, every runtime but the control runtime (which
- * `hangar shell`, `run` and `ssh` ask for by name); with it, that runtime's endpoint only.
+ * `islet shell`, `run` and `ssh` ask for by name); with it, that runtime's endpoint only.
  */
 export const ConnectRequest = z.object({ runtime: z.string().min(1).optional() });
 export type ConnectRequest = z.infer<typeof ConnectRequest>;

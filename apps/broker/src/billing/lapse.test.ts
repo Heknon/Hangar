@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
-import type { Environment, ExposedPort, PreviewLink } from "@hangar/protocol";
+import type { Environment, ExposedPort, PreviewLink } from "@islet/protocol";
 import { api, GATEWAY_SECRET } from "../testkit.ts";
 import { acme, type Billed, cleanup, DAY, setup } from "./testing.ts";
 
@@ -15,7 +15,7 @@ setDefaultTimeout(30_000);
 const HOUR = 3_600_000;
 const gateway = (t: Billed) => api(t.url, GATEWAY_SECRET);
 const redeem = (t: Billed, envId: string, port: number, link: PreviewLink) =>
-  gateway(t)("POST", "/v1/internal/preview-links", { envId, port, link: new URL(link.url).searchParams.get("hangar_link") });
+  gateway(t)("POST", "/v1/internal/preview-links", { envId, port, link: new URL(link.url).searchParams.get("islet_link") });
 
 /** acme (bob an admin), and an environment alice made in it; the notice ends an hour after this returns. */
 async function lapsing(t: Billed): Promise<Environment> {
@@ -34,7 +34,7 @@ describe("an org that loses Team: what its owners and admins may still do (round
     // Before the lapse: bob (admin) opens a port to links and makes one; alice's environment saves a snapshot.
     expect((await t.bob("POST", `/v1/environments/${env.envId}/ports`, { port: 3000, visibility: "link" })).status).toBe(200);
     expect((await t.bob("POST", `/v1/environments/${env.envId}/ports/3000/links`, { expiresIn: "24h" })).status).toBe(201);
-    const token = t.creates().at(-1)!.hangar!.token;
+    const token = t.creates().at(-1)!.islet!.token;
     const saved = await fetch(`${t.url}/v1/environment/snapshot?reason=pause`, { method: "PUT", headers: { authorization: `Bearer ${token}` }, body: Buffer.from("archive") });
     expect(saved.status).toBe(201);
     const snapshot = (await t.alice<{ items: { id: string }[] }>("GET", `/v1/environments/${env.envId}/snapshots`)).body.items[0]!.id;

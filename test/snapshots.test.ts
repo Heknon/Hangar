@@ -1,7 +1,6 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -15,6 +14,7 @@ import { buildBundle } from "../packages/bundle/src/build.ts";
 import { GatewayFileConfig } from "../apps/broker/src/config.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../apps/broker/src/server.ts";
 import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../apps/broker/src/testkit.ts";
+import { unusedPort } from "../packages/core/src/test-ports.ts";
 
 /**
  * Named snapshots and fork on real providers, with the real bundle, as a person runs them: the CLI as its own
@@ -24,25 +24,25 @@ import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTempl
  * that brings the file back, and a fork that has the file and its own envId.
  *
  * Environments upload snapshots to the broker, so it listens where containers and pods reach this machine
- * (HANGAR_E2E_HOST_IP, default 192.0.2.2). docker and ssh (Docker over an ssh host) run whenever Docker does.
+ * (ISLET_E2E_HOST_IP, default 192.0.2.2). docker and ssh (Docker over an ssh host) run whenever Docker does.
  * Kubernetes runs restricted, on a real cluster with a bundle image of this branch:
- *   HANGAR_K8S_REAL_KUBECONFIG=/etc/rancher/k3s/k3s.yaml HANGAR_K8S_REAL_NAMESPACE=<ns> \
- *   HANGAR_TEST_BUNDLE_IMAGE=hangar-bundle:<tag> bun test --timeout 900000 test/snapshots.test.ts
- * With HANGAR_K8S_REAL_STORAGE_CLASS naming a CSI class that clones (csi-hostpath), the kubernetes fork copies
+ *   ISLET_K8S_REAL_KUBECONFIG=/etc/rancher/k3s/k3s.yaml ISLET_K8S_REAL_NAMESPACE=<ns> \
+ *   ISLET_TEST_BUNDLE_IMAGE=islet-bundle:<tag> bun test --timeout 900000 test/snapshots.test.ts
+ * With ISLET_K8S_REAL_STORAGE_CLASS naming a CSI class that clones (csi-hostpath), the kubernetes fork copies
  * the whole disk by PVC clone instead, and a disk snapshot is saved and restored.
  */
 
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
-const kubeconfig = process.env.HANGAR_K8S_REAL_KUBECONFIG;
-const namespace = process.env.HANGAR_K8S_REAL_NAMESPACE ?? "hangar-test";
-const storageClass = process.env.HANGAR_K8S_REAL_STORAGE_CLASS;
-const hostIp = process.env.HANGAR_E2E_HOST_IP ?? "192.0.2.2";
+const kubeconfig = process.env.ISLET_K8S_REAL_KUBECONFIG;
+const namespace = process.env.ISLET_K8S_REAL_NAMESPACE ?? "islet-test";
+const storageClass = process.env.ISLET_K8S_REAL_STORAGE_CLASS;
+const hostIp = process.env.ISLET_E2E_HOST_IP ?? "192.0.2.2";
 const ROOT = join(import.meta.dirname, "..");
 const CLI = join(ROOT, "apps", "cli", "src", "bin.ts");
 const prefix = `w5-3-${randomBytes(3).toString("hex")}`;
-const BASE_IMAGE = "hangar-test-ssh-host:dev";
+const BASE_IMAGE = "islet-test-ssh-host:dev";
 /** debian with a user dev, uid 1000 (kubernetes: import it into the cluster and name it here). */
-const IMAGE = process.env.HANGAR_TEST_USER_IMAGE ?? "hangar-w5-3-user:dev";
+const IMAGE = process.env.ISLET_TEST_USER_IMAGE ?? "islet-w5-3-user:dev";
 const HOST_DOCKERFILE = `FROM mirror.gcr.io/library/debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-server docker.io && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd
 COPY --chmod=755 <<'EOF' /start.sh
@@ -57,9 +57,9 @@ EOF
 CMD ["/start.sh"]
 `;
 /** A path the template keeps in its snapshots, in the user's home. */
-const SPEC = { image: IMAGE, remoteUser: "dev", hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" }, customizations: { hangar: { state: ["~/notes"] } } };
+const SPEC = { image: IMAGE, remoteUser: "dev", hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" }, customizations: { islet: { state: ["~/notes"] } } };
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
-const dir = mkdtempSync(join(tmpdir(), "hangar-snapshots-e2e-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-snapshots-e2e-"));
 let bundleDir = "";
 
 beforeAll(async () => {
@@ -78,15 +78,6 @@ afterAll(() => {
   if (dockerOk) for (const id of docker("volume", "ls", "-q", "--filter", `name=${prefix}`).split("\n").filter(Boolean)) spawnSync("docker", ["volume", "rm", "-f", id]);
   rmSync(dir, { recursive: true, force: true });
 });
-
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const probe = createServer();
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address() as AddressInfo;
-      probe.close(() => resolve(port));
-    });
-  });
 
 async function until<T>(what: string, fn: () => Promise<T | undefined> | T | undefined, timeoutMs = 300_000): Promise<T> {
   const deadline = Date.now() + timeoutMs;
@@ -107,7 +98,7 @@ interface System {
 
 /** A broker that environments reach on the host's address, with snapshots on, and a gateway on a port the broker knows. */
 async function system(client: ProviderClient): Promise<System> {
-  const [port, brokerPort] = [await freePort(), await freePort()];
+  const [port, brokerPort] = [await unusedPort(), await unusedPort()];
   const broker = await startBroker(
     testConfig(tempDir(), { gatewayUrl: `http://127.0.0.1:${port}`, listen: { host: "0.0.0.0", port: brokerPort }, environmentBrokerUrl: `http://${hostIp}:${brokerPort}` }),
     {
@@ -119,11 +110,11 @@ async function system(client: ProviderClient): Promise<System> {
       logger: silentLogger,
     },
   );
-  const gateway = await startGateway(GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url } }), { logger: silentLogger });
+  const gateway = await startGateway(GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url } }), { logger: silentLogger });
   return {
     broker,
     gateway,
-    cliEnv: { ...process.env, HANGAR_URL: broker.url, HANGAR_TOKEN: TOKENS.alice, HOME: dir, HANGAR_CONFIG: join(dir, "config.json") },
+    cliEnv: { ...process.env, ISLET_URL: broker.url, ISLET_TOKEN: TOKENS.alice, HOME: dir, ISLET_CONFIG: join(dir, "config.json") },
     async close() {
       const alice = api(broker.url, TOKENS.alice);
       const { body } = await alice<{ items: Environment[] }>("GET", "/v1/environments");
@@ -135,7 +126,7 @@ async function system(client: ProviderClient): Promise<System> {
 }
 
 /** The CLI as its own process (the broker and the gateway in this one answer what it asks). */
-function hangar(s: System, args: string[]) {
+function islet(s: System, args: string[]) {
   return new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
     const child: ChildProcess = spawn(process.execPath, [CLI, ...args], { env: s.cliEnv as NodeJS.ProcessEnv, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
@@ -178,24 +169,24 @@ function checks(label: string, client: () => ProviderClient, expected: { fork: "
       expect(created.status, JSON.stringify(created.body)).toBe(202);
       await until("the environment ready", async () => (await api(s.broker.url, TOKENS.alice)<Environment>("GET", `/v1/environments/${name}`)).body.state === "ready", 300_000);
 
-      const write = await hangar(s, ["run", name, "--", "sh", "-c", "id -u; mkdir -p ~/notes && echo before > ~/notes/plan.txt"]);
+      const write = await islet(s, ["run", name, "--", "sh", "-c", "id -u; mkdir -p ~/notes && echo before > ~/notes/plan.txt"]);
       expect([write.code, write.out.trim(), write.err]).toEqual([0, "1000", ""]);
 
-      const saved = await hangar(s, ["snapshot", "save", name, "before"]);
+      const saved = await islet(s, ["snapshot", "save", name, "before"]);
       expect(saved.code, saved.err).toBe(0);
       expect(saved.out).toMatch(/^saved before of [a-z0-9-]+: the repository's files and uncommitted work, and agent history, \d+ KB\n/);
-      const listed = await hangar(s, ["snapshot", "list", name, "--json"]);
+      const listed = await islet(s, ["snapshot", "list", name, "--json"]);
       expect((JSON.parse(listed.out) as { items: Snapshot[] }).items.filter((x) => x.name).map((x) => [x.name, x.kind, x.reason])).toEqual([["before", "light", "manual"]]);
 
-      expect((await hangar(s, ["run", name, "--", "sh", "-c", "echo after > ~/notes/plan.txt"])).code).toBe(0);
-      const restored = await hangar(s, ["snapshot", "restore", name, "before", "--yes"]);
+      expect((await islet(s, ["run", name, "--", "sh", "-c", "echo after > ~/notes/plan.txt"])).code).toBe(0);
+      const restored = await islet(s, ["snapshot", "restore", name, "before", "--yes"]);
       expect([restored.code, restored.out.split("\n")[0]], restored.err).toEqual([0, `${name} is back to before`]);
-      expect((await hangar(s, ["run", name, "--", "cat", "/home/dev/notes/plan.txt"])).out).toBe("before\n");
+      expect((await islet(s, ["run", name, "--", "cat", "/home/dev/notes/plan.txt"])).out).toBe("before\n");
 
       // A fork, from how it is now.
-      expect((await hangar(s, ["run", name, "--", "sh", "-c", "echo forked > ~/notes/plan.txt"])).code).toBe(0);
+      expect((await islet(s, ["run", name, "--", "sh", "-c", "echo forked > ~/notes/plan.txt"])).code).toBe(0);
       const copy = `${name.slice(0, 14)}-copy`;
-      const forked = await hangar(s, ["fork", name, copy, "--json"]);
+      const forked = await islet(s, ["fork", name, copy, "--json"]);
       expect(forked.code, forked.err).toBe(0);
       const result = JSON.parse(forked.out) as ForkResponse;
       expect(result).toMatchObject({ method: expected.fork, fidelity: expected.fork === "light" ? "workspace" : "disk", environment: { name: copy, state: "ready" } });
@@ -203,12 +194,12 @@ function checks(label: string, client: () => ProviderClient, expected: { fork: "
       // What it passed over, from the stored probe, without trying it: the provider was asked for no copy it cannot make.
       expect(result.skipped.map((x): string => x.method)).toEqual(expected.skipped ?? []);
       expect(provider.sources).toEqual(expected.fork === "light" ? [] : [expected.fork]);
-      const inFork = await hangar(s, ["run", copy, "--", "sh", "-c", "id -u; cat ~/notes/plan.txt"]);
+      const inFork = await islet(s, ["run", copy, "--", "sh", "-c", "id -u; cat ~/notes/plan.txt"]);
       expect([inFork.code, inFork.out]).toEqual([0, "1000\nforked\n"]);
 
       // Deleted with its named snapshots, unless they are kept.
-      expect((await hangar(s, ["delete", copy, "--yes"])).code).toBe(0);
-      expect((await hangar(s, ["delete", name, "--yes", "--keep-snapshots"])).code).toBe(0);
+      expect((await islet(s, ["delete", copy, "--yes"])).code).toBe(0);
+      expect((await islet(s, ["delete", name, "--yes", "--keep-snapshots"])).code).toBe(0);
       const kept = await api(s.broker.url, TOKENS.alice)<{ items: Snapshot[] }>("GET", `/v1/environments/${created.body.envId}/snapshots`);
       expect(kept.body.items.filter((x) => x.name).map((x) => x.name)).toEqual(["before"]);
     }, 900_000);
@@ -218,14 +209,14 @@ function checks(label: string, client: () => ProviderClient, expected: { fork: "
         const name = `${prefix}-d`.slice(0, 20);
         await api(s.broker.url, TOKENS.alice)("POST", "/v1/environments", { name, spec: SPEC, runtimes: ["control"] });
         await until("the environment ready", async () => (await api(s.broker.url, TOKENS.alice)<Environment>("GET", `/v1/environments/${name}`)).body.state === "ready", 300_000);
-        expect((await hangar(s, ["run", name, "--", "sh", "-c", "echo disk-before > ~/whole-disk.txt"])).code).toBe(0);
-        const saved = await hangar(s, ["snapshot", "save", name, "whole", "--disk"]);
+        expect((await islet(s, ["run", name, "--", "sh", "-c", "echo disk-before > ~/whole-disk.txt"])).code).toBe(0);
+        const saved = await islet(s, ["snapshot", "save", name, "whole", "--disk"]);
         expect([saved.code, saved.out.split("\n")[0]?.replace(/, [\d.]+ [KMG]B$/, "")], saved.err).toEqual([0, `saved whole of ${name}: the whole disk`]);
-        expect((await hangar(s, ["run", name, "--", "sh", "-c", "echo disk-after > ~/whole-disk.txt"])).code).toBe(0);
-        const restored = await hangar(s, ["snapshot", "restore", name, "whole", "--yes"]);
+        expect((await islet(s, ["run", name, "--", "sh", "-c", "echo disk-after > ~/whole-disk.txt"])).code).toBe(0);
+        const restored = await islet(s, ["snapshot", "restore", name, "whole", "--yes"]);
         expect(restored.code, restored.err).toBe(0);
-        expect((await hangar(s, ["run", name, "--", "cat", "/home/dev/whole-disk.txt"])).out).toBe("disk-before\n");
-        expect((await hangar(s, ["delete", name, "--yes"])).code).toBe(0);
+        expect((await islet(s, ["run", name, "--", "cat", "/home/dev/whole-disk.txt"])).out).toBe("disk-before\n");
+        expect((await islet(s, ["delete", name, "--yes"])).code).toBe(0);
       }, 900_000);
     }
   });
@@ -273,12 +264,12 @@ function kubernetesClient(): ProviderClient {
       config: {
         kubeconfig,
         namespace,
-        bundleImage: process.env.HANGAR_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev",
+        bundleImage: process.env.ISLET_TEST_BUNDLE_IMAGE ?? "islet-bundle:dev",
         bundleImagePullPolicy: "IfNotPresent",
         imagePullPolicy: "IfNotPresent",
         networkProfiles: { e2e: { egress: ["0.0.0.0/0"] } },
         defaultNetworkProfile: "e2e",
-        gateway: { podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
+        gateway: { podSelector: { "app.kubernetes.io/name": "islet-gateway" } },
         dns: { namespaceSelector: { "kubernetes.io/metadata.name": "kube-system" }, podSelector: { "k8s-app": "kube-dns" }, ports: [53] },
         restricted: true,
         runAsUser: 1000,
@@ -293,11 +284,11 @@ function kubernetesClient(): ProviderClient {
   });
   const forward = async (envId: string): Promise<number> => {
     // A restore makes a new pod under the same name: a forward to the old one has ended, or is about to.
-    const pod = JSON.parse(execFileSync("kubectl", ["--kubeconfig", kubeconfig!, "-n", namespace, "get", "pod", `hangar-${envId}`, "-o", "json"], { encoding: "utf8" })).metadata.uid as string;
+    const pod = JSON.parse(execFileSync("kubectl", ["--kubeconfig", kubeconfig!, "-n", namespace, "get", "pod", `islet-${envId}`, "-o", "json"], { encoding: "utf8" })).metadata.uid as string;
     const known = forwards.get(envId);
     if (known && known.child.exitCode === null && known.pod === pod) return known.port;
     known?.child.kill();
-    const child = spawn("kubectl", ["--kubeconfig", kubeconfig!, "-n", namespace, "port-forward", `pod/hangar-${envId}`, ":7022"], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("kubectl", ["--kubeconfig", kubeconfig!, "-n", namespace, "port-forward", `pod/islet-${envId}`, ":7022"], { stdio: ["ignore", "pipe", "pipe"] });
     const port = await new Promise<number>((resolve, reject) => {
       child.stdout!.on("data", (chunk) => {
         const match = /127\.0\.0\.1:(\d+)/.exec(String(chunk));

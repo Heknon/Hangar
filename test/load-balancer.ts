@@ -1,6 +1,6 @@
 /**
  * The end-to-end suite's load balancer and scheduler, in their own process so the suite's synchronous CLI
- * calls do not stall them (test/e2e.test.ts, HANGAR_E2E_BROKERS and HANGAR_E2E_BACKGROUND).
+ * calls do not stall them (test/e2e.test.ts, ISLET_E2E_BROKERS and ISLET_E2E_BACKGROUND).
  *
  *   bun test/load-balancer.ts <listen host> <listen port> <target port>... [--tick <secret>]
  *

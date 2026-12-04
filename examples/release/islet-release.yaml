@@ -1,0 +1,29 @@
+# What `islet airgap mirror` fetches for an air-gapped install, each artifact pinned by sha256.
+# The forge CLIs match the pins in packages/bundle/src/build.ts (FORGE_CLIS); an image build
+# (`bun packages/bundle/src/build.ts --image`) ships them in /opt/islet/tools/bin.
+# CPython and uv match PYTHON and UV there: the bundle's python and uv components; code-server matches
+# CODE_SERVER (a bundle built with --code-server).
+apiVersion: islet/1
+kind: Release
+version: 0.1.0
+artifacts:
+  - name: gh_2.105.0_linux_amd64.tar.gz
+    kind: file
+    ref: https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_amd64.tar.gz
+    digest: sha256:79e7ab5db738c48777b696e374f8b428f0647debfb424f44d2f426370407fe2f
+  - name: glab_1.133.0_linux_amd64.tar.gz
+    kind: file
+    ref: https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/packages/generic/glab/1.133.0/glab_1.133.0_linux_amd64.tar.gz
+    digest: sha256:b17f858b8d700f1607f8ec02fe092a455da6a8dd18dac3eb6ccb09db1befd4bf
+  - name: cpython-3.13.18+20261124-x86_64-unknown-linux-gnu-install_only.tar.gz
+    kind: file
+    ref: https://releases.astral.sh/github/python-build-standalone/releases/download/20261124/cpython-3.13.18+20261124-x86_64-unknown-linux-gnu-install_only.tar.gz
+    digest: sha256:86ed5fcc8f99d3d85dad7336af68e914d9ce3559dc760dd6cf1f2d06df6601d5
+  - name: uv-x86_64-unknown-linux-musl.tar.gz
+    kind: file
+    ref: https://releases.astral.sh/github/uv/releases/download/0.13.10/uv-x86_64-unknown-linux-musl.tar.gz
+    digest: sha256:5597970380083a340b7983af05a84824b4db1c62b7059c796935b7fd6dc95fd2
+  - name: code-server-4.146.0-linux-amd64.tar.gz
+    kind: file
+    ref: https://github.com/coder/code-server/releases/download/v4.146.0/code-server-4.146.0-linux-amd64.tar.gz
+    digest: sha256:cf7e82ca5fe1df664d43a43d900c3c9710f8f3403a5e8d0e18f6a12d10d7401b

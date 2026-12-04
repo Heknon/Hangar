@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { PlanFeature } from "@hangar/protocol";
+import { PlanFeature } from "@islet/protocol";
 import { decide, ENTERPRISE_FEATURES, EVERY_PLAN, quota, standing, TEAM_FEATURES, type Payments, type Subscription } from "./plans.ts";
 
 /** The entitlement matrix (billing.md): per plan and status, every feature, grace and the read-only downgrade. */

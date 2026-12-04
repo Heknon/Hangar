@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { DEFAULT_RETRIES, DEFAULT_TIMEOUT_MS, Hangar, HangarError } from "./index.ts";
+import { DEFAULT_RETRIES, DEFAULT_TIMEOUT_MS, Islet, IsletError } from "./index.ts";
 
 /** The SDK against servers that misbehave: one that never answers, one that is busy, a port nobody listens on. */
 
@@ -39,9 +39,9 @@ afterAll(() => {
   server.close();
 });
 
-const at = (prefix: string, options: Partial<ConstructorParameters<typeof Hangar>[0]> = {}) => new Hangar({ url: `${url}/${prefix}`, token: "t", ...options });
+const at = (prefix: string, options: Partial<ConstructorParameters<typeof Islet>[0]> = {}) => new Islet({ url: `${url}/${prefix}`, token: "t", ...options });
 
-describe("@hangar/sdk on a bad network", () => {
+describe("@islet/sdk on a bad network", () => {
   it("has the defaults the Python SDK and the Terraform client have", () => {
     expect([DEFAULT_TIMEOUT_MS, DEFAULT_RETRIES]).toEqual([30_000, 2]);
   });
@@ -60,36 +60,36 @@ describe("@hangar/sdk on a bad network", () => {
 
   it("gives up after its retries, with the broker's error", async () => {
     const error = await at("always").me().catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(HangarError);
+    expect(error).toBeInstanceOf(IsletError);
     expect(error).toMatchObject({ status: 503, code: "backend_unavailable", retryable: true });
     expect(hits["GET always"]).toBe(1 + DEFAULT_RETRIES);
   });
 
   it("never sends a POST twice, and never retries what retrying cannot help", async () => {
     hits["POST always"] = 0;
-    expect(await at("always").environments.pause("web").catch((e: HangarError) => e.status)).toBe(503);
+    expect(await at("always").environments.pause("web").catch((e: IsletError) => e.status)).toBe(503);
     expect(hits["POST always"]).toBe(1);
-    expect(await at("refuse").me().catch((e: HangarError) => e.code)).toBe("invalid_spec");
+    expect(await at("refuse").me().catch((e: IsletError) => e.code)).toBe("invalid_spec");
     expect(hits["GET refuse"]).toBe(1);
     hits["GET always"] = 0;
-    expect(await at("always", { retries: 0 }).me().catch((e: HangarError) => e.status)).toBe(503);
+    expect(await at("always", { retries: 0 }).me().catch((e: IsletError) => e.status)).toBe(503);
     expect(hits["GET always"]).toBe(1);
   });
 
-  it("stops waiting for a broker that never answers, as HangarError timeout, without trying again", async () => {
+  it("stops waiting for a broker that never answers, as IsletError timeout, without trying again", async () => {
     const started = Date.now();
     const error = await at("hang", { timeoutMs: 300 }).me().catch((e: unknown) => e);
     expect(Date.now() - started).toBeLessThan(2_000);
-    expect(error).toBeInstanceOf(HangarError);
+    expect(error).toBeInstanceOf(IsletError);
     expect(error).toMatchObject({ status: 0, code: "timeout", retryable: true });
     expect(hits["GET hang"]).toBe(1);
   });
 
-  it("answers a broker it cannot reach as HangarError unreachable, after trying again", async () => {
+  it("answers a broker it cannot reach as IsletError unreachable, after trying again", async () => {
     let calls = 0;
     const counting: typeof fetch = Object.assign((...args: Parameters<typeof fetch>) => (calls++, fetch(...args)), fetch);
-    const error = await new Hangar({ url: "http://127.0.0.1:1", token: "t", fetch: counting }).me().catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(HangarError);
+    const error = await new Islet({ url: "http://127.0.0.1:1", token: "t", fetch: counting }).me().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(IsletError);
     expect(error).toMatchObject({ status: 0, code: "unreachable", retryable: true });
     expect((error as Error).message).toContain("could not reach http://127.0.0.1:1/v1/me");
     expect((error as Error).cause).toBeDefined();
@@ -98,11 +98,11 @@ describe("@hangar/sdk on a bad network", () => {
 
   it("gives up at once when Retry-After asks for too long, and never retries a 409 (round 2)", async () => {
     const started = Date.now();
-    const error = (await at("toolong").me().catch((e: unknown) => e)) as HangarError;
+    const error = (await at("toolong").me().catch((e: unknown) => e)) as IsletError;
     expect(Date.now() - started).toBeLessThan(1000);
     expect([error.status, error.retryAfterMs]).toEqual([429, 3_600_000]);
     expect(hits["GET toolong"]).toBe(1);
-    const conflict = (await at("taken").webhooks.delete("wh-1").catch((e: unknown) => e)) as HangarError;
+    const conflict = (await at("taken").webhooks.delete("wh-1").catch((e: unknown) => e)) as IsletError;
     expect([conflict.status, conflict.retryable]).toEqual([409, true]);
     expect(hits["DELETE taken"]).toBe(1);
   });
@@ -111,13 +111,13 @@ describe("@hangar/sdk on a bad network", () => {
     const abort = new AbortController();
     setTimeout(() => abort.abort(), 50);
     const error = await at("hang").call("me", { signal: abort.signal }).catch((e: unknown) => e);
-    expect(error).not.toBeInstanceOf(HangarError);
+    expect(error).not.toBeInstanceOf(IsletError);
     expect((error as Error).name).toBe("AbortError");
   });
 
   it("says waitFor ran out of time with code timeout", async () => {
     const error = await at("pending").environments.waitFor("web", "ready", { timeoutMs: 0, intervalMs: 1 }).catch((e: unknown) => e);
     expect(error).toMatchObject({ code: "timeout", retryable: true });
-    expect((error as HangarError).message).toBe("web is still pending");
+    expect((error as IsletError).message).toBe("web is still pending");
   });
 });

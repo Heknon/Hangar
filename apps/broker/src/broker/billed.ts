@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import type { BlockList } from "node:net";
-import { HangarError } from "@hangar/protocol";
+import { IsletError } from "@islet/protocol";
 import { checkedRequest, OutboundRefused } from "./outbound.ts";
-import { signRequest, type AwsCredentials as S3Credentials } from "@hangar/aws";
+import { signRequest, type AwsCredentials as S3Credentials } from "@islet/aws";
 
-/** One day of what a cloud billed for one environment (by its `hangar-env` tag). */
+/** One day of what a cloud billed for one environment (by its `islet-env` tag). */
 export interface BilledDay {
   envId: string;
   /** `2026-11-30`. */
@@ -15,7 +15,7 @@ export interface BilledDay {
 
 /**
  * A cloud's billing, read back (next.md section 10, "Billed cost"): what it charged per day for resources
- * with Hangar's tags. The month's billed forecast is Hangar's own (what was billed, then the ledger's rate),
+ * with Islet's tags. The month's billed forecast is Islet's own (what was billed, then the ledger's rate),
  * per owner: a cloud's forecast covers the whole account. Only AWS Cost Explorer is built; Azure's Cost
  * Management query and GCP's billing export come with their providers.
  */
@@ -46,11 +46,11 @@ export interface CostExplorerOptions {
 /** AWS's answers that mean "try again later": throttling, and its own outages. */
 const RETRYABLE = new Set(["LimitExceededException", "ThrottlingException", "TooManyRequestsException", "RequestLimitExceeded"]);
 
-const TAG_ENV = "hangar-env";
-const TAG_MANAGED = "hangar-managed";
+const TAG_ENV = "islet-env";
+const TAG_MANAGED = "islet-managed";
 
 /**
- * Cost Explorer: `GetCostAndUsage` by day, grouped by the `hangar-env` tag and filtered to `hangar-managed`
+ * Cost Explorer: `GetCostAndUsage` by day, grouped by the `islet-env` tag and filtered to `islet-managed`
  * resources, signed with SigV4 (service `ce`) and sent through the outbound guard at the address it resolved
  * (no redirects, a size limit). A throttled call (`LimitExceededException`, which Cost Explorer answers with a
  * 400) is tried again after a pause, so a busy account does not lose a pass. `GetCostForecast` is not used: its
@@ -66,7 +66,7 @@ export function costExplorer(options: CostExplorerOptions): BilledSource {
       try {
         return await once<T>(target, payload);
       } catch (error) {
-        if (!(error instanceof HangarError) || !error.retryable || attempt >= backoff.length) throw error;
+        if (!(error instanceof IsletError) || !error.retryable || attempt >= backoff.length) throw error;
         await sleep(backoff[attempt]!);
       }
     }
@@ -87,12 +87,12 @@ export function costExplorer(options: CostExplorerOptions): BilledSource {
     try {
       answer = await checkedRequest(url, { method: "POST", headers, body, allow: options.allow, timeoutMs: options.timeoutMs ?? 30_000, maxBytes: 8 * 1024 * 1024 });
     } catch (error) {
-      throw new HangarError("backend_unavailable", `Cost Explorer could not be reached (${error instanceof OutboundRefused ? error.message : error instanceof Error ? error.message : String(error)})`, { retryable: true });
+      throw new IsletError("backend_unavailable", `Cost Explorer could not be reached (${error instanceof OutboundRefused ? error.message : error instanceof Error ? error.message : String(error)})`, { retryable: true });
     }
     if (answer.status !== 200) {
       // AWS's own error type, not its message: the message can quote the request.
       const type = /"__type"\s*:\s*"(?:[^"#]*#)?([A-Za-z]+)"/.exec(answer.body)?.[1] ?? "unknown";
-      throw new HangarError("backend_unavailable", `Cost Explorer answered ${answer.status} (${type})`, { retryable: answer.status >= 500 || answer.status === 429 || RETRYABLE.has(type) });
+      throw new IsletError("backend_unavailable", `Cost Explorer answered ${answer.status} (${type})`, { retryable: answer.status >= 500 || answer.status === 429 || RETRYABLE.has(type) });
     }
     return JSON.parse(answer.body) as T;
   };
@@ -110,7 +110,7 @@ export function costExplorer(options: CostExplorerOptions): BilledSource {
         );
         for (const result of page.ResultsByTime ?? []) {
           for (const group of result.Groups ?? []) {
-            // `hangar-env$env-1a2b3c` for a tagged resource; `hangar-env$` for one without the tag.
+            // `islet-env$env-1a2b3c` for a tagged resource; `islet-env$` for one without the tag.
             const envId = group.Keys[0]?.split("$")[1];
             if (!envId || !/^env-[a-z0-9-]+$/.test(envId)) continue;
             const cost = group.Metrics.UnblendedCost;

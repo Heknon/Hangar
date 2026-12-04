@@ -1,9 +1,9 @@
 import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
-import { HangarError, Spec } from "@hangar/protocol";
+import { IsletError, Spec } from "@islet/protocol";
 import type { z } from "zod";
 
-/** Paths of `.hangar/devcontainer.json` candidates, in the order the resolver looks for them. */
-export const REPO_SPEC_PATHS = [".hangar/devcontainer.json", ".devcontainer/devcontainer.json", ".devcontainer.json"] as const;
+/** Paths of `.islet/devcontainer.json` candidates, in the order the resolver looks for them. */
+export const REPO_SPEC_PATHS = [".islet/devcontainer.json", ".devcontainer/devcontainer.json", ".devcontainer.json"] as const;
 
 /** Parse JSONC text (comments, trailing commas) into a validated spec. */
 export function parseSpecText(text: string, source = "devcontainer.json"): Spec {
@@ -11,7 +11,7 @@ export function parseSpecText(text: string, source = "devcontainer.json"): Spec 
   const value: unknown = parse(text, errors, { allowTrailingComma: true, disallowComments: false });
   const first = errors[0];
   if (first) {
-    throw new HangarError("invalid_spec", `${source}: ${printParseErrorCode(first.error)} at offset ${first.offset}`);
+    throw new IsletError("invalid_spec", `${source}: ${printParseErrorCode(first.error)} at offset ${first.offset}`);
   }
   return validateSpec(value, source);
 }
@@ -27,7 +27,7 @@ export function parseOrThrow<T extends z.ZodType>(schema: T, value: unknown, sou
   const issue = result.error.issues[0]!;
   const path = issue.path.map(String).join(".");
   const unknownKey = issue.code === "unrecognized_keys" ? `${path ? `${path}.` : ""}${issue.keys[0]}` : undefined;
-  throw new HangarError(
+  throw new IsletError(
     "invalid_spec",
     `${source}: ${unknownKey ? `unknown key ${unknownKey}` : `${path || "(root)"}: ${issue.message}`}`,
     { path: unknownKey ?? path },

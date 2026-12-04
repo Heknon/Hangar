@@ -1,4 +1,4 @@
-import type { Environment, ListEnvironmentsQuery, State } from "@hangar/protocol";
+import type { Environment, ListEnvironmentsQuery, State } from "@islet/protocol";
 
 /** The Environments page's filters, as they appear in the URL. */
 export interface EnvFilters {

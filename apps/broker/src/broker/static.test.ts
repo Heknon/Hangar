@@ -7,7 +7,7 @@ import { rawRequest, tempDir, testBroker } from "../testkit.ts";
 import { CONSOLE_CSP, staticHandler, type StaticHandler } from "./static.ts";
 
 let t: Awaited<ReturnType<typeof testBroker>>;
-const INDEX = "<!doctype html><title>Hangar</title>";
+const INDEX = "<!doctype html><title>Islet</title>";
 
 beforeAll(async () => {
   const dir = tempDir();
@@ -40,7 +40,7 @@ it("keeps API routes ahead of the console", async () => {
   const me = await rawRequest(`${t.url}/v1/me`);
   expect([me.status, me.headers["content-type"]]).toEqual([401, "application/json"]);
   expect((await rawRequest(`${t.url}/v1/nope`)).headers["content-type"]).toBe("application/json");
-  expect(JSON.parse((await rawRequest(`${t.url}/.well-known/hangar`)).body)).toMatchObject({ name: "hangar" });
+  expect(JSON.parse((await rawRequest(`${t.url}/.well-known/islet`)).body)).toMatchObject({ name: "islet" });
   expect((await rawRequest(`${t.url}/healthz`)).body).toBe('{"ok":true}');
 });
 
@@ -75,7 +75,7 @@ describe("the docs and the public site beside the console", () => {
       return [s, `http://127.0.0.1:${(s.address() as AddressInfo).port}`] as const;
     };
     [server, url] = await listen(staticHandler(dir));
-    [cloud, cloudUrl] = await listen(staticHandler(dir, { landing: { sessionCookies: ["hangar_session", "__Host-hangar_session"] } }));
+    [cloud, cloudUrl] = await listen(staticHandler(dir, { landing: { sessionCookies: ["islet_session", "__Host-islet_session"] } }));
   });
   afterAll(() => {
     server.close();
@@ -113,11 +113,11 @@ describe("the docs and the public site beside the console", () => {
   it("cloud mode: / is the landing page until the browser has a session, then the console", async () => {
     const anonymous = await rawRequest(`${cloudUrl}/`);
     expect([anonymous.status, anonymous.body, anonymous.headers.vary]).toEqual([200, "<title>landing</title>", "Cookie"]);
-    for (const cookie of ["hangar_session=abc", "theme=dark; __Host-hangar_session=abc"]) {
+    for (const cookie of ["islet_session=abc", "theme=dark; __Host-islet_session=abc"]) {
       const signedIn = await rawRequest(`${cloudUrl}/`, { headers: { cookie } });
       expect([signedIn.body, signedIn.headers.vary]).toEqual([INDEX, "Cookie"]);
     }
-    expect((await rawRequest(`${cloudUrl}/`, { headers: { cookie: "not_hangar_session=1" } })).body).toBe("<title>landing</title>");
+    expect((await rawRequest(`${cloudUrl}/`, { headers: { cookie: "not_islet_session=1" } })).body).toBe("<title>landing</title>");
     expect((await rawRequest(`${cloudUrl}/environments`)).body).toBe(INDEX);
     expect((await rawRequest(`${cloudUrl}/site/index.html`)).body).toBe("api 404");
   });

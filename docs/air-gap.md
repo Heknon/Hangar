@@ -1,15 +1,15 @@
 # Air-gapped installs
 
-Hangar runs inside networks with no route to the internet. At runtime it pulls no `latest` tag and checks for no updates. The one request it makes on its own by default, for the European Central Bank's exchange rates, is turned off with one setting, shown below. These docs are served by the broker itself, so they are there too.
+Islet runs inside networks with no route to the internet. At runtime it pulls no `latest` tag and checks for no updates. The one request it makes on its own by default, for the European Central Bank's exchange rates, is turned off with one setting, shown below. These docs are served by the broker itself, so they are there too.
 
-Getting Hangar in is a two-step transfer: on a connected machine you fetch and verify every artifact of a release into one file, carry that file across, and inside you verify every artifact again before anything is published.
+Getting Islet in is a two-step transfer: on a connected machine you fetch and verify every artifact of a release into one file, carry that file across, and inside you verify every artifact again before anything is published.
 
 ## The release manifest
 
-A release manifest lists every artifact a release needs, each pinned by SHA-256 digest: images, OCI artifacts, npm packages and plain files. The repository's `examples/release/hangar-release.yaml` is one:
+A release manifest lists every artifact a release needs, each pinned by SHA-256 digest: images, OCI artifacts, npm packages and plain files. The repository's `examples/release/islet-release.yaml` is one:
 
 ```yaml
-apiVersion: hangar/1
+apiVersion: islet/1
 kind: Release
 version: 0.1.0
 artifacts:
@@ -24,28 +24,28 @@ Carry a copy of the manifest across separately, by a channel you trust, so the i
 ## On the connected side
 
 ```sh
-hangar airgap mirror hangar-release.yaml --out hangar-0.1.0.tar
+islet airgap mirror islet-release.yaml --out islet-0.1.0.tar
 ```
 
-`hangar airgap mirror` fetches each artifact by its digest and checks it: images with `docker pull` and `docker save` (which needs Docker's containerd image store), OCI artifacts from the registry API with every manifest and blob checked, npm packages with `npm pack`, and files by download. It writes one tar with the manifest, an index of digests and the artifacts. Any mismatch stops it.
+`islet airgap mirror` fetches each artifact by its digest and checks it: images with `docker pull` and `docker save` (which needs Docker's containerd image store), OCI artifacts from the registry API with every manifest and blob checked, npm packages with `npm pack`, and files by download. It writes one tar with the manifest, an index of digests and the artifacts. Any mismatch stops it.
 
 ## Inside the air gap
 
 Check the bundle first without publishing anything:
 
 ```sh
-hangar airgap import hangar-0.1.0.tar --manifest trusted/hangar-release.yaml --verify-only
+islet airgap import islet-0.1.0.tar --manifest trusted/islet-release.yaml --verify-only
 ```
 
 Then publish to your internal registries:
 
 ```sh
-hangar airgap import hangar-0.1.0.tar --manifest trusted/hangar-release.yaml --registry registry.internal/hangar --npm-registry https://npm.internal/ --out /srv/hangar-files
+islet airgap import islet-0.1.0.tar --manifest trusted/islet-release.yaml --registry registry.internal/islet --npm-registry https://npm.internal/ --out /srv/islet-files
 ```
 
 Images and OCI artifacts go to `--registry`, npm packages to `--npm-registry`, and files to `--out`. Every digest is checked before anything is pushed; one mismatch exits 1 with nothing imported.
 
-## Run Hangar inside
+## Run Islet inside
 
 Point the broker and its providers at the internal copies:
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Zone, ZoneApp, ZoneCeiling } from "@hangar/protocol";
+import type { Zone, ZoneApp, ZoneCeiling } from "@islet/protocol";
 import { api } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";
@@ -41,13 +41,13 @@ export const sizeText = (size: { cpus?: number | undefined; memory?: string | un
   ].join(" · ");
 /** In words: what kind of zone this is (the provider's description of its kind, or the built-in label). */
 export const kindText = (zone: Pick<Zone, "kind" | "kindInfo">) => ZONE_KIND_LABEL[zone.kind] ?? zone.kindInfo?.description ?? zone.kind;
-/** Whether the zone holds apps deployed through Hangar; VMs and devices from a plugin usually do not. */
+/** Whether the zone holds apps deployed through Islet; VMs and devices from a plugin usually do not. */
 const holdsApps = (zone: Zone) => zone.kindInfo?.apps ?? (zone.kind === "namespace" || zone.kind === "compose");
 const live = (z: Zone) => !["released", "denied", "failed"].includes(z.state);
 
 /**
  * The zones an environment holds: their apps, approvals waiting, and the lifetime checkpoint. Everything in
- * a zone was deployed through Hangar, which is why releasing one can promise to remove exactly that.
+ * a zone was deployed through Islet, which is why releasing one can promise to remove exactly that.
  */
 /** `refresh` changes with the environment's state: a pause releases its zones, so they load again then. */
 export function ZonesSection({ envId, ceiling, envActive, refresh }: { envId: string; ceiling: ZoneCeiling | undefined; envActive: boolean; refresh?: string | undefined }) {
@@ -83,7 +83,7 @@ export function ZonesSection({ envId, ceiling, envActive, refresh }: { envId: st
       ) : !current.length ? (
         <p className="muted small zone-empty">
           {ceiling
-            ? "None right now. The agent asks for a place to deploy, load-test or debug with hangar zone; small requests are granted at once, larger ones wait for an approver."
+            ? "None right now. The agent asks for a place to deploy, load-test or debug with islet zone; small requests are granted at once, larger ones wait for an approver."
             : "This environment's template does not allow zones."}
         </p>
       ) : (
@@ -133,7 +133,7 @@ function ZoneCard({ zone, envId, onChange }: { zone: Zone; envId: string; onChan
           <p>It goes back to {zone.provider ? `the ${zone.provider} zone provider` : "its provider"}, and this environment loses access to it.</p>
         ) : appList.length ? (
           <>
-            <p>Hangar removes exactly what was deployed here, and nothing else{shared ? ` in the shared namespace ${zone.handle}` : ""}:</p>
+            <p>Islet removes exactly what was deployed here, and nothing else{shared ? ` in the shared namespace ${zone.handle}` : ""}:</p>
             <ul className="removal-list">
               {appList.map((a) => (
                 <li key={a.name}>
@@ -230,7 +230,7 @@ function ZoneCard({ zone, envId, onChange }: { zone: Zone; envId: string; onChan
             {zone.expiresAt && zone.state === "ready" && <span className="muted small" title={absoluteTime(zone.expiresAt)}>Checkpoint {relativeTime(zone.expiresAt, now)}</span>}
           </div>
           <p className="muted small">
-            The agent reaches it with <code>hangar zone connect {zone.zoneId}</code>
+            The agent reaches it with <code>islet zone connect {zone.zoneId}</code>
             {zone.provider ? <>, from the {zone.provider} zone provider</> : null}.
           </p>
           <p className="zone-promise">
@@ -251,7 +251,7 @@ function ZoneCard({ zone, envId, onChange }: { zone: Zone; envId: string; onChan
           ) : !apps.data ? (
             <Loading label="Loading apps" />
           ) : appList.length === 0 ? (
-            <p className="muted small">Nothing deployed yet. The agent deploys with <code>hangar zone deploy</code>.</p>
+            <p className="muted small">Nothing deployed yet. The agent deploys with <code>islet zone deploy</code>.</p>
           ) : (
             <ul className="app-list">
               {appList.map((app) => (
@@ -259,7 +259,7 @@ function ZoneCard({ zone, envId, onChange }: { zone: Zone; envId: string; onChan
               ))}
             </ul>
           )}
-          <p className="zone-promise" title="Apps are deployed through Hangar, the only writer in a zone, so it knows every object.">
+          <p className="zone-promise" title="Apps are deployed through Islet, the only writer in a zone, so it knows every object.">
             <Icon name="check" size={14} />
             <span>
               Releasing removes {appList.length ? (objectCount === 1 ? "exactly this object" : `exactly these ${objectCount} objects`) : "whatever gets deployed here"}
@@ -300,7 +300,7 @@ function AppRow({ app, envId, zoneId, onRemoved }: { app: ZoneApp; envId: string
     const ok = await confirm(
       `Remove ${app.name}?`,
       <div className="stack-sm">
-        <p>Hangar removes exactly what it deployed for this app:</p>
+        <p>Islet removes exactly what it deployed for this app:</p>
         <ul className="removal-list">
           {app.objects.map((o) => (
             <li key={`${o.kind}/${o.name}`} className="mono small">

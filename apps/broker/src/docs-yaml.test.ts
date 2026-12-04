@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { parse } from "yaml";
-import { Policy } from "@hangar/protocol";
+import { Policy } from "@islet/protocol";
 import { BrokerConfig } from "./config.ts";
 
 /**
@@ -15,14 +15,14 @@ const DOCS = resolve(import.meta.dirname, "../../../docs");
 /** What a broker.yaml needs that a snippet about one section leaves out. */
 const BROKER_BASE = {
   instanceName: "docs",
-  publicUrl: "https://hangar.example.com",
-  gatewayUrl: "wss://gw.hangar.example.com",
-  dataDir: "/var/lib/hangar",
+  publicUrl: "https://islet.example.com",
+  gatewayUrl: "wss://gw.islet.example.com",
+  dataDir: "/var/lib/islet",
   auth: { tokens: { "docs-token-0123456789abcdef": { user: "alice" } } },
-  providers: { docker: { cli: ["hangar", "provider", "serve", "docker"] } },
+  providers: { docker: { cli: ["islet", "provider", "serve", "docker"] } },
   gatewaySecret: "a-long-random-string-shared-with-the-gateway",
 };
-const POLICY_BASE = { apiVersion: "hangar/1", kind: "Policy" };
+const POLICY_BASE = { apiVersion: "islet/1", kind: "Policy" };
 
 const pages = (dir: string): string[] =>
   readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>

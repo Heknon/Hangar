@@ -1,15 +1,15 @@
-import type { ConsoleSession, Me } from "@hangar/protocol";
+import type { ConsoleSession, Me } from "@islet/protocol";
 
 /**
  * The console's session. The session itself is an HttpOnly cookie the broker sets, which no script on the
  * page can read; the page keeps only who is signed in, until when, and the CSRF token that every change
- * sends back (X-Hangar-CSRF). Nothing goes to localStorage or sessionStorage: a reload asks the broker
+ * sends back (X-Islet-CSRF). Nothing goes to localStorage or sessionStorage: a reload asks the broker
  * (GET /v1/auth/session) and the cookie answers.
  */
 export type Session = ConsoleSession;
 
 /** Where consoles before cookie sessions kept a bearer token: cleared, so no token outlives the upgrade. */
-const LEGACY_KEY = "hangar.session";
+const LEGACY_KEY = "islet.session";
 
 let memory: Session | undefined;
 

@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { afterAll, describe, expect, it } from "bun:test";
-import { resolveSpec } from "@hangar/core";
-import { cliClient, httpClient, inProcessClient, runConformance, runContractConformance, runCrossProviderConformance, serveProvider, type ProviderClient } from "@hangar/provider-kit";
+import { resolveSpec } from "@islet/core";
+import { cliClient, httpClient, inProcessClient, runConformance, runContractConformance, runCrossProviderConformance, serveProvider, type ProviderClient } from "@islet/provider-kit";
 import { memoryProvider } from "./index.ts";
 
 const { spec } = resolveSpec({ defaults: { image: "alpine:3.20" } });
@@ -98,9 +98,9 @@ describe("memory provider conformance", () => {
 
   it("passes with prices, estimating from its bundled sheet over the CLI too", async () => {
     await expectConformant(inProcessClient(memoryProvider({ readyAfterMs: 150, pricing: { cloud: "aws", region: "eu-west-1" } })));
-    const stateFile = join(mkdtempSync(join(tmpdir(), "hangar-mem-")), "state.json");
+    const stateFile = join(mkdtempSync(join(tmpdir(), "islet-mem-")), "state.json");
     const bin = join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts");
-    const client = cliClient([process.execPath, bin, "provider", "serve", "memory"], { env: { ...process.env, HANGAR_MEMORY_STATE: stateFile, HANGAR_MEMORY_PRICING: "aws/eu-west-1" } });
+    const client = cliClient([process.execPath, bin, "provider", "serve", "memory"], { env: { ...process.env, ISLET_MEMORY_STATE: stateFile, ISLET_MEMORY_PRICING: "aws/eu-west-1" } });
     expect((await client.call("capabilities", {})).estimate).toEqual({ sources: ["bundled"] });
     const estimate = await client.call("estimate", { spec, sources: ["live", "bundled"] });
     expect(estimate).toMatchObject({ pricingSource: "bundled", label: "sample prices as of 2026-11-01", size: { region: "eu-west-1" } });
@@ -110,9 +110,9 @@ describe("memory provider conformance", () => {
   });
 
   it("passes over the CLI stdio contract", async () => {
-    const stateFile = join(mkdtempSync(join(tmpdir(), "hangar-mem-")), "state.json");
+    const stateFile = join(mkdtempSync(join(tmpdir(), "islet-mem-")), "state.json");
     const bin = join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts");
-    await expectConformant(cliClient([process.execPath, bin, "provider", "serve", "memory"], { env: { ...process.env, HANGAR_MEMORY_STATE: stateFile } }));
+    await expectConformant(cliClient([process.execPath, bin, "provider", "serve", "memory"], { env: { ...process.env, ISLET_MEMORY_STATE: stateFile } }));
   });
 });
 

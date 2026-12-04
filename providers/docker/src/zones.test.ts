@@ -2,12 +2,12 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { parse } from "yaml";
 import { describe, expect, it } from "bun:test";
-import { inProcessClient } from "@hangar/provider-kit";
+import { inProcessClient } from "@islet/provider-kit";
 import { dockerProvider } from "./index.ts";
 import { prepareCompose } from "./zones.ts";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 
-const zone = { zoneId: "z-abc", envId: "env-1", network: "hangar-z-abc", cpus: 2, memory: "1gb" };
+const zone = { zoneId: "z-abc", envId: "env-1", network: "islet-z-abc", cpus: 2, memory: "1gb" };
 
 describe("compose files in a zone", () => {
   it("joins the zone's network, labels services and caps them at the zone's size", () => {
@@ -17,10 +17,10 @@ describe("compose files in a zone", () => {
       cpus: 2,
       mem_limit: 512_000_000,
       networks: ["zone"],
-      labels: { "dev.hangar.zone": "z-abc", "dev.hangar.zone-env": "env-1", "dev.hangar.app": "web" },
+      labels: { "dev.islet.zone": "z-abc", "dev.islet.zone-env": "env-1", "dev.islet.app": "web" },
     });
-    expect(out.networks).toEqual({ zone: { name: "hangar-z-abc", external: true } });
-    expect(out.volumes.data.labels).toEqual({ "dev.hangar.zone": "z-abc", "dev.hangar.app": "web" });
+    expect(out.networks).toEqual({ zone: { name: "islet-z-abc", external: true } });
+    expect(out.volumes.data.labels).toEqual({ "dev.islet.zone": "z-abc", "dev.islet.app": "web" });
   });
 
   it("refuses what would reach the host or leave the zone", () => {
@@ -53,7 +53,7 @@ const hasDocker = (() => {
 describe.skipIf(!hasDocker)("compose zones on a real Docker daemon", () => {
   // Names of this run's own: another worktree may run this test against the same daemon at the same time.
   const run = randomBytes(3).toString("hex");
-  const PREFIX = `hangar-zt${run}`;
+  const PREFIX = `islet-zt${run}`;
   const ZONE = `z-dock${run}`;
   const client = inProcessClient(dockerProvider({ namePrefix: PREFIX, bundleDir: "/nonexistent" }, { logger: silentLogger }));
   const app = `
@@ -98,7 +98,7 @@ services:
     expect(await client.call("zoneDelete", { zoneId: ZONE })).toEqual({ state: "deleted", removed: ["site"] });
     // Nothing of the zone is left: no containers, volumes or network carrying its label.
     for (const kind of ["ps -a", "volume ls", "network ls"]) {
-      expect(execFileSync("docker", [...kind.split(" "), "-q", "--filter", `label=dev.hangar.zone=${ZONE}`], { encoding: "utf8" }).trim()).toBe("");
+      expect(execFileSync("docker", [...kind.split(" "), "-q", "--filter", `label=dev.islet.zone=${ZONE}`], { encoding: "utf8" }).trim()).toBe("");
     }
   }, 180_000);
 });

@@ -1,10 +1,10 @@
-import { HangarError, type ProviderTestResult } from "@hangar/protocol";
-import { PERMISSIONS, WITHOUT, type KubeClient } from "@hangar/provider-kubernetes";
+import { IsletError, type ProviderTestResult } from "@islet/protocol";
+import { PERMISSIONS, WITHOUT, type KubeClient } from "@islet/provider-kubernetes";
 
 type Check = ProviderTestResult["checks"][number];
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-const is = (error: unknown, ...codes: string[]) => error instanceof HangarError && codes.includes(error.code);
+const is = (error: unknown, ...codes: string[]) => error instanceof IsletError && codes.includes(error.code);
 
 /**
  * Checks a cluster connection the way the provider will use it: reachable over TLS, credentials

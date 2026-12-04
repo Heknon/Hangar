@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { HangarError, HETZNER_LOCATIONS, HETZNER_NETWORK_ZONES, Region } from "@hangar/protocol";
+import { IsletError, HETZNER_LOCATIONS, HETZNER_NETWORK_ZONES, Region } from "@islet/protocol";
 
 /** Hetzner's network zones and the locations in each (a private Network spans one zone). */
 export const ZONE_LOCATIONS: Record<(typeof HETZNER_NETWORK_ZONES)[number], readonly (typeof HETZNER_LOCATIONS)[number][]> = {
@@ -10,7 +10,7 @@ export const ZONE_LOCATIONS: Record<(typeof HETZNER_NETWORK_ZONES)[number], read
 };
 
 /**
- * Each location in Hangar's portable words (next.md section 9, "Placement"): what a spec's `region: eu-de`
+ * Each location in Islet's portable words (next.md section 9, "Placement"): what a spec's `region: eu-de`
  * means here. Falkenstein and Nuremberg are both `eu-de`.
  */
 export const PORTABLE_LOCATIONS: Record<string, string> = { fsn1: "eu-de", nbg1: "eu-de", hel1: "eu-fi", ash: "us-east", hil: "us-west", sin: "asia-sg" };
@@ -36,7 +36,7 @@ export const HetznerConfig = z.strictObject({
   /** The server image (Hetzner's name, the same on x86 and Arm). */
   image: z.string().regex(/^[a-z0-9][a-z0-9.-]{0,62}$/).default("ubuntu-24.04"),
   /** Prefix of every resource's name, label and docker name, so two providers can share a project. */
-  namePrefix: z.string().regex(/^[a-z0-9][a-z0-9-]{0,30}$/).default("hangar"),
+  namePrefix: z.string().regex(/^[a-z0-9][a-z0-9-]{0,30}$/).default("islet"),
   /** The bundle image the servers' container engine pulls (the docker provider's bundleImage). */
   bundleImage: z.string().optional(),
   /** A bundle directory on the server instead (tests, or an image that carries one). */
@@ -80,13 +80,13 @@ export function parseConfig(input: unknown): HetznerConfig {
   const parsed = HetznerConfig.safeParse(input);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;
-    throw new HangarError("invalid_spec", `hetzner provider config: ${issue.path.join(".")}: ${issue.message}`);
+    throw new IsletError("invalid_spec", `hetzner provider config: ${issue.path.join(".")}: ${issue.message}`);
   }
   const config = parsed.data;
-  if (!config.bundleImage && !config.bundleDir) throw new HangarError("invalid_spec", "hetzner provider config: set bundleImage (or bundleDir)");
-  if (config.bundleImage && config.bundleDir) throw new HangarError("invalid_spec", "hetzner provider config: set bundleImage or bundleDir, not both");
+  if (!config.bundleImage && !config.bundleDir) throw new IsletError("invalid_spec", "hetzner provider config: set bundleImage (or bundleDir)");
+  if (config.bundleImage && config.bundleDir) throw new IsletError("invalid_spec", "hetzner provider config: set bundleImage or bundleDir, not both");
   const outside = config.locations.filter((location) => !ZONE_LOCATIONS[config.networkZone].includes(location));
-  if (outside.length) throw new HangarError("invalid_spec", `hetzner provider config: ${outside.join(", ")} is not in the ${config.networkZone} zone`);
+  if (outside.length) throw new IsletError("invalid_spec", `hetzner provider config: ${outside.join(", ")} is not in the ${config.networkZone} zone`);
   return config;
 }
 

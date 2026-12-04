@@ -41,7 +41,7 @@ export const CostPolicy = z.strictObject({
     .default({ pauseAtCap: false }),
   /**
    * Raise it to have every environment nothing priced asked again (the cost-refresh job): for prices that
-   * changed with nothing Hangar can see, such as a provider's own price list.
+   * changed with nothing Islet can see, such as a provider's own price list.
    */
   repriceEpoch: z.number().int().nonnegative().default(0),
 });
@@ -49,7 +49,7 @@ export type CostPolicy = z.infer<typeof CostPolicy>;
 
 /** policy.yaml: operator-owned; a spec can request capabilities, only policy grants them. */
 export const Policy = z.strictObject({
-  apiVersion: z.literal("hangar/1"),
+  apiVersion: z.literal("islet/1"),
   kind: z.literal("Policy"),
   images: z.strictObject({ allow: z.array(Glob).default([]) }).default({ allow: [] }),
   features: z.strictObject({ allow: z.array(Glob).default([]) }).default({ allow: [] }),
@@ -68,7 +68,7 @@ export const Policy = z.strictObject({
     )
     .default({}),
   /**
-   * Named storage volumes a spec's `customizations.hangar.storage` may pick. `exclusive` (ReadWriteOnce)
+   * Named storage volumes a spec's `customizations.islet.storage` may pick. `exclusive` (ReadWriteOnce)
    * volumes take one running environment at a time; `shared` (ReadWriteMany) need a storage class that supports it.
    */
   storage: z
