@@ -19,8 +19,12 @@ const REPO_DIR = REPO_URL.split("/").at(-1)!;
  */
 export const INSTALL_COMMAND = `git clone ${REPO_URL} && cd ${REPO_DIR} && bun install && bun run build:local`;
 
-/** What to run once the install command has finished, shown under it in the closing section. */
-export const FIRST_RUN_COMMAND = `apps/cli/dist/${CLI}-linux-x64 server start --local`;
+/**
+ * What to run once the install command has finished, from the checkout, shown under it in the closing section:
+ * `build:local` also writes this machine's CLI as apps/cli/dist/hangar, on any platform.
+ */
+export const LOCAL_CLI = `apps/cli/dist/${CLI}`;
+export const FIRST_RUN_COMMAND = `${LOCAL_CLI} server start --local`;
 
 /** What the install command needs on the machine. */
 export const INSTALL_NEEDS = "Bun 1.4.4 or later and Docker";

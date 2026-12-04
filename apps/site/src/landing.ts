@@ -7,7 +7,7 @@ import { readDemo, type Demo, type DemoCommand, type DemoId } from "./demo.ts";
 import { html, raw, type Raw } from "./html.ts";
 import { ASSETS, shell, topbar, LOGO } from "./layout.ts";
 import { month, priceTable, rateKey, SIZES, type PriceTable } from "./prices.ts";
-import { BRAND, CLI, FIRST_RUN_COMMAND, INSTALL_COMMAND, INSTALL_NEEDS, REPO_URL } from "./site-config.ts";
+import { BRAND, CLI, FIRST_RUN_COMMAND, INSTALL_COMMAND, INSTALL_NEEDS, LOCAL_CLI, REPO_URL } from "./site-config.ts";
 
 /**
  * The landing page at `/` in cloud mode (next.md section 15). Every claim on it is read from the code or the docs
@@ -311,7 +311,7 @@ ${FAQ.map((f) => html`<details><summary>${f.q}</summary><p>${f.a}</p></details>`
 <div class="cta-inner">
 <h2 id="cta-title">Start on your own machine</h2>
 ${installLine()}
-<p>Needs ${INSTALL_NEEDS}. Then run <code>${FIRST_RUN_COMMAND}</code> and <code>hangar new my-app</code>.</p>
+<p>Needs ${INSTALL_NEEDS}. Then, in the checkout, run <code>${FIRST_RUN_COMMAND}</code>, and in a second terminal <code>${LOCAL_CLI} new my-app</code>. <a href="/docs/getting-started#install-the-cli">Put it on your PATH</a> to type <code>${CLI}</code> instead.</p>
 </div>
 </section>
 <footer class="footer">

@@ -12,7 +12,7 @@ import { DOCS_DIR } from "./docs.ts";
 import { CONSOLE_SHOTS, consoleShots, CUTS, HEADLINE, KEEP, SUBHEAD, transcript } from "./landing.ts";
 import { NAV } from "./nav.ts";
 import { rewriteHref } from "./markdown.ts";
-import { INSTALL_COMMAND, REPO_URL } from "./site-config.ts";
+import { FIRST_RUN_COMMAND, INSTALL_COMMAND, LOCAL_CLI, REPO_URL } from "./site-config.ts";
 
 /**
  * The site and the docs (next.md section 15): what they say cannot drift from the code, they link only to what
@@ -97,6 +97,10 @@ describe("drift", () => {
     const scripts = (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { scripts: Record<string, string> }).scripts;
     const script = /bun run ([\w:-]+)$/.exec(INSTALL_COMMAND)?.[1];
     expect(script && scripts[script]).toBeTruthy();
+    // The first command after it runs the CLI that script writes for this machine, on any platform.
+    expect(scripts[script!]).toContain("bun apps/cli/src/build.ts");
+    expect(FIRST_RUN_COMMAND).toBe(`${LOCAL_CLI} server start --local`);
+    expect(readFileSync(join(ROOT, "apps/cli/src/build.ts"), "utf8")).toContain("a copy of this machine's as `<out>/hangar`");
   });
 });
 

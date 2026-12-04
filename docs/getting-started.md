@@ -20,10 +20,10 @@ bun install
 bun run build:local
 ```
 
-`bun run build:local` builds the bundle, which Hangar mounts read-only at `/opt/hangar` in every environment, and then writes `apps/cli/dist/hangar-<os>-<arch>`. Put the one for your machine on your `PATH`:
+`bun run build:local` builds the bundle, which Hangar mounts read-only at `/opt/hangar` in every environment, and then writes `apps/cli/dist/hangar-<os>-<arch>` for each platform, with a copy of your machine's as `apps/cli/dist/hangar`. Put that one on your `PATH`:
 
 ```sh
-sudo install apps/cli/dist/hangar-linux-x64 /usr/local/bin/hangar
+sudo install apps/cli/dist/hangar /usr/local/bin/hangar
 hangar --version
 ```
 

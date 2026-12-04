@@ -1,6 +1,6 @@
 import "@hangar/core/require-bun";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { createRequire } from "node:module";
@@ -12,7 +12,8 @@ import { createHash } from "node:crypto";
  *
  *   bun apps/cli/src/build.ts [--target linux-x64 ...] [--out <dir>] [--environment]
  *
- * writes `<out>/hangar-<target>` (`.exe` on Windows); `<out>` defaults to apps/cli/dist. --environment builds
+ * writes `<out>/hangar-<target>` (`.exe` on Windows), and a copy of this machine's as `<out>/hangar`, so one path
+ * works on any platform; `<out>` defaults to apps/cli/dist. --environment builds
  * the slim program the environment bundle ships instead (`hangar-environment-<target>`); the bundle's own
  * build compiles that one into platform/<target>/hangar.
  */
@@ -94,6 +95,12 @@ export function consoleEntryFile(): string {
   return entry;
 }
 
+/** This machine's target, if Hangar builds for it. */
+export function hostTarget(platform: string = process.platform, arch: string = process.arch): Target | undefined {
+  const target = `${platform === "win32" ? "windows" : platform}-${arch}`;
+  return TARGETS.find((t) => t === target);
+}
+
 /** Compiles the CLI (or its environment build) for `target` into `outDir` and returns the executable's path. */
 export function compileCli(target: Target, outDir: string, build: Build = "full"): string {
   const outfile = join(outDir, `hangar-${build === "environment" ? "environment-" : ""}${target}${target.startsWith("windows") ? ".exe" : ""}`);
@@ -109,5 +116,10 @@ if (import.meta.main) {
   for (const target of targets) {
     const path = compileCli(target, outDir, values.environment ? "environment" : "full");
     process.stdout.write(`${path} ${(statSync(path).size / 1e6).toFixed(1)} MB\n`);
+    if (!values.environment && target === hostTarget()) {
+      const host = join(outDir, `hangar${target.startsWith("windows") ? ".exe" : ""}`);
+      copyFileSync(path, host);
+      process.stdout.write(`${host} (this machine's)\n`);
+    }
   }
 }
