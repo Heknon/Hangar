@@ -123,7 +123,7 @@ export function awsKind(options: AwsKindOptions = {}): ProviderKindDefinition {
           ],
         },
         { key: "snapshotBucket", label: "Snapshot bucket", type: "text", code: true, pattern: { regex: BUCKET_NAME.source, message: "An S3 bucket name: lowercase letters, digits and dashes" }, hint: "Optional: snapshots of this provider's environments stay in your account", placeholder: "my-hangar-snapshots" },
-        { key: "createBucket", label: "Make the bucket", type: "boolean", hint: "The connection test makes it: public access blocked, encrypted, TLS only" },
+        { key: "createBucket", label: "Make the bucket", type: "boolean", hint: "The connection test makes it: public access blocked, encrypted, TLS only. A bucket you already own is changed only if tagged hangar-managed=true" },
         { key: "instanceProfile", label: "Instance profile", type: "text", code: true, advanced: true, default: "hangar-instance", hint: "The setup's instance_profile output" },
         { key: "subnetIds", label: "Subnets", type: "list", code: true, advanced: true, hint: "Empty: the region's default VPC", placeholder: "subnet-0abc…, subnet-0def…" },
         { key: "securityGroupIds", label: "Security groups", type: "list", code: true, advanced: true, hint: "Empty: the VPC's default group. The broker must reach the instances' published ports." },

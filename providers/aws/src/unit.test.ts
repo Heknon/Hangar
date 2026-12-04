@@ -200,6 +200,22 @@ describe("the snapshot bucket", () => {
     expect(await createBucket(options("hangar-snaps"))).toEqual({ ok: true });
   });
 
+  it("tags what it makes, and leaves a bucket the account owns alone unless it is tagged hangar-managed (S7)", async () => {
+    expect(fake.buckets.get("hangar-snaps")!.config.tagging).toContain("<Key>hangar-managed</Key><Value>true</Value>");
+    // The user's own bucket, with objects and a policy: refused, nothing changed.
+    fake.buckets.set("their-data", { objects: new Map([["report.csv", Buffer.from("a,b")]]), config: { policy: "theirs" } });
+    const theirs = await createBucket(options("their-data"));
+    expect(theirs).toMatchObject({ ok: false, step: "create", reason: expect.stringContaining("with objects in it and not tagged hangar-managed=true") });
+    expect(fake.buckets.get("their-data")!.config).toEqual({ policy: "theirs" });
+    // An empty one: refused, saying how to hand it over; tagged, it is configured.
+    fake.buckets.set("their-empty", { objects: new Map(), config: {} });
+    expect(await createBucket(options("their-empty"))).toMatchObject({ ok: false, reason: expect.stringContaining("tag it hangar-managed=true and test again") });
+    expect(fake.buckets.get("their-empty")!.config).toEqual({});
+    fake.buckets.get("their-empty")!.config.tagging = "<Tagging><TagSet><Tag><Key>hangar-managed</Key><Value>true</Value></Tag></TagSet></Tagging>";
+    expect(await createBucket(options("their-empty"))).toEqual({ ok: true });
+    expect(fake.buckets.get("their-empty")!.config.encryption).toContain("AES256");
+  });
+
   it("checks an existing one by writing, reading and deleting, and says which step failed", async () => {
     expect(await checkBucket(options("hangar-snaps"))).toEqual({ ok: true });
     expect(await checkBucket(options("not-there"))).toEqual({ ok: false, step: "write", reason: "S3 answered NoSuchBucket" });

@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isAwsError, type AwsClient } from "@hangar/aws";
+import { MANAGED_TAG } from "./permissions.ts";
 
 /**
  * The snapshot bucket (next.md section 9, "AWS"): one the user names is checked by writing, reading and deleting a
@@ -23,6 +24,7 @@ export const bucketPolicy = (arn: string) => ({
 });
 
 const PUBLIC_ACCESS_BLOCK = `<PublicAccessBlockConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><BlockPublicAcls>true</BlockPublicAcls><IgnorePublicAcls>true</IgnorePublicAcls><BlockPublicPolicy>true</BlockPublicPolicy><RestrictPublicBuckets>true</RestrictPublicBuckets></PublicAccessBlockConfiguration>`;
+const TAGGING = `<Tagging xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><TagSet><Tag><Key>${MANAGED_TAG}</Key><Value>true</Value></Tag></TagSet></Tagging>`;
 const ENCRYPTION = `<ServerSideEncryptionConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm></ApplyServerSideEncryptionByDefault><BucketKeyEnabled>true</BucketKeyEnabled></Rule></ServerSideEncryptionConfiguration>`;
 
 /** S3 bucket names (the rules for general purpose buckets, without the dotted ones virtual-hosted TLS cannot serve). */
@@ -79,7 +81,35 @@ export async function checkBucket(options: BucketOptions): Promise<BucketCheck> 
   return { ok: true };
 }
 
-/** Makes the bucket with Hangar's settings; one the account already owns is configured the same way. */
+/**
+ * Why Hangar may not configure a bucket the account already owns, or undefined when it may: only one tagged
+ * hangar-managed=true (one Hangar made, by the setup or an earlier test, or one the user tagged to hand it
+ * over). Configuring replaces the bucket's policy, encryption and lifecycle, which on someone's own bucket
+ * would be a silent change. An empty one gets the same answer with the way to hand it over: tagging it is the
+ * user's confirmation.
+ */
+async function ownedRefusal(request: ReturnType<typeof s3>): Promise<string | undefined> {
+  try {
+    const tags = await request("GET", "", { query: { tagging: "" } });
+    if (new RegExp(`<Key>${MANAGED_TAG}</Key>\\s*<Value>true</Value>`).test(tags.body)) return undefined;
+  } catch (error) {
+    if (!isAwsError(error, "NoSuchTagSet")) return `reading its tags: ${reasonOf(error)}`;
+  }
+  let empty = false;
+  try {
+    empty = /<KeyCount>0<\/KeyCount>/.test((await request("GET", "", { query: { "list-type": "2", "max-keys": "1" } })).body);
+  } catch {
+    // Unknown: treated as not empty.
+  }
+  return empty
+    ? `the account already has this bucket, empty and not tagged ${MANAGED_TAG}=true, so Hangar did not change its settings. To hand it to Hangar, tag it ${MANAGED_TAG}=true and test again; to use it as it is, uncheck Make the bucket`
+    : `the account already has this bucket, with objects in it and not tagged ${MANAGED_TAG}=true, so Hangar did not replace its policy, encryption or lifecycle. Uncheck Make the bucket to use it as it is, or name a new bucket`;
+}
+
+/**
+ * Makes the bucket with Hangar's settings and tags it hangar-managed=true. One the account already owns is
+ * configured the same way only when it carries that tag (ownedRefusal).
+ */
 export async function createBucket(options: BucketOptions): Promise<BucketCheck> {
   const request = s3(options);
   const step = async (what: string, fn: () => Promise<unknown>): Promise<BucketCheck | undefined> => {
@@ -91,10 +121,19 @@ export async function createBucket(options: BucketOptions): Promise<BucketCheck>
     }
   };
   const location = options.region === "us-east-1" ? undefined : `<CreateBucketConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><LocationConstraint>${options.region}</LocationConstraint></CreateBucketConfiguration>`;
+  let made = true;
   try {
     await request("PUT", "", location ? { body: location } : {});
   } catch (error) {
     if (!isAwsError(error, "BucketAlreadyOwnedByYou")) return { ok: false, step: "create", reason: isAwsError(error, "BucketAlreadyExists") ? "the name is taken by another account" : reasonOf(error) };
+    made = false;
+  }
+  if (made) {
+    const failed = await step(`tagging it ${MANAGED_TAG}`, () => request("PUT", "", { query: { tagging: "" }, body: TAGGING }));
+    if (failed) return failed;
+  } else {
+    const refusal = await ownedRefusal(request);
+    if (refusal) return { ok: false, step: "create", reason: refusal };
   }
   const arn = `arn:${partitionOf(options.region)}:s3:::${options.bucket}`;
   for (const [what, query, body] of [

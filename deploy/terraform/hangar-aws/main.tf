@@ -317,6 +317,8 @@ resource "aws_iam_role_policy" "snapshot_bucket" {
         "Action": [
           "s3:ListBucket",
           "s3:CreateBucket",
+          "s3:PutBucketTagging",
+          "s3:GetBucketTagging",
           "s3:PutBucketPublicAccessBlock",
           "s3:PutEncryptionConfiguration",
           "s3:PutBucketPolicy",

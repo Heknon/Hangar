@@ -559,6 +559,8 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
     }
     if (!bucket) return { status: 404, body: "<Error><Code>NoSuchBucket</Code></Error>" };
     if (!key && method === "HEAD") return { status: 200, body: "" };
+    if (!key && method === "GET" && sub === "tagging") return bucket.config.tagging ? { status: 200, body: bucket.config.tagging } : { status: 404, body: "<Error><Code>NoSuchTagSet</Code></Error>" };
+    if (!key && method === "GET" && url.searchParams.has("list-type")) return { status: 200, body: `<ListBucketResult><KeyCount>${Math.min(bucket.objects.size, Number(url.searchParams.get("max-keys") ?? 1000))}</KeyCount></ListBucketResult>` };
     if (!key && method === "PUT" && sub) {
       bucket.config[sub] = body.toString("utf8");
       return { status: 200, body: "" };

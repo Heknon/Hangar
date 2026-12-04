@@ -155,7 +155,11 @@ The test runs these steps in order and stops at the first one that fails:
    it a second time fails, so leave the setting off when it exists. A spec can ask for spot on an on-demand
    provider; the test does not check then.
 7. **snapshot bucket**, when the provider names one: put, get and delete a test object through the role. With
-   "Make the bucket" checked, the test creates the bucket first.
+   "Make the bucket" checked, the test creates the bucket first and tags it `hangar-managed=true`. When the
+   account already owns a bucket by that name, the test configures it only if it carries that tag (the
+   setup's bucket does). Otherwise it changes nothing and fails: configuring replaces the bucket's policy,
+   encryption and lifecycle. For an empty bucket you want Hangar to take over, tagging it is the
+   confirmation; to use your own bucket as it is, uncheck "Make the bucket".
 
 ### The form
 

@@ -117,7 +117,7 @@ export const AWS_PERMISSIONS: AwsPermission[] = [
     need: "disks",
     scope: "account",
     resource: "the snapshot bucket",
-    actions: ["s3:CreateBucket", "s3:PutBucketPublicAccessBlock", "s3:PutEncryptionConfiguration", "s3:PutBucketPolicy", "s3:PutLifecycleConfiguration"],
+    actions: ["s3:CreateBucket", "s3:PutBucketTagging", "s3:GetBucketTagging", "s3:PutBucketPublicAccessBlock", "s3:PutEncryptionConfiguration", "s3:PutBucketPolicy", "s3:PutLifecycleConfiguration"],
     why: "Only when the provider makes its bucket on the connection test: blocks public access, encrypts, refuses plain HTTP and expires old snapshots.",
   },
   {
