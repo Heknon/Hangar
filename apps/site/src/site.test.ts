@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
+import { Spec } from "@hangar/protocol";
 import { BILLING_DEFAULTS } from "../../broker/src/config.ts";
 import { fullTree } from "../../cli/src/commands/full.ts";
 import { loadSpec, operationsByTag } from "./api.ts";
@@ -9,7 +10,7 @@ import { buildSite, consoleTokens, type BuildResult } from "./build.ts";
 import { CLI_REFERENCE_PATH, cliReference } from "./cli-reference.ts";
 import { DEMO_IDS, normalize, readDemo, recordDemo } from "./demo.ts";
 import { DOCS_DIR } from "./docs.ts";
-import { CONSOLE_SHOTS, consoleShots, CUTS, HEADLINE, KEEP, SUBHEAD, transcript } from "./landing.ts";
+import { CONSOLE_SHOTS, consoleShots, CUTS, DEVCONTAINER, HEADLINE, KEEP, SUBHEAD, transcript } from "./landing.ts";
 import { NAV } from "./nav.ts";
 import { rewriteHref } from "./markdown.ts";
 import { FIRST_RUN_COMMAND, INSTALL_COMMAND, LOCAL_CLI, REPO_URL } from "./site-config.ts";
@@ -91,6 +92,14 @@ describe("drift", () => {
     const team = BILLING_DEFAULTS.plans.team;
     expect(pricing).toContain(`$${Number(team.monthly).toFixed(0)} per seat per month, or $${Number(team.yearlyPerMonth).toFixed(0)} per seat per month billed yearly`);
     expect(pricing).toContain(`| Hosted snapshot storage | ${BILLING_DEFAULTS.plans.personal.hostedStorageGb} GB | ${team.hostedStorageGbPerSeat} GB per seat`);
+  });
+
+  it("shows a devcontainer.json whose command the image has", () => {
+    // What each image the example may name ships on its PATH (the devcontainers images' Node toolchain).
+    const TOOLS: Record<string, string[]> = { "mcr.microsoft.com/devcontainers/typescript-node:22": ["node", "npm", "npx", "yarn", "git"] };
+    const example = JSON.parse(DEVCONTAINER) as { image: string; postCreateCommand: string; customizations: { hangar: { agents: string[] } } };
+    expect(Spec.safeParse(example).success).toBe(true);
+    expect(TOOLS[example.image]).toContain(example.postCreateCommand.split(" ")[0]);
   });
 
   it("installs with a script the repository has", () => {

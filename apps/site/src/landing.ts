@@ -116,15 +116,20 @@ function calculatorRows(table: PriceTable): Raw {
   return html`${row("aws", "AWS", DEFAULTS.aws)}${row("hetzner", "Hetzner Cloud", DEFAULTS.hetzner)}`;
 }
 
+/** A number input with its range, and the message the page shows (and names to screen readers) when a value is outside it. */
+function numberField(name: string, label: string, min: number, max: number, step: number, value: number): Raw {
+  return html`<label class="field"><span>${label}</span><input name="${name}" type="number" min="${min}" max="${max}" step="${step}" value="${value}" inputmode="${step % 1 ? "decimal" : "numeric"}" aria-describedby="calc-${name}-error"><span class="field-error" id="calc-${name}-error" hidden>Enter ${min} to ${max}</span></label>`;
+}
+
 function calculator(table: PriceTable): Raw {
   const regions = (cloud: string) => Object.keys(table.rates[cloud] ?? {});
   const option = (value: string, label: string, selected: boolean) => html`<option value="${value}"${selected ? raw(" selected") : ""}>${label}</option>`;
   return html`<form class="calc" data-calc aria-labelledby="cost-title">
 <div class="calc-inputs">
 <label class="field"><span>Size</span><select name="size">${SIZES.map((s) => option(`${s.cpus}x${s.memoryGb}`, `${s.cpus} CPUs, ${s.memoryGb} GB`, `${s.cpus}x${s.memoryGb}` === DEFAULTS.size))}</select></label>
-<label class="field"><span>Hours a day</span><input name="hours" type="number" min="0" max="24" step="0.5" value="${DEFAULTS.hoursPerDay}" inputmode="decimal"></label>
-<label class="field"><span>Days a month</span><input name="days" type="number" min="0" max="31" step="1" value="${DEFAULTS.daysPerMonth}" inputmode="numeric"></label>
-<label class="field"><span>Disk (GB)</span><input name="disk" type="number" min="1" max="16384" step="1" value="${DEFAULTS.diskGb}" inputmode="numeric"></label>
+${numberField("hours", "Hours a day", 0, 24, 0.5, DEFAULTS.hoursPerDay)}
+${numberField("days", "Days a month", 0, 31, 1, DEFAULTS.daysPerMonth)}
+${numberField("disk", "Disk (GB)", 1, 16384, 1, DEFAULTS.diskGb)}
 </div>
 <details class="calc-more">
 <summary>Region, architecture, spot and currency</summary>
@@ -184,10 +189,10 @@ function problem(id: string, title: string, text: Raw, demo: Raw): Raw {
 </section>`;
 }
 
-const DEVCONTAINER = `{
+export const DEVCONTAINER = `{
   "image": "mcr.microsoft.com/devcontainers/typescript-node:22",
   "forwardPorts": [3000],
-  "postCreateCommand": "bun install",
+  "postCreateCommand": "npm ci",
   "customizations": {
     "hangar": { "agents": ["claude-code"] }
   }

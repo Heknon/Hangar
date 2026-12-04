@@ -14,17 +14,26 @@ function calculator(): void {
   let table: PriceTable | undefined;
   let rates: RatesView | undefined;
   const field = <T extends HTMLElement>(name: string) => form.elements.namedItem(name) as T;
-  const number = (name: string, fallback: number, max: number) => {
-    const value = Number(field<HTMLInputElement>(name).value);
-    return Number.isFinite(value) && value >= 0 ? Math.min(value, max) : fallback;
+  /** The field's value, or undefined (the field marked invalid and its message shown) when it is outside its range. */
+  const number = (name: string) => {
+    const input = field<HTMLInputElement>(name);
+    const value = input.value.trim() === "" ? Number.NaN : Number(input.value);
+    const ok = Number.isFinite(value) && value >= Number(input.min) && value <= Number(input.max);
+    input.toggleAttribute("aria-invalid", !ok);
+    const error = document.getElementById(`calc-${name}-error`);
+    if (error) error.hidden = ok;
+    return ok ? value : undefined;
   };
 
   const update = () => {
     if (!table) return;
+    const [hoursPerDay, daysPerMonth, diskGb] = [number("hours"), number("days"), number("disk")];
+    // A value outside its range is refused where it was typed; the rows keep the last figures until it is fixed.
+    if (hoursPerDay === undefined || daysPerMonth === undefined || diskGb === undefined) return;
     const [cpus, memoryGb] = field<HTMLSelectElement>("size").value.split("x").map(Number) as [number, number];
     const arch = field<HTMLSelectElement>("arch").value;
     const spot = field<HTMLInputElement>("spot").checked;
-    const input = { hoursPerDay: number("hours", 8, 24), daysPerMonth: number("days", 22, 31), diskGb: number("disk", 20, 16384) };
+    const input = { hoursPerDay, daysPerMonth, diskGb };
     const chosen = field<HTMLSelectElement>("currency").value;
     const display: DisplayCurrency | undefined = chosen && rates ? { display: chosen, rates } : undefined;
     const { money, hourly } = moneyIn(display);

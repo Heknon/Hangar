@@ -410,6 +410,17 @@
   border-radius: var(--r);
   font-variant-numeric: tabular-nums;
 }
+.field input[aria-invalid] {
+  border-color: var(--bad);
+  box-shadow: 0 0 0 1px var(--bad);
+}
+.field-error {
+  color: var(--bad);
+  font-size: 12px;
+}
+.field-error[hidden] {
+  display: none;
+}
 .field input[type="checkbox"] {
   width: 16px;
   height: 16px;
