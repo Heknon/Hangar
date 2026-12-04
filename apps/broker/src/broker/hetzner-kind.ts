@@ -96,7 +96,8 @@ export function hetznerKind(options: HetznerKindOptions = {}): ProviderKindDefin
         options: [
           { value: "ipv4", label: "Public IPv4", hint: "Each server has its own IPv4 address, billed while it exists" },
           { value: "ipv6", label: "IPv6 only", hint: "No IPv4 address per server; a small NAT server gives them IPv4 egress, and environments reach each other directly" },
-          { value: "private", label: "Private", hint: "No public address; the broker reaches the private network (a VPN)" },
+          // No `private` here: the broker would dial addresses inside a project someone else controls, past the
+          // outbound guard. An operator's shared provider (broker.yaml) can use it.
         ],
       },
       { key: "snapshotBucket", label: "Snapshot bucket", type: "text", code: true, pattern: { regex: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", message: "A bucket name: lowercase letters, digits, dots and dashes" }, hint: "Optional: Hetzner Object Storage, so snapshots stay in your project", placeholder: "my-hangar-snapshots" },
@@ -128,6 +129,9 @@ export function hetznerKind(options: HetznerKindOptions = {}): ProviderKindDefin
       const auth = parseOrThrow(HetznerAuth, { method: "token", ...given }, "auth");
       const outside = s.locations.filter((l) => !(ZONE_LOCATIONS[s.networkZone] as readonly string[]).includes(l));
       if (outside.length) throw new HangarError("invalid_spec", `${outside.join(", ")} is not in the ${s.networkZone} region`, { path: "locations" });
+      // The broker dials a server's address over SSH, outside the outbound guard: for a provider a person adds, only
+      // the public addresses Hetzner gives (IPv4 or IPv6), never a private Network's.
+      if (s.address === "private") throw new HangarError("invalid_spec", "private addresses are for a shared provider the operator runs; choose public IPv4 or IPv6 only", { path: "address" });
       if (s.createBucket && !s.snapshotBucket) throw new HangarError("invalid_spec", "name the bucket to make", { path: "snapshotBucket" });
       if (s.snapshotBucket && !(auth.s3AccessKeyId && auth.s3SecretAccessKey)) throw new HangarError("invalid_spec", "a snapshot bucket needs the store's S3 keys", { path: "auth.s3AccessKeyId" });
       const settings: ProviderSettingsRow = Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined));

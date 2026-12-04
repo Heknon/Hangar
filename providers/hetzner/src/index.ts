@@ -553,6 +553,12 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
         if (!network) throw error;
       }
     }
+    // A Network of this name made by someone else, or with another range, is not used: the broker would dial, and
+    // environments would route through, addresses the project's owner chose.
+    const subnetsOk = network.subnets.every((s) => s.ip_range === config.networkRange);
+    if (network.ip_range !== config.networkRange || !subnetsOk || network.labels[LABEL.managed] !== "true" || network.labels[LABEL.provider] !== prefix) {
+      throw new HangarError("conflict", `the project already has a Network named ${netName} that is not this provider's (or not ${config.networkRange}); remove or rename it`);
+    }
     return network;
   };
   const gatewayOf = (range: string) => range.replace(/0\.0\/16$/, "0.1");
@@ -666,7 +672,10 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       location: meta.location,
       image: config.image,
       ssh_keys: [await keyIdOf(meta)],
-      user_data: userData({ nonce: enrollNonce(secret, prefix, serverName), ...(network ? { gateway: gatewayOf(config.networkRange) } : {}) }),
+      user_data: userData({
+        nonce: enrollNonce(secret, prefix, serverName),
+        ...(network ? { gateway: gatewayOf(config.networkRange), network: { range: config.networkRange, allowFrom: config.allowFrom, direct: config.directNetwork } } : {}),
+      }),
       labels: labelsFor(meta, "env"),
       volumes: [meta.volumeId!],
       automount: false,

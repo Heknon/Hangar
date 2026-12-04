@@ -443,6 +443,8 @@ describe("hetzner provider's rate limit, network and prices", () => {
     expect(server!.server.public_net.ipv4).toBeNull();
     expect(server!.server.private_net).toHaveLength(1);
     expect(server!.userData).toContain("ip route replace default via 10.88.0.1");
+    // Hetzner Firewalls do not filter the Network: the server's own rules take only the gateway and Hangar there.
+    expect(server!.userData).toContain("ip saddr { 127.0.0.1/32 } accept");
     const network = [...fake.networks.values()].find((n) => n.name === `${provider.config.namePrefix}-net`)!;
     const nat = [...fake.servers.values()].find((s) => s.server.name === `${provider.config.namePrefix}-nat`)!;
     expect(nat.server.public_net.ipv4).not.toBeNull();
@@ -458,6 +460,24 @@ describe("hetzner provider's rate limit, network and prices", () => {
     for (let i = 0; i < 3 && natLeft().length; i++) await provider.reap();
     expect(natLeft()).toEqual([]);
   }, 120_000);
+
+  it("does not use a Network of its name that someone else made with a range of their choosing", async () => {
+    const namePrefix = `hznet${prefixes++}`;
+    const made = await fetch(`${fake.url}/networks`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${fake.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: `${namePrefix}-net`, ip_range: "192.168.0.0/16", labels: { [LABEL.managed]: "true", [LABEL.provider]: namePrefix }, subnets: [{ type: "cloud", ip_range: "192.168.0.0/16", network_zone: "eu-central" }] }),
+    });
+    expect(made.status).toBe(201);
+    const provider = providerFor(fake, { address: "ipv6", namePrefix });
+    const client = inProcessClient(provider);
+    const { envId } = await client.call("create", createRequest());
+    const status = await waitForState(client, envId, ["failed"], { timeoutMs: 30_000, intervalMs: 50 });
+    expect(status.message).toContain(`a Network named ${namePrefix}-net that is not this provider's`);
+    expect(serversOf(fake, envId)).toEqual([]);
+    await client.call("delete", { envId });
+    expect(await leftovers(fake, provider)).toEqual(clean);
+  }, 60_000);
 
   it("a reaper elsewhere that read the NAT server as idle and deletes it under a create leaves the create a working NAT server", async () => {
     const extra = { address: "ipv6" as const, natIdleMs: 0, namePrefix: `hznat${prefixes++}` };

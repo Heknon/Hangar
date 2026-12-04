@@ -48,7 +48,7 @@ describe("the hetzner provider kind", () => {
     expect(view.setup!.steps.map((s) => s.text).join("\n")).toContain("for Hangar alone");
   });
 
-  it("refuses a location outside the region, a bucket without S3 keys, and a bucket to make with no name", async () => {
+  it("refuses a location outside the region, a bucket without S3 keys, a bucket to make with no name, and private addresses", async () => {
     const t = await setup();
     const outside = await t.alice("POST", "/v1/providers", inputFor({ locations: ["ash"] }));
     expect([outside.status, outside.body.error?.path]).toEqual([400, "locations"]);
@@ -58,6 +58,10 @@ describe("the hetzner provider kind", () => {
     expect([unnamed.status, unnamed.body.error?.path]).toEqual([400, "snapshotBucket"]);
     const noAllow = await t.alice("POST", "/v1/providers", inputFor({ allowFrom: [] }));
     expect(noAllow.status).toBe(400);
+    // Private addresses: the broker would dial inside a project the person controls, past the outbound guard.
+    const inside = await t.alice("POST", "/v1/providers", inputFor({ address: "private" }));
+    expect([inside.status, inside.body.error?.path]).toEqual([400, "address"]);
+    expect((await t.view()).fields.find((f) => f.key === "address")!.options!.map((o) => o.value)).toEqual(["ipv4", "ipv6"]);
   });
 
   it("tests the connection through the outbound guard, which refuses the fake's loopback address unless allowed", async () => {

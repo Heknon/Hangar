@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { sshArgv } from "@hangar/provider-ssh";
 import { enrollNonce, envSshKey } from "./keys.ts";
-import { HELPERS_MARK, userData } from "./scripts.ts";
+import { HELPERS_MARK, networkRules, userData } from "./scripts.ts";
 import { sshRunners } from "./ssh-runner.ts";
 
 /**
@@ -59,6 +59,20 @@ echo "hangar metadata: $(probe runuser -u hangar --)"
 echo "nonce left: $(grep -c "$(cat /work/nonce)" /var/lib/cloud/instance/user-data.txt || true)"
 /usr/sbin/sshd -T | grep -E '^(permitrootlogin|passwordauthentication|allowtcpforwarding|x11forwarding) ' | sed 's/^/sshd /'
 /usr/sbin/sshd -e -p 2222
+# The private Network filter (networkRules), with 10.88.0.6 as Hangar and 10.88.0.5 as another environment.
+ip addr add 10.88.0.5/32 dev lo && ip addr add 10.88.0.6/32 dev lo
+nft -f /work/net.nft
+(cd / && python3 -m http.server --bind 0.0.0.0 40000 >/dev/null 2>&1 &)
+sleep 1
+reach() { python3 -c "import socket, sys
+s = socket.socket(); s.settimeout(3); s.bind((sys.argv[1], 0))
+try:
+    s.connect((sys.argv[2], int(sys.argv[3]))); print('reached')
+except Exception:
+    print('blocked')" "$@"; }
+echo "env to ssh: $(reach 10.88.0.5 10.88.0.6 2222)"
+echo "hangar to ssh: $(reach 10.88.0.6 10.88.0.5 2222)"
+echo "env to published: $(reach 10.88.0.5 10.88.0.6 40000)"
 echo READY
 sleep infinity
 `;
@@ -81,6 +95,7 @@ describe.skipIf(!dockerOk)("a server's user data with a real sshd (a real Ubuntu
     writeFileSync(join(dir, "helpers.sh"), text.slice(text.indexOf(HELPERS_MARK)), { mode: 0o644 });
     writeFileSync(join(dir, "env.pub"), `${key.publicKey}\n`, { mode: 0o644 });
     writeFileSync(join(dir, "nonce"), nonce, { mode: 0o644 });
+    writeFileSync(join(dir, "net.nft"), networkRules({ range: "10.88.0.0/16", gateway: "10.88.0.1", allowFrom: ["10.88.0.6/32", "2001:db8::/64"], direct: true }), { mode: 0o644 });
     writeFileSync(join(dir, "run.sh"), RUN, { mode: 0o644 });
     writeFileSync(join(dir, "id"), key.privateKey, { mode: 0o600 });
     const started = spawnSync("docker", ["run", "-d", "--name", name, "--privileged", "-p", "127.0.0.1::2222", "-v", `${dir}:/work:ro`, UBUNTU, "sh", "/work/run.sh"], { encoding: "utf8" });
@@ -108,6 +123,12 @@ describe.skipIf(!dockerOk)("a server's user data with a real sshd (a real Ubuntu
     expect(out).toContain("sshd permitrootlogin forced-commands-only");
     expect(out).toContain("sshd passwordauthentication no");
     expect(out).toContain("sshd allowtcpforwarding no");
+  });
+
+  it("takes only Hangar's addresses and the gateway from the private Network, and other environments only on published ports", () => {
+    expect(line("env to ssh")).toBe("blocked");
+    expect(line("hangar to ssh")).toBe("reached");
+    expect(line("env to published")).toBe("reached");
   });
 
   it("enrolls the host key only with the server's proof, then pins it and runs only Hangar's helpers", async () => {

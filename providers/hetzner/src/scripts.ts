@@ -121,10 +121,62 @@ ExecStart=/bin/sh -c 'for i in $(seq 1 120); do ip route replace default via ${g
 WantedBy=multi-user.target
 `;
 
+export interface NetworkGuard {
+  /** The private Network's range. */
+  range: string;
+  /** Hangar's addresses (allowFrom): they reach SSH and the published ports from the Network too. */
+  allowFrom: readonly string[];
+  /** Environments dial each other's published ports directly over the Network (directNetwork). */
+  direct: boolean;
+}
+
+/**
+ * Hetzner Firewalls do not apply to a private Network's traffic, so a server there would take SSH and its published
+ * ports from every other server of the Network. This input filter takes from the Network only the gateway and
+ * Hangar's addresses and, with direct networking, other environments' connections to published ports (never SSH).
+ * Traffic from outside the Network is the Hetzner Firewall's to filter.
+ */
+export function networkRules(guard: NetworkGuard & { gateway: string }): string {
+  const ours = guard.allowFrom.filter((cidr) => !cidr.includes(":"));
+  return [
+    "table inet hangar_net",
+    "delete table inet hangar_net",
+    "table inet hangar_net {",
+    "  chain input {",
+    "    type filter hook input priority -5; policy accept;",
+    `    ip saddr != ${guard.range} accept`,
+    "    ct state established,related accept",
+    `    ip saddr ${guard.gateway} accept`,
+    ...(ours.length ? [`    ip saddr { ${ours.join(", ")} } accept`] : []),
+    ...(guard.direct ? ["    tcp dport 32768-60999 accept"] : []),
+    "    drop",
+    "  }",
+    "}",
+    "",
+  ].join("\n");
+}
+
+const netUnit = `[Unit]
+Description=Hangar: only the gateway and Hangar reach this server over the private Network
+DefaultDependencies=no
+Before=network-pre.target ssh.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/hangar/net.nft
+
+[Install]
+WantedBy=multi-user.target
+`;
+
 export interface UserDataOptions {
   nonce: string;
   /** Address modes ipv6 and private: IPv4 egress through the private Network's gateway (its range's first address). */
   gateway?: string;
+  /** Address modes ipv6 and private: who may reach the server over the Network (networkRules). */
+  network?: NetworkGuard;
 }
 
 /**
@@ -135,6 +187,15 @@ export function userData(options: UserDataOptions): string {
   return [
     "#!/bin/sh",
     "set -eu",
+    ...(options.network && options.gateway
+      ? [
+          "mkdir -p /etc/hangar",
+          heredoc("/etc/hangar/net.nft", networkRules({ ...options.network, gateway: options.gateway }), "0644"),
+          heredoc("/etc/systemd/system/hangar-net.service", netUnit, "0644"),
+          "systemctl daemon-reload",
+          "systemctl enable --now hangar-net.service",
+        ]
+      : []),
     ...(options.gateway
       ? [heredoc("/etc/systemd/system/hangar-route.service", routeUnit(options.gateway), "0644"), "systemctl daemon-reload", "systemctl enable --now hangar-route.service"]
       : []),

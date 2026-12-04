@@ -7,6 +7,7 @@ import type { HetznerConfigInput } from "./config.ts";
 import { hetznerProvider } from "./index.ts";
 
 const list = (value: string | undefined) => (value ? value.split(",").map((s) => s.trim()).filter(Boolean) : undefined);
+const flag = (value: string | undefined) => (value === undefined ? undefined : !["false", "0", "no", "off"].includes(value.toLowerCase()));
 
 /**
  * The provider's options from flags, then HANGAR_HETZNER_* variables. The API token is HANGAR_HETZNER_API_TOKEN
@@ -26,6 +27,7 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
       "bundle-image": { type: "string" },
       "bundle-dir": { type: "string" },
       "disk-gb": { type: "string" },
+      "direct-network": { type: "string" },
       endpoint: { type: "string" },
       serve: { type: "string" },
       host: { type: "string" },
@@ -45,6 +47,7 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
     bundleDir: pick(values["bundle-dir"], "HANGAR_HETZNER_BUNDLE_DIR"),
     diskGb: diskGb === undefined ? undefined : Number(diskGb),
     endpoint: pick(values.endpoint, "HANGAR_HETZNER_ENDPOINT"),
+    directNetwork: flag(pick(values["direct-network"], "HANGAR_HETZNER_DIRECT_NETWORK")),
   };
   const serve = values.serve === undefined ? undefined : Number(values.serve);
   // Each provider its own prefix (docs/hetzner.md), so two in one project never reap each other's resources.

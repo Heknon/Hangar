@@ -22,7 +22,7 @@ There are two ways in:
 
 A Hetzner API token reaches its whole project: every server, Volume, firewall and key in it, Hangar's or not.
 Make a project for Hangar alone in the Hetzner Cloud console, so the token can touch nothing else. The
-connection test says how many servers, Volumes and firewalls the project already holds, and warns when it is not
+connection test says how many servers, Volumes and primary IPs the project already holds, and warns when it is not
 empty.
 
 Hangar never touches a resource without its `hangar-managed=true` and `hangar-provider=<prefix>` labels, and
@@ -40,16 +40,19 @@ then delete the old one: the environments stay the provider's, since its prefix 
 ### 3. What to admit, and where
 
 - **Allow from** (`allowFrom`, required): the CIDRs the servers accept SSH from, which are your gateway's and
-  your broker's addresses. Each environment's firewall admits those alone, on port 22. Ports are reached through
-  the gateway, never opened to the internet.
+  your broker's addresses (in `private` mode, the address your VPN or relay reaches the Network from). Each
+  environment's firewall admits those alone, on port 22 (SSH) and 32768-60999 (the container's published ports,
+  which the gateway dials). People reach ports through the gateway; nothing is open to the internet.
 - **Region** (`networkZone`): `eu-central` (fsn1, nbg1, hel1), `us-east` (ash), `us-west` (hil) or `ap-southeast`
   (sin). **Locations** narrows it; the provider places each environment in the first of them that has room, and
   tries the next on `resource_unavailable`. Which locations sell which server types is read from the API, not
   assumed.
 - **Address** (`address`): `ipv4` (the default; a primary IPv4 address is billed per hour), `ipv6` (the server
   has only an IPv6 address; a NAT server gives it IPv4 egress) or `private` (no public address; the broker and
-  gateway reach it over a Hetzner Network, through the NAT server). The NAT server is made when the first
-  environment needs it and deleted once it has been idle for 15 minutes.
+  gateway reach it over a Hetzner Network, egress goes through the NAT server; a shared provider in broker.yaml
+  only, since the broker's SSH to the servers is not behind its outbound guard). The NAT server is made when the
+  first environment needs it and deleted once it has been idle for 15 minutes. The provider uses only a Network it
+  made, with its own range (`10.88.0.0/16` by default); one of the same name with another range is refused.
 
 ### 4. The snapshot bucket (optional)
 
@@ -145,8 +148,16 @@ reports stay in dollars.
   host keys are written to `$XDG_STATE_HOME/hangar/hz-<hash>` (else `~/.local/state/hangar/…`), or the
   `stateDir` given. The provider uses the directory only if it is a real directory the user running it owns with
   mode 0700, and writes each file as a new 0600 file renamed into place, never through a link.
-- **The firewall** admits SSH from `allowFrom` alone. Environments cannot reach the metadata service
-  (169.254.169.254), which holds the user data.
+- **The firewall** admits SSH (22) and the published ports (32768-60999) from `allowFrom` alone. Environments
+  cannot reach the metadata service (169.254.169.254), which holds the user data.
+- **The private Network** (`ipv6` and `private`): Hetzner Firewalls do not filter traffic inside a Network, so
+  each server's own nftables rules take from the Network only its gateway and `allowFrom`. With direct
+  networking (`directNetwork`, on by default, next.md section 19) other environments of the same provider reach
+  its published ports (32768-60999) directly, whoever owns them; never its SSH. Environments of different owners
+  can therefore reach each other's published ports over the Network: for a provider you add that is you and
+  those you share with; for a shared provider in broker.yaml it is everyone's, so set
+  `HANGAR_HETZNER_DIRECT_NETWORK=false` (`--direct-network false`) there unless that is wanted, and environments
+  then reach each other only through the gateway.
 - **One Volume per environment**, in the server's location, attached without Hetzner's automount and mounted
   by Hangar's disk helper for the container's home and workspace.
 - **Labels:** `hangar-managed`, `hangar-provider` (the prefix), `hangar-env`, `hangar-owner` (a keyed hash),
@@ -186,7 +197,7 @@ real e2e test should confirm first:
 - Volumes appear as `/dev/disk/by-id/scsi-0HC_Volume_<id>`.
 - The metadata service is reachable from a server without a public address.
 - A Network's gateway is its range's first address, and a `0.0.0.0/0` route through the NAT server works.
-- Rootless Docker publishes on `::` for IPv6-only servers.
+- Rootless Podman publishes on `::` for IPv6-only servers.
 - The API has no endpoint for a project's limits; the probe reports what the project holds instead.
 - Object Storage takes path-style requests and lifecycle rules.
 - API tokens are 32 to 128 letters and digits.

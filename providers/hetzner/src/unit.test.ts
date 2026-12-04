@@ -10,7 +10,7 @@ import { locationsFor, offeredRegions, parseConfig } from "./config.ts";
 import { decodeDoc, encodeDoc, enrollNonce, enrollProof, envSshKey, LABEL_VALUE, opaque, proofMatches } from "./keys.ts";
 import { configFromArgs, main } from "./main.ts";
 import { sheetFrom } from "./pricing.ts";
-import { HELPERS_MARK, natUserData, userData } from "./scripts.ts";
+import { HELPERS_MARK, natUserData, networkRules, userData } from "./scripts.ts";
 import { sshFailure, sshRunners } from "./ssh-runner.ts";
 import { HcloudError, isHcloudError, type HcloudPricing, type HcloudServerType } from "./api.ts";
 import { hetznerProvider } from "./index.ts";
@@ -106,13 +106,22 @@ describe("hetzner user data", () => {
     expect(script).toContain(`sed -i 's/${nonce}/used/g'`);
     expect(script).not.toContain(KEY);
     expect(script).not.toContain("ip route replace default");
-    expect(userData({ nonce, gateway: "10.88.0.1" })).toContain("ip route replace default via 10.88.0.1");
-    expect(Buffer.byteLength(script)).toBeLessThan(32 * 1024);
+    expect(script).not.toContain("hangar_net");
+    const inNetwork = userData({ nonce, gateway: "10.88.0.1", network: { range: "10.88.0.0/16", allowFrom: ["203.0.113.7/32", "2001:db8::/64"], direct: true } });
+    expect(inNetwork).toContain("ip route replace default via 10.88.0.1");
+    // In the Network only the gateway and Hangar's addresses reach SSH; other environments only published ports.
+    expect(inNetwork).toContain("ip saddr != 10.88.0.0/16 accept");
+    expect(inNetwork).toContain("ip saddr 10.88.0.1 accept");
+    expect(inNetwork).toContain("ip saddr { 203.0.113.7/32 } accept");
+    expect(inNetwork).toContain("tcp dport 32768-60999 accept");
+    expect(inNetwork.indexOf("hangar-net.service")).toBeLessThan(inNetwork.indexOf("/etc/ssh/sshd_config.d/00-hangar.conf"));
+    expect(networkRules({ range: "10.88.0.0/16", gateway: "10.88.0.1", allowFrom: [], direct: false })).not.toContain("dport");
+    expect(Buffer.byteLength(inNetwork)).toBeLessThan(32 * 1024);
     const nat = natUserData("10.88.0.0/16");
     expect(nat).toContain("ip saddr 10.88.0.0/16 ip daddr != 10.88.0.0/16 masquerade");
     expect(nat).toContain("PermitRootLogin no");
-    // The shell parses both.
-    for (const s of [script, nat]) expect(spawnSync("sh", ["-n", "-c", s]).status).toBe(0);
+    // The shell parses them.
+    for (const s of [script, inNetwork, nat]) expect(spawnSync("sh", ["-n", "-c", s]).status).toBe(0);
   });
 });
 
@@ -258,6 +267,8 @@ describe("hetzner CLI", () => {
     expect(configFromArgs([], { ...env, HANGAR_HETZNER_KEY: KEY, HANGAR_HETZNER_API_TOKEN: "tok-456" }).config.namePrefix).toBe(config.namePrefix);
     expect(configFromArgs([], { ...env, HANGAR_HETZNER_KEY: "another-key-0123456789" }).config.namePrefix).not.toBe(config.namePrefix);
     expect(configFromArgs(["--name-prefix", "mine"], { ...env, HANGAR_HETZNER_KEY: KEY }).config.namePrefix).toBe("mine");
+    expect(configFromArgs([], { ...env, HANGAR_HETZNER_DIRECT_NETWORK: "false" }).config.directNetwork).toBe(false);
+    expect(configFromArgs([], env).config.directNetwork).toBeUndefined();
     await expect(main(["status"], { env: { ...env } })).rejects.toThrow(/HANGAR_HETZNER_KEY/);
     await expect(main(["status"], { env: { ...env, HANGAR_HETZNER_KEY: "short" } })).rejects.toThrow(/too short/);
     await expect(main(["status"], { env: { HANGAR_HETZNER_KEY: KEY } })).rejects.toThrow(/HANGAR_HETZNER_API_TOKEN/);
