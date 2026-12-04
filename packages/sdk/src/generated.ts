@@ -2469,7 +2469,7 @@ export const OPERATIONS = {
   /** Disconnect a forge */
   disconnectForge: { method: "DELETE", path: "/v1/forges/{host}", params: ["host"], query: [], status: 200, content: "json", scope: "admin" },
   /** What this broker is and how to sign in */
-  discover: { method: "GET", path: "/.well-known/hangar", params: [], query: [], status: 200, content: "json" },
+  discover: { method: "GET", path: "/.well-known/islet", params: [], query: [], status: 200, content: "json" },
   /** An environment's estimated cost and its ledger */
   environmentCost: { method: "GET", path: "/v1/environments/{env}/cost", params: ["env"], query: [], status: 200, content: "json", scope: "envs:read" },
   /** The owner's forge and Artifactory credentials */

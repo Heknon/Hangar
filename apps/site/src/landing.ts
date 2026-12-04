@@ -322,7 +322,7 @@ ${installLine()}
 <footer class="footer">
 <div class="footer-inner">
 <p class="brand">${LOGO}<span>${BRAND}</span></p>
-<p class="muted">Version ${VERSION}, protocol <code>hangar/1</code>, MIT license.</p>
+<p class="muted">Version ${VERSION}, protocol <code>islet/1</code>, MIT license.</p>
 <nav aria-label="Footer"><a href="/docs/">Docs</a><a href="/docs/pricing#plans">Pricing</a><a href="/docs/api/">API</a><a href="${REPO_URL}">Source</a><a href="/environments">Sign in</a></nav>
 </div>
 </footer>`;

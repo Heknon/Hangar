@@ -37,7 +37,7 @@ export function otlpRecordSink(options: { service: string; endpoint: string; hea
     resource: resourceFromAttributes({ "service.name": options.service, "service.version": ISLET_VERSION }),
     processors: [options.exporter ? new SimpleLogRecordProcessor({ exporter }) : new BatchLogRecordProcessor({ exporter })],
   });
-  const logger = provider.getLogger("hangar.audit", ISLET_VERSION);
+  const logger = provider.getLogger("islet.audit", ISLET_VERSION);
   return {
     emit(eventName, attributes) {
       logger.emit({ eventName, body: eventName, attributes });

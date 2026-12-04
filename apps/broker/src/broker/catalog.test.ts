@@ -16,7 +16,7 @@ async function setup() {
   const memory = memoryProvider({ readyAfterMs: 0 });
   const local = spyClient(inProcessClient(memory));
   // A provider that refuses everything beyond the required fields minus `remoteUser`.
-  const narrow = inProcessClient(defineProvider("narrow", { ...memory, capabilities: async () => ({ ...(await memory.capabilities({ protocol: "hangar/1" })), supportedFields: ["image", "customizations"] }) }));
+  const narrow = inProcessClient(defineProvider("narrow", { ...memory, capabilities: async () => ({ ...(await memory.capabilities({ protocol: "islet/1" })), supportedFields: ["image", "customizations"] }) }));
   const t = await testBroker({
     providers: { local, narrow },
     config: { images: [{ ref: "registry.internal/base:1", label: "Base", defaultUser: "dev" }] },

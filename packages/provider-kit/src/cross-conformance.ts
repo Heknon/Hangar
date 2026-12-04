@@ -133,7 +133,7 @@ export async function runCrossProviderConformance(a: ProviderClient, b: Provider
   // With a way to look inside, a hook reports what it sees (the spec's own postStartCommand is the pair's to keep).
   const spec: ResolvedSpec =
     probes.a || probes.b ? { ...options.spec, postStartCommand: crossHook([...CONTRACT_KEYS, ...Object.keys(options.spec.containerEnv ?? {})]) } : options.spec;
-  const labels = { "hangar.dev/conformance": "cross" };
+  const labels = { "islet.dev/conformance": "cross" };
   const create = (client: ProviderClient, envId?: string) =>
     client.call("create", {
       requestId: randomUUID(),
@@ -179,8 +179,8 @@ export async function runCrossProviderConformance(a: ProviderClient, b: Provider
   let sideA: CrossSide | undefined;
   let sideB: CrossSide | undefined;
 
-  await step("both speak hangar/1", async () => {
-    for (const caps of [capsA, capsB]) if (!caps.protocols.includes("hangar/1")) throw new Error(`${caps.provider.name} does not speak hangar/1`);
+  await step("both speak islet/1", async () => {
+    for (const caps of [capsA, capsB]) if (!caps.protocols.includes("islet/1")) throw new Error(`${caps.provider.name} does not speak islet/1`);
   });
   await step("an environment on each becomes ready, with a control endpoint", async () => {
     const [onA, onB] = await Promise.all([create(a), create(b)]);

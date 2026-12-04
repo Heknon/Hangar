@@ -125,7 +125,7 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
     // Reached from the container through the API server: connect writes the kubeconfig, port-forward gets to the service.
     const connected = JSON.parse(await sh(`/opt/islet/bin/hangar zone connect ${zone.zoneId}`)) as { env: { KUBECONFIG: string } };
     const k = `kubectl --kubeconfig ${connected.env.KUBECONFIG}`;
-    expect(await sh(`${k} get pods -l hangar.dev/app=site -o jsonpath='{.items[0].status.phase}'`)).toBe("Running");
+    expect(await sh(`${k} get pods -l islet.dev/app=site -o jsonpath='{.items[0].status.phase}'`)).toBe("Running");
     // A GET with bash alone: the image has no HTTP client, and the bundle carries no runtime to script one.
     const get = `bash -c 'exec 3<>/dev/tcp/127.0.0.1/18080 && printf "GET / HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n" >&3 && tail -n 1 <&3' 2>/dev/null`;
     const served = await sh(`(${k} port-forward svc/web 18080:8080 >/tmp/pf.log 2>&1 &); for i in $(seq 1 30); do ${get} && break; sleep 1; done`);

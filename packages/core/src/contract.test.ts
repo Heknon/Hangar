@@ -5,7 +5,7 @@ import { isPortableRegion, pickRegion, placementFor, unmetFields } from "./contr
 const capabilities = (extra: Record<string, unknown> = {}): Capabilities =>
   Verbs.capabilities.response.parse({
     provider: { name: "box", version: "1" },
-    protocols: ["hangar/1"],
+    protocols: ["islet/1"],
     supportedFields: ["image", "hostRequirements", "customizations", "workspaceFolder"],
     connectKinds: ["ws"],
     maxResources: { cpus: 8, memory: "16gb" },

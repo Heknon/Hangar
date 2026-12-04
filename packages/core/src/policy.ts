@@ -39,7 +39,7 @@ export function parsePolicyText(text: string, source = "policy.yaml"): Policy {
 /** A permissive policy for local, single-user setups. */
 export function permissivePolicy(): Policy {
   return Policy.parse({
-    apiVersion: "hangar/1",
+    apiVersion: "islet/1",
     kind: "Policy",
     images: { allow: ["**"] },
     features: { allow: ["**"] },

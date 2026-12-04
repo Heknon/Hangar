@@ -883,15 +883,15 @@ async function phaseFour(): Promise<void> {
   // OIDC: the browser's code flow through the broker, returning to a path of the person's own.
   const oidc = async (name: string, replay = false) => {
     await call(`${name}-start`, "GET", `/v1/auth/oidc/idp/start?return=${encodeURIComponent(`/environments/${environmentName}`)}`, undefined, anon);
-    const flow = cookieOf(`${name}-start`, "__Host-hangar_oidc");
+    const flow = cookieOf(`${name}-start`, "__Host-islet_oidc");
     remember(`${name}Flow`, flow);
     const atIdp = await fetch(location(`${name}-start`), { redirect: "manual" });
     const back = new URL(atIdp.headers.get("location")!);
     remember(`${name}State`, back.searchParams.get("state"));
     remember(`${name}Code`, back.searchParams.get("code"));
-    await call(`${name}-callback`, "GET", `${back.pathname}${back.search}`, undefined, { ...anon, cookie: `__Host-hangar_oidc=${flow}` });
-    if (replay) await call(`${name}-replayed`, "GET", `${back.pathname}${back.search}`, undefined, { ...anon, cookie: `__Host-hangar_oidc=${flow}` });
-    return cookieOf(`${name}-callback`, "__Host-hangar_session");
+    await call(`${name}-callback`, "GET", `${back.pathname}${back.search}`, undefined, { ...anon, cookie: `__Host-islet_oidc=${flow}` });
+    if (replay) await call(`${name}-replayed`, "GET", `${back.pathname}${back.search}`, undefined, { ...anon, cookie: `__Host-islet_oidc=${flow}` });
+    return cookieOf(`${name}-callback`, "__Host-islet_session");
   };
   const oidcSession = await oidc("oidc", true);
   remember("oidcSession", oidcSession);
@@ -900,7 +900,7 @@ async function phaseFour(): Promise<void> {
   idp.tamper = { claims: { aud: `${username}-other-client` } };
   await oidc("oidc-tampered");
   idp.tamper = {};
-  const asOidc = { authorization: "", cookie: `__Host-hangar_session=${oidcSession}` };
+  const asOidc = { authorization: "", cookie: `__Host-islet_session=${oidcSession}` };
   const oidcView = await call("oidc-session-view", "GET", "/v1/auth/session", undefined, asOidc);
   remember("oidcCsrf", oidcView.csrf);
   users.add(String((oidcView.user as { id?: string } | undefined)?.id ?? username));
@@ -914,8 +914,8 @@ async function phaseFour(): Promise<void> {
   await call("oidc-bearer-audience", "GET", "/v1/me", undefined, { authorization: `Bearer ${consoleAudience}` });
   // A change without the CSRF token, then with it, then signing out.
   await call("csrf-missing", "POST", "/v1/me/tokens", { name: `${displayName} ${email}` }, asOidc);
-  await call("csrf-wrong", "POST", "/v1/me/tokens", { name: `${displayName} ${email}` }, { ...asOidc, "x-hangar-csrf": LEAK_SECRETS.session });
-  await call("oidc-logout", "DELETE", "/v1/auth/session", undefined, { ...asOidc, "x-hangar-csrf": minted.oidcCsrf ?? "" });
+  await call("csrf-wrong", "POST", "/v1/me/tokens", { name: `${displayName} ${email}` }, { ...asOidc, "x-islet-csrf": LEAK_SECRETS.session });
+  await call("oidc-logout", "DELETE", "/v1/auth/session", undefined, { ...asOidc, "x-islet-csrf": minted.oidcCsrf ?? "" });
   await call("oidc-after-logout", "GET", "/v1/me", undefined, asOidc);
 
   // Invites and local accounts: made by an admin with the person's name and email, accepted with a password.
@@ -937,20 +937,20 @@ async function phaseFour(): Promise<void> {
   // The same with no content-length (round 4): refused partway through the body, and logged after the connection is gone.
   await call("login-huge-chunked", "POST", "/v1/auth/login", { username: email, password: LEAK_SECRETS.secretValue.repeat(Math.ceil((2 * 1024 * 1024) / LEAK_SECRETS.secretValue.length)) }, { ...anon, "transfer-encoding": "chunked" });
   await call("session-long-password", "POST", "/v1/auth/session", { provider: "password", username: email, password: LEAK_SECRETS.secretValue.repeat(Math.ceil((64 * 1024) / LEAK_SECRETS.secretValue.length)) }, anon);
-  await call("forge-two-flows", "GET", `/v1/oauth/callback?state=${LEAK_SECRETS.session}&code=${encodeURIComponent(email)}`, undefined, { authorization: "", cookie: `__Host-hangar_oauth=${LEAK_SECRETS.secretValue}; __Host-hangar_oauth=${LEAK_SECRETS.session}` });
+  await call("forge-two-flows", "GET", `/v1/oauth/callback?state=${LEAK_SECRETS.session}&code=${encodeURIComponent(email)}`, undefined, { authorization: "", cookie: `__Host-islet_oauth=${LEAK_SECRETS.secretValue}; __Host-islet_oauth=${LEAK_SECRETS.session}` });
   for (const [name, status] of [["invite-elsewhere", "409"], ["invite-reset", "201"], ["login-huge", "413"], ["login-huge-chunked", "413"], ["session-long-password", "400"], ["forge-two-flows", "302"]] as const) {
     if (!responses[name]?.startsWith(`${status} `)) throw new Error(`${name} answered ${responses[name]?.slice(0, 600)}`);
   }
-  remember("inviteSession", cookieOf("invite-accept", "__Host-hangar_session"));
+  remember("inviteSession", cookieOf("invite-accept", "__Host-islet_session"));
   users.add(LOCAL_USER);
   await call("password-wrong", "POST", "/v1/auth/session", { provider: "password", username: LOCAL_USER, password: `${LEAK_SECRETS.secretValue}-wrong` }, anon);
   await call("password-unknown-user", "POST", "/v1/auth/session", { provider: "password", username: email, password: LEAK_SECRETS.secretValue }, anon);
   await call("password-right", "POST", "/v1/auth/session", { provider: "password", username: LOCAL_USER, password: LEAK_SECRETS.secretValue, remember: true }, anon);
-  const localSession = cookieOf("password-right", "__Host-hangar_session");
+  const localSession = cookieOf("password-right", "__Host-islet_session");
   remember("localSession", localSession);
-  const localView = await call("password-session-view", "GET", "/v1/auth/session", undefined, { authorization: "", cookie: `__Host-hangar_session=${localSession}` });
+  const localView = await call("password-session-view", "GET", "/v1/auth/session", undefined, { authorization: "", cookie: `__Host-islet_session=${localSession}` });
   remember("localCsrf", localView.csrf);
-  const asLocal = { authorization: "", cookie: `__Host-hangar_session=${localSession}`, "x-hangar-csrf": minted.localCsrf ?? "" };
+  const asLocal = { authorization: "", cookie: `__Host-islet_session=${localSession}`, "x-islet-csrf": minted.localCsrf ?? "" };
 
   // Sharing: with the local account, with someone unknown (named by their email), with an org; listed, used, removed.
   const shared = String((await call("create-share-env", "POST", "/v1/environments", { template: "default", name: NAMES.shareEnv, labels: { task: NAMES.label } })).envId);
@@ -1052,8 +1052,8 @@ async function phaseFour(): Promise<void> {
   await call("gw-run-socket", "GET", path(NAMES.gwEnv, ":run"), undefined, { connection: "Upgrade", upgrade: "websocket", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13" });
   await call("gw-rename", "PATCH", path(NAMES.gwEnv), { name: NAMES.gwRenamed });
   // Two session cookies, two sign-in flow cookies: refused, neither taken.
-  await call("cookie-twice", "GET", "/v1/me", undefined, { authorization: "", cookie: `__Host-hangar_session=hgc_${LEAK_SECRETS.session}; __Host-hangar_session=hgc_${LEAK_SECRETS.secretValue}` });
-  await call("oidc-two-flows", "GET", `/v1/auth/oidc/callback?code=${encodeURIComponent(email)}&state=${encodeURIComponent(displayName)}`, undefined, { authorization: "", cookie: `__Host-hangar_oidc=${LEAK_SECRETS.secretValue}; __Host-hangar_oidc=${LEAK_SECRETS.session}` });
+  await call("cookie-twice", "GET", "/v1/me", undefined, { authorization: "", cookie: `__Host-islet_session=hgc_${LEAK_SECRETS.session}; __Host-islet_session=hgc_${LEAK_SECRETS.secretValue}` });
+  await call("oidc-two-flows", "GET", `/v1/auth/oidc/callback?code=${encodeURIComponent(email)}&state=${encodeURIComponent(displayName)}`, undefined, { authorization: "", cookie: `__Host-islet_oidc=${LEAK_SECRETS.secretValue}; __Host-islet_oidc=${LEAK_SECRETS.session}` });
   providers.forEnv = forEnv;
   // Each reached the path it is here for, not an earlier refusal.
   for (const [name, status] of [["gw-run", "503"], ["gw-run-socket", "503"], ["gw-rename", "200"], ["cookie-twice", "401"], ["oidc-two-flows", "302"]] as const) {
@@ -1404,7 +1404,7 @@ beforeAll(async () => {
   // The gateway, as its own process: a token in the query (it becomes a cookie), a rejected one, an upgrade to a runtime that is down.
   const port = gatewayPort;
   const config = join(dir, "gateway.yaml");
-  writeFileSync(config, JSON.stringify({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url, hostSuffix: PREVIEW_SUFFIX } }));
+  writeFileSync(config, JSON.stringify({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url, hostSuffix: PREVIEW_SUFFIX } }));
   gateway = spawn(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), "gateway", "start", "--config", config], { env: { ...process.env, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url }, stdio: ["ignore", "ignore", "pipe"] });
   gateway.stderr!.on("data", (chunk: Buffer) => gatewayLines.push(...String(chunk).split("\n").filter(Boolean)));
   gatewayUrl = `http://127.0.0.1:${port}`;
@@ -1416,7 +1416,7 @@ beforeAll(async () => {
   control = startControl({
     port: 0,
     hostname: "127.0.0.1",
-    verify: assertionVerifier({ issuer: "https://hangar.test", audience: controlEnv, keys: broker.broker.signer.jwks.keys }),
+    verify: assertionVerifier({ issuer: "https://islet.test", audience: controlEnv, keys: broker.broker.signer.jwks.keys }),
     env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir },
     cwd: dir,
     shell: "/bin/sh",
@@ -1464,9 +1464,9 @@ beforeAll(async () => {
   // A browser's query token opens a runtime at its own hostname; at a path (the last) only a header's does.
   const echoHost = `env-leak--echo.${PREVIEW_SUFFIX}:${gatewayPort}`;
   for (const [name, path, host] of [
-    ["gateway-query-token", `/${homePath}?hangar_token=${jwt}`, echoHost],
-    ["gateway-bad-token", `/?hangar_token=${LEAK_SECRETS.googleOauth}`, echoHost],
-    ["gateway-path-query-token", `/e/env-leak/echo/${homePath}?hangar_token=${jwt}`, `127.0.0.1:${gatewayPort}`],
+    ["gateway-query-token", `/${homePath}?islet_token=${jwt}`, echoHost],
+    ["gateway-bad-token", `/?islet_token=${LEAK_SECRETS.googleOauth}`, echoHost],
+    ["gateway-path-query-token", `/e/env-leak/echo/${homePath}?islet_token=${jwt}`, `127.0.0.1:${gatewayPort}`],
   ] as const) {
     responses[name] = await new Promise<string>((resolve, reject) => {
       const req = request({ host: "127.0.0.1", port: gatewayPort, path, headers: { host, "user-agent": userAgent, "x-forwarded-for": ipv4 } }, (res) => {
@@ -1479,7 +1479,7 @@ beforeAll(async () => {
     });
   }
   await new Promise<void>((resolve) => {
-    const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/?hangar_token=${jwt}`, { headers: { host: echoHost, "x-forwarded-for": ipv6 } });
+    const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/?islet_token=${jwt}`, { headers: { host: echoHost, "x-forwarded-for": ipv6 } });
     socket.on("error", () => resolve());
     socket.on("unexpected-response", () => resolve());
     socket.on("open", () => (socket.close(), resolve()));
@@ -1536,7 +1536,7 @@ async function previews(envId: string): Promise<void> {
   const previewWs = new WebSocketServer({ server: previewApp });
   previewWs.on("connection", (socket) => socket.on("message", (data) => socket.send(`${NAMES.previewAnswer} ${String(data)}`)));
   // An app that answers an upgrade with a cookie for every preview, the gateway's cookie name and its verdict header.
-  previewWs.on("headers", (headers) => headers.push(`Set-Cookie: ${NAMES.previewCookie}=${email}; Domain=${PREVIEW_SUFFIX}`, `Set-Cookie: hangar_token=${username}`, "X-Hangar-Gateway: token-rejected"));
+  previewWs.on("headers", (headers) => headers.push(`Set-Cookie: ${NAMES.previewCookie}=${email}; Domain=${PREVIEW_SUFFIX}`, `Set-Cookie: islet_token=${username}`, "X-Islet-Gateway: token-rejected"));
   await new Promise<void>((resolve) => previewApp!.listen(0, "127.0.0.1", resolve));
   previewPort = (previewApp.address() as { port: number }).port;
   previewClosedPort = await freePort();
@@ -1548,7 +1548,7 @@ async function previews(envId: string): Promise<void> {
   await call("port-list", "GET", ports(NAMES.rvRenamed));
   const link = await call("port-link", "POST", ports(NAMES.rvRenamed, `/${previewPort}/links`), { expiresIn: "2h" });
   const linkUrl = new URL(String(link.url));
-  controlIds.previewLink = linkUrl.searchParams.get("hangar_link")!;
+  controlIds.previewLink = linkUrl.searchParams.get("islet_link")!;
   await call("port-link-too-long", "POST", ports(NAMES.rvRenamed, `/${previewPort}/links`), { expiresIn: "30d" });
   await call("port-link-private", "POST", ports(NAMES.rvRenamed, `/${previewClosedPort}/links`), {});
   await call("port-connect", "POST", `/v1/environments/${encodeURIComponent(NAMES.rvRenamed)}:connect`, { runtime: `p${previewPort}` });
@@ -1572,26 +1572,26 @@ async function previews(envId: string): Promise<void> {
       req.end(body);
     });
   const query = `${NAMES.previewQuery}=${encodeURIComponent(email)}`;
-  await viaHost("preview-link", previewPort, `${linkUrl.pathname}${NAMES.previewPath}${homePath}?${query}&hangar_link=${controlIds.previewLink}`, { cookie: `${NAMES.previewCookie}=${displayName}` }, `${NAMES.previewBody} ${email} ${repoUrl}`);
-  const linkCookie = /hangar_link=[^;]+/.exec(responses["preview-link"]!)?.[0];
+  await viaHost("preview-link", previewPort, `${linkUrl.pathname}${NAMES.previewPath}${homePath}?${query}&islet_link=${controlIds.previewLink}`, { cookie: `${NAMES.previewCookie}=${displayName}` }, `${NAMES.previewBody} ${email} ${repoUrl}`);
+  const linkCookie = /islet_link=[^;]+/.exec(responses["preview-link"]!)?.[0];
   if (!linkCookie) throw new Error(`the share link's visit set no cookie: ${responses["preview-link"]!.slice(0, 600)}`);
   await viaHost("preview-link-cookie", previewPort, `/${NAMES.previewPath}?${query}`, { cookie: `${linkCookie}; ${NAMES.previewCookie}=${username}`, accept: "text/html" });
-  await viaHost("preview-link-madeup", previewPort, `/${NAMES.previewPath}?hangar_link=${LEAK_SECRETS.previewLink}`, { accept: "text/html" });
-  await viaHost("preview-private-host", previewPort, `/${NAMES.previewPath}?${query}`, { "x-hangar-token": token });
+  await viaHost("preview-link-madeup", previewPort, `/${NAMES.previewPath}?islet_link=${LEAK_SECRETS.previewLink}`, { accept: "text/html" });
+  await viaHost("preview-private-host", previewPort, `/${NAMES.previewPath}?${query}`, { "x-islet-token": token });
   await viaHost("preview-no-token", previewPort, `/${NAMES.previewPath}?${query}`, { accept: "text/html" });
-  await viaHost("preview-closed", previewClosedPort, `/${NAMES.previewPath}?${query}`, { "x-hangar-token": closedToken, accept: "text/html" });
+  await viaHost("preview-closed", previewClosedPort, `/${NAMES.previewPath}?${query}`, { "x-islet-token": closedToken, accept: "text/html" });
   // A page on another origin posting with the visitor's cookie.
   await viaHost("preview-cross-origin", previewPort, `/${NAMES.previewPath}`, { cookie: linkCookie, origin: `https://${NAMES.previewPath}.example.org` }, email);
   // The same page naming itself in X-Forwarded-Host, which the gateway never takes for the request's origin.
   await viaHost("preview-cross-origin-xfh", previewPort, `/${NAMES.previewPath}`, { cookie: linkCookie, origin: `https://${NAMES.previewPath}.example.org`, "x-forwarded-host": `${NAMES.previewPath}.example.org` }, email);
-  await viaHost("preview-private-query", previewPort, `/${NAMES.previewPath}${homePath}?${query}&hangar_token=${token}`, {}, `${NAMES.previewBody} ${email}`);
+  await viaHost("preview-private-query", previewPort, `/${NAMES.previewPath}${homePath}?${query}&islet_token=${token}`, {}, `${NAMES.previewBody} ${email}`);
   // With host routing, a preview at the gateway's path is no route at all.
-  const atPath = await fetch(`${gatewayUrl}/e/${envId}/p${previewPort}/${NAMES.previewPath}${homePath}?${query}&hangar_token=${token}`, { method: "POST", headers: personalHeaders, body: `${NAMES.previewBody} ${email}` });
+  const atPath = await fetch(`${gatewayUrl}/e/${envId}/p${previewPort}/${NAMES.previewPath}${homePath}?${query}&islet_token=${token}`, { method: "POST", headers: personalHeaders, body: `${NAMES.previewBody} ${email}` });
   responses["preview-private-path"] = `${atPath.status} ${await atPath.text()}`;
   responses["preview-app-saw"] = JSON.stringify(previewAppSaw);
   responses["preview-ws"] = await new Promise<string>((resolve) => {
-    const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/${NAMES.previewPath}?${query}`, { headers: { ...personalHeaders, host: `${envId}--p${previewPort}.${PREVIEW_SUFFIX}:${gatewayPort}`, "x-hangar-token": token } });
-    socket.on("upgrade", (res) => (responses["preview-ws-upgrade"] = JSON.stringify({ "set-cookie": res.headers["set-cookie"], gateway: res.headers["x-hangar-gateway"] })));
+    const socket = new WebSocket(`ws://127.0.0.1:${gatewayPort}/${NAMES.previewPath}?${query}`, { headers: { ...personalHeaders, host: `${envId}--p${previewPort}.${PREVIEW_SUFFIX}:${gatewayPort}`, "x-islet-token": token } });
+    socket.on("upgrade", (res) => (responses["preview-ws-upgrade"] = JSON.stringify({ "set-cookie": res.headers["set-cookie"], gateway: res.headers["x-islet-gateway"] })));
     socket.on("open", () => socket.send(`${NAMES.previewWsWord} ${email} ${ipv4}`));
     socket.on("message", (data) => (socket.close(), resolve(String(data))));
     socket.on("error", (error) => resolve(`error ${error.message}`));
@@ -1968,7 +1968,7 @@ describe("leak test: secrets and personal data", () => {
     expect(webhookBodies.some((body) => body.includes('"env.deleted"'))).toBe(true);
     expect(brokerLogger.text()).toContain("A webhook delivery failed");
     expect(brokerLogger.lines.find((line) => line.includes('"msg":"Request failed"') && line.includes("could not store wh-"))).toBeDefined();
-    expect(metricsText).toContain("hangar_webhook_deliveries");
+    expect(metricsText).toContain("islet_webhook_deliveries");
     expect(heads["oidc-callback"]?.location).toBe(`/environments/${environmentName}`);
     expect(heads["oidc-replayed"]?.location).toStartWith("/?signin_error=");
     expect(heads["oidc-tampered-callback"]?.location).toStartWith("/?signin_error=");
@@ -2007,7 +2007,7 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["preview-ws"]).toBe(`${NAMES.previewAnswer} ${NAMES.previewWsWord} ${email} ${ipv4}`);
     expect(responses["port-close-again"]).toMatch(/^404 /);
     expect(gatewayLines.join("\n")).toContain("Gateway found nothing listening on a preview's port");
-    expect(collector.spans.filter((span) => span.service === "islet-gateway" && span.attributes["hangar.runtime"] === "preview").length).toBeGreaterThan(5);
+    expect(collector.spans.filter((span) => span.service === "islet-gateway" && span.attributes["islet.runtime"] === "preview").length).toBeGreaterThan(5);
     if (dockerOk) {
       // The local server ran as the person, with their home in its data path, and answered as them.
       expect(localLines.filter((line) => !line.startsWith("{")).join("\n")).toContain(homePath);
@@ -2205,7 +2205,7 @@ describe("leak test: billing (cloud mode, Paddle)", () => {
     const outside = await fetch(`${paddle.url}/transactions`, {
       method: "POST",
       headers: { authorization: `Bearer ${LEAK_SECRETS.paddleKey}`, "paddle-version": "1", "content-type": "application/json" },
-      body: JSON.stringify({ items: [{ price_id: "pri_01leakyear", quantity: 1 }], custom_data: { hangar_org: "org_01leaknosuchorg" } }),
+      body: JSON.stringify({ items: [{ price_id: "pri_01leakyear", quantity: 1 }], custom_data: { islet_org: "org_01leaknosuchorg" } }),
     });
     const dashboard = await paddle.completeCheckout(((await outside.json()) as { data: { checkout: { url: string } } }).data.checkout.url, buyer);
     const listed = await root("conflicts", "GET", "/v1/billing/conflicts");

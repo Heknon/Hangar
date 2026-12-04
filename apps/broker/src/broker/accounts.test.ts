@@ -44,7 +44,7 @@ async function setup(options: Parameters<typeof testBroker>[0] = {}) {
 describe("sign-in and sessions", () => {
   it("logs in with a password, authenticates the session everywhere, and logs out", async () => {
     const t = await setup();
-    const wellKnown = await t.anon<{ auth: { kind: string; password: boolean } }>("GET", "/.well-known/hangar");
+    const wellKnown = await t.anon<{ auth: { kind: string; password: boolean } }>("GET", "/.well-known/islet");
     expect(wellKnown.body.auth).toEqual({ kind: "token", password: true });
 
     const login = await t.anon<LoginResponse>("POST", "/v1/auth/login", { username: "carol", password: "carol-pass" });
@@ -124,16 +124,16 @@ describe("sign-in and sessions", () => {
     closers.push(plain.close);
     const off = await plain.as(undefined)("POST", "/v1/auth/login", { username: "carol", password: "carol-pass" });
     expect([off.status, off.body.error?.code]).toEqual([404, "not_found"]);
-    expect((await plain.as(undefined)<{ auth: { password: boolean } }>("GET", "/.well-known/hangar")).body.auth.password).toBe(false);
+    expect((await plain.as(undefined)<{ auth: { password: boolean } }>("GET", "/.well-known/islet")).body.auth.password).toBe(false);
   });
 });
 
 describe("the path to go back to after signing in", () => {
-  const PUBLIC = "https://hangar.test";
+  const PUBLIC = "https://islet.test";
   /** Where a browser goes from a redirect to `location`, from any page of the console: this origin, or it is not safe. */
   const staysHome = (location: string) => {
     if (location.startsWith("//") || location.startsWith("/\\")) return false;
-    return ["https://hangar.test/", "https://hangar.test/a/b/", "https://hangar.test/v1/auth/oidc/callback?x=1"].every((from) => new URL(location, from).origin === PUBLIC);
+    return ["https://islet.test/", "https://islet.test/a/b/", "https://islet.test/v1/auth/oidc/callback?x=1"].every((from) => new URL(location, from).origin === PUBLIC);
   };
 
   it("is never another origin after dot segments are resolved (round 2, R3)", () => {

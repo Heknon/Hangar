@@ -27,7 +27,7 @@ import type { PaymentEvent, PaymentProvider, RefundOutcome, SubscriptionState } 
  * org; a second live subscription for an org, one no checkout of Hangar's made, or one for a deleted org is
  * recorded in `billing_conflicts` for an operator and changes nothing.
  */
-(globalThis as Record<symbol, unknown>)[Symbol.for("hangar.billing.loaded")] = true;
+(globalThis as Record<symbol, unknown>)[Symbol.for("islet.billing.loaded")] = true;
 
 const DAY = 86_400_000;
 /** How long an org's plan is reused before it is read again; a webhook or a seat change clears it at once. */

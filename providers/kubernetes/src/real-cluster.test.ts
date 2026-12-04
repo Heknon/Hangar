@@ -51,7 +51,7 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
     const results = await runConformance(client, { spec: spec(), runtimes: [{ name: "echo" }], timeoutMs: 300_000, log });
     expect(results.filter((r) => !r.ok)).toEqual([]);
     // Deleting an environment deletes its disk: the PVC goes once its pod has (pvc-protection).
-    const disks = async () => ((await kube.request("GET", `${paths.pvcs(namespace)}`)).items ?? []).filter((p) => p.metadata.labels?.["hangar.dev/role"] === "disk").map((p) => p.metadata.name);
+    const disks = async () => ((await kube.request("GET", `${paths.pvcs(namespace)}`)).items ?? []).filter((p) => p.metadata.labels?.["islet.dev/role"] === "disk").map((p) => p.metadata.name);
     for (let i = 0; i < 30 && (await disks()).length; i++) await new Promise((r) => setTimeout(r, 2000));
     expect(await disks()).toEqual([]);
   }, 600_000);
@@ -186,7 +186,7 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
     expect(can("create", "deployments")).toBe("no");
     expect(can("delete", "configmaps")).toBe("no");
     expect(can("list", "pods", "-n", "kube-system")).toBe("no");
-    const pod = execFileSync("kubectl", ["--kubeconfig", join(dir, "config"), "get", "pods", "-l", "hangar.dev/app=site", "-o", "jsonpath={.items[0].metadata.name}"], { encoding: "utf8" });
+    const pod = execFileSync("kubectl", ["--kubeconfig", join(dir, "config"), "get", "pods", "-l", "islet.dev/app=site", "-o", "jsonpath={.items[0].metadata.name}"], { encoding: "utf8" });
     expect(execFileSync("kubectl", ["--kubeconfig", join(dir, "config"), "exec", pod, "--", "cat", "/w/index.html"], { encoding: "utf8" }).trim()).toBe("zone-ok");
 
     // Released: the app's objects are gone, the team's own objects are not.
@@ -217,7 +217,7 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
     try {
       expect(ns).toMatch(/^hz-/);
       const nsObject = await adminKube.request("GET", `/api/v1/namespaces/${ns}`);
-      expect(nsObject.metadata.labels).toMatchObject({ "hangar.dev/zone": zoneId, "pod-security.kubernetes.io/enforce": "baseline" });
+      expect(nsObject.metadata.labels).toMatchObject({ "islet.dev/zone": zoneId, "pod-security.kubernetes.io/enforce": "baseline" });
       const quota = await adminKube.request("GET", `/api/v1/namespaces/${ns}/resourcequotas/islet-zone-${zoneId}`);
       expect((quota as unknown as { spec: { hard: Record<string, string> } }).spec.hard).toMatchObject({ "limits.cpu": "1", pods: "4" });
       // The environment runs elsewhere: no egress policy for a pod that is not in this cluster.
@@ -263,7 +263,7 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
       writeFileSync(join(dir, "config"), credentials.kubeconfig);
       const kubectl = (...args: string[]) => execFileSync("kubectl", ["--kubeconfig", join(dir, "config"), ...args], { encoding: "utf8" }).trim();
       expect(kubectl("config", "view", "--minify", "-o", "jsonpath={.contexts[0].context.namespace}")).toBe(ns);
-      const pod = kubectl("get", "pods", "-l", "hangar.dev/app=site", "-o", "jsonpath={.items[0].metadata.name}");
+      const pod = kubectl("get", "pods", "-l", "islet.dev/app=site", "-o", "jsonpath={.items[0].metadata.name}");
       expect(kubectl("exec", pod, "--", "cat", "/w/index.html")).toBe("dynamic-ok");
       expect(() => kubectl("get", "pods", "-n", namespace)).toThrow();
 

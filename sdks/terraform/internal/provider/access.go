@@ -144,9 +144,9 @@ func (r *shareResource) ImportState(ctx context.Context, req resource.ImportStat
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("with"), with)...)
 }
 
-// ---- hangar_org ------------------------------------------------------------------------------------------
+// ---- islet_org ------------------------------------------------------------------------------------------
 
-// orgResource is hangar_org: an org, which its creator owns.
+// orgResource is islet_org: an org, which its creator owns.
 type orgResource struct{ configured }
 
 type orgModel struct {

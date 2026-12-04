@@ -754,14 +754,14 @@ export class Broker {
     const zoneAttributes = (_method: string, args: unknown[]): Attributes => {
       const env = args[0] as { envId?: unknown } | undefined;
       return {
-        ...(typeof env?.envId === "string" ? { "hangar.env_id": env.envId } : {}),
-        ...(typeof args[1] === "string" && args[1].startsWith("z-") ? { "hangar.zone_id": args[1] } : {}),
+        ...(typeof env?.envId === "string" ? { "islet.env_id": env.envId } : {}),
+        ...(typeof args[1] === "string" && args[1].startsWith("z-") ? { "islet.zone_id": args[1] } : {}),
       };
     };
     traceMethods(this.zones, "zone", ["request", "resize", "extend", "touch", "deploy", "removeApp", "release", "decide", "tick"], zoneAttributes);
     // The reason is set as an attribute only once it is known to be one of the reasons: before validation it is whatever the caller sent.
     traceMethods(this.snapshots, "snapshot", ["upload", "restoreFor", "prune"], (method, args) =>
-      method === "upload" ? { "hangar.snapshot.reason": SNAPSHOT_REASONS.has(String(args[1])) ? String(args[1]) : "invalid", "hangar.snapshot.bytes": (args[2] as Buffer).length } : {},
+      method === "upload" ? { "islet.snapshot.reason": SNAPSHOT_REASONS.has(String(args[1])) ? String(args[1]) : "invalid", "islet.snapshot.bytes": (args[2] as Buffer).length } : {},
     );
     traceMethods(this.forges, "forges", ["refreshDue"]);
     const { background } = config;

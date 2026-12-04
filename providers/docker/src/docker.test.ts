@@ -373,7 +373,7 @@ describe("docker provider with a fake runner", () => {
 
   it("copies the assertion config into inputs.json on create and start, never into labels", async () => {
     const { client, calls, containers } = setup();
-    const assertion = { issuer: "https://hangar.internal", jwksUrl: "https://hangar.internal/.well-known/jwks.json" };
+    const assertion = { issuer: "https://islet.internal", jwksUrl: "https://islet.internal/.well-known/jwks.json" };
     const { envId } = await client.call("create", { ...createRequest, assertion });
     const inputs = () => JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!);
     expect(inputs().assertion).toEqual(assertion);
@@ -408,26 +408,26 @@ describe("docker provider with a fake runner", () => {
 
   it("copies the environment's broker credential into inputs.json, never into labels", async () => {
     const { client, calls, containers } = setup();
-    const { envId } = await client.call("create", { ...createRequest, hangar: { url: "https://hangar.internal", token: "hgv_one" } });
+    const { envId } = await client.call("create", { ...createRequest, hangar: { url: "https://islet.internal", token: "hgv_one" } });
     const inputs = () => JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!);
-    expect(inputs().hangar).toEqual({ url: "https://hangar.internal", token: "hgv_one" });
+    expect(inputs().hangar).toEqual({ url: "https://islet.internal", token: "hgv_one" });
     expect(JSON.stringify(containers.get(`hangar-${envId}`)!.labels)).not.toContain("hgv_");
     await client.call("pause", { envId });
-    await client.call("resume", { envId, hangar: { url: "https://hangar.internal", token: "hgv_two" } });
+    await client.call("resume", { envId, hangar: { url: "https://islet.internal", token: "hgv_two" } });
     expect(inputs().hangar.token).toBe("hgv_two");
   });
 
   it("keeps the create's context on a start that gives none, and each field a start does not give", async () => {
     const { client, calls } = setup();
     const inputs = () => JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!);
-    const { envId } = await client.call("create", { ...createRequest, context: { name: "my-app", url: "https://hangar.internal" } });
-    expect(inputs().context).toMatchObject({ name: "my-app", url: "https://hangar.internal" });
+    const { envId } = await client.call("create", { ...createRequest, context: { name: "my-app", url: "https://islet.internal" } });
+    expect(inputs().context).toMatchObject({ name: "my-app", url: "https://islet.internal" });
     await client.call("pause", { envId });
     await client.call("resume", { envId });
-    expect(inputs().context).toMatchObject({ name: "my-app", url: "https://hangar.internal" });
+    expect(inputs().context).toMatchObject({ name: "my-app", url: "https://islet.internal" });
     await client.call("pause", { envId });
     await client.call("resume", { envId, context: { name: "renamed" } });
-    expect(inputs().context).toMatchObject({ name: "renamed", url: "https://hangar.internal" });
+    expect(inputs().context).toMatchObject({ name: "renamed", url: "https://islet.internal" });
   });
 
   it("start without secrets works when none are declared", async () => {

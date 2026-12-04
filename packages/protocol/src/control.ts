@@ -34,7 +34,7 @@ export type ControlChannel = keyof typeof CONTROL_CHANNELS;
  * checks assertions against do not hold the signer's) or `busy` (503). It passes through the gateway, so a client
  * can tell the runtime's answer from one written by something in front of the gateway.
  */
-export const CONTROL_HEADER = "x-hangar-control";
+export const CONTROL_HEADER = "x-islet-control";
 export type ControlVerdict = "assertion-rejected" | "busy";
 
 /** The largest frame either side sends or accepts, payload and channel byte together. */

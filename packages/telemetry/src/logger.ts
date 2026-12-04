@@ -29,7 +29,7 @@ export interface LoggerOptions {
   now?: () => Date;
   /**
    * `telemetry` (default): JSON lines that leave the process, so only allow-listed fields are kept, user
-   * ids are pseudonyms and the `error` text is scrubbed. `local`: `hangar: …` lines for a person reading
+   * ids are pseudonyms and the `error` text is scrubbed. `local`: `islet: …` lines for a person reading
    * the logs of their own environment. Platform log shipping (docker logs, kubectl logs into Loki) collects
    * these too, so they keep only the message, the step and the error, with secrets and home paths removed.
    */
@@ -64,7 +64,7 @@ export function createLogger(options: LoggerOptions): Logger {
           const record = all as Record<string, unknown>;
           const step = typeof record.step === "string" ? ` [${redactSecrets(record.step)}]` : "";
           const detail = record.error === undefined ? "" : `: ${scrubHomes(redactSecrets(safeString(record.error)))}`;
-          write(`hangar:${step} ${redactSecrets(message)}${detail}`);
+          write(`islet:${step} ${redactSecrets(message)}${detail}`);
           return;
         }
         const { kept, dropped } = telemetryFields(all);

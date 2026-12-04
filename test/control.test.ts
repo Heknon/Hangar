@@ -122,7 +122,7 @@ async function system(client: ProviderClient, spec: object, runtimes: string[]):
     reaper: false,
     logger: silentLogger,
   });
-  const gatewayConfig = GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url } });
+  const gatewayConfig = GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url } });
   const it: System = {
     broker,
     gateway: await startGateway(gatewayConfig, { logger: silentLogger }),
@@ -344,18 +344,18 @@ function checks(label: string, setup: () => Promise<System>, expected: Checks) {
       expect(url).toBe(`${s.gateway.url.replace("0.0.0.0", "127.0.0.1")}/e/${s.env.envId}/p8080/`);
       const connected = await alice<{ endpoints: { token: string }[] }>("POST", `/v1/environments/${s.env.envId}:connect`, { runtime: "p8080" });
       const token = connected.body.endpoints[0]!.token;
-      const seen = (await (await fetch(`${url}islet-request?hangar_token=${token}`)).json()) as { headers: Record<string, string> };
-      expect(seen.headers).toMatchObject({ host: "localhost:8080", "x-hangar-user": "alice" });
-      const echoed = await fetch(url, { method: "POST", headers: { "x-hangar-token": token }, body });
+      const seen = (await (await fetch(`${url}islet-request?islet_token=${token}`)).json()) as { headers: Record<string, string> };
+      expect(seen.headers).toMatchObject({ host: "localhost:8080", "x-islet-user": "alice" });
+      const echoed = await fetch(url, { method: "POST", headers: { "x-islet-token": token }, body });
       expect(Buffer.from(await echoed.arrayBuffer()).equals(body)).toBe(true);
-      expect(await echoOver(url.replace(/^http/, "ws"), { "x-hangar-token": token }, "through a preview")).toBe("through a preview");
+      expect(await echoOver(url.replace(/^http/, "ws"), { "x-islet-token": token }, "through a preview")).toBe("through a preview");
 
       // Refusals: no token, someone else, the control runtime's token, and a port that is not exposed.
       const none = await fetch(url);
-      expect([none.status, none.headers.get("x-hangar-gateway")]).toEqual([401, "token-rejected"]);
+      expect([none.status, none.headers.get("x-islet-gateway")]).toEqual([401, "token-rejected"]);
       expect((await api(s.broker.url, TOKENS.bob)("POST", `/v1/environments/${s.env.envId}:connect`, { runtime: "p8080" })).status).toBe(404);
       const control = (await alice<{ endpoints: { token: string }[] }>("POST", `/v1/environments/${s.env.envId}:connect`, { runtime: "control" })).body.endpoints[0]!.token;
-      expect((await fetch(url, { headers: { "x-hangar-token": control } })).status).toBe(401);
+      expect((await fetch(url, { headers: { "x-islet-token": control } })).status).toBe(401);
       expect((await alice("POST", `/v1/environments/${s.env.envId}:connect`, { runtime: "p8081" })).status).toBe(404);
       const own = await hangar(s, ["port", "preview", name(), "7022"]);
       expect(own.code).toBe(1);
@@ -364,8 +364,8 @@ function checks(label: string, setup: () => Promise<System>, expected: Checks) {
       // A port with nothing listening: the preview says so, and so does a forward.
       expect((await hangar(s, ["port", "preview", name(), "8099"])).code).toBe(0);
       const closedToken = (await alice<{ endpoints: { token: string }[] }>("POST", `/v1/environments/${s.env.envId}:connect`, { runtime: "p8099" })).body.endpoints[0]!.token;
-      const closed = await fetch(`${s.gateway.url.replace("0.0.0.0", "127.0.0.1")}/e/${s.env.envId}/p8099/`, { headers: { "x-hangar-token": closedToken } });
-      expect([closed.status, closed.headers.get("x-hangar-gateway")]).toEqual([502, "port-unavailable"]);
+      const closed = await fetch(`${s.gateway.url.replace("0.0.0.0", "127.0.0.1")}/e/${s.env.envId}/p8099/`, { headers: { "x-islet-token": closedToken } });
+      expect([closed.status, closed.headers.get("x-islet-gateway")]).toEqual([502, "port-unavailable"]);
 
       // Closed: no more tokens for it.
       expect((await hangar(s, ["port", "close", name(), "8080"])).code).toBe(0);

@@ -15,7 +15,7 @@ import { assertionVerifier, startControl, type ControlServer } from "./server.ts
  * the relay; the relay sees only ciphertext; a connection outlives the relay restarting.
  */
 
-const ISSUER = "https://hangar.test";
+const ISSUER = "https://islet.test";
 const dir = mkdtempSync(join(tmpdir(), "islet-network-"));
 let key: CryptoKey;
 let jwk: JWK;
@@ -35,12 +35,12 @@ function relay(port: number, upstreamOf: (envId: string) => string) {
     hostname: "127.0.0.1",
     fetch(request, srv) {
       const envId = new URL(request.url).pathname.split("/")[2]!;
-      const token = (request.headers.get("authorization") ?? "").replace(/^Bearer /, "") || (request.headers.get("x-hangar-token") ?? "");
+      const token = (request.headers.get("authorization") ?? "").replace(/^Bearer /, "") || (request.headers.get("x-islet-token") ?? "");
       return srv.upgrade(request, { data: { envId, token, queue: [] } }) ? undefined : new Response("no", { status: 400 });
     },
     websocket: {
       open(ws) {
-        const up = new WebSocket(upstreamOf(ws.data.envId), { headers: { "x-hangar-assertion": ws.data.token } } as never);
+        const up = new WebSocket(upstreamOf(ws.data.envId), { headers: { "x-islet-assertion": ws.data.token } } as never);
         up.binaryType = "arraybuffer";
         ws.data.up = up;
         up.onopen = () => {
@@ -310,7 +310,7 @@ describe("environment networks between two control runtimes", () => {
     const session = "c".repeat(24);
     const conn = openControl({
       url: `ws://127.0.0.1:${sides.get(B)!.control.port}`,
-      headers: { "x-hangar-assertion": token },
+      headers: { "x-islet-assertion": token },
       open: { type: "peer", session },
       handlers: {
         opened: () => conn.write(helloFrame(new Initiator({ s: generateKeys(), rs: Buffer.from(keysSeen.get(B)!, "base64url"), prologue: peerPrologue(session) }).write(Buffer.from(JSON.stringify({ port: echoPort }))))),
@@ -321,11 +321,11 @@ describe("environment networks between two control runtimes", () => {
     expect(error).toContain("not in a network with this one");
     // A person's token opens no peer channel, and a peer's token nothing else.
     let refused = "";
-    const person = openControl({ url: `ws://127.0.0.1:${sides.get(B)!.control.port}`, headers: { "x-hangar-assertion": await sign(B, "alice", "") }, open: { type: "peer", session }, handlers: { error: (e) => (refused = e.message) } });
+    const person = openControl({ url: `ws://127.0.0.1:${sides.get(B)!.control.port}`, headers: { "x-islet-assertion": await sign(B, "alice", "") }, open: { type: "peer", session }, handlers: { error: (e) => (refused = e.message) } });
     await person.closed;
     expect(refused).not.toBe("");
     let shell = "";
-    const asPeer = openControl({ url: `ws://127.0.0.1:${sides.get(B)!.control.port}`, headers: { "x-hangar-assertion": await sign(B, `env:${A}`) }, open: { type: "shell" }, handlers: { error: (e) => (shell = e.message) } });
+    const asPeer = openControl({ url: `ws://127.0.0.1:${sides.get(B)!.control.port}`, headers: { "x-islet-assertion": await sign(B, `env:${A}`) }, open: { type: "shell" }, handlers: { error: (e) => (shell = e.message) } });
     await asPeer.closed;
     expect(shell).toContain("only open a peer channel");
   });
@@ -376,7 +376,7 @@ describe("what a peer channel holds to", () => {
     const got: string[] = [];
     let conn = openControl({
       url: `ws://127.0.0.1:${sides.get(B)!.control.port}`,
-      headers: { "x-hangar-assertion": token },
+      headers: { "x-islet-assertion": token },
       open: { type: "peer", session },
       handlers: {
         opened: () => conn.write(helloFrame(initiator.write(Buffer.from(JSON.stringify({ port: echoPort }))))),
@@ -404,7 +404,7 @@ describe("what a peer channel holds to", () => {
       let error = "";
       conn = openControl({
         url: `ws://127.0.0.1:${sides.get(B)!.control.port}`,
-        headers: { "x-hangar-assertion": token },
+        headers: { "x-islet-assertion": token },
         open: { type: "peer", session, received: stream!.received },
         handlers: { stdout: (payload) => void stream!.receive(payload), error: (e) => (error = e.message) },
       });

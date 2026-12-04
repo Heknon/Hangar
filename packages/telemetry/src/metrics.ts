@@ -65,7 +65,7 @@ export function createMetrics(options: MetricsOptions): Metrics {
     resource: resourceFromAttributes({ "service.name": options.service, "service.version": options.version ?? ISLET_VERSION }),
     readers,
   });
-  const meter: Meter = provider.getMeter("hangar", ISLET_VERSION);
+  const meter: Meter = provider.getMeter("islet", ISLET_VERSION);
   const unitOf = (unit: string | undefined) => (unit ? { unit } : {});
   return {
     counter(name, description, unit) {

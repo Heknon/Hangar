@@ -59,10 +59,10 @@ Every delivery is a JSON object:
 
 ## Check the signature
 
-Every delivery carries an `X-Hangar-Signature` header:
+Every delivery carries an `X-Islet-Signature` header:
 
 ```text
-X-Hangar-Signature: t=1763630042,v1=5f2b9c...
+X-Islet-Signature: t=1763630042,v1=5f2b9c...
 ```
 
 `t` is when it was signed, in Unix seconds. `v1` is the hex HMAC-SHA256 of `<t>.<raw body>`, keyed with the webhook's secret. To accept a delivery:
@@ -76,13 +76,13 @@ The SDKs do all three:
 ```ts
 import { verifyWebhook } from "@islet/sdk";
 
-const event = verifyWebhook({ secret: process.env.ISLET_WEBHOOK_SECRET!, signature: request.headers.get("x-hangar-signature"), body: await request.text() });
+const event = verifyWebhook({ secret: process.env.ISLET_WEBHOOK_SECRET!, signature: request.headers.get("x-islet-signature"), body: await request.text() });
 ```
 
 ```python
 from hangar_sdk import verify_webhook
 
-event = verify_webhook(os.environ["ISLET_WEBHOOK_SECRET"], request.headers.get("X-Hangar-Signature"), request.body)
+event = verify_webhook(os.environ["ISLET_WEBHOOK_SECRET"], request.headers.get("X-Islet-Signature"), request.body)
 ```
 
 Both raise an error when the signature does not match or is too old. The repository has complete receivers with nothing but the standard library in TypeScript, Python and Go, in `examples/webhooks`.

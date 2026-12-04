@@ -373,7 +373,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
   const fillPool = async (template: string, shape: string, spec: ResolvedSpec, replicas: number, persistent: boolean) => {
     const pool = poolName(template, shape);
     await createOrKeep(paths.networkPolicies(ns), poolNetworkPolicy(pool, spec, config));
-    const members = (await listBy(paths.pods(ns), `${LABEL.managed}=true,${LABEL.role}=pool`)).filter((p) => p.metadata.annotations?.["hangar.dev/template"] === template);
+    const members = (await listBy(paths.pods(ns), `${LABEL.managed}=true,${LABEL.role}=pool`)).filter((p) => p.metadata.annotations?.["islet.dev/template"] === template);
     const drop = members.filter((p) => p.metadata.labels?.[LABEL.shape] !== shape || isPodDone(p));
     await Promise.all(drop.flatMap((p) => [remove(`${paths.pods(ns)}/${p.metadata.name}`), remove(`${paths.pvcs(ns)}/${diskName(p.metadata.name)}`)]));
     const live = members.filter((p) => !drop.includes(p) && !p.metadata.deletionTimestamp).length;
@@ -421,7 +421,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
 
   const capabilities = (): Capabilities => ({
     provider: { name: "kubernetes", version: VERSION },
-    protocols: ["hangar/1"],
+    protocols: ["islet/1"],
     supportedFields: SUPPORTED,
     connectKinds: ["ws"],
     maxResources: {},
@@ -639,7 +639,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       const kept = keepDisk && !sharedDisk ? env?.disk : undefined;
       if (kept) {
         // Kept disks leave the environment: no env-id label, so nothing sweeps them, but still marked as Hangar's.
-        await kube.request("PATCH", `${paths.pvcs(ns)}/${kept}`, { metadata: { labels: { [LABEL.envId]: null, "hangar.dev/kept-from": envId } } }, MERGE).catch((error: unknown) => {
+        await kube.request("PATCH", `${paths.pvcs(ns)}/${kept}`, { metadata: { labels: { [LABEL.envId]: null, "islet.dev/kept-from": envId } } }, MERGE).catch((error: unknown) => {
           if (!(error instanceof HangarError && error.code === "not_found")) throw error;
         });
       }

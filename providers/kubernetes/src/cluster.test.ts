@@ -23,7 +23,7 @@ const config = {
   bundleImagePullPolicy: "IfNotPresent" as const,
   networkProfiles: { open: { egress: ["0.0.0.0/0"] } },
   defaultNetworkProfile: "open",
-  gateway: { podSelector: { "hangar.dev/managed": "true" } },
+  gateway: { podSelector: { "islet.dev/managed": "true" } },
   warmPools: { warm: { replicas: 1 } },
 };
 const spec = (template?: string) =>

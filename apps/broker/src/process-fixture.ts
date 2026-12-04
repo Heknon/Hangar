@@ -22,7 +22,7 @@ if (process.argv[2] === "throw") {
 const broker = await testBroker({ logger, config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "password", label: "Hangar account" }] } } });
 const gateway = await startGateway(
   {
-    publicUrl: "https://hangar.test",
+    publicUrl: "https://islet.test",
     gatewaySecret: GATEWAY_SECRET,
     gateway: { brokerUrl: broker.url, listen: { host: "127.0.0.1", port: 0 }, hostSuffix: "gw.test", idleTimeoutMinutes: 60, activityIntervalSeconds: 30 },
     telemetry: { hashKey: "a-hash-key-of-sixteen", metrics: {} },

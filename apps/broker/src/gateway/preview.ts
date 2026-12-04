@@ -29,7 +29,7 @@ export type ChannelStream = Duplex & { failure?: ChannelError };
 export function previewChannel(upstream: URL, token: string, port: number, onBytes: (direction: "to_client" | "to_environment", n: number) => void): ChannelStream {
   const url = new URL(upstream);
   url.protocol = upstream.protocol === "https:" || upstream.protocol === "wss:" ? "wss:" : "ws:";
-  const socket = new WebSocket(url, { headers: { "x-hangar-assertion": token }, perMessageDeflate: false });
+  const socket = new WebSocket(url, { headers: { "x-islet-assertion": token }, perMessageDeflate: false });
   socket.binaryType = "nodebuffer";
   let opened = false;
   let ended = false;
@@ -95,7 +95,7 @@ export function previewChannel(upstream: URL, token: string, port: number, onByt
     response.resume();
     const status = response.statusCode ?? 0;
     // The runtime's own answer: its keys do not hold the broker's (an older bundle, which knows no preview tokens either), or it is full.
-    if (response.headers["x-hangar-control"] === "busy") fail(new ChannelError("busy", "the environment has too many connections opening at once"));
+    if (response.headers["x-islet-control"] === "busy") fail(new ChannelError("busy", "the environment has too many connections opening at once"));
     else if (status === 401) fail(new ChannelError("refused", "the environment's control runtime refused the preview's token: it may be older than previews; recreate the environment"));
     else fail(new ChannelError("unreachable", `the environment's control runtime answered ${status}`));
     socket.terminate();

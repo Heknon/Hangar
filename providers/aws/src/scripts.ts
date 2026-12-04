@@ -22,7 +22,7 @@ export const OUTPUT_CHUNK = 20_000;
 
 /**
  * islet-ssm-exec: opens a sealed request (seal.ts), runs it (only the helpers below, never an arbitrary
- * program), and prints the sealed answer as `HANGAR1 <parts> <first part>`; larger answers are kept in the spool
+ * program), and prints the sealed answer as `ISLET1 <parts> <first part>`; larger answers are kept in the spool
  * for `--chunk`. Requests too large for one command are staged with `--stage` and run with `--run`.
  */
 export const SSM_EXEC = `#!/usr/bin/env python3
@@ -87,25 +87,25 @@ def emit(rid, data):
     if len(parts) > 1:
         with open(os.path.join(SPOOL, rid + ".out"), "w") as f:
             f.write(text)
-    print("HANGAR1 %d %s" % (len(parts), parts[0]))
+    print("ISLET1 %d %s" % (len(parts), parts[0]))
 
 def main(args):
     os.makedirs(SPOOL, mode=0o700, exist_ok=True)
     if args[:1] == ["--pubkey"]:
         with open(os.path.join(STATE, "ssm.pub")) as f:
-            print("HANGAR1 KEY " + base64.b64encode(f.read().encode()).decode())
+            print("ISLET1 KEY " + base64.b64encode(f.read().encode()).decode())
         return
     if args[:1] == ["--stage"] and len(args) == 4 and ID.match(args[1]) and args[2].isdigit():
         with open(os.path.join(SPOOL, "%s.in.%06d" % (args[1], int(args[2]))), "w") as f:
             f.write(args[3])
-        print("HANGAR1 STAGED")
+        print("ISLET1 STAGED")
         return
     if args[:1] == ["--chunk"] and len(args) == 3 and ID.match(args[1]) and args[2].isdigit():
         path = os.path.join(SPOOL, args[1] + ".out")
         with open(path) as f:
             text = f.read()
         i = int(args[2])
-        print("HANGAR1 PART " + text[i * CHUNK:(i + 1) * CHUNK])
+        print("ISLET1 PART " + text[i * CHUNK:(i + 1) * CHUNK])
         if (i + 1) * CHUNK >= len(text):
             os.unlink(path)
         return
@@ -119,22 +119,22 @@ def main(args):
     elif len(args) == 1:
         blob = args[0]
     else:
-        print("HANGAR1 ERR usage")
+        print("ISLET1 ERR usage")
         return
     try:
         request = open_request(base64.b64decode(blob))
     except Exception as error:
-        print("HANGAR1 ERR " + type(error).__name__)
+        print("ISLET1 ERR " + type(error).__name__)
         return
     rid, argv = request["id"], request["argv"]
     if not ID.match(rid) or not argv or argv[0] not in ALLOWED:
-        print("HANGAR1 ERR refused")
+        print("ISLET1 ERR refused")
         return
     if not fresh(request.get("at")):
-        print("HANGAR1 ERR stale")
+        print("ISLET1 ERR stale")
         return
     if not first_use(rid):
-        print("HANGAR1 ERR replayed")
+        print("ISLET1 ERR replayed")
         return
     try:
         done = subprocess.run(argv, input=(request.get("stdin") or "").encode(), capture_output=True, timeout=request.get("timeoutSec") or None)

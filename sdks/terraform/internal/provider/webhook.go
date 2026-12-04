@@ -51,7 +51,7 @@ func (r *webhookResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"org":         schema.StringAttribute{Optional: true, Description: "Make it the org's (it gets the org's events; its admins manage it); changing it makes a new webhook.", PlanModifiers: replaceString, Validators: notEmpty},
 			"enabled":     schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(true), Description: "A paused webhook gets no deliveries."},
 			"owner":       schema.StringAttribute{Computed: true, PlanModifiers: keepString},
-			"secret":      schema.StringAttribute{Computed: true, Sensitive: true, Description: "The signing secret receivers check X-Hangar-Signature with. Null after an import.", PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+			"secret":      schema.StringAttribute{Computed: true, Sensitive: true, Description: "The signing secret receivers check X-Islet-Signature with. Null after an import.", PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
 		},
 	}
 }

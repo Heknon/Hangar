@@ -119,7 +119,7 @@ async function system(client: ProviderClient): Promise<System> {
       logger: silentLogger,
     },
   );
-  const gateway = await startGateway(GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url } }), { logger: silentLogger });
+  const gateway = await startGateway(GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: broker.url } }), { logger: silentLogger });
   return {
     broker,
     gateway,

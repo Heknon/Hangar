@@ -30,7 +30,7 @@ describe("hangar webhook", () => {
     const added = await cli(["webhook", "add", url, "--events", "env.ready,env.failed", "--events", "env.deleted", "--description", "ops"], as(TOKENS.alice));
     expect(added.code, added.err).toBe(0);
     const id = /^webhook (wh-\S+) sends env\.ready, env\.failed, env\.deleted to /.exec(added.out)![1]!;
-    expect(added.out).toMatch(/\nsecret whsec_\S+\nThis secret is shown once\. Your receiver checks X-Hangar-Signature with it\.\nnext: hangar webhook test wh-\S+\n$/);
+    expect(added.out).toMatch(/\nsecret whsec_\S+\nThis secret is shown once\. Your receiver checks X-Islet-Signature with it\.\nnext: hangar webhook test wh-\S+\n$/);
 
     const listed = await cli(["webhook", "list"], as(TOKENS.alice));
     expect(listed.out).toMatch(new RegExp(`^ID\\s+OWNER\\s+URL\\s+EVENTS\\s+LAST DELIVERY\\n${id}\\s+alice\\s+${url.replace(/[.]/g, "\\.")}\\s+env\\.ready,env\\.failed,env\\.deleted\\s+-\\n$`));

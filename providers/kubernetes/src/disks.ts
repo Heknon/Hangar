@@ -275,8 +275,8 @@ export async function prepareSource(ctx: DiskContext, source: DiskSource, newEnv
     });
     if (ready.error) throw new HangarError("conflict", `disk snapshot ${source.handle} failed: ${ready.error.slice(0, 500)}; it cannot be restored or forked from`, { retryable: false });
     if (!ready.done) throw new HangarError("backend_unavailable", `disk snapshot ${source.handle} was not ready within ${Math.round(wait / 1000)} s; try again once it is`);
-    const size = (vs.status as { restoreSize?: string } | undefined)?.restoreSize ?? vs.metadata.annotations?.["hangar.dev/size"];
-    const className = vs.metadata.annotations?.["hangar.dev/storage-class"];
+    const size = (vs.status as { restoreSize?: string } | undefined)?.restoreSize ?? vs.metadata.annotations?.["islet.dev/size"];
+    const className = vs.metadata.annotations?.["islet.dev/storage-class"];
     return { dataSource: { apiGroup: SNAPSHOT_GROUP, kind: "VolumeSnapshot", name: source.handle }, ...(className ? { storageClassName: className } : {}), ...(size ? { minStorage: size } : {}) };
   }
   const claimName = await sourceDisk();
@@ -304,7 +304,7 @@ export async function snapshotOf(ctx: DiskContext, claimName: string, name: stri
       ctx.kube.request<KubeObject>("POST", volumeSnapshots(ns), {
         apiVersion: `${SNAPSHOT_GROUP}/v1`,
         kind: "VolumeSnapshot",
-        metadata: { name, namespace: ns, labels, annotations: { ...(className ? { "hangar.dev/storage-class": className } : {}), ...(size ? { "hangar.dev/size": size } : {}) } },
+        metadata: { name, namespace: ns, labels, annotations: { ...(className ? { "islet.dev/storage-class": className } : {}), ...(size ? { "islet.dev/size": size } : {}) } },
         spec: { source: { persistentVolumeClaimName: claimName }, ...(snapshotClass && snapshotClass !== "forbidden" ? { volumeSnapshotClassName: snapshotClass } : {}) },
       }),
     "create volumesnapshots",

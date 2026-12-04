@@ -379,7 +379,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
   // ---- placement ----
   const capabilities = async (): Promise<Capabilities> => ({
     provider: { name, version: "0.1.0" },
-    protocols: ["hangar/1"],
+    protocols: ["islet/1"],
     supportedFields: [...REQUIRED_FIELDS, "forwardPorts"],
     connectKinds: ["ws"],
     maxResources: { cpus: 16, memory: "64gb", storage: "16384gb", gpu: false },
@@ -815,7 +815,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
         return { ...statusBase(meta), state: "paused" };
     }
     try {
-      const inner = Status.parse(await dockerOn(instance.instanceId, meta).status({ protocol: "hangar/1", envId }));
+      const inner = Status.parse(await dockerOn(instance.instanceId, meta).status({ protocol: "islet/1", envId }));
       return { ...inner, envId, owner: meta.owner, specHash: meta.specHash, labels: meta.labels, runtimes: meta.runtimes, placement: meta.placement, createdAt: meta.createdAt };
     } catch (error) {
       if (error instanceof HangarError && error.code === "not_found") return failed(meta, "node_lost", "the environment's container is not on its instance");
@@ -1065,7 +1065,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       const [instance] = await liveInstances(envId, meta);
       if (instance?.state === "running") {
         const docker = dockerOn(instance.instanceId, meta);
-        const inner = await Promise.resolve(docker.status({ protocol: "hangar/1", envId })).catch(() => undefined);
+        const inner = await Promise.resolve(docker.status({ protocol: "islet/1", envId })).catch(() => undefined);
         if (inner && inner.state !== "paused") return { state: inner.state };
         track(meta, "resume", { ...statusBase(meta), state: "bootstrapping" }, async (entry) => {
           const root = await ready(meta, instance.instanceId, phaseOf(entry, meta), () => !!entry.cancelled);
@@ -1119,7 +1119,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       track(meta, "pause", { ...statusBase(meta), state: "pausing" }, async (entry) => {
         if (!hibernate) {
           // The container stops first, so the environment's own shutdown (a snapshot, a flush) runs.
-          await Promise.resolve(dockerOn(instance.instanceId, meta).pause({ protocol: "hangar/1", envId })).catch((error: unknown) => logger.warn("Stopping the container failed; stopping the instance anyway", { env_id: envId, error: HangarError.wrap(error).message }));
+          await Promise.resolve(dockerOn(instance.instanceId, meta).pause({ protocol: "islet/1", envId })).catch((error: unknown) => logger.warn("Stopping the container failed; stopping the instance anyway", { env_id: envId, error: HangarError.wrap(error).message }));
         }
         if (entry.cancelled) throw deletedError();
         meta.phase = "paused";
@@ -1179,7 +1179,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       const address = addressOf(instance);
       if (!address) throw new HangarError("backend_unavailable", "the instance has no address the broker can reach");
       const host = address.includes(":") ? `[${address}]` : address;
-      const { endpoints } = await dockerOn(instance.instanceId, meta).connect({ protocol: "hangar/1", envId });
+      const { endpoints } = await dockerOn(instance.instanceId, meta).connect({ protocol: "islet/1", envId });
       return {
         endpoints: endpoints.map((endpoint) => {
           if (endpoint.kind !== "ws") return endpoint;

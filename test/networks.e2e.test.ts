@@ -154,7 +154,7 @@ async function system(providers: Record<string, ProviderClient>): Promise<System
       logger: silentLogger,
     },
   );
-  const gatewayConfig = GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "0.0.0.0", port: gatewayPort }, brokerUrl: broker.url } });
+  const gatewayConfig = GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "0.0.0.0", port: gatewayPort }, brokerUrl: broker.url } });
   const alice = api(broker.url, TOKENS.alice);
   const it: System = {
     broker,
@@ -280,7 +280,7 @@ describe.skipIf(!dockerOk)("environment networks on docker", () => {
     const token = (await sh.web("/opt/islet/bin/hangar identity token --audience sts.amazonaws.com")).out.trim();
     expect(claims(token)).toMatchObject({ aud: "sts.amazonaws.com", sub: `env:alice/${web.envId}`, networks: ["app"] });
     expect(claims(token)).not.toHaveProperty("provider");
-    const issuer = "hangar.test";
+    const issuer = "islet.test";
     const sts = await startFakeSts({
       allowHttp: true,
       providers: [{ url: issuer, clientIds: ["sts.amazonaws.com"] }],

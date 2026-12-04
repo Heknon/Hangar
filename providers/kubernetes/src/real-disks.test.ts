@@ -41,7 +41,7 @@ async function until<T>(what: string, fn: () => Promise<T | undefined>, ms = 120
 
 /** Everything a create made for this envId: its anchor, pod, disk, policy and a fork's source snapshot. */
 async function objectsOf(kube: KubeClient, envId: string): Promise<string[]> {
-  const selector = `?labelSelector=${encodeURIComponent(`hangar.dev/env-id=${envId}`)}`;
+  const selector = `?labelSelector=${encodeURIComponent(`islet.dev/env-id=${envId}`)}`;
   const kinds = [paths.secrets(namespace), paths.pods(namespace), paths.pvcs(namespace), `/apis/snapshot.storage.k8s.io/v1/namespaces/${namespace}/volumesnapshots`];
   const found = await Promise.all(kinds.map((kind) => kube.request<{ items?: KubeObject[] } | undefined>("GET", `${kind}${selector}`, undefined, { allow404: true }).then((list) => (list?.items ?? []).map((o) => `${o.kind ?? kind.split("/").at(-1)}/${o.metadata.name}`))));
   return found.flat();
@@ -52,7 +52,7 @@ async function objectsOf(kube: KubeClient, envId: string): Promise<string[]> {
  * Terminating (pvc-protection) until its clone and snapshot are gone. Wait for all of them to go.
  */
 async function probeObjectsGone(kube: KubeClient): Promise<void> {
-  const selector = `?labelSelector=${encodeURIComponent("hangar.dev/role=probe")}`;
+  const selector = `?labelSelector=${encodeURIComponent("islet.dev/role=probe")}`;
   const left = async () => {
     const lists = await Promise.all(
       [paths.pvcs(namespace), `/apis/snapshot.storage.k8s.io/v1/namespaces/${namespace}/volumesnapshots`].map((kind) =>
@@ -101,7 +101,7 @@ describe.skipIf(!kubeconfig)("disks on a real cluster", () => {
       expect(refused!.message).toBe(probe.results[`fork.${method}`]!.reason!);
     }
     const objects = (await admin.request<{ items?: KubeObject[] }>("GET", `${paths.secrets(namespace)}?labelSelector=hangar.dev%2Frole%3Denvironment`)).items ?? [];
-    expect(objects.map((o) => o.metadata.labels?.["hangar.dev/env-id"]).filter((id) => id !== source && made.every((m) => m.envId !== id))).toEqual([]);
+    expect(objects.map((o) => o.metadata.labels?.["islet.dev/env-id"]).filter((id) => id !== source && made.every((m) => m.envId !== id))).toEqual([]);
   }, 180_000);
 
   describe.skipIf(!storageClass)(`with CSI storage class ${storageClass}, as a namespace admin`, () => {

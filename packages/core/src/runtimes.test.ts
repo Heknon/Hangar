@@ -9,7 +9,7 @@ import { chosenRuntimes } from "./runtimes.ts";
 const capabilities = (root?: boolean) =>
   Verbs.capabilities.response.parse({
     provider: { name: "box", version: "1" },
-    protocols: ["hangar/1"],
+    protocols: ["islet/1"],
     supportedFields: ["image", "customizations"],
     connectKinds: ["ws"],
     ...(root === undefined ? {} : { root }),
@@ -56,7 +56,7 @@ describe("choosing runtimes", () => {
   });
 
   it("leaves control out of the policy's runtime allow list: every environment has it", () => {
-    const policy = Policy.parse({ apiVersion: "hangar/1", kind: "Policy", images: { allow: ["**"] }, networkProfiles: { open: { egress: ["**"], default: true } }, runtimes: { allow: ["agents"] } });
+    const policy = Policy.parse({ apiVersion: "islet/1", kind: "Policy", images: { allow: ["**"] }, networkProfiles: { open: { egress: ["**"], default: true } }, runtimes: { allow: ["agents"] } });
     const resolved = resolveSpec({ defaults: {}, template: { name: "t", spec: { image: "x" } } }).spec;
     expect(() => checkPolicy(resolved, policy, { user: "alice", runtimes: chosenRuntimes(undefined) })).not.toThrow();
     expect(() => checkPolicy(resolved, policy, { user: "alice", runtimes: chosenRuntimes(["code-server"]) })).toThrow("runtime code-server is not allowed by policy");

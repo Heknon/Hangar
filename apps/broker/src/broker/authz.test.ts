@@ -246,7 +246,7 @@ const ROUTES: Row[] = [
  */
 type Who = "public" | "signed-in" | "gateway" | "cron" | "environment" | "payment-provider";
 const ELSEWHERE: Record<string, Who> = {
-  "GET /.well-known/hangar": "public",
+  "GET /.well-known/islet": "public",
   "GET /.well-known/jwks.json": "public",
   "GET /healthz": "public",
   "GET /readyz": "public",
@@ -726,7 +726,7 @@ describe("the authorization matrix", () => {
     ] as const) {
       expect((await anonymous(method, path)).status, `${method} ${path}`).toBe(401);
     }
-    for (const path of ["/healthz", "/.well-known/hangar", "/.well-known/jwks.json", "/v1/auth/providers"]) expect((await anonymous("GET", path)).status, path).toBe(200);
+    for (const path of ["/healthz", "/.well-known/islet", "/.well-known/jwks.json", "/v1/auth/providers"]) expect((await anonymous("GET", path)).status, path).toBe(200);
     for (const [method, path, token] of [
       ["POST", "/internal/tick/reap", "not-the-cron-secret-at-all"],
       ["POST", "/v1/internal/activity", TOKENS.alice],

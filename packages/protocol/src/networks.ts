@@ -105,7 +105,7 @@ export type NetworkList = z.infer<typeof NetworkList>;
 /**
  * A way to reach a peer's control runtime, with the token for it: a broker-signed assertion whose audience is
  * the peer, whose subject is `env:<the caller's envId>` and whose scope (`control: peer`) opens only a peer
- * channel. Through the gateway it goes in `Authorization`; on a direct dial, in `X-Hangar-Assertion`, which the
+ * channel. Through the gateway it goes in `Authorization`; on a direct dial, in `X-Islet-Assertion`, which the
  * gateway would have set.
  */
 export const PeerRoute = z.object({ url: z.string(), token: z.string(), expiresAt: z.string() });

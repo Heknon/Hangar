@@ -120,7 +120,7 @@ async function stepMetrics(endpoint: string | undefined) {
   try {
     const { createMetrics, SECONDS_BUCKETS } = await import("@islet/telemetry/metrics");
     const metrics = createMetrics({ service: "islet-bundle", prometheus: false, otlpEndpoint: endpoint, otlpIntervalMs: 24 * 3600_000, env: {} });
-    const histogram = metrics.histogram("hangar_bootstrap_step_duration_seconds", "How long each bootstrap step took", { unit: "s", buckets: SECONDS_BUCKETS });
+    const histogram = metrics.histogram("islet_bootstrap_step_duration_seconds", "How long each bootstrap step took", { unit: "s", buckets: SECONDS_BUCKETS });
     return { record: histogram.record, done: () => capped(metrics.shutdown(), TELEMETRY_FLUSH_MS) };
   } catch (error) {
     logger.warn("Bootstrap step metrics are off", { error });
@@ -176,7 +176,7 @@ async function main(): Promise<void> {
 
   const readyTimeoutMs = Number(process.env.ISLET_READY_TIMEOUT ?? 300) * 1000;
   try {
-    snapshotter = await withSpan("bootstrap", { ...traceOf(inputs), attributes: { "hangar.env_id": inputs.envId } }, () =>
+    snapshotter = await withSpan("bootstrap", { ...traceOf(inputs), attributes: { "islet.env_id": inputs.envId } }, () =>
       bootstrap({ inputs, paths, reporter, logger, env: userProcessEnv, readyTimeoutMs, supervised, onStep: (step, seconds, result) => metrics?.record(seconds, { step, result }) }),
     );
     const interval = inputs.spec.customizations?.hangar?.snapshots?.interval;

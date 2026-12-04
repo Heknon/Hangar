@@ -327,7 +327,7 @@ export function startNetworkAgent(options: NetworkAgentOptions) {
     }
 
     dial(next: { route: PeerRoute; path: NetworkPath }, received: number | undefined, handlers: Parameters<typeof openControl>[0]["handlers"]): ControlConnection {
-      const headers: Record<string, string> = next.path === "direct" ? { "x-hangar-assertion": next.route.token } : { authorization: `Bearer ${next.route.token}` };
+      const headers: Record<string, string> = next.path === "direct" ? { "x-islet-assertion": next.route.token } : { authorization: `Bearer ${next.route.token}` };
       return openControl({ url: next.route.url, headers, open: { type: "peer", session: this.session, ...(received !== undefined ? { received } : {}) }, handlers });
     }
 

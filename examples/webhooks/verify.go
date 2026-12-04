@@ -2,7 +2,7 @@
 //
 //	ISLET_WEBHOOK_SECRET=whsec_... PORT=8000 go run examples/webhooks/verify.go
 //
-// Every delivery is signed: X-Hangar-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">, keyed with
+// Every delivery is signed: X-Islet-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">, keyed with
 // the webhook's secret. Check it against the raw body before parsing, and refuse one older than five minutes (a
 // replay). After the secret is rotated there are two v1= for a while (new, then old): one matching is enough.
 //
@@ -89,7 +89,7 @@ func main() {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		event, err := Verify(secret, r.Header.Get("X-Hangar-Signature"), body, time.Now())
+		event, err := Verify(secret, r.Header.Get("X-Islet-Signature"), body, time.Now())
 		if err != nil {
 			fmt.Println("refused:", err)
 			w.WriteHeader(http.StatusUnauthorized)

@@ -83,7 +83,7 @@ async function lifecycle(provider?: ProviderClient) {
   const endpoint = connected.body.endpoints[0]!;
   expect(endpoint).toMatchObject({ runtime: "echo", kind: "ws", url: `wss://envs.test/e/${env.envId}/echo/` });
   const claims = decodeJwt(endpoint.kind === "ws" ? endpoint.token! : "");
-  expect(claims).toMatchObject({ iss: "https://hangar.test", aud: env.envId, sub: "alice", runtime: "echo" });
+  expect(claims).toMatchObject({ iss: "https://islet.test", aud: env.envId, sub: "alice", runtime: "echo" });
   expect(claims.upstream).toMatch(/^ws:\/\//);
   expect(claims.exp! - claims.iat!).toBe(15 * 60);
 
@@ -142,7 +142,7 @@ describe("broker over HTTP", () => {
     });
     running.push(broker);
     const port = new URL(broker.url).port;
-    expect((await fetch(`http://127.0.0.2:${port}/.well-known/hangar`)).status).toBe(200);
+    expect((await fetch(`http://127.0.0.2:${port}/.well-known/islet`)).status).toBe(200);
   });
 
   it("answers CORS preflights so browser harnesses can call the API", async () => {
@@ -155,7 +155,7 @@ describe("broker over HTTP", () => {
     expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
     expect(preflight.headers.get("access-control-allow-headers")).toContain("authorization");
     // Harnesses add tracing headers (T3 Code's client sends traceparent); the preflight allows what is asked.
-    const traced = await fetch(`${t.url}/.well-known/hangar`, {
+    const traced = await fetch(`${t.url}/.well-known/islet`, {
       method: "OPTIONS",
       headers: { origin: "https://app.example", "access-control-request-method": "GET", "access-control-request-headers": "traceparent, b3" },
     });
@@ -167,15 +167,15 @@ describe("broker over HTTP", () => {
 
   it("serves discovery, JWKS, hello and templates", async () => {
     const t = await setup();
-    const wellKnown = await api(t.url, undefined)("GET", "/.well-known/hangar");
-    expect(wellKnown.body).toMatchObject({ name: "hangar", instanceName: "test", protocols: ["hangar/1"], auth: { kind: "token" } });
+    const wellKnown = await api(t.url, undefined)("GET", "/.well-known/islet");
+    expect(wellKnown.body).toMatchObject({ name: "hangar", instanceName: "test", protocols: ["islet/1"], auth: { kind: "token" } });
     const jwks = await api(t.url, undefined)<{ keys: { kty: string; kid: string; d?: string }[] }>("GET", "/.well-known/jwks.json");
     expect(jwks.body.keys[0]).toMatchObject({ kty: "EC", alg: "ES256" });
     expect(jwks.body.keys[0]!.d).toBeUndefined();
 
-    const hello = await t.alice<HelloResponse>("POST", "/v1/hello", { client: { name: "t", version: "1" }, protocols: ["hangar/1"], runtimes: ["t3-server@>=0.0.40", "nope"] });
+    const hello = await t.alice<HelloResponse>("POST", "/v1/hello", { client: { name: "t", version: "1" }, protocols: ["islet/1"], runtimes: ["t3-server@>=0.0.40", "nope"] });
     expect(hello.body).toEqual({
-      protocol: "hangar/1",
+      protocol: "islet/1",
       user: { id: "alice" },
       quotas: { running: 2, total: 3, used: { running: 0, total: 0 } },
       runtimes: [{ name: "t3-server", version: "0.1.13", kind: "ws", description: "T3 Code's server: connect from the T3 Code app.", requires: ["agents"] }],
@@ -272,8 +272,8 @@ describe("broker over HTTP", () => {
     const { body: env } = await alice<Environment>("POST", "/v1/environments", { runtimes: ["echo"] });
     const { body } = await alice<ConnectResponse>("POST", `/v1/environments/${env.envId}:connect`);
     expect(body.endpoints[0]).toMatchObject({ url: `wss://${env.envId}--echo.envs.test:8443/` });
-    expect(broker.broker.issuer).toBe("https://hangar.test");
-    expect(broker.broker.jwksUrl).toBe("https://hangar.test/.well-known/jwks.json");
+    expect(broker.broker.issuer).toBe("https://islet.test");
+    expect(broker.broker.jwksUrl).toBe("https://islet.test/.well-known/jwks.json");
   });
 
   it("hands environments the JWKS on the broker URL they reach, keeping the public issuer", async () => {
@@ -285,7 +285,7 @@ describe("broker over HTTP", () => {
       reaper: false,
     });
     running.push(broker);
-    expect(broker.broker.issuer).toBe("https://hangar.test");
+    expect(broker.broker.issuer).toBe("https://islet.test");
     expect(broker.broker.jwksUrl).toBe("http://172.17.0.1:8080/.well-known/jwks.json");
   });
 

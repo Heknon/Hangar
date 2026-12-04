@@ -4,7 +4,7 @@ import { checkPolicy, parsePolicyText } from "./policy.ts";
 import { resolveSpec } from "./resolve.ts";
 
 const policy = parsePolicyText(`
-apiVersion: hangar/1
+apiVersion: islet/1
 kind: Policy
 images: { allow: ["**"] }
 networkProfiles: { restricted: { default: true } }

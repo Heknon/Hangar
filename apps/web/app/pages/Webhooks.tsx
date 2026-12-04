@@ -242,7 +242,7 @@ function SecretShown({ secret }: { secret: string }) {
     <div className="stack-sm">
       <SecretValue value={secret} label="Signing secret" />
       <p className="small">
-        Each delivery carries an <code>X-Hangar-Signature</code> header: an HMAC-SHA256 of its time and body, keyed with this secret. Check it before trusting the body, as the SDK does:
+        Each delivery carries an <code>X-Islet-Signature</code> header: an HMAC-SHA256 of its time and body, keyed with this secret. Check it before trusting the body, as the SDK does:
       </p>
       <CodeBlock code={`import { verifyWebhook } from "@islet/sdk";\nconst event = verifyWebhook({ secret, signature, body });`} label="Copy example" wrap />
       <Callout tone="warn">Hangar does not show this secret again. Rotate it if it leaks.</Callout>

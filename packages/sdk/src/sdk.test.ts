@@ -18,7 +18,7 @@ beforeAll(async () => {
     let body = "";
     req.setEncoding("utf8");
     req.on("data", (chunk: string) => (body += chunk));
-    req.on("end", () => (received.push({ signature: String(req.headers["x-hangar-signature"]), body }), res.writeHead(204).end()));
+    req.on("end", () => (received.push({ signature: String(req.headers["x-islet-signature"]), body }), res.writeHead(204).end()));
   });
   await new Promise<void>((done) => receiver.listen(0, "127.0.0.1", done));
   receiverUrl = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/hook`;

@@ -125,7 +125,7 @@ export async function runUpgrade(broker: Broker, user: Principal, ref: string, r
   const headers: Record<string, string> = {
     connection: "Upgrade",
     upgrade: "websocket",
-    "x-hangar-token": access.token,
+    "x-islet-token": access.token,
   };
   for (const name of ["sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions", "sec-websocket-protocol", "traceparent"]) {
     const value = req.headers[name];

@@ -36,8 +36,8 @@ type PodSpec = Record<string, unknown> & { containers: (Record<string, unknown> 
 
 describe("manifests", () => {
   it("builds an environment's pod per the bundle contract, its disk a PersistentVolumeClaim", () => {
-    const object = pod("islet-env-abc", { "hangar.dev/env-id": "env-abc" }, spec(), config, { inputsSecret: "islet-env-abc-inputs", disk: { claimName: "islet-env-abc-disk" } });
-    expect(object).toMatchObject({ apiVersion: "v1", kind: "Pod", metadata: { name: "islet-env-abc", namespace: NS, labels: { "hangar.dev/env-id": "env-abc" } } });
+    const object = pod("islet-env-abc", { "islet.dev/env-id": "env-abc" }, spec(), config, { inputsSecret: "islet-env-abc-inputs", disk: { claimName: "islet-env-abc-disk" } });
+    expect(object).toMatchObject({ apiVersion: "v1", kind: "Pod", metadata: { name: "islet-env-abc", namespace: NS, labels: { "islet.dev/env-id": "env-abc" } } });
     expect(object.spec).toEqual({
       automountServiceAccountToken: false,
       enableServiceLinks: false,
@@ -109,10 +109,10 @@ describe("manifests", () => {
         { name: DISK, persistentVolumeClaim: { claimName: "islet-env-abc-disk" } },
       ],
     });
-    expect(diskClaim("islet-env-abc-disk", spec(), config, { "hangar.dev/env-id": "env-abc" })).toEqual({
+    expect(diskClaim("islet-env-abc-disk", spec(), config, { "islet.dev/env-id": "env-abc" })).toEqual({
       apiVersion: "v1",
       kind: "PersistentVolumeClaim",
-      metadata: { name: "islet-env-abc-disk", namespace: NS, labels: { "hangar.dev/env-id": "env-abc", "hangar.dev/role": "disk" } },
+      metadata: { name: "islet-env-abc-disk", namespace: NS, labels: { "islet.dev/env-id": "env-abc", "islet.dev/role": "disk" } },
       spec: { accessModes: ["ReadWriteOnce"], storageClassName: "fast", resources: { requests: { storage: "20000M" } } },
     });
   });
@@ -146,7 +146,7 @@ describe("manifests", () => {
 
   it("builds a default-deny NetworkPolicy with DNS, the profile and gateway ingress", () => {
     expect(networkPolicy("env-abc", spec(), config, { labels: {} }).spec).toEqual({
-      podSelector: { matchLabels: { "hangar.dev/env-id": "env-abc" } },
+      podSelector: { matchLabels: { "islet.dev/env-id": "env-abc" } },
       policyTypes: ["Ingress", "Egress"],
       ingress: [
         {
@@ -179,7 +179,7 @@ describe("manifests", () => {
     const name = `${poolName("python", "123")}-a1b2c3`;
     const warm = warmPod(name, poolName("python", "123"), "123", "python", spec(), config, true);
     const p = warm.spec as unknown as PodSpec;
-    expect(warm.metadata.labels).toEqual({ "hangar.dev/managed": "true", "hangar.dev/pool": "islet-pool-python-123", "hangar.dev/shape": "123", "hangar.dev/role": "pool" });
+    expect(warm.metadata.labels).toEqual({ "islet.dev/managed": "true", "islet.dev/pool": "islet-pool-python-123", "islet.dev/shape": "123", "islet.dev/role": "pool" });
     expect(p.volumes).toContainEqual({ name: DISK, persistentVolumeClaim: { claimName: diskName(name) } });
     expect(p.volumes.map((v) => v.name)).not.toContain("islet-inputs");
     expect(p.containers[0]!.env.map((e) => e.name)).not.toContain("ISLET_INPUTS");
@@ -220,7 +220,7 @@ const runningPod = (extra: object = {}) =>
   });
 
 describe("status mapping", () => {
-  const anchor = (desired = "running", extra: Partial<KubeObject["metadata"]> = {}) => obj("a", { metadata: { name: "a", annotations: { "hangar.dev/desired": desired }, ...extra } });
+  const anchor = (desired = "running", extra: Partial<KubeObject["metadata"]> = {}) => obj("a", { metadata: { name: "a", annotations: { "islet.dev/desired": desired }, ...extra } });
   it("maps the desired state and the pod's status", () => {
     expect(observe(anchor(), runningPod({ conditions: [cond("PodScheduled", "True"), cond("Ready", "True")] }), false)).toEqual({ state: "ready", readBootstrap: true });
     expect(observe(anchor("paused"), undefined, false)).toEqual({ state: "paused" });
@@ -372,7 +372,7 @@ describe("provider against a fake API server", () => {
   afterAll(() => fake.close());
   const provider = (extra: Record<string, unknown> = {}) => kubernetesProvider({ config: { ...baseConfig, ...extra }, client: kubeClient({ server: url, token: fake.token }) });
   const warmSpec = resolveSpec({ defaults: spec(), template: { name: "python", spec: {} } }).spec;
-  const poolPods = () => fake.list(paths.pods(NS)).filter((p) => p.metadata.labels?.["hangar.dev/pool"]);
+  const poolPods = () => fake.list(paths.pods(NS)).filter((p) => p.metadata.labels?.["islet.dev/pool"]);
 
   it("passes conformance on the cold path (a pod and a disk per env), and deleting removes the disk", async () => {
     const results = await runConformance(inProcessClient(provider()), { spec: spec(), runtimes: [{ name: "t3-server" }], timeoutMs: 10_000 });
@@ -425,14 +425,14 @@ describe("provider against a fake API server", () => {
     await client.call("list", {});
     const { envId } = await client.call("create", { requestId: "warm-keep", owner: "bob", spec: warmSpec, specHash: "h", runtimes: [{ name: "t3-server" }] });
     const anchor = () => fake.objects.get(`${paths.secrets(NS)}/${inputsSecretName(envId)}`)!.metadata.annotations!;
-    const claimed = anchor()["hangar.dev/pod"]!;
+    const claimed = anchor()["islet.dev/pod"]!;
     expect(claimed).toMatch(/^islet-pool-python-/);
-    expect(anchor()["hangar.dev/disk"]).toBe(diskName(claimed));
+    expect(anchor()["islet.dev/disk"]).toBe(diskName(claimed));
     await untilReady(client, envId);
     await client.call("pause", { envId });
     expect((await client.call("status", { envId })).state).toBe("paused");
     await client.call("resume", { envId });
-    expect(anchor()["hangar.dev/pod"]).toBe(`hangar-${envId}`);
+    expect(anchor()["islet.dev/pod"]).toBe(`hangar-${envId}`);
     const restarted = fake.objects.get(`${paths.pods(NS)}/hangar-${envId}`)!;
     expect((restarted.spec as { volumes: Record<string, unknown>[] }).volumes).toContainEqual({ name: DISK, persistentVolumeClaim: { claimName: diskName(claimed) } });
     await untilReady(client, envId);
@@ -447,7 +447,7 @@ describe("provider against a fake API server", () => {
     await client.call("list", {});
     expect(poolPods()).toHaveLength(1);
     const [a, b] = await Promise.all(["race-a", "race-b"].map((requestId) => client.call("create", { requestId, owner: "carol", spec: warmSpec, specHash: "h" })));
-    const podOf = (envId: string) => fake.objects.get(`${paths.secrets(NS)}/${inputsSecretName(envId)}`)!.metadata.annotations!["hangar.dev/pod"];
+    const podOf = (envId: string) => fake.objects.get(`${paths.secrets(NS)}/${inputsSecretName(envId)}`)!.metadata.annotations!["islet.dev/pod"];
     expect(podOf(a!.envId)).not.toBe(podOf(b!.envId));
     expect([podOf(a!.envId), podOf(b!.envId)].filter((name) => name?.startsWith("islet-pool-"))).toHaveLength(1);
     for (const { envId } of [seed, a!, b!]) await client.call("delete", { envId });
@@ -462,7 +462,7 @@ describe("provider against a fake API server", () => {
     const host = `hangar-${envId}.${NS}.svc.cluster.local`;
     expect((await client.call("connect", { envId })).endpoints).toContainEqual({ runtime: "control", kind: "ws", url: `http://${host}:7022`, direct: [`ws://${host}:7022/`] });
     const policy = fake.objects.get(`${paths.networkPolicies(NS)}/hangar-${envId}`)!.spec as { ingress: unknown[]; egress: unknown[] };
-    const environments = { podSelector: { matchLabels: { "hangar.dev/managed": "true", "hangar.dev/role": "environment" } } };
+    const environments = { podSelector: { matchLabels: { "islet.dev/managed": "true", "islet.dev/role": "environment" } } };
     expect(policy.ingress).toContainEqual({ from: [environments], ports: [{ protocol: "TCP", port: 7022 }] });
     expect(policy.egress).toContainEqual({ to: [environments], ports: [{ protocol: "TCP", port: 7022 }] });
     await client.call("delete", { envId });
@@ -477,7 +477,7 @@ describe("provider against a fake API server", () => {
     await untilReady(client, envId);
     const { endpoints } = await client.call("connect", { envId });
     expect(endpoints).toEqual([{ runtime: "t3-server", kind: "ws", url: `http://hangar-${envId}.${NS}.svc.cluster.local:8080` }]);
-    expect((fake.objects.get(`${paths.services(NS)}/hangar-${envId}`)!.spec as { selector: object }).selector).toEqual({ "hangar.dev/env-id": envId });
+    expect((fake.objects.get(`${paths.services(NS)}/hangar-${envId}`)!.spec as { selector: object }).selector).toEqual({ "islet.dev/env-id": envId });
 
     await client.call("pause", { envId });
     await client.call("resume", { envId, secrets: { "llm-key": "two" } });
@@ -485,8 +485,8 @@ describe("provider against a fake API server", () => {
 
     const pvc = `${paths.pvcs(NS)}/${diskName(`hangar-${envId}`)}`;
     await client.call("delete", { envId, keepDisk: true });
-    expect(fake.objects.get(pvc)?.metadata.labels).toMatchObject({ "hangar.dev/kept-from": envId });
-    expect(fake.objects.get(pvc)?.metadata.labels?.["hangar.dev/env-id"]).toBeUndefined();
+    expect(fake.objects.get(pvc)?.metadata.labels).toMatchObject({ "islet.dev/kept-from": envId });
+    expect(fake.objects.get(pvc)?.metadata.labels?.["islet.dev/env-id"]).toBeUndefined();
     await expect(client.call("status", { envId })).rejects.toMatchObject({ code: "not_found" });
     fake.objects.delete(pvc);
   });
@@ -525,8 +525,8 @@ describe("restart with graceful pod shutdown", () => {
 
   it("waits for the old pod to go before creating the new one, so stop then start is a real restart with fresh inputs", async () => {
     const client = provider();
-    const hangar = { url: "http://hangar.test", token: "hgv_one" };
-    const assertion = { issuer: "https://hangar.test", jwksUrl: "https://hangar.test/.well-known/jwks.json" };
+    const hangar = { url: "http://islet.test", token: "hgv_one" };
+    const assertion = { issuer: "https://islet.test", jwksUrl: "https://islet.test/.well-known/jwks.json" };
     const { envId } = await client.call("create", { requestId: "lag", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" }, hangar, assertion });
     expect(inputsOf(envId)).toMatchObject({ hangar, assertion, secrets: { "llm-key": "one" } });
     await untilReady(client, envId);
@@ -561,11 +561,11 @@ describe("restart with graceful pod shutdown", () => {
 
   it("keeps each context field a start does not give", async () => {
     const client = provider();
-    const { envId } = await client.call("create", { requestId: "context", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" }, context: { name: "my-app", url: "https://hangar.internal" } });
+    const { envId } = await client.call("create", { requestId: "context", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" }, context: { name: "my-app", url: "https://islet.internal" } });
     await untilReady(client, envId);
     await client.call("pause", { envId });
     await client.call("resume", { envId, secrets: { "llm-key": "one" }, context: { name: "renamed" } });
-    expect(inputsOf(envId).context).toMatchObject({ name: "renamed", url: "https://hangar.internal" });
+    expect(inputsOf(envId).context).toMatchObject({ name: "renamed", url: "https://islet.internal" });
     await client.call("delete", { envId });
   });
 
@@ -575,7 +575,7 @@ describe("restart with graceful pod shutdown", () => {
     const { envId } = await client.call("create", request);
     await untilReady(client, envId);
     const pod = `${paths.pods(NS)}/hangar-${envId}`;
-    const disk = `${paths.pvcs(NS)}/${fake.list(paths.pvcs(NS)).find((p) => p.metadata.labels?.["hangar.dev/env-id"] === envId)!.metadata.name}`;
+    const disk = `${paths.pvcs(NS)}/${fake.list(paths.pvcs(NS)).find((p) => p.metadata.labels?.["islet.dev/env-id"] === envId)!.metadata.name}`;
     const old = { pod: fake.objects.get(pod)!.metadata.uid, disk: fake.objects.get(disk)!.metadata.uid };
     await client.call("delete", { envId });
     expect([fake.objects.get(pod)?.metadata.deletionTimestamp, fake.objects.get(disk)?.metadata.deletionTimestamp].every(Boolean)).toBe(true);
@@ -651,16 +651,16 @@ describe("storage volumes", () => {
     expect(mounts(a.envId).map((m) => m.subPath)).toEqual([`envs/${a.envId}/workspace`, `envs/${a.envId}/home`]);
     expect(mounts(b.envId).map((m) => m.subPath)).toEqual([`envs/${b.envId}/workspace`, `envs/${b.envId}/home`]);
     const claim = fake.objects.get(`${paths.pvcs(NS)}/${claimOf(a.envId)}`)!;
-    expect(claim.metadata.labels).toMatchObject({ "hangar.dev/role": "volume", "hangar.dev/volume": "team-cache", "hangar.dev/scope": "template" });
+    expect(claim.metadata.labels).toMatchObject({ "islet.dev/role": "volume", "islet.dev/volume": "team-cache", "islet.dev/scope": "template" });
     expect(claim.spec).toEqual({ accessModes: ["ReadWriteMany"], storageClassName: "cephfs", resources: { requests: { storage: "200000M" } } });
-    expect(fake.list(paths.pods(NS)).filter((p) => p.metadata.labels?.["hangar.dev/pool"])).toEqual([]);
+    expect(fake.list(paths.pods(NS)).filter((p) => p.metadata.labels?.["islet.dev/pool"])).toEqual([]);
 
     // Deleting an environment removes its directory, never the volume.
     await c.call("delete", { envId: a.envId });
     expect(fake.objects.has(`${paths.pvcs(NS)}/${claimOf(b.envId)}`)).toBe(true);
     const cleanup = fake.objects.get(`${paths.pods(NS)}/hangar-${a.envId}-cleanup`)!;
     expect((cleanup.spec as { containers: { command: string[] }[] }).containers[0]!.command).toEqual(["/bin/sh", "-c", `rm -rf /volume/envs/${a.envId}/`]);
-    expect(cleanup.metadata.labels).toMatchObject({ "hangar.dev/role": "cleanup", "hangar.dev/cleanup-of": a.envId });
+    expect(cleanup.metadata.labels).toMatchObject({ "islet.dev/role": "cleanup", "islet.dev/cleanup-of": a.envId });
     await c.call("delete", { envId: b.envId });
   });
 
@@ -730,8 +730,8 @@ describe("zones", () => {
     const zns = "islet-z-dyn001";
     expect(fake.objects.get(`/api/v1/namespaces/${zns}`)!.metadata.labels).toMatchObject({
       "app.kubernetes.io/part-of": "zone-z-dyn001",
-      "hangar.dev/zone": "z-dyn001",
-      "hangar.dev/zone-env": "env-abc",
+      "islet.dev/zone": "z-dyn001",
+      "islet.dev/zone-env": "env-abc",
       "pod-security.kubernetes.io/enforce": "baseline",
     });
     const role = fake.objects.get(`/apis/rbac.authorization.k8s.io/v1/namespaces/${zns}/roles/islet-zone-z-dyn001`) as KubeObject & { rules: { verbs: string[]; resources: string[] }[] };
@@ -744,7 +744,7 @@ describe("zones", () => {
     expect(fake.objects.get(`/api/v1/namespaces/${zns}/resourcequotas/islet-zone-z-dyn001`)!.spec).toEqual({ hard: { "requests.cpu": "4", "limits.cpu": "4", "requests.memory": "8000M", "limits.memory": "8000M" } });
     const envPolicy = fake.objects.get(`${paths.networkPolicies(NS)}/islet-env-abc-z-dyn001`)!;
     expect(envPolicy.spec).toEqual({
-      podSelector: { matchLabels: { "hangar.dev/env-id": "env-abc" } },
+      podSelector: { matchLabels: { "islet.dev/env-id": "env-abc" } },
       policyTypes: ["Egress"],
       egress: [{ to: [{ namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": zns } } }] }, { to: [{ ipBlock: { cidr: "10.0.0.1/32" } }], ports: [{ protocol: "TCP", port: 443 }] }],
     });
@@ -792,9 +792,9 @@ data: { level: debug }
     const deployed = await c.call("zoneDeploy", { zoneId: "z-app001", app: "api", manifest: app });
     expect(deployed).toMatchObject({ name: "api", state: "deploying", objects: [{ kind: "Deployment", name: "api", ready: false, status: "0/2 ready" }, { kind: "Service", name: "api", ready: true }, { kind: "ConfigMap", name: "api-config" }] });
     const deployment = fake.objects.get(`/apis/apps/v1/namespaces/${zns}/deployments/api`)! as KubeObject & { spec: { template: { metadata: { labels: Record<string, string> } }; replicas: number } };
-    expect(deployment.metadata).toMatchObject({ namespace: zns, labels: { "hangar.dev/zone": "z-app001", "hangar.dev/app": "api", "app.kubernetes.io/part-of": "zone-z-app001" } });
+    expect(deployment.metadata).toMatchObject({ namespace: zns, labels: { "islet.dev/zone": "z-app001", "islet.dev/app": "api", "app.kubernetes.io/part-of": "zone-z-app001" } });
     // Pods carry the zone's labels too, so its NetworkPolicy selects them (in a shared namespace as well).
-    expect(deployment.spec.template.metadata.labels).toMatchObject({ app: "api", "hangar.dev/zone": "z-app001", "hangar.dev/app": "api" });
+    expect(deployment.spec.template.metadata.labels).toMatchObject({ app: "api", "islet.dev/zone": "z-app001", "islet.dev/app": "api" });
     // Containers without resources get the defaults, so the zone's quota admits them.
     expect((deployment.spec.template as unknown as { spec: { containers: { resources: object }[] } }).spec.containers[0]!.resources).toEqual({ requests: { cpu: "250m", memory: "256Mi" }, limits: { cpu: "250m", memory: "256Mi" } });
     // Limits below the defaults and no requests: the requests follow the limits (Kubernetes refuses a request over its limit).

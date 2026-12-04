@@ -66,7 +66,7 @@ describe("checking a spec against the environment contract", () => {
     const env = (await t.alice<Environment>("POST", "/v1/environments", { ...hangar({ region: "eu" }), name: "my-app" })).body;
     const create = t.eu.calls.find((c) => c.verb === "create")!.request as VerbRequest<"create">;
     // The environment is told its name and the Hangar URL it reaches; the provider adds the region it picked.
-    expect(create.context).toEqual({ name: "my-app", url: "https://hangar.test" });
+    expect(create.context).toEqual({ name: "my-app", url: "https://islet.test" });
     expect((await t.alice<Environment>("GET", `/v1/environments/${env.envId}`)).body.placement).toEqual({ region: "eu-de", arch: "amd64", capacity: "on-demand" });
   });
 

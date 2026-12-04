@@ -93,7 +93,7 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
   const prepare = (manifest: string, zoneId: string, envId: string, app: string, namespace: string): KubeObject[] => {
     const docs = parseAllDocuments(manifest);
     const objects: KubeObject[] = [];
-    const labels = { ...zoneLabels(zoneId, envId), "hangar.dev/app": app, "hangar.dev/managed": "true" };
+    const labels = { ...zoneLabels(zoneId, envId), "islet.dev/app": app, "islet.dev/managed": "true" };
     for (const doc of docs) {
       if (doc.errors.length) throw new HangarError("invalid_spec", `manifest: ${doc.errors[0]!.message}`, { path: "manifest" });
       const value = doc.toJS() as unknown;
@@ -153,8 +153,8 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
   };
 
   const appNames = async (zoneId: string, namespace: string): Promise<string[]> => {
-    const maps = await kube.request<{ items?: KubeObject[] }>("GET", `/api/v1/namespaces/${namespace}/configmaps?labelSelector=${encodeURIComponent(`hangar.dev/zone=${zoneId},hangar.dev/role=app-inventory`)}`);
-    return (maps.items ?? []).map((m) => m.metadata.labels?.["hangar.dev/app"]).filter((n): n is string => !!n).sort();
+    const maps = await kube.request<{ items?: KubeObject[] }>("GET", `/api/v1/namespaces/${namespace}/configmaps?labelSelector=${encodeURIComponent(`islet.dev/zone=${zoneId},islet.dev/role=app-inventory`)}`);
+    return (maps.items ?? []).map((m) => m.metadata.labels?.["islet.dev/app"]).filter((n): n is string => !!n).sort();
   };
 
   /** Everything the zone's apps may use together, from their inventories, optionally leaving one out. */
@@ -200,7 +200,7 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
     );
     // Pods of the app's workloads tell crash loops and image errors apart from still starting.
     const pods = await kube
-      .request<{ items?: KubeObject[] }>("GET", `/api/v1/namespaces/${namespace}/pods?labelSelector=${encodeURIComponent(`hangar.dev/zone=${zoneId},hangar.dev/app=${app}`)}`)
+      .request<{ items?: KubeObject[] }>("GET", `/api/v1/namespaces/${namespace}/pods?labelSelector=${encodeURIComponent(`islet.dev/zone=${zoneId},islet.dev/app=${app}`)}`)
       .then((list) => list.items ?? [], () => [] as KubeObject[]);
     const broken = pods.map((p) => statusOf("Pod", p).status).find((s) => s && /BackOff|Err|Invalid|Failed/.test(s));
     const ready = objects.every((o) => o.ready !== false);
@@ -251,7 +251,7 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
       const inventory = (list: InventoryItem[]) => ({
         apiVersion: "v1",
         kind: "ConfigMap",
-        metadata: { name: inventoryName(zoneId, app), namespace, labels: { ...zoneLabels(zoneId, envId), "hangar.dev/app": app, "hangar.dev/role": "app-inventory" } },
+        metadata: { name: inventoryName(zoneId, app), namespace, labels: { ...zoneLabels(zoneId, envId), "islet.dev/app": app, "islet.dev/role": "app-inventory" } },
         data: { objects: JSON.stringify(list), deployedAt: now, footprint: JSON.stringify(mine) },
       });
       await kube.request("PATCH", `/api/v1/namespaces/${namespace}/configmaps/${inventoryName(zoneId, app)}?fieldManager=hangar&force=true`, inventory(union), APPLY);
@@ -278,7 +278,7 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
     },
 
     async logs(zoneId: string, app: string, namespace: string, tail: number) {
-      const pods = (await kube.request<{ items?: KubeObject[] }>("GET", `/api/v1/namespaces/${namespace}/pods?labelSelector=${encodeURIComponent(`hangar.dev/zone=${zoneId},hangar.dev/app=${app}`)}`)).items ?? [];
+      const pods = (await kube.request<{ items?: KubeObject[] }>("GET", `/api/v1/namespaces/${namespace}/pods?labelSelector=${encodeURIComponent(`islet.dev/zone=${zoneId},islet.dev/app=${app}`)}`)).items ?? [];
       const sources: { source: string; lines: string[] }[] = [];
       for (const pod of pods.filter((p) => !p.metadata.deletionTimestamp).slice(0, 5)) {
         for (const container of ((pod.spec as { containers?: { name: string }[] } | undefined)?.containers ?? []).slice(0, 4)) {

@@ -105,7 +105,7 @@ export function openControl(options: {
 }): ControlConnection {
   const { handlers } = options;
   const url = options.url.replace(/^http/, "ws");
-  const headers = { ...options.headers, ...(options.token ? { "x-hangar-token": options.token } : {}) };
+  const headers = { ...options.headers, ...(options.token ? { "x-islet-token": options.token } : {}) };
   const Impl = options.WebSocket ?? WebSocket;
   const socket = new Impl(url, { ...options.socketOptions, headers } as unknown as string[]);
   socket.binaryType = "arraybuffer";
@@ -196,7 +196,7 @@ const KNOWN = new Set(["invalid_spec", "unauthorized", "forbidden", "not_found",
 const errorCode = (code: string) => (KNOWN.has(code) ? code : "internal") as ConstructorParameters<typeof HangarError>[0];
 
 /** The header the gateway marks its own answers with (apps/broker's gateway, GATEWAY_HEADER). */
-const GATEWAY_HEADER = "x-hangar-gateway";
+const GATEWAY_HEADER = "x-islet-gateway";
 
 /** An HTTP answer instead of the upgrade: its status, and the gateway's or the control runtime's mark when it had one. */
 export interface ControlAnswer {

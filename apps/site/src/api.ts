@@ -49,8 +49,8 @@ interface Operation {
   requestBody?: { required?: boolean; content: Record<string, { schema?: Schema }> };
   responses: Record<string, { description?: string; content?: Record<string, { schema?: Schema; itemSchema?: Schema }> }>;
   security?: Record<string, string[]>[];
-  "x-hangar-scope"?: string;
-  "x-hangar-undocumented"?: boolean;
+  "x-islet-scope"?: string;
+  "x-islet-undocumented"?: boolean;
 }
 export interface OpenApi {
   info: { title: string; version: string; description?: string };
@@ -164,7 +164,7 @@ function authOf(op: Operation): Raw {
   const security = op.security ?? [];
   if (security.length === 0) return html`No credentials.`;
   const kinds = [...new Set(security.flatMap((s) => Object.keys(s)).filter((k) => k !== "csrfToken"))].map((k) => AUTH_WORDS[k] ?? k);
-  const scope = op["x-hangar-scope"];
+  const scope = op["x-islet-scope"];
   return html`${kinds.join(", or ")}${scope ? html`, with the scope <code>${scope}</code>` : ""}.`;
 }
 
@@ -197,7 +197,7 @@ function samples(spec: OpenApi, path: string, method: string, op: Operation): Ra
   if (params.length) pyArgs.push(`params={${params.map((p) => `"${p.name}": "<${p.name}>"`).join(", ")}}`);
   if (query.length) pyArgs.push(`query={${query.map((q) => `"${q.name}": "<${q.name}>"`).join(", ")}}`);
   if (body !== undefined) pyArgs.push(`body=${json.replace(/\btrue\b/g, "True").replace(/\bfalse\b/g, "False").replace(/\bnull\b/g, "None")}`);
-  const pyCall = `hangar.${ndjson ? "stream" : "call"}("${op.operationId}"${pyArgs.length ? `, ${pyArgs.join(", ")}` : ""})`;
+  const pyCall = `islet.${ndjson ? "stream" : "call"}("${op.operationId}"${pyArgs.length ? `, ${pyArgs.join(", ")}` : ""})`;
   const py = `import os\nfrom hangar_sdk import Hangar\n\nhangar = Hangar(os.environ["ISLET_URL"], os.environ.get("ISLET_TOKEN"))\n${ndjson ? `for event in ${pyCall}:\n    print(event)` : `answer = ${pyCall}`}`;
 
   const id = op.operationId;
@@ -287,8 +287,8 @@ export function buildApi(spec: OpenApi = loadSpec()): { index: ApiPage; tags: Ap
   const schemes = spec.components.securitySchemes;
   const index = html`<p>Every operation the broker answers, generated from its route table. The document itself is served by every broker at <code>GET /v1/openapi.json</code> and kept in the repository as <code>docs/api/openapi.json</code>; the TypeScript and Python SDKs and the Terraform provider's client are generated from it.</p>
 <h2 id="calling-the-api">Calling the API<a class="anchor" href="#calling-the-api" aria-label="Link to this section">#</a></h2>
-<p>The base URL is your broker's public URL; <code>GET /.well-known/hangar</code> answers it as <code>apiBase</code>. Send an API token as a bearer token. Make one with <code>hangar token create</code> and give it only the scopes it needs; each operation below names its scope.</p>
-${raw(codeBlock('export ISLET_URL=https://hangar.example.com\nexport ISLET_TOKEN=hgr_...\ncurl "$ISLET_URL/v1/environments" -H "Authorization: Bearer $ISLET_TOKEN"', "sh"))}
+<p>The base URL is your broker's public URL; <code>GET /.well-known/islet</code> answers it as <code>apiBase</code>. Send an API token as a bearer token. Make one with <code>hangar token create</code> and give it only the scopes it needs; each operation below names its scope.</p>
+${raw(codeBlock('export ISLET_URL=https://islet.example.com\nexport ISLET_TOKEN=hgr_...\ncurl "$ISLET_URL/v1/environments" -H "Authorization: Bearer $ISLET_TOKEN"', "sh"))}
 <p>Errors are JSON with a stable code, a message and whether retrying may help. Every answer carries an <code>X-Request-Id</code> header; quote it when you report a problem.</p>
 ${raw(codeBlock('{ "error": { "code": "not_found", "message": "environment api not found", "retryable": false } }', "json"))}
 <h2 id="credentials">Credentials<a class="anchor" href="#credentials" aria-label="Link to this section">#</a></h2>

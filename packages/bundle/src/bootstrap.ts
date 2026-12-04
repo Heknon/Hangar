@@ -105,7 +105,7 @@ export function baseEnv(inputs: Inputs, imageEnv: Record<string, string | undefi
 }
 
 /**
- * Who the environment belongs to, and how to verify the gateway's X-Hangar-Assertion (the broker's public
+ * Who the environment belongs to, and how to verify the gateway's X-Islet-Assertion (the broker's public
  * keys too when inputs carry them, so a runtime can verify without reaching the broker).
  */
 export function identityEnv(inputs: Inputs): Record<string, string> {
@@ -201,7 +201,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
 
   // Each step is a span under the trace that created or started the environment (inputs' telemetry).
   const step = <T>(name: string, body: (log: (line: string) => void, logPath: string) => Promise<T> | T): Promise<T> =>
-    withSpan(`bootstrap ${name}`, { attributes: { "hangar.step": name } }, async () => {
+    withSpan(`bootstrap ${name}`, { attributes: { "islet.step": name } }, async () => {
       reporter.step(name);
       logger.info("Bootstrap step started", { step: name });
       const logPath = join(paths.logs, `${name}.log`);

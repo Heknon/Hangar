@@ -38,7 +38,7 @@ func (p *hangarProvider) Schema(_ context.Context, _ provider.SchemaRequest, res
 		Description: "Manage a Hangar broker: templates, providers, tokens, shares, orgs, webhooks and gateways.",
 		Attributes: map[string]schema.Attribute{
 			"url": schema.StringAttribute{
-				Description: "The broker's URL, like https://hangar.example.com. Defaults to ISLET_URL.",
+				Description: "The broker's URL, like https://islet.example.com. Defaults to ISLET_URL.",
 				Optional:    true,
 			},
 			"token": schema.StringAttribute{

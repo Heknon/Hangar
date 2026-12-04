@@ -46,13 +46,13 @@ describe("parseInputs", () => {
         runtimes: [{ name: "t3-server", version: ">=0.0.40" }],
         secrets: { "gitlab-token": "x" },
         git: { secret: "gitlab-token" },
-        assertion: { issuer: "https://hangar.internal", jwksUrl: "https://hangar.internal/.well-known/jwks.json" },
-        hangar: { url: "https://hangar.internal", token: "hgv_x" },
+        assertion: { issuer: "https://islet.internal", jwksUrl: "https://islet.internal/.well-known/jwks.json" },
+        hangar: { url: "https://islet.internal", token: "hgv_x" },
       }),
     );
-    expect(inputs.hangar).toEqual({ url: "https://hangar.internal", token: "hgv_x" });
+    expect(inputs.hangar).toEqual({ url: "https://islet.internal", token: "hgv_x" });
     expect(inputs.git).toEqual({ username: "oauth2", secret: "gitlab-token" });
-    expect(inputs.assertion?.issuer).toBe("https://hangar.internal");
+    expect(inputs.assertion?.issuer).toBe("https://islet.internal");
   });
 
   it("rejects a git secret that was not sent", () => {
@@ -118,8 +118,8 @@ describe("userEnv", () => {
 describe("the environment contract's variables", () => {
   it("are the same on every provider: id, name, owner, URL, region, and TZ=UTC unless the spec sets it", async () => {
     const { contractEnv } = await import("./bootstrap.ts");
-    const inputs = parseInputs(JSON.stringify({ ...base, context: { name: "my-app", url: "https://hangar.test", region: "eu-de" } }));
-    expect(contractEnv(inputs)).toEqual({ ISLET_ENV_ID: "env-1", ISLET_ENV_NAME: "my-app", ISLET_OWNER: "alice", ISLET_URL: "https://hangar.test", ISLET_REGION: "eu-de", TZ: "UTC" });
+    const inputs = parseInputs(JSON.stringify({ ...base, context: { name: "my-app", url: "https://islet.test", region: "eu-de" } }));
+    expect(contractEnv(inputs)).toEqual({ ISLET_ENV_ID: "env-1", ISLET_ENV_NAME: "my-app", ISLET_OWNER: "alice", ISLET_URL: "https://islet.test", ISLET_REGION: "eu-de", TZ: "UTC" });
     const ownTz = parseInputs(JSON.stringify({ ...base, spec: { image: "debian", containerEnv: { TZ: "Europe/Berlin" } } }));
     expect(contractEnv(ownTz)).toEqual({ ISLET_ENV_ID: "env-1", ISLET_ENV_NAME: "env-1", ISLET_OWNER: "alice", ISLET_URL: "", ISLET_REGION: "" });
     expect(personalNames(parseInputs(JSON.stringify({ ...base, context: { name: "secret-project" } })))).toContain("secret-project");
@@ -131,7 +131,7 @@ describe("the environment contract's variables", () => {
     const inputs = parseInputs(
       JSON.stringify({
         ...base,
-        context: { name: "my-app", url: "https://hangar.test", region: "eu-de" },
+        context: { name: "my-app", url: "https://islet.test", region: "eu-de" },
         spec: { image: "debian", containerEnv: { ISLET_ENV_ID: "spoofed", TZ: "Europe/Berlin" }, remoteEnv: { ISLET_REGION: null, ISLET_URL: "http://elsewhere" } },
       }),
     );
@@ -139,7 +139,7 @@ describe("the environment contract's variables", () => {
       ISLET_ENV_ID: "env-1",
       ISLET_ENV_NAME: "my-app",
       ISLET_OWNER: "alice",
-      ISLET_URL: "https://hangar.test",
+      ISLET_URL: "https://islet.test",
       ISLET_REGION: "eu-de",
       TZ: "Europe/Berlin",
     });

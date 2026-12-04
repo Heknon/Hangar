@@ -72,7 +72,7 @@ export type ReleaseArtifact = z.infer<typeof ReleaseArtifact>;
 /** islet-release.yaml: every artifact a release needs, each pinned by sha256. The unit carried across an air gap. */
 export const ReleaseManifest = z
   .strictObject({
-    apiVersion: z.literal("hangar/1"),
+    apiVersion: z.literal("islet/1"),
     kind: z.literal("Release"),
     version: z.string().regex(TAG, "must be a tag-like version such as 0.1.0").refine((v) => v !== "latest", "must not be latest"),
     artifacts: z.array(ReleaseArtifact).min(1),
@@ -118,7 +118,7 @@ export const BundleEntry = z.strictObject({
 export type BundleEntry = z.infer<typeof BundleEntry>;
 
 export const BundleIndex = z.strictObject({
-  apiVersion: z.literal("hangar/1"),
+  apiVersion: z.literal("islet/1"),
   kind: z.literal("BundleIndex"),
   version: z.string(),
   manifestSha256: Hex,

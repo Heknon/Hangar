@@ -79,7 +79,7 @@ describe("the aws provider kind", () => {
     expect(steps).toContain(`oidc_issuer     = "${t.broker.identity.issuer}"`);
     expect(steps).toContain(`subject provider:${aliceId}`);
     expect(steps).toContain("trusted_principal_arn");
-    // The test broker's issuer is https://hangar.test, a name that never resolves: AWS could not fetch its keys, and the setup says so.
+    // The test broker's issuer is https://islet.test, a name that never resolves: AWS could not fetch its keys, and the setup says so.
     expect(forAlice.setup!.note).toContain("public https");
     expect(forAlice.setup!.note).toContain("its host is not a public name");
   });

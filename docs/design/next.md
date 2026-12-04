@@ -13,7 +13,7 @@ The goal of the whole plan is a complete product: every pillar below ships, and 
 section 9 is first-class. The phases at the end only set the order, and each may be split further.
 
 Nothing has shipped and there are no customers, so this design changes the protocol and CLI freely:
-it stays `hangar/1`, nothing is kept only for backward compatibility, and old names are renamed, not
+it stays `islet/1`, nothing is kept only for backward compatibility, and old names are renamed, not
 aliased.
 
 The rules that already hold stay:
@@ -44,7 +44,7 @@ So this design only describes the delta:
 - Broker: Postgres store, LDAP sign-in, API tokens, user providers (`kubernetes`, `openshift`),
   template catalog, recovery loop, idle reaper, forge credentials, zones and approvals,
   Artifactory and `islet-pkg`.
-- Gateway: stateless, ES256 JWT, `X-Hangar-Gateway: token-rejected | upstream-unavailable`,
+- Gateway: stateless, ES256 JWT, `X-Islet-Gateway: token-rejected | upstream-unavailable`,
   host routing `<envId>--<runtime>.<suffix>`.
 - Snapshots: a small archive (runtime-declared paths, git bundle and working tree) in a directory or
   S3, and resume of a deleted environment (`/v1/environments:resumable`, `restoreFrom`).
@@ -405,7 +405,7 @@ provider that hits a method it can't use returns `unsupported` with `retryable: 
 That is a new `ErrorCode`, distinct from `failed`. The broker marks that result unavailable,
 schedules a re-probe of the scope, and falls back to the next method in the same request. That
 should be rare, and it is logged and counted
-(`hangar_capability_drift_total{provider,kind}`).
+(`islet_capability_drift_total{provider,kind}`).
 
 **The response says what happened:** `{ envId, name, method: "volume-clone" | "light" | …,
 fidelity: "disk" | "workspace", notes: [...] }`.
@@ -771,7 +771,7 @@ keys.
     (`ISLET_E2E_BROKERS=2`, `ISLET_E2E_BACKGROUND=external`).
 - **Gateway on Vercel:** WebSockets are supported on Vercel Functions, with each connection ending at
   the function's max duration. That is acceptable because:
-  - the gateway already gives clean reconnect signals (`X-Hangar-Gateway`);
+  - the gateway already gives clean reconnect signals (`X-Islet-Gateway`);
   - the control runtime's shell sessions resume with replay (section 3);
   - gateway JWTs (15 min) are refreshed on reconnect.
 
@@ -787,7 +787,7 @@ keys.
   So whoever runs the gateway sees that traffic (inside TLS) and pays for the bandwidth.
 - **Bring your own gateway.** The gateway is stateless: it only verifies the broker's JWTs against its
   JWKS and proxies. So a user or org can run their own: `hangar gateway start --broker
-  https://hangar.example`, one container, anywhere that can reach their environments. Register it with
+  https://islet.example`, one container, anywhere that can reach their environments. Register it with
   `POST /v1/gateways` (`{ url, hostSuffix }`) and attach it to providers. `connect` then returns URLs
   on that gateway.
 
@@ -834,15 +834,15 @@ keys.
   `share`, `preview`, `ports`, ...), `zones`, `webhooks`, `templates` and `providers`, a typed `call(operation,
   args)` for every other route, `HangarError` (status, code, retryable, path, request id), and
   `verifyWebhook`. The types and the operation table are generated from the document; the layer on top is
-  hand-written. `env.shell()`, `env.forward(port)`, `env.move()` and `hangar.networks` are not built (they
+  hand-written. `env.shell()`, `env.forward(port)`, `env.move()` and `islet.networks` are not built (they
   need the control channel's WebSocket and phase 4b).
 - **`islet-sdk` (Python, `sdks/python`):** `Hangar` and `AsyncHangar`, the same layer, standard library
   only (`urllib`; the async client runs it in a thread), with `TypedDict`s generated from the document.
   No `httpx` or `pydantic`: one less thing to pin in CI images and air gaps.
 - **Webhooks:** per user (personal) or per org (its admins manage it, and it gets the org's events). Each
   one has a URL, an event filter, and a secret (`whsec_...`, shown when it is made or rotated, never
-  again). Deliveries are signed `X-Hangar-Signature: t=<ts>,v1=<hmac-sha256(secret, ts.body)>` and carry
-  `X-Hangar-Event`, `X-Hangar-Delivery` and `X-Hangar-Webhook`. A delivery that does not get a 2xx is
+  again). Deliveries are signed `X-Islet-Signature: t=<ts>,v1=<hmac-sha256(secret, ts.body)>` and carry
+  `X-Islet-Event`, `X-Islet-Delivery` and `X-Islet-Webhook`. A delivery that does not get a 2xx is
   retried with exponential backoff (30 s doubling to 6 h, 14 attempts, a little over a day); a test
   delivery (`webhook.test`) is sent once. Each attempt is logged (kept 30 days), and a failed or waiting
   delivery can be sent again by hand. Deliveries go only to public addresses, checked after DNS and
@@ -1094,9 +1094,9 @@ Resources:
 - `hangar_zone_rule`;
 - `hangar_webhook`;
 - `hangar_budget`;
-- `hangar_org`, `hangar_org_member`;
+- `islet_org`, `hangar_org_member`;
 - `hangar_share`;
-- `hangar_token` (scoped, with expiry; the secret is output once);
+- `islet_token` (scoped, with expiry; the secret is output once);
 - `hangar_gateway` (section 11);
 - `hangar_network` and `hangar_network_member` (section 19), so a network's membership is declared next to the providers it spans.
 
@@ -1104,7 +1104,7 @@ Data sources: `hangar_provider_probe`, so a plan can fail when a needed capabili
 `hangar_template`; `hangar_user`.
 
 Built in phase 5 (`sdks/terraform`, terraform-plugin-framework, its client generated from the OpenAPI
-document): `hangar_template`, `hangar_provider`, `hangar_token`, `hangar_share`, `hangar_org`,
+document): `hangar_template`, `hangar_provider`, `islet_token`, `hangar_share`, `islet_org`,
 `hangar_org_member`, `hangar_webhook` and `hangar_gateway`, and the data sources `hangar_environment`,
 `hangar_template`, `hangar_user` and `hangar_provider_probe`. Not built, each waiting for what it manages:
 `hangar_policy` (policy is a file the operator deploys; there is no policy API), `hangar_storage_volume`

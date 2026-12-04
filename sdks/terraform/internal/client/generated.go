@@ -57,7 +57,7 @@ const (
 	OpDeployZoneApp              = "POST /v1/environments/{env}/zones/{zone}/apps"
 	OpDisconnectArtifactory      = "DELETE /v1/artifactory"
 	OpDisconnectForge            = "DELETE /v1/forges/{host}"
-	OpDiscover                   = "GET /.well-known/hangar"
+	OpDiscover                   = "GET /.well-known/islet"
 	OpEnvironmentCost            = "GET /v1/environments/{env}/cost"
 	OpEnvironmentCredentials     = "GET /v1/environment/credentials"
 	OpEnvironmentDeployZoneApp   = "POST /v1/environment/zones/{zone}/apps"

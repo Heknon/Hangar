@@ -414,10 +414,10 @@ async function openCommand(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-/** The ws endpoint as an http(s) URL with the gateway token in `?hangar_token=`. */
+/** The ws endpoint as an http(s) URL with the gateway token in `?islet_token=`. */
 export function browserUrl(endpoint: WsEndpoint): string {
   const url = new URL(endpoint.url.replace(/^ws(s?):/, "http$1:"));
-  if (endpoint.token) url.searchParams.set("hangar_token", endpoint.token);
+  if (endpoint.token) url.searchParams.set("islet_token", endpoint.token);
   return url.toString();
 }
 

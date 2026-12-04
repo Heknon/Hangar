@@ -64,10 +64,10 @@ describe.skipIf(!dockerOk)("webhooks with three brokers on one Postgres", () => 
     let most = 0;
     const server = createServer((req, res) => {
       posts++;
-      const hook = String(req.headers["x-hangar-webhook"]);
+      const hook = String(req.headers["x-islet-webhook"]);
       open.set(hook, (open.get(hook) ?? 0) + 1);
       most = Math.max(most, open.get(hook)!);
-      order.set(hook, [...(order.get(hook) ?? []), Number(/-(\d+)$/.exec(String(req.headers["x-hangar-delivery"]))?.[1])]);
+      order.set(hook, [...(order.get(hook) ?? []), Number(/-(\d+)$/.exec(String(req.headers["x-islet-delivery"]))?.[1])]);
       req.resume();
       setTimeout(() => (open.set(hook, open.get(hook)! - 1), res.writeHead(200).end()), 20);
     });

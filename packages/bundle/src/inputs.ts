@@ -15,7 +15,7 @@ export const Inputs = z
     runtimes: z.array(RuntimeRequest).default([]),
     secrets: z.record(SecretName, z.string()).default({}),
     git: z.object({ username: z.string().min(1).default("oauth2"), secret: SecretName }).optional(),
-    /** How runtimes verify the gateway's X-Hangar-Assertion JWT. */
+    /** How runtimes verify the gateway's X-Islet-Assertion JWT. */
     assertion: z.object({ issuer: z.string().min(1), jwksUrl: z.url(), keys: z.array(z.record(z.string(), z.unknown())).max(8).optional() }).optional(),
     /** Where the credential agent fetches the owner's forge tokens, with this environment's own credential. */
     /** `restore`: it starts from a snapshot, which its restore step waits for (a bounded time). */

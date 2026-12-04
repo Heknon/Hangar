@@ -1900,7 +1900,7 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "deployZoneApp": ("POST", "/v1/environments/{env}/zones/{zone}/apps", ("env", "zone"), (), 200, "json", "zones:request"),
     "disconnectArtifactory": ("DELETE", "/v1/artifactory", (), (), 200, "json", "admin"),
     "disconnectForge": ("DELETE", "/v1/forges/{host}", ("host",), (), 200, "json", "admin"),
-    "discover": ("GET", "/.well-known/hangar", (), (), 200, "json", None),
+    "discover": ("GET", "/.well-known/islet", (), (), 200, "json", None),
     "environmentCost": ("GET", "/v1/environments/{env}/cost", ("env",), (), 200, "json", "envs:read"),
     "environmentCredentials": ("GET", "/v1/environment/credentials", (), (), 200, "json", None),
     "environmentDeployZoneApp": ("POST", "/v1/environment/zones/{zone}/apps", ("zone",), (), 200, "json", None),

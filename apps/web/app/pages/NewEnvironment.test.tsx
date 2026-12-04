@@ -204,7 +204,7 @@ describe("the runtime picker, beyond the default set", () => {
     older.close();
 
     // A broker that speaks this protocol runs control everywhere, listed or not: none picked is control alone.
-    hello = { protocol: "hangar/1", runtimes: RUNTIMES.filter((r) => r.name !== "control") } as typeof hello;
+    hello = { protocol: "islet/1", runtimes: RUNTIMES.filter((r) => r.name !== "control") } as typeof hello;
     const current = await open("default");
     expect(current.host.textContent).toContain("control channel");
     await act(async () => current.boxes().agents!.click());

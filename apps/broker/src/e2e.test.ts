@@ -17,7 +17,7 @@ afterAll(async () => {
 it("harness flow: create → ready → connect → WebSocket through the gateway → activity", async () => {
   const upstream = createServer();
   new WebSocketServer({ server: upstream }).on("connection", (socket, req) => {
-    socket.on("message", (data) => socket.send(`${req.headers["x-hangar-user"]}:${String(data)}`));
+    socket.on("message", (data) => socket.send(`${req.headers["x-islet-user"]}:${String(data)}`));
   });
   await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   cleanup.push(() => new Promise((resolve) => (upstream.closeAllConnections(), upstream.close(resolve))));
@@ -42,7 +42,7 @@ it("harness flow: create → ready → connect → WebSocket through the gateway
   cleanup.push(() => broker.close());
   const gateway = await startGateway(
     GatewayFileConfig.parse({
-      publicUrl: "https://hangar.test",
+      publicUrl: "https://islet.test",
       gatewaySecret: GATEWAY_SECRET,
       gateway: { listen: { host: "127.0.0.1", port: 0 }, brokerUrl: broker.url },
     }),
@@ -57,7 +57,7 @@ it("harness flow: create → ready → connect → WebSocket through the gateway
   if (endpoint.kind !== "ws") throw new Error("expected a ws endpoint");
   const url = endpoint.url.replace("wss://envs.test", gateway.url.replace("http", "ws"));
 
-  const socket = new WebSocket(`${url}?hangar_token=${endpoint.token}`);
+  const socket = new WebSocket(`${url}?islet_token=${endpoint.token}`);
   await new Promise((resolve, reject) => socket.once("open", resolve).once("error", reject));
   const reply = new Promise<string>((resolve) => socket.once("message", (data) => resolve(String(data))));
   socket.send("hi");

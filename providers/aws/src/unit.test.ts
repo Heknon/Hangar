@@ -34,7 +34,7 @@ describe("the sealed SSM channel", () => {
     expect(done.status).toBe(0);
     // islet-disk stands in for a helper that echoes its input.
     writeFileSync(join(dir, "bin", "islet-disk"), "#!/bin/sh\necho \"args:$*\"\ncat\n", { mode: 0o755 });
-    pem = Buffer.from(exec("--pubkey").replace(/^HANGAR1 KEY /, ""), "base64").toString();
+    pem = Buffer.from(exec("--pubkey").replace(/^ISLET1 KEY /, ""), "base64").toString();
   });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -42,7 +42,7 @@ describe("the sealed SSM channel", () => {
     const sealed = sealRequest(pem, { id: "req-1", argv: ["islet-disk", "write-env", "env-1"], stdin: "secret stdin" });
     expect(Buffer.from(sealed.blob, "base64").toString("latin1")).not.toContain("secret stdin");
     const line = exec(sealed.blob);
-    expect(line).toMatch(/^HANGAR1 1 /);
+    expect(line).toMatch(/^ISLET1 1 /);
     expect(line).not.toContain("secret stdin");
     const answer = openAnswer(sealed.reply, Buffer.from(line.split(" ")[2]!, "base64"));
     expect(answer).toEqual({ code: 0, stdout: "args:write-env env-1\nsecret stdin", stderr: "" });
@@ -54,30 +54,30 @@ describe("the sealed SSM channel", () => {
   it("the instance refuses a tampered request, one sealed to another key, and any program but its helpers", () => {
     const sealed = Buffer.from(sealRequest(pem, { id: "req-3", argv: ["islet-disk"] }).blob, "base64");
     sealed[sealed.length - 40]! ^= 1;
-    expect(exec(sealed.toString("base64"))).toBe("HANGAR1 ERR ValueError");
+    expect(exec(sealed.toString("base64"))).toBe("ISLET1 ERR ValueError");
     const { publicKey } = generateKeyPairSync("x25519");
-    expect(exec(sealRequest(publicKey.export({ type: "spki", format: "pem" }).toString(), { id: "req-4", argv: ["islet-disk"] }).blob)).toBe("HANGAR1 ERR ValueError");
-    expect(exec(sealRequest(pem, { id: "req-5", argv: ["sh", "-c", "id"] }).blob)).toBe("HANGAR1 ERR refused");
+    expect(exec(sealRequest(publicKey.export({ type: "spki", format: "pem" }).toString(), { id: "req-4", argv: ["islet-disk"] }).blob)).toBe("ISLET1 ERR ValueError");
+    expect(exec(sealRequest(pem, { id: "req-5", argv: ["sh", "-c", "id"] }).blob)).toBe("ISLET1 ERR refused");
   });
 
   it("runs each request once: a replayed request (a repeated SendCommand, a copied blob) and a stale one are refused", () => {
     const sealed = sealRequest(pem, { id: "req-replay", argv: ["islet-disk", "write-env", "env-1"], stdin: "once" });
-    expect(exec(sealed.blob)).toMatch(/^HANGAR1 1 /);
-    expect(exec(sealed.blob)).toBe("HANGAR1 ERR replayed");
+    expect(exec(sealed.blob)).toMatch(/^ISLET1 1 /);
+    expect(exec(sealed.blob)).toBe("ISLET1 ERR replayed");
     // The same id sealed again is the same request: refused too.
-    expect(exec(sealRequest(pem, { id: "req-replay", argv: ["islet-disk"] }).blob)).toBe("HANGAR1 ERR replayed");
-    expect(exec(sealRequest(pem, { id: "req-stale", argv: ["islet-disk"], at: Date.now() - 20 * 60_000 }).blob)).toBe("HANGAR1 ERR stale");
-    expect(exec(sealRequest(pem, { id: "req-future", argv: ["islet-disk"], at: Date.now() + 20 * 60_000 }).blob)).toBe("HANGAR1 ERR stale");
+    expect(exec(sealRequest(pem, { id: "req-replay", argv: ["islet-disk"] }).blob)).toBe("ISLET1 ERR replayed");
+    expect(exec(sealRequest(pem, { id: "req-stale", argv: ["islet-disk"], at: Date.now() - 20 * 60_000 }).blob)).toBe("ISLET1 ERR stale");
+    expect(exec(sealRequest(pem, { id: "req-future", argv: ["islet-disk"], at: Date.now() + 20 * 60_000 }).blob)).toBe("ISLET1 ERR stale");
   });
 
   it("a large request is staged in parts and a large answer is read in chunks", () => {
     const big = "x".repeat(70_000);
     const sealed = sealRequest(pem, { id: "req-6", argv: ["islet-disk"], stdin: big });
     const parts = sealed.blob.match(/.{1,12000}/g)!;
-    parts.forEach((part, i) => expect(exec("--stage", "req-6", String(i), part)).toBe("HANGAR1 STAGED"));
+    parts.forEach((part, i) => expect(exec("--stage", "req-6", String(i), part)).toBe("ISLET1 STAGED"));
     const [, count, first] = exec("--run", "req-6").split(" ");
     let text = first!;
-    for (let i = 1; i < Number(count); i++) text += exec("--chunk", "req-6", String(i)).replace(/^HANGAR1 PART /, "");
+    for (let i = 1; i < Number(count); i++) text += exec("--chunk", "req-6", String(i)).replace(/^ISLET1 PART /, "");
     expect(openAnswer(sealed.reply, Buffer.from(text, "base64")).stdout).toContain(big);
   });
 
@@ -414,10 +414,10 @@ describe("keyless sign-in (AssumeRoleWithWebIdentity) on the fake AWS", () => {
   });
 
   it("tells a public https issuer from one AWS cannot reach", () => {
-    expect(notPublic("https://hangar.example.com")).toBeUndefined();
-    expect(notPublic("https://hangar.example.com/identity")).toBeUndefined();
-    expect(notPublic("http://hangar.example.com")).toContain("http");
-    for (const url of ["https://localhost:8080", "https://broker", "https://hangar.internal", "https://hangar.test", "https://10.0.0.4", "https://192.168.1.2", "https://172.20.0.1", "https://[::1]", "https://[fd00::1]"]) expect(notPublic(url)).toBeDefined();
+    expect(notPublic("https://islet.example.com")).toBeUndefined();
+    expect(notPublic("https://islet.example.com/identity")).toBeUndefined();
+    expect(notPublic("http://islet.example.com")).toContain("http");
+    for (const url of ["https://localhost:8080", "https://broker", "https://islet.internal", "https://islet.test", "https://10.0.0.4", "https://192.168.1.2", "https://172.20.0.1", "https://[::1]", "https://[fd00::1]"]) expect(notPublic(url)).toBeDefined();
   });
 });
 

@@ -119,7 +119,7 @@ describe("resolveSpec", () => {
 
 describe("checkPolicy", () => {
   const policy = parsePolicyText(`
-apiVersion: hangar/1
+apiVersion: islet/1
 kind: Policy
 images:
   allow: ["registry.internal/**"]
@@ -161,7 +161,7 @@ limits:
   });
 
   it("applies lifecycle defaults, clamps to the caps and rejects ttl <= idleTimeout", () => {
-    const capped = parsePolicyText(`apiVersion: hangar/1
+    const capped = parsePolicyText(`apiVersion: islet/1
 kind: Policy
 images: { allow: ["**"] }
 networkProfiles: { open: { egress: [], default: true } }
@@ -186,7 +186,7 @@ lifecycle: { defaultIdleTimeout: 2h, defaultTtl: 14d }
   it("treats idleTimeout as shorthand for the first pause step, in every layer and in policy's defaults", () => {
     const steps = `[{ "idle": "4h" }, { "after": "3d", "level": "archive" }]`;
     const lifecycleOf = (layers: { template?: string; repo?: string }, policyText = "") => {
-      const withDefaults = parsePolicyText(`apiVersion: hangar/1
+      const withDefaults = parsePolicyText(`apiVersion: islet/1
 kind: Policy
 images: { allow: ["**"] }
 networkProfiles: { open: { egress: [], default: true } }

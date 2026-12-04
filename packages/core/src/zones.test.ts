@@ -5,7 +5,7 @@ import { resolveSpec } from "./resolve.ts";
 import { canApprove, checkZoneNarrowing, mayDecide, decideExtend, decideZone, type CountedZone, type ZoneContext } from "./zones.ts";
 
 const policy = parsePolicyText(`
-apiVersion: hangar/1
+apiVersion: islet/1
 kind: Policy
 zones:
   approvers: [platform-lead]
@@ -28,7 +28,7 @@ zones:
       approval: always
 `);
 const allowAll = parsePolicyText(`
-apiVersion: hangar/1
+apiVersion: islet/1
 kind: Policy
 zones: { default: allow }
 `);
@@ -100,7 +100,7 @@ describe("zone decisions", () => {
 
 describe("who decides a request", () => {
   const withOwner = parsePolicyText(`
-apiVersion: hangar/1
+apiVersion: islet/1
 kind: Policy
 zones:
   approvers: [platform-lead]
@@ -120,7 +120,7 @@ zones:
 
 describe("zones of plugin kinds, counted in units", () => {
   const lab = parsePolicyText(`
-apiVersion: hangar/1
+apiVersion: islet/1
 kind: Policy
 zones:
   rules:

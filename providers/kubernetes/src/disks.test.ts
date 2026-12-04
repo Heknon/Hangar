@@ -163,7 +163,7 @@ describe("kubernetes disk copies", () => {
     const { envId } = await client.call("create", create("r-fork", { source: { method: "volume-snapshot", envId: source } }));
     const snapshot = fake.objects.get(`${VS}/${objectName(envId)}-source`)!;
     expect(snapshot.spec).toEqual({ source: { persistentVolumeClaimName: diskName(objectName(source)) }, volumeSnapshotClassName: "csi-hostpath-snapclass" });
-    expect(snapshot.metadata.labels?.["hangar.dev/env-id"]).toBe(envId);
+    expect(snapshot.metadata.labels?.["islet.dev/env-id"]).toBe(envId);
     expect(fake.objects.get(`${paths.pvcs(NS)}/${diskName(objectName(envId))}`)!.spec).toMatchObject({ dataSource: { apiGroup: "snapshot.storage.k8s.io", kind: "VolumeSnapshot", name: `${objectName(envId)}-source` } });
     await client.call("delete", { envId });
     expect(fake.objects.has(`${VS}/${objectName(envId)}-source`)).toBe(false);
@@ -195,7 +195,7 @@ describe("kubernetes disk copies", () => {
     const { envId } = await client.call("create", create("r-env"));
     const taken = await client.call("snapshotCreate", { envId, snapshotId: "snap-abcdef12" });
     expect(taken).toMatchObject({ state: "ready", size: 2 * 2 ** 30 });
-    expect(fake.objects.get(`${VS}/${taken.handle}`)!.metadata.labels).toMatchObject({ "hangar.dev/role": "disk-snapshot" });
+    expect(fake.objects.get(`${VS}/${taken.handle}`)!.metadata.labels).toMatchObject({ "islet.dev/role": "disk-snapshot" });
     // Not while it runs.
     await expect(client.call("snapshotRestore", { envId, handle: taken.handle })).rejects.toMatchObject({ code: "conflict" });
     await client.call("pause", { envId });

@@ -6,7 +6,7 @@ import { Placement, UnmetField } from "./placement.ts";
 import { Endpoint, Labels, RuntimeRequest, State, Status } from "./provider.ts";
 import { Spec } from "./spec.ts";
 
-/** GET /.well-known/hangar */
+/** GET /.well-known/islet */
 export const WellKnown = z.object({
   name: z.literal("hangar"),
   instanceName: z.string(),

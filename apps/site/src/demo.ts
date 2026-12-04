@@ -155,7 +155,7 @@ export async function recordDemo(): Promise<Demo> {
         const control = startControl({
           port: 0,
           hostname: "127.0.0.1",
-          verify: assertionVerifier({ issuer: "https://hangar.test", audience: request.envId, keys: brokerRef!.broker.signer.jwks.keys }),
+          verify: assertionVerifier({ issuer: "https://islet.test", audience: request.envId, keys: brokerRef!.broker.signer.jwks.keys }),
           env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, LC_ALL: "C" },
           cwd: join(home, "workspace"),
           shell: "/bin/sh",
@@ -183,11 +183,11 @@ export async function recordDemo(): Promise<Demo> {
   );
   brokerRef = broker;
   const gateway = await startGateway(
-    GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }),
+    GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }),
     { logger: silentLogger },
   );
   const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, ISLET_URL: broker.url, ISLET_TOKEN: TOKENS.alice, ISLET_CONFIG: join(dir, "config.json"), NO_COLOR: "1", COLUMNS: "80" };
-  const known: Record<string, string> = { [`http://127.0.0.1:${gatewayPort}`]: "https://gateway.hangar.example.com", [broker.url]: "https://hangar.example.com", [dir]: "/home/you" };
+  const known: Record<string, string> = { [`http://127.0.0.1:${gatewayPort}`]: "https://gateway.hangar.example.com", [broker.url]: "https://islet.example.com", [dir]: "/home/you" };
   const alice = { id: "alice", admin: false, via: "token" } as never;
 
   const hangar = async (command: string): Promise<DemoCommand> => {

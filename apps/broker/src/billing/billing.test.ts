@@ -17,8 +17,8 @@ describe("the free beta (payments off, the default)", () => {
   it("gives everyone Team, sells nothing, mounts no webhook and runs no billing sync", async () => {
     const t = await setup({ payments: false });
     await acme(t);
-    expect((globalThis as Record<symbol, unknown>)[Symbol.for("hangar.billing.loaded")]).toBe(true);
-    expect((await t.alice<WellKnown>("GET", "/.well-known/hangar")).body.billing).toEqual({ payments: "none" });
+    expect((globalThis as Record<symbol, unknown>)[Symbol.for("islet.billing.loaded")]).toBe(true);
+    expect((await t.alice<WellKnown>("GET", "/.well-known/islet")).body.billing).toEqual({ payments: "none" });
     const view = await t.view();
     expect(view).toMatchObject({ org: "acme", payments: "none", plan: "team", status: "beta", seats: { members: 3 }, price: { currency: "USD", monthly: "5.00", yearlyPerMonth: "4.00" }, actions: { checkout: false, portal: false } });
     expect(view.quotas).toEqual({ hostedStorageBytes: 75 * 1024 ** 3, webhookEndpoints: null });
@@ -78,7 +78,7 @@ describe("payments on", () => {
     const refused = await t.alice("POST", `/v1/environments/${env.envId}/shares`, { with: "bob", role: "viewer" });
     expect(refused.status).toBe(402);
     expect(refused.body.error).toMatchObject({ code: "plan_required", retryable: false });
-    expect(refused.body.error?.message).toBe("Sharing environments is part of Team: acme is not on Team. An owner or admin of acme can subscribe at https://hangar.test/orgs/acme/billing");
+    expect(refused.body.error?.message).toBe("Sharing environments is part of Team: acme is not on Team. An owner or admin of acme can subscribe at https://islet.test/orgs/acme/billing");
     // A zone in an org environment likewise.
     const perf = (await t.alice<Environment>("POST", "/v1/environments", { template: "perf", org: "acme" })).body;
     const agent = api(t.url, t.creates().at(-1)!.hangar!.token);
@@ -101,7 +101,7 @@ describe("payments on", () => {
     expect(checkout.url).toStartWith("https://checkout.paddle.test/");
     const txn = t.fake.transactionOf(checkout.url);
     expect(txn.items).toEqual([{ price_id: PRICES.month, quantity: 3 }]);
-    expect(Object.keys(txn.custom_data ?? {})).toEqual(["hangar_org"]);
+    expect(Object.keys(txn.custom_data ?? {})).toEqual(["islet_org"]);
     // Nothing changes until Paddle says it was paid.
     expect((await t.view()).status).toBe("notice");
     const sub = await t.fake.completeCheckout(checkout.url);

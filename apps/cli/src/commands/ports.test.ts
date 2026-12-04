@@ -37,7 +37,7 @@ const provider = {
       control = startControl({
         port: 0,
         hostname: "127.0.0.1",
-        verify: assertionVerifier({ issuer: "https://hangar.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
+        verify: assertionVerifier({ issuer: "https://islet.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
         env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir },
         cwd: dir,
         shell: "/bin/sh",
@@ -102,7 +102,7 @@ beforeAll(async () => {
     reaper: false,
     logger: silentLogger,
   });
-  gateway = await startGateway(GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }), { logger: silentLogger });
+  gateway = await startGateway(GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }), { logger: silentLogger });
   envName = (await broker.broker.create(principal("alice"), { name: "ports-env" })).name;
 });
 

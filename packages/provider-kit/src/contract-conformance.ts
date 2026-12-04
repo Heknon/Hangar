@@ -102,9 +102,9 @@ export async function runContractConformance(client: ProviderClient, options: Co
     owner: "conformance",
     spec,
     specHash: specHash(spec),
-    labels: { "hangar.dev/conformance": "contract" },
+    labels: { "islet.dev/conformance": "contract" },
     runtimes: options.runtimes ?? [{ name: "echo" }],
-    context: { name: "contract-check", url: "https://hangar.conformance.invalid" },
+    context: { name: "contract-check", url: "https://islet.conformance.invalid" },
   });
   const refused = async (what: string, spec: ResolvedSpec, path: string) => {
     try {
@@ -123,7 +123,7 @@ export async function runContractConformance(client: ProviderClient, options: Co
     if (!placement.capacity.includes("spot")) await refused("spot capacity", withHangar({ capacity: "spot" satisfies Capacity }), "customizations.hangar.capacity");
     const region = ["asia", "us", "eu"].find((r) => !pickRegion(r, placement.regions));
     if (region) await refused(`region ${region}`, withHangar({ region }), "customizations.hangar.region");
-    const { items } = await client.call("list", { owner: "conformance", labels: { "hangar.dev/conformance": "contract" } });
+    const { items } = await client.call("list", { owner: "conformance", labels: { "islet.dev/conformance": "contract" } });
     if (items.length) throw new Error(`a refused create left ${items.map((i) => i.envId).join(", ")}`);
   });
 
@@ -178,7 +178,7 @@ export async function runContractConformance(client: ProviderClient, options: Co
       ISLET_ENV_ID: envId,
       ISLET_ENV_NAME: "contract-check",
       ISLET_OWNER: "conformance",
-      ISLET_URL: "https://hangar.conformance.invalid",
+      ISLET_URL: "https://islet.conformance.invalid",
       ISLET_REGION: status.placement?.region ?? "",
       TZ: "UTC",
       home,
@@ -206,7 +206,7 @@ export async function runContractConformance(client: ProviderClient, options: Co
       await exec(envId, ["/bin/sh", "-c", `rm -f ${home}/${REPORT}`]);
       await client.call("pause", { envId });
       await waitForState(client, envId, ["paused"], { timeoutMs });
-      await client.call("resume", { envId, context: { name: "contract-check", url: "https://hangar.conformance.invalid" } });
+      await client.call("resume", { envId, context: { name: "contract-check", url: "https://islet.conformance.invalid" } });
       await waitForState(client, envId, ["ready"], { timeoutMs });
       await checkInside("after resume");
     });

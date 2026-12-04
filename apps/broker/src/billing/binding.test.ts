@@ -41,7 +41,7 @@ describe("which org a subscription is for (B1, B2, S2)", () => {
     const acmeId = await orgId(t, "acme");
     t.advance(60_000);
     // Someone else buys Hangar's price with Paddle.js (the client-side token is public), naming acme in custom data.
-    const theirs = await t.fake.completeCheckout(await outsideTransaction(t, { hangar_org: acmeId }), MALLORY);
+    const theirs = await t.fake.completeCheckout(await outsideTransaction(t, { islet_org: acmeId }), MALLORY);
     expect(failedDeliveries(t)).toEqual([]);
     expect((await subs(t)).map((r) => r.subscription_ref)).toEqual([own.id]);
     expect(await conflicts(t)).toEqual([{ kind: "unbound", org: undefined, sub: theirs.id }]);
@@ -115,7 +115,7 @@ describe("which org a subscription is for (B1, B2, S2)", () => {
     const sub = await t.subscribe();
     t.advance(1000);
     const changed = t.fake.subscriptions.get(sub.id)!;
-    changed.custom_data = { hangar_org: otherId };
+    changed.custom_data = { islet_org: otherId };
     changed.updated_at = new Date(t.now()).toISOString();
     const event = await t.fake.emit("subscription.updated", changed);
     expect(t.fake.deliveries.at(-1)).toMatchObject({ eventId: event.event_id, status: 200 });
@@ -418,7 +418,7 @@ describe("subscriptions made outside Hangar's checkout: the operator's path (rou
     const t = await setup();
     await acme(t);
     t.advance(31 * DAY);
-    const sub = await dashboard(t, { hangar_org: await orgId(t, "acme") });
+    const sub = await dashboard(t, { islet_org: await orgId(t, "acme") });
     expect((await t.view()).status).toBe("none");
     const listed = await t.root<Items<BillingConflict>>("GET", "/v1/billing/conflicts");
     expect(listed.body.items).toMatchObject([{ kind: "unbound", subscription: sub.id }]);
@@ -448,7 +448,7 @@ describe("subscriptions made outside Hangar's checkout: the operator's path (rou
   it("an operator marks a conflict resolved", async () => {
     const t = await setup();
     await acme(t);
-    await dashboard(t, { hangar_org: await orgId(t, "acme") });
+    await dashboard(t, { islet_org: await orgId(t, "acme") });
     const [conflict] = (await t.root<Items<BillingConflict>>("GET", "/v1/billing/conflicts")).body.items;
     const resolved = await t.root<BillingConflict>("POST", `/v1/billing/conflicts/${conflict!.id}:resolve`, {});
     expect([resolved.status, resolved.body.resolvedBy]).toEqual([200, "root"]);
@@ -560,7 +560,7 @@ describe("an operator's bind never takes another org's purchase (round 3, item 3
     const t = await setup();
     await acme(t);
     expect((await t.dave("POST", "/v1/orgs", { slug: "other", name: "Other" })).status).toBe(201);
-    const sub = await t.fake.completeCheckout(await outsideTransaction(t, { hangar_org: await orgId(t, "acme") }));
+    const sub = await t.fake.completeCheckout(await outsideTransaction(t, { islet_org: await orgId(t, "acme") }));
     const refused = await t.root<{ error?: { message: string } }>("POST", `/v1/billing/subscriptions/${sub.id}:bind`, { org: "other" });
     expect(refused.status).toBe(409);
     expect(refused.body.error?.message).toContain("names another org");
@@ -581,7 +581,7 @@ describe("an operator's bind never takes another org's purchase (round 3, item 3
   it("caps the org it is given, and audits the subscription by an opaque id of Hangar's (nits)", async () => {
     const t = await setup();
     await acme(t);
-    const sub = await t.fake.completeCheckout(await outsideTransaction(t, { hangar_org: await orgId(t, "acme") }));
+    const sub = await t.fake.completeCheckout(await outsideTransaction(t, { islet_org: await orgId(t, "acme") }));
     const long = await t.root<{ error?: { code: string } }>("POST", `/v1/billing/subscriptions/${sub.id}:bind`, { org: "x".repeat(100_000) });
     expect([long.status, long.body.error?.code]).toEqual([400, "invalid_spec"]);
     expect((await t.root("POST", `/v1/billing/subscriptions/${sub.id}:bind`, { org: "acme" })).status).toBe(200);

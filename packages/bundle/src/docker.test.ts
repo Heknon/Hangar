@@ -141,7 +141,7 @@ const inputs = {
   owner: "alice",
   runtimes: [{ name: "echo" }],
   secrets: { "llm-key": "sk-e2e-secret" },
-  assertion: { issuer: "https://hangar.test", jwksUrl: "https://hangar.test/.well-known/jwks.json" },
+  assertion: { issuer: "https://islet.test", jwksUrl: "https://islet.test/.well-known/jwks.json" },
   spec: {
     image: IMAGE,
     remoteUser: "dev",
@@ -200,8 +200,8 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(identity.env).toEqual({
       ISLET_ENV_ID: "env-e2e",
       ISLET_OWNER: "alice",
-      ISLET_ASSERTION_ISSUER: "https://hangar.test",
-      ISLET_ASSERTION_JWKS_URL: "https://hangar.test/.well-known/jwks.json",
+      ISLET_ASSERTION_ISSUER: "https://islet.test",
+      ISLET_ASSERTION_JWKS_URL: "https://islet.test/.well-known/jwks.json",
     });
 
     const materialized = JSON.parse(docker(["exec", name, "cat", "/run/islet/materialized.json"])) as MaterializedReport;
@@ -245,13 +245,13 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
       const deadline = Date.now() + 15_000;
       while (!collector.spans.some((span) => span.name === "bootstrap") && Date.now() < deadline) await sleep(200);
       const root = collector.spans.find((span) => span.name === "bootstrap");
-      expect(root, JSON.stringify(collector.spans)).toMatchObject({ service: "islet-bundle", traceId, parentSpanId: parent, attributes: { "hangar.env_id": "env-e2e" } });
+      expect(root, JSON.stringify(collector.spans)).toMatchObject({ service: "islet-bundle", traceId, parentSpanId: parent, attributes: { "islet.env_id": "env-e2e" } });
       const steps = collector.spans.filter((span) => span.parentSpanId === root!.spanId).map((span) => span.name);
       expect(steps).toEqual(expect.arrayContaining(["bootstrap inputs", "bootstrap secrets", "bootstrap clone", "bootstrap materialize", "bootstrap runtimes"]));
       expect(collector.spans.every((span) => span.traceId === traceId)).toBe(true);
       // The step metric goes to the same endpoint; no span or metric carries the secret.
       while (!collector.bodies.some((entry) => entry.path === "/v1/metrics") && Date.now() < deadline) await sleep(200);
-      expect(collector.bodies.find((entry) => entry.path === "/v1/metrics")?.body).toContain("hangar_bootstrap_step_duration_seconds");
+      expect(collector.bodies.find((entry) => entry.path === "/v1/metrics")?.body).toContain("islet_bootstrap_step_duration_seconds");
       expect(collector.bodies.map((entry) => entry.body).join("\n")).not.toContain("sk-e2e-secret");
       expect(collector.headers.some((headers) => "x-vendor-key" in headers)).toBe(false);
       // The process log stays readable for the person whose environment it is.
@@ -315,7 +315,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     containers.push(forge);
     docker([
       "run", "-d", "--name", forge, "--network", network,
-      "--network-alias", "github.test", "--network-alias", "gitlab.test", "--network-alias", "hangar.test",
+      "--network-alias", "github.test", "--network-alias", "gitlab.test", "--network-alias", "islet.test",
       "-v", `${bundleRoot}:/opt/islet:ro`,
       "-v", `${join(packageRoot, "test-fixtures")}:/opt/islet-fixtures:ro`,
       "-v", `${certs}:/certs:ro`,
@@ -331,7 +331,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
       envId: "env-forge",
       owner: "alice",
       runtimes: [{ name: "echo" }],
-      hangar: { url: "http://hangar.test", token: "hgv_forge_test" },
+      hangar: { url: "http://islet.test", token: "hgv_forge_test" },
       spec: { image: SCM, remoteUser: "dev", workspaceFolder: "/workspaces/demo", customizations: { hangar: { repo: { url: "https://gitlab.test/demo.git" } } } },
     });
     const report = await waitForReport(name, 60_000);
@@ -360,13 +360,13 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     const network = `${prefix}-artifactory`;
     networks.push(network);
     docker(["network", "create", network]);
-    const certs = certificates(["artifactory.test", "hangar.test"]);
+    const certs = certificates(["artifactory.test", "islet.test"]);
     const signingKey = signDebianRepos(certs, ["debian-bookworm", "debian-team"]);
     execFileSync("chmod", ["-R", "a+rX", certs]);
     const server = `${prefix}-artifactory-server`;
     containers.push(server);
     docker([
-      "run", "-d", "--name", server, "--network", network, "--network-alias", "artifactory.test", "--network-alias", "hangar.test",
+      "run", "-d", "--name", server, "--network", network, "--network-alias", "artifactory.test", "--network-alias", "islet.test",
       "-v", `${bundleRoot}:/opt/islet:ro`, "-v", `${join(packageRoot, "test-fixtures")}:/opt/islet-fixtures:ro`, "-v", `${certs}:/certs:ro`,
       ...FIXTURE_RUNTIME, IMAGE, "/opt/islet-fixtures/artifactory/fake-artifactory.ts",
     ]);
@@ -376,7 +376,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     }
 
     const specFor = (osPackages: "allow" | "deny") => {
-      const policy = parsePolicyText(`apiVersion: hangar/1
+      const policy = parsePolicyText(`apiVersion: islet/1
 kind: Policy
 images: { allow: ["**"] }
 networkProfiles: { restricted: { default: true } }
@@ -396,7 +396,7 @@ artifactory:
     };
     const start = (name: string, osPackages: "allow" | "deny") => {
       runContainer(name, ["--network", network], PKG_IMAGE);
-      writeInputs(name, { envId: name, owner: "alice", runtimes: [{ name: "echo" }], hangar: { url: "http://hangar.test", token: "hgv_pkg_test" }, spec: specFor(osPackages) });
+      writeInputs(name, { envId: name, owner: "alice", runtimes: [{ name: "echo" }], hangar: { url: "http://islet.test", token: "hgv_pkg_test" }, spec: specFor(osPackages) });
       return name;
     };
     const allow = start(`${prefix}-pkg-allow`, "allow");
@@ -501,7 +501,7 @@ artifactory:
     const log = docker(["logs", server]);
     expect(log).toContain("request GET /artifactory/rocky9-extra/repodata/repomd.xml alice");
     expect(log).toContain("request GET /artifactory/rhel9-baseos/repodata/repomd.xml alice");
-    expect(sh("ls /etc/yum.repos.d").stdout.split("\n").filter(Boolean).filter((file) => !file.endsWith(".islet-disabled"))).toEqual(["hangar.repo"]);
+    expect(sh("ls /etc/yum.repos.d").stdout.split("\n").filter(Boolean).filter((file) => !file.endsWith(".islet-disabled"))).toEqual(["islet.repo"]);
     expect(sh("hangar package install rpm 'ripgrep;id' --repo rocky9-extra").stderr).toContain("is not a package name");
   }, 300_000);
 

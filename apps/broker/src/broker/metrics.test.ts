@@ -8,14 +8,14 @@ import { tempDir, testBroker, testConfig, testDb, TOKENS } from "../testkit.ts";
 import { startBroker } from "../server.ts";
 
 describe("deploy/observability", () => {
-  it("only uses metrics Hangar declares", () => {
+  it("only uses metrics Islet declares", () => {
     const root = join(import.meta.dirname, "..", "..", "..", "..");
     const declared = new Set(
-      [readFileSync(join(import.meta.dirname, "metrics.ts"), "utf8"), readFileSync(join(root, "packages/bundle/src/init.ts"), "utf8")].flatMap((source) => [...source.matchAll(/"(hangar_[a-z_]+)"/g)].map((match) => match[1]!)),
+      [readFileSync(join(import.meta.dirname, "metrics.ts"), "utf8"), readFileSync(join(root, "packages/bundle/src/init.ts"), "utf8")].flatMap((source) => [...source.matchAll(/"(islet_[a-z_]+)"/g)].map((match) => match[1]!)),
     );
     const used = [readFileSync(join(root, "deploy/observability/grafana/islet.json"), "utf8"), readFileSync(join(root, "deploy/observability/prometheus/islet-alerts.yaml"), "utf8")]
-      .flatMap((text) => [...text.matchAll(/\b(hangar_[a-z_]+)/g)].map((match) => match[1]!.replace(/_(bucket|count|sum|total)$/, "")))
-      .filter((name) => name !== "hangar_overview");
+      .flatMap((text) => [...text.matchAll(/\b(islet_[a-z_]+)/g)].map((match) => match[1]!.replace(/_(bucket|count|sum|total)$/, "")))
+      .filter((name) => name !== "islet_overview");
     expect(used.length).toBeGreaterThan(20);
     expect([...new Set(used)].filter((name) => !declared.has(name))).toEqual([]);
   });
@@ -35,13 +35,13 @@ describe("GET /metrics", () => {
       await t.broker.metrics.refresh();
       expect((await fetch(`${t.url}/metrics`)).status).not.toBe(200);
       const text = await (await fetch(`${t.metricsUrl}/metrics`)).text();
-      expect(text).toMatch(/hangar_http_request_duration_seconds_count\{route="unmatched",method="GET",status_class="4xx",code="not_found"\} 20/);
+      expect(text).toMatch(/islet_http_request_duration_seconds_count\{route="unmatched",method="GET",status_class="4xx",code="not_found"\} 20/);
       expect(text).not.toContain("/v1/no/such");
-      expect(text).toMatch(/hangar_http_request_duration_seconds_count\{route="\/v1\/environments",method="POST",status_class="2xx",code="ok"\} 1/);
-      expect(text).toMatch(/hangar_http_request_duration_seconds_count\{route="\/v1\/templates\/\{id\}",method="GET",status_class="4xx",code="not_found"\} 1/);
-      expect(text).toMatch(/hangar_provider_request_duration_seconds_count\{provider="local",verb="create",code="ok"\} 1/);
-      expect(text).toMatch(/hangar_environments\{state="ready",provider="local"\} 1/);
-      expect(text).toMatch(/hangar_environment_ready_seconds_count\{start="create",provider="local"\} 1/);
+      expect(text).toMatch(/islet_http_request_duration_seconds_count\{route="\/v1\/environments",method="POST",status_class="2xx",code="ok"\} 1/);
+      expect(text).toMatch(/islet_http_request_duration_seconds_count\{route="\/v1\/templates\/\{id\}",method="GET",status_class="4xx",code="not_found"\} 1/);
+      expect(text).toMatch(/islet_provider_request_duration_seconds_count\{provider="local",verb="create",code="ok"\} 1/);
+      expect(text).toMatch(/islet_environments\{state="ready",provider="local"\} 1/);
+      expect(text).toMatch(/islet_environment_ready_seconds_count\{start="create",provider="local"\} 1/);
       for (const raw of [created.body.envId, "alice", "no-such-template", "127.0.0.1"]) expect(text).not.toContain(raw);
     } finally {
       await t.close();
@@ -75,8 +75,8 @@ describe("GET /metrics", () => {
       await t.broker.reap();
       await alice("GET", `/v1/environments/${second.body.envId}`);
       const text = await (await fetch(`${t.metricsUrl}/metrics`)).text();
-      expect(text).toMatch(/hangar_environment_ready_seconds_count\{start="create",provider="local"\} 1/);
-      expect(text).toMatch(/hangar_environment_ready_seconds_sum\{start="create",provider="local"\} 40/);
+      expect(text).toMatch(/islet_environment_ready_seconds_count\{start="create",provider="local"\} 1/);
+      expect(text).toMatch(/islet_environment_ready_seconds_sum\{start="create",provider="local"\} 40/);
     } finally {
       await t.close();
     }

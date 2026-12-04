@@ -96,8 +96,8 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
     for (const namespace of candidates) {
       const sa = await get(`/api/v1/namespaces/${namespace}/serviceaccounts/${zoneObjectName(zoneId)}`).catch(() => undefined);
       const a = sa?.metadata.annotations;
-      if (sa && a?.["hangar.dev/zone-target"]) {
-        return { namespace, target: JSON.parse(a["hangar.dev/zone-target"]) as ZoneTarget, envId: a["hangar.dev/zone-env"] ?? "", size: JSON.parse(a["hangar.dev/zone-size"] ?? '{"cpus":1,"memory":"1gb"}') as ZoneSize };
+      if (sa && a?.["islet.dev/zone-target"]) {
+        return { namespace, target: JSON.parse(a["islet.dev/zone-target"]) as ZoneTarget, envId: a["islet.dev/zone-env"] ?? "", size: JSON.parse(a["islet.dev/zone-size"] ?? '{"cpus":1,"memory":"1gb"}') as ZoneSize };
       }
     }
     return undefined;
@@ -160,7 +160,7 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
       await createOrKeep(`${at}/serviceaccounts`, {
         apiVersion: "v1",
         kind: "ServiceAccount",
-        metadata: { name, labels, annotations: { "hangar.dev/zone-target": JSON.stringify(target), "hangar.dev/zone-env": envId, "hangar.dev/zone-size": JSON.stringify(size) } },
+        metadata: { name, labels, annotations: { "islet.dev/zone-target": JSON.stringify(target), "islet.dev/zone-env": envId, "islet.dev/zone-size": JSON.stringify(size) } },
         automountServiceAccountToken: false,
       } as KubeObject);
       await createOrKeep(`/apis/rbac.authorization.k8s.io/v1/namespaces/${namespace}/roles`, { apiVersion: "rbac.authorization.k8s.io/v1", kind: "Role", metadata: { name, labels }, rules: DEBUG_RULES } as KubeObject);
@@ -186,7 +186,7 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
         });
       }
       // Inside the zone: its own pods, and the environment's pod, may reach it; out: DNS, itself and zones.egress.
-      const zonePods = target.mode === "dynamic" ? {} : { matchLabels: { "hangar.dev/zone": zoneId } };
+      const zonePods = target.mode === "dynamic" ? {} : { matchLabels: { "islet.dev/zone": zoneId } };
       const fromEnv = { namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": ns } }, podSelector: { matchLabels: { [LABEL.envId]: envId } } };
       await createOrKeep(`/apis/networking.k8s.io/v1/namespaces/${namespace}/networkpolicies`, {
         apiVersion: "networking.k8s.io/v1",
@@ -204,7 +204,7 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
       if (env?.local !== false) await createOrKeep(paths.networkPolicies(ns), {
         apiVersion: "networking.k8s.io/v1",
         kind: "NetworkPolicy",
-        metadata: { name: envZonePolicyName(envId, zoneId), namespace: ns, labels: { [LABEL.managed]: "true", "hangar.dev/zone": zoneId, "hangar.dev/zone-env": envId } },
+        metadata: { name: envZonePolicyName(envId, zoneId), namespace: ns, labels: { [LABEL.managed]: "true", "islet.dev/zone": zoneId, "islet.dev/zone-env": envId } },
         spec: {
           podSelector: { matchLabels: { [LABEL.envId]: envId } },
           policyTypes: ["Egress"],
@@ -244,7 +244,7 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
       if (used.cpus > size.cpus || used.memory > parseSize(size.memory)) {
         throw new HangarError("conflict", `the zone's apps already use ${used.cpus} CPUs and ${Math.ceil(used.memory / 1e6)}MB; remove or shrink apps before making it smaller`, { path: "size" });
       }
-      await kube.request("PATCH", `/api/v1/namespaces/${namespace}/serviceaccounts/${zoneObjectName(zoneId)}`, { metadata: { annotations: { "hangar.dev/zone-size": JSON.stringify(size) } } }, MERGE);
+      await kube.request("PATCH", `/api/v1/namespaces/${namespace}/serviceaccounts/${zoneObjectName(zoneId)}`, { metadata: { annotations: { "islet.dev/zone-size": JSON.stringify(size) } } }, MERGE);
       await kube.request("PATCH", `/api/v1/namespaces/${namespace}/resourcequotas/${zoneObjectName(zoneId)}`, { spec: quotaSpec(size) }, MERGE).catch(() => undefined);
       return { state: "ready" };
     },
@@ -266,7 +266,7 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
         return { state: "deleted", removed };
       }
       // A backstop after the inventory: anything still carrying the zone's label (only Hangar writes it).
-      const selector = encodeURIComponent(`hangar.dev/zone=${zoneId}`);
+      const selector = encodeURIComponent(`islet.dev/zone=${zoneId}`);
       for (const kind of SWEPT) {
         const list = await kube.request<{ items?: KubeObject[] } | undefined>("GET", `${kind.path(namespace)}?labelSelector=${selector}`, undefined, { allow404: true }).catch(() => undefined);
         for (const item of list?.items ?? []) await remove(`${kind.path(namespace)}/${item.metadata.name}`);

@@ -195,11 +195,11 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     let echo = await connect();
     const httpUrl = echo.url.replace(/^ws/, "http");
     expect((await fetch(httpUrl)).status).toBe(401);
-    const page = await fetch(httpUrl, { headers: { "x-hangar-token": echo.token } });
+    const page = await fetch(httpUrl, { headers: { "x-islet-token": echo.token } });
     expect(page.status).toBeLessThan(500);
 
     if (useRealBundle) {
-      const socket = new WebSocket(echo.url, { headers: { "x-hangar-token": echo.token } });
+      const socket = new WebSocket(echo.url, { headers: { "x-islet-token": echo.token } });
       const reply = await new Promise<string>((done, fail) => {
         socket.on("open", () => socket.send("hello hangar"));
         socket.on("message", (data) => done(String(data)));
@@ -217,7 +217,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
       expect(report.forge).toEqual({ hosts: ["github.test"], lastRefreshAt: expect.any(String) });
     }
     echo = await connect();
-    expect((await fetch(echo.url.replace(/^ws/, "http"), { headers: { "x-hangar-token": echo.token } })).status).toBeLessThan(500);
+    expect((await fetch(echo.url.replace(/^ws/, "http"), { headers: { "x-islet-token": echo.token } })).status).toBeLessThan(500);
 
     expect(hangarJson<{ name: string }>("rename", "e2e-app", "e2e-api").name).toBe("e2e-api");
     expect(hangarJson<{ items: { name: string }[] }>("list").items.map((e) => e.name)).toEqual(["e2e-api"]);
@@ -285,9 +285,9 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
       const { url, token } = hangarJson<{ url: string; token: string }>("open", "e2e-code", "code-server");
       expect(url).toContain(`/e/${code.envId}/code-server/`);
       const base = url.replace(/^ws/, "http");
-      const health = await fetch(`${base}healthz`, { headers: { "x-hangar-token": token } });
+      const health = await fetch(`${base}healthz`, { headers: { "x-islet-token": token } });
       expect(health.status).toBe(200);
-      const page = await fetch(`${base}?folder=/workspace`, { headers: { "x-hangar-token": token } });
+      const page = await fetch(`${base}?folder=/workspace`, { headers: { "x-islet-token": token } });
       expect([page.status, (await page.text()).includes("vscode")]).toEqual([200, true]);
       // Why a share cannot leave out the control runtime and keep the account (next.md section 17): code-server
       // (like T3 Code and the agents) runs as the environment's user too, and its terminal is a shell as that user.

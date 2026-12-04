@@ -266,7 +266,7 @@ describe("networks", () => {
     const claims = decodeJwt(peer.relay!.token);
     expect(claims).toMatchObject({ aud: db.envId, sub: `env:${web.envId}`, runtime: "control", control: "peer", upstream: `ws://memory.invalid/${db.envId}/control` });
     // The token verifies with the broker's gateway key, as a gateway and a control runtime check it.
-    await jwtVerify(peer.relay!.token, createLocalJWKSet(t.broker.signer.jwks), { audience: db.envId, issuer: "https://hangar.test", currentDate: new Date(clock) });
+    await jwtVerify(peer.relay!.token, createLocalJWKSet(t.broker.signer.jwks), { audience: db.envId, issuer: "https://islet.test", currentDate: new Date(clock) });
     // Addresses stay put across asks, and the other side numbers its own.
     const again = EnvironmentNetwork.parse((await env(web.credential)("GET", "/v1/environment/network")).body);
     expect(again.peers.find((p) => p.envId === db.envId)!.address).toBe(peer.address);
@@ -309,7 +309,7 @@ describe("networks", () => {
 describe("workload identity", () => {
   it("is an OIDC issuer: discovery, and a JWKS of RS256 keys", async () => {
     const discovery = await fetch(`${t.url}/.well-known/openid-configuration`).then((r) => r.json() as Promise<OpenIdConfiguration>);
-    expect(discovery).toMatchObject({ issuer: "https://hangar.test", jwks_uri: "https://hangar.test/.well-known/identity-jwks.json", id_token_signing_alg_values_supported: ["RS256"] });
+    expect(discovery).toMatchObject({ issuer: "https://islet.test", jwks_uri: "https://islet.test/.well-known/identity-jwks.json", id_token_signing_alg_values_supported: ["RS256"] });
     const jwks = await fetch(`${t.url}/.well-known/identity-jwks.json`).then((r) => r.json() as Promise<{ keys: { kty: string; alg: string; d?: string }[] }>);
     expect(jwks.keys.length).toBeGreaterThan(0);
     for (const key of jwks.keys) expect([key.kty, key.alg, key.d]).toEqual(["RSA", "RS256", undefined]);
@@ -322,7 +322,7 @@ describe("workload identity", () => {
     const answer = await env(credential)<IdentityTokenResponse>("POST", "/v1/environment/identity-token", { audience: "sts.amazonaws.com" });
     expect(answer.status).toBe(200);
     const jwks = createLocalJWKSet(await fetch(`${t.url}/.well-known/identity-jwks.json`).then((r) => r.json() as Promise<{ keys: [] }>));
-    const { payload, protectedHeader } = await jwtVerify(answer.body.token, jwks, { issuer: "https://hangar.test", audience: "sts.amazonaws.com", currentDate: new Date(clock) });
+    const { payload, protectedHeader } = await jwtVerify(answer.body.token, jwks, { issuer: "https://islet.test", audience: "sts.amazonaws.com", currentDate: new Date(clock) });
     expect(protectedHeader.alg).toBe("RS256");
     expect(payload).toMatchObject({ sub: `env:alice/${envId}`, env_id: envId, env_name: "ident", owner: "alice", networks: ["idn"], aud: "sts.amazonaws.com" });
     expect(payload.exp! - payload.iat!).toBe(IDENTITY_TOKEN_TTL_SECONDS);

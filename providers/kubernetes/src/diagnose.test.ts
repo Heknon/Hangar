@@ -50,20 +50,20 @@ async function statusOf(scenario: Scenario, minutesLater = 1): Promise<Status> {
     metadata: {
       name: inputsSecretName(ENV),
       creationTimestamp: at(0),
-      labels: { "hangar.dev/env-id": ENV },
+      labels: { "islet.dev/env-id": ENV },
       annotations: {
-        "hangar.dev/owner": "alice",
-        "hangar.dev/pod": NAME,
-        "hangar.dev/desired": "running",
-        ...(scenario.pvc ? { "hangar.dev/disk": `${DISK}-${NAME}` } : {}),
-        ...(scenario.podError ? { "hangar.dev/pod-error": scenario.podError } : {}),
+        "islet.dev/owner": "alice",
+        "islet.dev/pod": NAME,
+        "islet.dev/desired": "running",
+        ...(scenario.pvc ? { "islet.dev/disk": `${DISK}-${NAME}` } : {}),
+        ...(scenario.podError ? { "islet.dev/pod-error": scenario.podError } : {}),
       },
     },
     data: { "inputs.json": Buffer.from(JSON.stringify(inputs)).toString("base64") },
   });
   if (scenario.pod) {
     fake.put(`${paths.pods(NS)}/${NAME}`, {
-      metadata: { name: NAME, creationTimestamp: at(0), labels: { "hangar.dev/env-id": ENV } },
+      metadata: { name: NAME, creationTimestamp: at(0), labels: { "islet.dev/env-id": ENV } },
       spec: { containers: [{ name: MAIN, image: "registry.internal/python:3.12", resources: { limits: { memory: "4000M" } } }], initContainers: [{ name: "islet-bundle", image: "b" }], ...scenario.podSpec },
       status: scenario.pod,
     });

@@ -4,9 +4,9 @@ import { startFakeIdp, type FakeIdp } from "../fake-idp.ts";
 import { readAudit, testBroker, TOKENS } from "../testkit.ts";
 
 /** On an https publicUrl the console's cookie is host-only and Secure, by its `__Host-` prefix. */
-const SESSION = "__Host-hangar_session";
+const SESSION = "__Host-islet_session";
 /** And so is the sign-in flow's: a sibling host cannot set one of its own (cookie tossing) (round 2, O1). */
-const FLOW = "__Host-hangar_oidc";
+const FLOW = "__Host-islet_oidc";
 const CLIENT = { id: "islet-console", secret: "console-secret-0123456789" };
 const closers: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -57,7 +57,7 @@ async function browserSignIn(t: Awaited<ReturnType<typeof setup>>, options: { re
 const withCookie = (t: { url: string }, session: string, csrf?: string) => (method: string, path: string, body?: unknown) =>
   fetch(`${t.url}${path}`, {
     method,
-    headers: { cookie: `${SESSION}=${session}`, ...(csrf ? { "x-hangar-csrf": csrf } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    headers: { cookie: `${SESSION}=${session}`, ...(csrf ? { "x-islet-csrf": csrf } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 
@@ -72,7 +72,7 @@ describe("OIDC sign-in (authorization code with PKCE, state and nonce)", () => {
     expect(Object.fromEntries(authorize.searchParams)).toMatchObject({
       response_type: "code",
       client_id: CLIENT.id,
-      redirect_uri: "https://hangar.test/v1/auth/oidc/callback",
+      redirect_uri: "https://islet.test/v1/auth/oidc/callback",
       scope: "openid email profile",
       code_challenge_method: "S256",
     });
@@ -142,8 +142,8 @@ describe("OIDC sign-in (authorization code with PKCE, state and nonce)", () => {
 
   it("takes the flow cookie only by its __Host- name, and refuses a callback that carries two (round 2, O1)", async () => {
     const t = await setup();
-    // Set by a sibling host (`hangar_oidc` is all one can set): not this browser's flow.
-    const tossed = await browserSignIn(t, { cookie: (flow) => `hangar_oidc=${flow}` });
+    // Set by a sibling host (`islet_oidc` is all one can set): not this browser's flow.
+    const tossed = await browserSignIn(t, { cookie: (flow) => `islet_oidc=${flow}` });
     expect(decodeURIComponent(tossed.done.headers.get("location")!)).toContain("it was started in another browser");
     expect(tossed.session).toBeUndefined();
     // Two flow cookies: one may be someone else's, so neither is taken.
@@ -305,7 +305,7 @@ describe("identities", () => {
 
   it("accepts the CLI's ID tokens as bearer tokens, for the CLI's client only", async () => {
     const t = await setup();
-    const wellKnown = (await (await fetch(`${t.url}/.well-known/hangar`)).json()) as { auth: unknown; mode: string };
+    const wellKnown = (await (await fetch(`${t.url}/.well-known/islet`)).json()) as { auth: unknown; mode: string };
     expect(wellKnown).toMatchObject({ auth: { kind: "oidc", issuer: t.idp.issuer, clientId: "islet-cli" }, mode: "self-hosted" });
     const cli = await t.idp.idToken();
     expect(((await t.as(cli)<Me>("GET", "/v1/me")).body)).toMatchObject({ id: "ada", via: "oidc" });
@@ -383,8 +383,8 @@ describe("the console's cookie and the gateway's host", () => {
   it("warns when the gateway shares the console's host name, whatever the ports, and examples/local does not", async () => {
     const { sharedCookieHost } = await import("../server.ts");
     expect(sharedCookieHost("http://127.0.0.1:8080", "ws://127.0.0.1:8081")).toBe("127.0.0.1");
-    expect(sharedCookieHost("https://Hangar.example.com", "wss://hangar.example.com:8443")).toBe("hangar.example.com");
-    expect(sharedCookieHost("https://hangar.example.com", "wss://gw.example.com")).toBeUndefined();
+    expect(sharedCookieHost("https://Hangar.example.com", "wss://islet.example.com:8443")).toBe("islet.example.com");
+    expect(sharedCookieHost("https://islet.example.com", "wss://gw.example.com")).toBeUndefined();
     const local = await Bun.file(new URL("../../../../examples/local/broker.yaml", import.meta.url)).text();
     const field = (name: string) => new RegExp(`^${name}:\\s*(\\S+)`, "m").exec(local)![1]!;
     expect(sharedCookieHost(field("publicUrl"), field("gatewayUrl"))).toBeUndefined();
@@ -406,15 +406,15 @@ describe("the console's cookie and the gateway's host", () => {
   it("on plain http, refuses preview hosts under the console's parent domain unless allowSharedHost (round 3, H1)", async () => {
     const { sharedCookieParent } = await import("../server.ts");
     // Without __Host- cookies, a preview's page could set a cookie for the parent domain the console is under.
-    expect(sharedCookieParent("http://hangar.example.com", "apps.example.com")).toBe("example.com");
+    expect(sharedCookieParent("http://islet.example.com", "apps.example.com")).toBe("example.com");
     expect(sharedCookieParent("http://example.com:8080", "apps.example.com")).toBe("example.com");
     expect(sharedCookieParent("http://localhost:8080", "localhost")).toBe("localhost");
     // On https the console's cookies are __Host-, which no sibling can set; elsewhere, or on an address, none is shared.
-    expect(sharedCookieParent("https://hangar.example.com", "apps.example.com")).toBeUndefined();
-    expect(sharedCookieParent("http://hangar.example.com", "apps.example.net")).toBeUndefined();
-    expect(sharedCookieParent("http://hangar.corp.example", "apps.other.example")).toBeUndefined();
+    expect(sharedCookieParent("https://islet.example.com", "apps.example.com")).toBeUndefined();
+    expect(sharedCookieParent("http://islet.example.com", "apps.example.net")).toBeUndefined();
+    expect(sharedCookieParent("http://islet.corp.example", "apps.other.example")).toBeUndefined();
     expect(sharedCookieParent("http://127.0.0.1:8080", "localhost")).toBeUndefined();
-    expect(sharedCookieParent("http://hangar.example.com", undefined)).toBeUndefined();
+    expect(sharedCookieParent("http://islet.example.com", undefined)).toBeUndefined();
     // Host names compare as a browser has them: in punycode, lowercase, without a trailing dot (round 4).
     expect(sharedCookieParent("http://app.bücher.test", "preview.bücher.test")).toBe("xn--bcher-kva.test");
     expect(sharedCookieParent("http://app.xn--bcher-kva.test", "preview.bücher.test")).toBe("xn--bcher-kva.test");
@@ -427,7 +427,7 @@ describe("the console's cookie and the gateway's host", () => {
     const field = (name: string) => new RegExp(`^${name}:\\s*(\\S+)`, "m").exec(local)![1]!;
     expect(sharedCookieParent(field("publicUrl"), field("gatewayHostSuffix"))).toBeUndefined();
 
-    const shared = { publicUrl: "http://hangar.example.test:8080", gatewayUrl: "ws://gw.example.test:8081", gatewayHostSuffix: "apps.example.test" };
+    const shared = { publicUrl: "http://islet.example.test:8080", gatewayUrl: "ws://gw.example.test:8081", gatewayHostSuffix: "apps.example.test" };
     const refused = await testBroker({ config: shared }).then(
       (t) => (closers.push(t.close), "started"),
       (error: Error) => error.message,
@@ -462,19 +462,19 @@ describe("the console's cookie and the gateway's host", () => {
       expect(body.error.message).toContain("more than one");
     }
     // The forge connection's flow cookie, likewise (forges.test.ts, F1): back to the account page, connecting nothing.
-    const forge = await fetch(`${t.url}/v1/oauth/callback?state=x&code=y`, { redirect: "manual", headers: { cookie: "__Host-hangar_oauth=a; __Host-hangar_oauth=b" } });
+    const forge = await fetch(`${t.url}/v1/oauth/callback?state=x&code=y`, { redirect: "manual", headers: { cookie: "__Host-islet_oauth=a; __Host-islet_oauth=b" } });
     expect(forge.status).toBe(302);
   });
 
-  it("is hangar_session, host-only and not Secure, on a plain-http publicUrl", async () => {
+  it("is islet_session, host-only and not Secure, on a plain-http publicUrl", async () => {
     const t = await testBroker({ config: { publicUrl: "http://127.0.0.1:8080", auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "password", label: "Hangar account" }] } } });
     closers.push(t.close);
     const invite = await t.as(TOKENS.root)<Invite>("POST", "/v1/auth/invites", { user: "carol" });
     const ok = await fetch(`${t.url}/v1/auth/invites:accept`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: new URL(invite.body.url).hash.slice(1), password: "correct horse battery" }) });
-    const cookie = cookieOf(ok, "hangar_session")!;
+    const cookie = cookieOf(ok, "islet_session")!;
     expect(cookie.value).toMatch(/^hgc_/);
     expect(cookie.header).not.toMatch(/Secure|Domain/i);
-    expect((await fetch(`${t.url}/v1/me`, { headers: { cookie: `hangar_session=${cookie.value}` } })).status).toBe(200);
+    expect((await fetch(`${t.url}/v1/me`, { headers: { cookie: `islet_session=${cookie.value}` } })).status).toBe(200);
   });
 });
 
@@ -540,7 +540,7 @@ describe("login CSRF", () => {
     // Another site's page posts the invite (or a sign-in) to set its session in the victim's browser.
     const crossAccept = await post("/v1/auth/invites:accept", JSON.stringify({ token, password: "correct horse battery" }), { ...json, origin: "https://evil.example" });
     expect([crossAccept.status, cookieOf(crossAccept, SESSION)]).toEqual([403, undefined]);
-    const accepted = await post("/v1/auth/invites:accept", JSON.stringify({ token, password: "correct horse battery" }), { ...json, origin: "https://hangar.test" });
+    const accepted = await post("/v1/auth/invites:accept", JSON.stringify({ token, password: "correct horse battery" }), { ...json, origin: "https://islet.test" });
     expect(accepted.status).toBe(200);
 
     const signIn = JSON.stringify({ provider: "password", username: "mal", password: "correct horse battery" });
@@ -551,7 +551,7 @@ describe("login CSRF", () => {
       const refused = await post("/v1/auth/session", signIn, { ...json, ...headers });
       expect([refused.status, cookieOf(refused, SESSION)], JSON.stringify(headers)).toEqual([403, undefined]);
     }
-    for (const headers of [{ origin: "https://hangar.test", "sec-fetch-site": "same-origin" }, {}] as Record<string, string>[]) {
+    for (const headers of [{ origin: "https://islet.test", "sec-fetch-site": "same-origin" }, {}] as Record<string, string>[]) {
       expect((await post("/v1/auth/session", signIn, { ...json, ...headers })).status, JSON.stringify(headers)).toBe(200);
     }
     // Any JSON route wants JSON, not a form's body.

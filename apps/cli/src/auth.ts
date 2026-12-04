@@ -23,11 +23,11 @@ export interface Discovery {
   apiRoot: string;
 }
 
-/** GET /.well-known/hangar. `apiBase` may be absolute or relative, and may or may not include `/v1`. */
+/** GET /.well-known/islet. `apiBase` may be absolute or relative, and may or may not include `/v1`. */
 export async function discover(url: string): Promise<Discovery> {
   const base = trim(url);
-  const parsed = WellKnown.safeParse(await getJson(`${base}/.well-known/hangar`, "Hangar discovery"));
-  if (!parsed.success) throw new HangarError("backend_unavailable", `${base} is not a Hangar broker (invalid /.well-known/hangar)`);
+  const parsed = WellKnown.safeParse(await getJson(`${base}/.well-known/islet`, "Hangar discovery"));
+  if (!parsed.success) throw new HangarError("backend_unavailable", `${base} is not a Hangar broker (invalid /.well-known/islet)`);
   const apiRoot = trim(new URL(parsed.data.apiBase || "/", `${base}/`).toString()).replace(/\/v1$/, "");
   return { wellKnown: parsed.data, apiRoot };
 }

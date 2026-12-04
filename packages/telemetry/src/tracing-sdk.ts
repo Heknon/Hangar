@@ -74,7 +74,7 @@ export class ScrubbingSpanProcessor implements SpanProcessor {
 /**
  * Registers a tracer provider exporting to `url`, or to `exporter` (tests: in memory). Both go through
  * the same path: scrubbed when a span ends, then batched. The sampler and batch settings are explicit,
- * so OTEL_TRACES_SAMPLER and OTEL_BSP_* cannot change what Hangar records. With `rootSampled: false`
+ * so OTEL_TRACES_SAMPLER and OTEL_BSP_* cannot change what Islet records. With `rootSampled: false`
  * (providers) a call that arrives without trace context records nothing; one with a context follows
  * its sampled flag.
  */

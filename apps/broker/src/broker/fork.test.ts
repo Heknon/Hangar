@@ -60,7 +60,7 @@ async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-sna
         const server = startControl({
           port: 0,
           hostname: "127.0.0.1",
-          verify: assertionVerifier({ issuer: "https://hangar.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
+          verify: assertionVerifier({ issuer: "https://islet.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
           env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir },
           cwd: dir,
           shell: "/bin/sh",
@@ -122,7 +122,7 @@ async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-sna
     now: () => Date.now() + offset,
   });
   const gateway: RunningGateway = await startGateway(
-    GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }),
+    GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }),
     { logger: silentLogger },
   );
   cleanup.push(async () => {

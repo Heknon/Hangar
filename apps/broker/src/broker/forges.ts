@@ -17,7 +17,7 @@ const FORGE_TIMEOUT_MS = 15_000;
  * The forge connection's flow cookie: `__Host-` on https (Path=/, Secure, no Domain), so no sibling host (a preview's
  * page, through document.cookie) can set one this browser sends here; on plain http, by path only.
  */
-export const OAUTH_COOKIES = ["__Host-hangar_oauth", "hangar_oauth"] as const;
+export const OAUTH_COOKIES = ["__Host-islet_oauth", "islet_oauth"] as const;
 export const oauthCookieName = (publicUrl: string) => (publicUrl.startsWith("https:") ? OAUTH_COOKIES[0] : OAUTH_COOKIES[1]);
 /** Where a forge sends the browser back to. */
 export const OAUTH_CALLBACK_PATH = "/v1/oauth/callback";

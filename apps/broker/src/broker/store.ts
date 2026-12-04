@@ -1194,7 +1194,7 @@ export class Store {
   /** `fn` in a transaction holding owner's webhook lock (taken by creates and URL changes on every broker), given their webhooks. */
   async #withinWebhooksOf<T>(owner: string, fn: (tx: Pick<Db, "query">, theirs: WebhookRow[]) => Promise<T>): Promise<T> {
     return this.db.transaction(async (tx) => {
-      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`hangar.webhooks:${owner}`]);
+      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`islet.webhooks:${owner}`]);
       const { rows } = await tx.query<Record<string, unknown>>("select * from webhooks where owner = $1 order by created_at, id", [owner]);
       return fn(tx as Pick<Db, "query">, rows.map(webhookFrom));
     });
@@ -1633,7 +1633,7 @@ export class Store {
   /** HMAC with the deployment's key (CSRF tokens). */
   /** Runs `fn` while no other broker on this database runs one with the same `key` (Db.lock); in-process, as it is. */
   async exclusive<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    return this.db.lock ? this.db.lock(`hangar.${key}`, fn) : fn();
+    return this.db.lock ? this.db.lock(`islet.${key}`, fn) : fn();
   }
 
   /** `value` encrypted with the broker's key, URL-safe: what the caller may hold without reading (a page cursor). */
@@ -2367,7 +2367,7 @@ export class Store {
   /** `fn` in a transaction holding the owner's named-snapshot lock, while they have fewer than `max`. */
   async #withinNamedQuota<T>(owner: string, max: number, fn: (tx: Pick<Db, "query">) => Promise<T>): Promise<T> {
     return this.db.transaction(async (tx) => {
-      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`hangar.named-snapshots:${owner}`]);
+      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`islet.named-snapshots:${owner}`]);
       const { rows } = await tx.query<{ n: unknown }>("select count(*) as n from snapshots where owner = $1 and name is not null", [owner]);
       const count = Number(rows[0]?.n ?? 0);
       if (count >= max) throw new NamedQuotaFull(count);

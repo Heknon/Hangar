@@ -13,7 +13,7 @@ Paths in the file are relative to the file. The broker refuses a file with an un
 ```yaml
 # broker.yaml
 instanceName: acme
-publicUrl: https://hangar.acme.internal
+publicUrl: https://islet.acme.internal
 gatewayUrl: wss://gw.acme.internal
 gatewayHostSuffix: gw.acme.internal
 listen: { host: 0.0.0.0, port: 8080 }

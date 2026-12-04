@@ -79,7 +79,7 @@ describe("logger", () => {
     const logger = createLogger({ service: "islet-bundle", mode: "local", write: (line) => lines.push(line) });
     logger.info("Bootstrap step started", { step: "clone", repo: LEAK_PERSONAL.repoUrl, token: LEAK_SECRETS.githubToken, env_id: "env-1" });
     logger.error("Bootstrap step failed", { step: "clone", error: new Error(`cannot read ${LEAK_PERSONAL.homePath} with ${LEAK_SECRETS.githubToken}`) });
-    expect(lines).toEqual(["hangar: [clone] Bootstrap step started", "hangar: [clone] Bootstrap step failed: cannot read /home/~/projects/engine with [redacted]"]);
+    expect(lines).toEqual(["islet: [clone] Bootstrap step started", "islet: [clone] Bootstrap step failed: cannot read /home/~/projects/engine with [redacted]"]);
   });
 });
 
@@ -170,12 +170,12 @@ describe("tracing", () => {
   it("scrubs span names, attributes, events and status messages on export", async () => {
     const tracing = memoryTracing();
     try {
-      await withSpan(`clone ${LEAK_PERSONAL.repoUrl}`, { attributes: { "hangar.user_id": LEAK_PERSONAL.username, "url.full": LEAK_PERSONAL.repoUrl, "client.address": LEAK_PERSONAL.ipv4, note: `token ${LEAK_SECRETS.githubToken}` } }, (span) => {
+      await withSpan(`clone ${LEAK_PERSONAL.repoUrl}`, { attributes: { "islet.user_id": LEAK_PERSONAL.username, "url.full": LEAK_PERSONAL.repoUrl, "client.address": LEAK_PERSONAL.ipv4, note: `token ${LEAK_SECRETS.githubToken}` } }, (span) => {
         span.addEvent("progress", { path: LEAK_PERSONAL.homePath, secret: LEAK_SECRETS.secretValue });
         throw new Error(`denied for ${LEAK_PERSONAL.email} (${LEAK_SECRETS.personalToken})`);
       }).catch(() => undefined);
       expect(findLeaks((await tracing.text()))).toEqual([]);
-      expect((await tracing.spans())[0]!.attributes["hangar.user_id"]).toBe(pseudonym(LEAK_PERSONAL.username));
+      expect((await tracing.spans())[0]!.attributes["islet.user_id"]).toBe(pseudonym(LEAK_PERSONAL.username));
       expect((await tracing.spans())[0]!.status.code).toBe(2);
     } finally {
       await tracing.shutdown();
@@ -285,17 +285,17 @@ describe("tracing", () => {
 describe("metrics", () => {
   it("serves Prometheus text with only bounded labels", async () => {
     const metrics = createMetrics({ service: "islet-test", env: {} });
-    metrics.counter("hangar_test_requests", "Requests").add(1, { route: "/v1/x/{id}", code: "ok", user_id: "alice", env_id: "env-1" });
-    metrics.histogram("hangar_test_duration_seconds", "Durations", { unit: "s", buckets: [0.1, 1] }).record(0.5, { route: "/v1/x/{id}" });
-    metrics.gauge("hangar_test_things", "Things").onCollect((observe) => observe(3, { state: "ready", provider: LEAK_PERSONAL.ipv4 }));
+    metrics.counter("islet_test_requests", "Requests").add(1, { route: "/v1/x/{id}", code: "ok", user_id: "alice", env_id: "env-1" });
+    metrics.histogram("islet_test_duration_seconds", "Durations", { unit: "s", buckets: [0.1, 1] }).record(0.5, { route: "/v1/x/{id}" });
+    metrics.gauge("islet_test_things", "Things").onCollect((observe) => observe(3, { state: "ready", provider: LEAK_PERSONAL.ipv4 }));
     const server = createServer((req, res) => metrics.handler(req, res));
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const text = await (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/metrics`)).text();
     server.close();
     await metrics.shutdown();
-    expect(text).toContain('hangar_test_requests_total{route="/v1/x/{id}",code="ok"} 1');
-    expect(text).toMatch(/hangar_test_duration_seconds_bucket\{route="\/v1\/x\/\{id\}",le="1"\} 1/);
-    expect(text).toContain('hangar_test_things{state="ready",provider="other"} 3');
+    expect(text).toContain('islet_test_requests_total{route="/v1/x/{id}",code="ok"} 1');
+    expect(text).toMatch(/islet_test_duration_seconds_bucket\{route="\/v1\/x\/\{id\}",le="1"\} 1/);
+    expect(text).toContain('islet_test_things{state="ready",provider="other"} 3');
     expect(text).not.toContain("alice");
     expect(text).not.toContain("env-1");
   });

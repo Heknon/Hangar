@@ -5,7 +5,7 @@ import { HangarError } from "@islet/protocol";
 import { parseImageRef, parseManifest } from "./manifest.ts";
 
 const digest = `sha256:${"a".repeat(64)}`;
-const manifest = (artifacts: string) => `apiVersion: hangar/1\nkind: Release\nversion: 0.1.0\nartifacts:\n${artifacts}`;
+const manifest = (artifacts: string) => `apiVersion: islet/1\nkind: Release\nversion: 0.1.0\nartifacts:\n${artifacts}`;
 const refused = (text: string) => {
   try {
     parseManifest(text);
@@ -58,6 +58,6 @@ describe("release manifest", () => {
     expect(refused(manifest(`  - { name: Busy, kind: image, ref: "busybox:1", digest: "${digest}" }\n`))).toMatch(/repository path/);
     expect(refused(manifest(`  - { name: a, kind: file, ref: "https://e.com/x", digest: "${digest}" }\n  - { name: a, kind: file, ref: "https://e.com/y", digest: "${digest}" }\n`))).toMatch(/duplicate/);
     expect(refused(manifest(`  - { name: a, kind: file, ref: "https://e.com/x", digest: "${digest}", extra: 1 }\n`))).toMatch(/unknown key/);
-    expect(refused(`apiVersion: hangar/1\nkind: Release\nversion: latest\nartifacts:\n  - { name: a, kind: file, ref: "https://e.com/x", digest: "${digest}" }\n`)).toMatch(/latest/);
+    expect(refused(`apiVersion: islet/1\nkind: Release\nversion: latest\nartifacts:\n  - { name: a, kind: file, ref: "https://e.com/x", digest: "${digest}" }\n`)).toMatch(/latest/);
   });
 });

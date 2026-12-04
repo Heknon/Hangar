@@ -63,8 +63,8 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
   };
 
   const server = await serve(async (req, res) => {
-    if (req.path === "/.well-known/hangar") {
-      return sendJson(res, 200, { name: "hangar", instanceName: "test broker", protocols: ["hangar/1"], apiBase: "/v1", auth: options.auth ?? { kind: "token" } });
+    if (req.path === "/.well-known/islet") {
+      return sendJson(res, 200, { name: "hangar", instanceName: "test broker", protocols: ["islet/1"], apiBase: "/v1", auth: options.auth ?? { kind: "token" } });
     }
     if (req.path === "/v1/auth/login" && req.method === "POST") {
       const { username, password } = req.body as { username: string; password: string };
@@ -76,7 +76,7 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
     if (!token || !tokens.has(token)) return sendError(res, 401, "unauthorized", "invalid token");
     if (req.path === "/v1/hello" && req.method === "POST") {
       return sendJson(res, 200, {
-        protocol: "hangar/1",
+        protocol: "islet/1",
         user: { id: "alice", name: "Alice" },
         quotas: { running: 4, total: 20, used: { running: 1, total: 2 } },
         runtimes: [{ name: "t3-server", version: "0.0.40", kind: "ws" }, { name: "sshd", version: "0.1.0", kind: "ssh" }],
@@ -271,7 +271,7 @@ describe("signing in", () => {
     const whoami = await cli(["whoami"], { env });
     expect(whoami.out).toBe(`user      Alice (alice)\ninstance  ${host} (${broker.url})\nrunning   1 of 4\ntotal     2 of 20\n`);
     expect(JSON.parse((await cli(["whoami", "--json"], { env })).out)).toEqual({ id: "alice", name: "Alice", admin: false, via: "static-token" });
-    expect(broker.requests.find((r) => r.path === "/v1/hello")?.body).toMatchObject({ protocols: ["hangar/1"], client: { name: "islet-cli" } });
+    expect(broker.requests.find((r) => r.path === "/v1/hello")?.body).toMatchObject({ protocols: ["islet/1"], client: { name: "islet-cli" } });
   });
 
   it("reads the token from stdin and refuses a bad one without saving", async () => {
@@ -520,8 +520,8 @@ describe("environments", () => {
     const script = join(dir, "fake.mjs");
     writeFileSync(script, `import { writeFileSync } from "node:fs"; writeFileSync(process.env.FAKE_RECORD, process.argv[2]);`);
     const open = await cli(["open", "app"], { env: { ...env, BROWSER: `${process.execPath} ${script}`, FAKE_RECORD: record } });
-    expect(open.out).toBe("https://gw.example/e/env-1/t3-server/?hangar_token=gw-token\n");
-    expect(readFileSync(record, "utf8")).toBe("https://gw.example/e/env-1/t3-server/?hangar_token=gw-token");
+    expect(open.out).toBe("https://gw.example/e/env-1/t3-server/?islet_token=gw-token\n");
+    expect(readFileSync(record, "utf8")).toBe("https://gw.example/e/env-1/t3-server/?islet_token=gw-token");
     expect(JSON.parse((await cli(["open", "app", "--json"], { env })).out)).toMatchObject({ runtime: "t3-server", kind: "ws" });
     expect(await cli(["open", "app", "code-server", "--print"], { env })).toMatchObject({ code: 3, err: "error not_found: app has no web runtime named code-server; it has sshd, t3-server\n" });
   });

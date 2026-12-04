@@ -19,7 +19,7 @@ import type { PaymentEvent, PaymentProvider, RefundOutcome, SubscriptionState, S
 export const PADDLE_API = { sandbox: "https://sandbox-api.paddle.com", live: "https://api.paddle.com" } as const;
 
 /** Custom data Hangar sets on a checkout, which Paddle copies to the subscription it creates. */
-export const ORG_KEY = "hangar_org";
+export const ORG_KEY = "islet_org";
 
 export interface PaddleOptions {
   apiUrl: string;

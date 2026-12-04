@@ -170,20 +170,20 @@ export interface FinishedSignIn extends StartedSession {
 }
 
 /**
- * The console's session cookie. On https it is `__Host-hangar_session`: Secure, Path=/ and host-only by its prefix,
+ * The console's session cookie. On https it is `__Host-islet_session`: Secure, Path=/ and host-only by its prefix,
  * so no other host (an environment's preview under a shared parent domain) can set or shadow it. Plain http (a
- * laptop's `http://127.0.0.1`) cannot have a Secure cookie, so there it is `hangar_session`, host-only too; cookies
+ * laptop's `http://127.0.0.1`) cannot have a Secure cookie, so there it is `islet_session`, host-only too; cookies
  * ignore ports, so the gateway must then be on another host name (examples/local: `localhost` against
  * `127.0.0.1`), and the broker warns at startup when it is not. The gateway strips both names either way.
  */
-export const SESSION_COOKIES = ["__Host-hangar_session", "hangar_session"] as const;
+export const SESSION_COOKIES = ["__Host-islet_session", "islet_session"] as const;
 export const sessionCookieName = (publicUrl: string) => (publicUrl.startsWith("https:") ? SESSION_COOKIES[0] : SESSION_COOKIES[1]);
 /**
  * The OIDC sign-in flow's cookie, which ties the callback to the browser that started it. On https it is
- * `__Host-hangar_oidc` (Secure, Path=/, host-only), which a sibling host cannot set: otherwise one could toss its
+ * `__Host-islet_oidc` (Secure, Path=/, host-only), which a sibling host cannot set: otherwise one could toss its
  * own flow's cookie into a visitor's browser and sign them in as itself (login CSRF).
  */
-export const OIDC_COOKIES = ["__Host-hangar_oidc", "hangar_oidc"] as const;
+export const OIDC_COOKIES = ["__Host-islet_oidc", "islet_oidc"] as const;
 export const oidcCookieName = (publicUrl: string) => (publicUrl.startsWith("https:") ? OIDC_COOKIES[0] : OIDC_COOKIES[1]);
 export const OIDC_CALLBACK_PATH = "/v1/auth/oidc/callback";
 const FLOW_TTL_MS = 10 * 60_000;
@@ -318,7 +318,7 @@ export class Accounts {
     return this.#providers.some((p) => p.password);
   }
 
-  /** The OIDC provider the CLI signs in with (device flow), for /.well-known/hangar. */
+  /** The OIDC provider the CLI signs in with (device flow), for /.well-known/islet. */
   get cliOidc(): { issuer: string; clientId: string } | undefined {
     const provider = this.#providers.find((p) => p.oidc?.config.cliClientId);
     return provider ? { issuer: provider.oidc!.config.issuer, clientId: provider.oidc!.config.cliClientId! } : undefined;
@@ -496,7 +496,7 @@ export class Accounts {
     const expected = Buffer.from(this.csrf(sessionToken));
     const presented = Buffer.from(header ?? "");
     if (presented.length !== expected.length || !timingSafeEqual(presented, expected)) {
-      throw new HangarError("forbidden", "this request needs the X-Hangar-CSRF header from GET /v1/auth/session; reload the console");
+      throw new HangarError("forbidden", "this request needs the X-Islet-CSRF header from GET /v1/auth/session; reload the console");
     }
   }
 

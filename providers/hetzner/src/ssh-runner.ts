@@ -105,7 +105,7 @@ export function sshRunners(options: SshRunnerOptions) {
       const at = argv.indexOf("--");
       const r = await exec([...argv.slice(0, at), "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "HashKnownHosts=no", ...argv.slice(at)], { timeoutMs: 60_000 });
       if (r.code !== 0) return undefined;
-      const proof = /^HANGAR-ENROLL ([0-9a-f]{64})$/m.exec(r.stdout)?.[1];
+      const proof = /^ISLET-ENROLL ([0-9a-f]{64})$/m.exec(r.stdout)?.[1];
       let seen: string | undefined;
       try {
         seen = /\sssh-ed25519 ([A-Za-z0-9+/=]{60,100})\s*$/m.exec(readFileSync(file, "utf8"))?.[1];

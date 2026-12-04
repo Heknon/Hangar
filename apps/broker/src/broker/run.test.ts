@@ -61,7 +61,7 @@ const withControl = {
       control = startControl({
         port: 0,
         hostname: "127.0.0.1",
-        verify: assertionVerifier({ issuer: "https://hangar.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
+        verify: assertionVerifier({ issuer: "https://islet.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
         env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, ISLET_ENV_NAME: "before" },
         cwd: dir,
         shell: "/bin/sh",
@@ -94,7 +94,7 @@ beforeAll(async () => {
     logger: silentLogger,
   });
   gateway = await startGateway(
-    GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }),
+    GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }),
     { logger: silentLogger },
   );
 });
@@ -207,13 +207,13 @@ describe("a broker that cannot reach the public gateway name (host routing)", ()
     for (const internal of [true, false]) {
       const other = await start(internal);
       const gw = await startGateway(
-        GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gatewayHostSuffix: "envs.invalid", gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: other.url } }),
+        GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gatewayHostSuffix: "envs.invalid", gateway: { listen: { host: "127.0.0.1", port }, brokerUrl: other.url } }),
         { logger: silentLogger },
       );
       try {
         const { envId } = await other.broker.create(alice, { runtimes: ["echo"] });
         // The control servers here verify against the first broker's keys: give this environment its own.
-        const control = startControl({ port: 0, hostname: "127.0.0.1", verify: assertionVerifier({ issuer: "https://hangar.test", audience: envId, keys: other.broker.signer.jwks.keys }), env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, cwd: dir, shell: "/bin/sh" });
+        const control = startControl({ port: 0, hostname: "127.0.0.1", verify: assertionVerifier({ issuer: "https://islet.test", audience: envId, keys: other.broker.signer.jwks.keys }), env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, cwd: dir, shell: "/bin/sh" });
         controls.set(envId, control);
         const response = await fetch(`${other.url}/v1/environments/${envId}:run`, { method: "POST", headers: { authorization: `Bearer ${TOKENS.alice}`, "content-type": "application/json" }, body: JSON.stringify({ argv: ["echo", "inside"] }) });
         const text = await response.text();
@@ -234,7 +234,7 @@ describe("a broker that cannot reach the public gateway name (host routing)", ()
     // A gateway that checks tokens against another broker's keys than the one that signs them.
     const gwPort = await freePort();
     const mismatched = await startGateway(
-      GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gatewayHostSuffix: "envs.invalid", gateway: { listen: { host: "127.0.0.1", port: gwPort }, brokerUrl: broker.url } }),
+      GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gatewayHostSuffix: "envs.invalid", gateway: { listen: { host: "127.0.0.1", port: gwPort }, brokerUrl: broker.url } }),
       { logger: silentLogger },
     );
     const cases: [string, string, (message: string) => void][] = [
@@ -274,7 +274,7 @@ describe("a broker that cannot reach the public gateway name (host routing)", ()
     const envId = await create();
     const { publicKey } = await generateKeyPair("ES256");
     const stale = { ...(await exportJWK(publicKey)), kid: "stale", alg: "ES256" };
-    controls.set(envId, startControl({ port: 0, hostname: "127.0.0.1", verify: assertionVerifier({ issuer: "https://hangar.test", audience: envId, keys: [stale] }), env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, cwd: dir, shell: "/bin/sh" }));
+    controls.set(envId, startControl({ port: 0, hostname: "127.0.0.1", verify: assertionVerifier({ issuer: "https://islet.test", audience: envId, keys: [stale] }), env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, cwd: dir, shell: "/bin/sh" }));
     const result = await runOver(envId, { argv: ["true"] });
     expect([result.status, result.error?.code]).toEqual([503, "backend_unavailable"]);
     expect(result.error?.message).toContain("the environment's control runtime did not accept the broker's token");

@@ -481,7 +481,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
     invocations.set(`${commandId} ${instance.instanceId}`, invocation);
     commands.push(line);
     if (fake.instanceRefuses !== undefined && line.startsWith("islet-ssm-exec ") && !line.includes("--pubkey")) {
-      Object.assign(invocation, { status: "Failed", stdout: `HANGAR1 ERR ${fake.instanceRefuses}\n` });
+      Object.assign(invocation, { status: "Failed", stdout: `ISLET1 ERR ${fake.instanceRefuses}\n` });
       return commandId;
     }
     const child = spawn("sh", ["-c", line], {

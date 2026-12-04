@@ -43,8 +43,8 @@ export function operations(doc: Document): Operation[] {
     for (const [method, op] of Object.entries(methods)) {
       const parameters = (op.parameters as Schema[] | undefined) ?? [];
       const responses = op.responses as Record<string, Schema>;
-      // The success answer; one marked x-hangar-also is another status of the same (a fork's dry run).
-      const [status, success] = Object.entries(responses).find(([code, answer]) => code !== "default" && !answer["x-hangar-also"])!;
+      // The success answer; one marked x-islet-also is another status of the same (a fork's dry run).
+      const [status, success] = Object.entries(responses).find(([code, answer]) => code !== "default" && !answer["x-islet-also"])!;
       const content = (success.content ?? {}) as Record<string, Schema>;
       const type = Object.keys(content)[0];
       const kind: Operation["content"] =
@@ -64,7 +64,7 @@ export function operations(doc: Document): Operation[] {
         bodyRequired: requestBody?.required === true,
         ...(refName(responseSchema?.$ref) ? { response: refName(responseSchema!.$ref) } : {}),
         content: kind,
-        ...(typeof op["x-hangar-scope"] === "string" ? { scope: op["x-hangar-scope"] } : {}),
+        ...(typeof op["x-islet-scope"] === "string" ? { scope: op["x-islet-scope"] } : {}),
         tag: String((op.tags as Json[])[0]),
         summary: String(op.summary),
       });

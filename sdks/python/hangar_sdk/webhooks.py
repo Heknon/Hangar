@@ -9,7 +9,7 @@ import re
 import time
 from typing import Any
 
-SIGNATURE_HEADER = "X-Hangar-Signature"
+SIGNATURE_HEADER = "X-Islet-Signature"
 DEFAULT_TOLERANCE_SECONDS = 300
 
 

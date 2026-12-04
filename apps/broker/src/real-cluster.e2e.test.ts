@@ -26,7 +26,7 @@ describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", ()
   afterAll(() => broker?.close());
   const kube = kubeClient(() => loadKubeAuth({ kubeconfig: kubeconfig! }));
   const sh = async (envId: string, script: string) => {
-    const pods = await kube.request("GET", `/api/v1/namespaces/${namespace}/pods?labelSelector=${encodeURIComponent(`hangar.dev/env-id=${envId}`)}`);
+    const pods = await kube.request("GET", `/api/v1/namespaces/${namespace}/pods?labelSelector=${encodeURIComponent(`islet.dev/env-id=${envId}`)}`);
     const pod = pods.items?.find((p) => !p.metadata.deletionTimestamp);
     if (!pod) throw new Error(`no pod for ${envId}`);
     return kube.exec(namespace, pod.metadata.name, "workspace", ["/bin/sh", "-c", script]);

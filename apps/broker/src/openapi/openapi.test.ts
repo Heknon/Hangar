@@ -12,7 +12,7 @@ import { ROUTE_DOCS } from "./routes.ts";
 import { derivedOperationId, internalRoute, namedPath, openApiDocument, routeAuth } from "./spec.ts";
 import brokerPackage from "../../package.json" with { type: "json" };
 
-type Operation = { operationId: string; security: Record<string, string[]>[]; "x-hangar-scope"?: string; "x-hangar-undocumented"?: boolean; parameters?: { name: string; in: string }[]; requestBody?: unknown; responses: Record<string, unknown> };
+type Operation = { operationId: string; security: Record<string, string[]>[]; "x-islet-scope"?: string; "x-islet-undocumented"?: boolean; parameters?: { name: string; in: string }[]; requestBody?: unknown; responses: Record<string, unknown> };
 type Doc = { openapi: string; paths: Record<string, Record<string, Operation>>; components: { schemas: Record<string, unknown>; securitySchemes: Record<string, unknown> } };
 
 /** Every route, the internal ones too (what the tests check); `published` is what is served and committed. */
@@ -43,7 +43,7 @@ describe("the OpenAPI document", () => {
     if (undocumented.length) console.warn(`Routes with no ROUTE_DOCS entry (openapi/routes.ts), documented with a generated summary:\n${undocumented.map((route) => `  ${route}`).join("\n")}`);
     for (const route of undocumented) {
       const [method, template] = route.split(" ") as [string, string];
-      expect(doc.paths[namedPath(template).path]![method.toLowerCase()], route).toMatchObject({ "x-hangar-undocumented": true, tags: ["Other"] });
+      expect(doc.paths[namedPath(template).path]![method.toLowerCase()], route).toMatchObject({ "x-islet-undocumented": true, tags: ["Other"] });
     }
   });
 
@@ -109,10 +109,10 @@ describe("the OpenAPI document", () => {
         const scope = requiredScope(method, template);
         expect(op.security[0], route).toEqual({ bearerToken: scope === "any" ? [] : [scope] });
         expect(op.security[1], route).toEqual(["GET", "HEAD"].includes(method) ? { consoleSession: [] } : { consoleSession: [], csrfToken: [] });
-        expect(op["x-hangar-scope"], route).toBe(scope);
+        expect(op["x-islet-scope"], route).toBe(scope);
       } else expect(op.security, route).toEqual([{ [{ gateway: "gatewaySecret", cron: "cronSecret", environment: "environmentCredential", "payment-provider": "paddleSignature" }[who]]: [] }]);
     }
-    expect(methods("/v1/webhooks").map(([, op]) => op["x-hangar-scope"])).toEqual(["webhooks:manage", "webhooks:manage"]);
+    expect(methods("/v1/webhooks").map(([, op]) => op["x-islet-scope"])).toEqual(["webhooks:manage", "webhooks:manage"]);
   });
 
   it("resolves every $ref, and answers errors as ErrorResponse", () => {
@@ -133,7 +133,7 @@ describe("the OpenAPI document", () => {
   it("puts a route nobody documented yet in, with an operation id from its path", () => {
     const more = openApiDocument([...API_ROUTES, "POST /v1/widgets/{id}:polish"]) as unknown as Doc;
     const op = more.paths["/v1/widgets/{widget}:polish"]!.post!;
-    expect(op).toMatchObject({ operationId: "postWidgetsPolish", "x-hangar-undocumented": true, "x-hangar-scope": "admin" });
+    expect(op).toMatchObject({ operationId: "postWidgetsPolish", "x-islet-undocumented": true, "x-islet-scope": "admin" });
     // The TypeScript SDK takes any object as its body, and none at all.
     expect(typescript(more as unknown as Document)).toContain("postWidgetsPolish: { params: { widget: string }; query: {}; body: Record<string, unknown>; bodyRequired: false;");
     expect(derivedOperationId("GET /v1/environments/{id}/zones")).toBe("getEnvironmentsZones");
@@ -168,7 +168,7 @@ describe("the OpenAPI document", () => {
   it("says a fork answers 202, or 200 for a dry run, and the SDKs keep 202", () => {
     const fork = published.paths["/v1/environments/{env}:fork"]!.post!;
     expect(Object.keys(fork.responses).sort()).toEqual(["200", "202", "default"]);
-    expect(fork.responses["200"]).toMatchObject({ description: expect.stringContaining("dry run"), "x-hangar-also": true, content: { "application/json": { schema: { $ref: "#/components/schemas/ForkResponse" } } } });
+    expect(fork.responses["200"]).toMatchObject({ description: expect.stringContaining("dry run"), "x-islet-also": true, content: { "application/json": { schema: { $ref: "#/components/schemas/ForkResponse" } } } });
     expect(operations(published as unknown as Document).find((op) => op.id === "forkEnvironment")).toMatchObject({ status: 202, response: "ForkResponse" });
   });
 

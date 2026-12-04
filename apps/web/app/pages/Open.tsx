@@ -60,6 +60,6 @@ export function destination(base: string, path: string | null, token: string | u
     const candidate = new URL(`${root.pathname.replace(/\/$/, "")}${path}`, root);
     if (candidate.origin === root.origin && candidate.pathname.startsWith(root.pathname)) target = candidate;
   }
-  if (token) target.searchParams.set("hangar_token", token);
+  if (token) target.searchParams.set("islet_token", token);
   return target.toString();
 }

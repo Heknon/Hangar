@@ -19,7 +19,7 @@ function repack(bundle: string, edit: (dir: string) => void): string {
   return out;
 }
 
-const manifestYaml = (artifacts: string, version = "0.1.0") => `apiVersion: hangar/1\nkind: Release\nversion: ${version}\nartifacts:\n${artifacts}`;
+const manifestYaml = (artifacts: string, version = "0.1.0") => `apiVersion: islet/1\nkind: Release\nversion: ${version}\nartifacts:\n${artifacts}`;
 
 describe("mirror and import of files", () => {
   const content = "#!/bin/sh\necho hangar\n";
@@ -229,7 +229,7 @@ describe.skipIf(!dockerAvailable)("mirror and import of images and OCI artifacts
     const flipped = repack(bundle, (d) => {
       const index = JSON.parse(readFileSync(join(d, "index.json"), "utf8"));
       const path = join(d, index.artifacts[1].blob);
-      writeFileSync(path, readFileSync(path, "utf8").replace("hangar.skill", "hangar.evil"));
+      writeFileSync(path, readFileSync(path, "utf8").replace("islet.skill", "islet.evil"));
     });
     expect((await cli(["airgap", "import", flipped, "--registry", `${registry}/islet-test-cli-tampered`])).err).toMatch(/refused: skills\/conventions \(oci-artifact\): blob hashes to/);
     expect((await catalog()).filter((r) => r.startsWith("islet-test-cli-tampered"))).toEqual([]);

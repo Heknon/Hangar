@@ -2,7 +2,7 @@ import { z } from "zod";
 
 /**
  * Webhooks (next.md section 12): a URL the broker POSTs events to, for a user (personal) or an org. Each delivery
- * is signed with the webhook's secret, `X-Hangar-Signature: t=<unix seconds>,v1=<hex hmac-sha256(secret, "<t>.<body>")>`,
+ * is signed with the webhook's secret, `X-Islet-Signature: t=<unix seconds>,v1=<hex hmac-sha256(secret, "<t>.<body>")>`,
  * and retried with exponential backoff for a day.
  */
 
@@ -34,7 +34,7 @@ export type WebhookEventType = z.infer<typeof WebhookEventType>;
 export const WEBHOOK_TEST_EVENT = "webhook.test";
 
 /** The header a delivery's signature is in, and how old a signature a receiver should still take (seconds). */
-export const WEBHOOK_SIGNATURE_HEADER = "X-Hangar-Signature";
+export const WEBHOOK_SIGNATURE_HEADER = "X-Islet-Signature";
 export const WEBHOOK_TOLERANCE_SECONDS = 300;
 
 /** Where a webhook is delivered: http or https, without credentials or a fragment (a query is the receiver's). */

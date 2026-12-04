@@ -20,7 +20,7 @@ afterAll(async () => kms?.close());
 const signer = (allowPrivate = ["127.0.0.1/32"], credentials = () => kms.credentials) =>
   new KmsSigner(kms.keyArn, awsClient({ region: kmsRegion(kms.keyArn), credentials, endpoints: { kms: kms.url }, transport: guardedTransport(allowPrivate), backoffMs: [] }));
 // With KMS the store holds no key: the issuer never reads it.
-const issuerWith = (s: KmsSigner) => new IdentityIssuer({ store: {} as Store, issuer: "https://hangar.example.com", now: Date.now, kms: s });
+const issuerWith = (s: KmsSigner) => new IdentityIssuer({ store: {} as Store, issuer: "https://islet.example.com", now: Date.now, kms: s });
 
 describe("the identity issuer's key in KMS", () => {
   it("signs ES256 with the key ARN's hash as kid, and the JWKS from GetPublicKey verifies it", async () => {
@@ -31,7 +31,7 @@ describe("the identity issuer's key in KMS", () => {
     const jwks = await issuer.jwks();
     expect(jwks.keys).toEqual([expect.objectContaining({ kty: "EC", crv: "P-256", alg: "ES256", use: "sig", kid: kmsKid(kms.keyArn) })]);
     expect(jwks.keys[0]).not.toHaveProperty("d");
-    const { payload } = await jwtVerify(token, createLocalJWKSet(jwks), { issuer: "https://hangar.example.com", audience: "sts.amazonaws.com" });
+    const { payload } = await jwtVerify(token, createLocalJWKSet(jwks), { issuer: "https://islet.example.com", audience: "sts.amazonaws.com" });
     expect(payload).toMatchObject({ sub: "provider:islet-0123", env_id: "e1" });
     // The kid names no account or key id.
     expect(kmsKid(kms.keyArn)).not.toContain("123456789012");
@@ -73,7 +73,7 @@ describe("the identity issuer's key in KMS", () => {
       const old = signer();
       const fresh = new KmsSigner(next.keyArn, awsClient({ region: kmsRegion(next.keyArn), credentials: () => next.credentials, endpoints: { kms: next.url }, transport: guardedTransport(["127.0.0.1/32"]), backoffMs: [] }));
       const before = await issuerWith(old).mint({ sub: "provider:islet-0123" }, "sts.amazonaws.com");
-      const rotated = new IdentityIssuer({ store: {} as Store, issuer: "https://hangar.example.com", now: Date.now, kms: fresh, kmsPrevious: [old] });
+      const rotated = new IdentityIssuer({ store: {} as Store, issuer: "https://islet.example.com", now: Date.now, kms: fresh, kmsPrevious: [old] });
       const jwks = await rotated.jwks();
       expect(jwks.keys.map((k) => k.kid)).toEqual([kmsKid(next.keyArn), kmsKid(kms.keyArn)]);
       // A token the old key signed (in flight during the rotation) verifies; new ones are signed by the new key.
@@ -82,7 +82,7 @@ describe("the identity issuer's key in KMS", () => {
       expect(decodeProtectedHeader(after.token).kid).toBe(kmsKid(next.keyArn));
       kms.denied = true;
       try {
-        const gone = new IdentityIssuer({ store: {} as Store, issuer: "https://hangar.example.com", now: Date.now, kms: fresh, kmsPrevious: [signer()] });
+        const gone = new IdentityIssuer({ store: {} as Store, issuer: "https://islet.example.com", now: Date.now, kms: fresh, kmsPrevious: [signer()] });
         expect((await gone.jwks()).keys.map((k) => k.kid)).toEqual([kmsKid(next.keyArn)]);
       } finally {
         kms.denied = false;

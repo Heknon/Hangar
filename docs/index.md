@@ -26,4 +26,4 @@ These pages are served by every Hangar broker at `/docs`, so they work without a
 - [Air-gapped installs](air-gap.md) move a release across the gap and verify every file.
 - [Zone plugins](zone-plugins.md) add your own kinds of test capacity.
 
-Hangar is pre-alpha. The `hangar/1` protocol and these pages may change before 1.0.
+Hangar is pre-alpha. The `islet/1` protocol and these pages may change before 1.0.

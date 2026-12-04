@@ -41,7 +41,7 @@ const provider = {
       control = startControl({
         port: 0,
         hostname: "127.0.0.1",
-        verify: assertionVerifier({ issuer: "https://hangar.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
+        verify: assertionVerifier({ issuer: "https://islet.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
         env: { PATH: `${lying.has(request.envId) ? `${fakeBin}:` : ""}${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: dir, PS1: "$ " },
         cwd: dir,
         shell: "/bin/sh",
@@ -65,7 +65,7 @@ const freePort = () =>
   });
 
 const startTheGateway = async () =>
-  startGateway(GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }), { logger: silentLogger });
+  startGateway(GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }), { logger: silentLogger });
 
 beforeAll(async () => {
   gatewayPort = await freePort();

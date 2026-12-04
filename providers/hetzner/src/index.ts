@@ -438,7 +438,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
   const directName = `hetzner-${prefix}-${config.networkZone}`;
   const capabilities = async (): Promise<Capabilities> => ({
     provider: { name, version: "0.1.0" },
-    protocols: ["hangar/1"],
+    protocols: ["islet/1"],
     supportedFields: [...REQUIRED_FIELDS, "forwardPorts"],
     connectKinds: ["ws"],
     maxResources: { cpus: 48, memory: "192gb", storage: "10240gb", gpu: false },
@@ -970,7 +970,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
     }
     if (!meta.server?.hostKey) return { ...statusBase(meta), state: "bootstrapping", phase: "enroll" };
     try {
-      const inner = Status.parse(await dockerOn(meta, server).status({ protocol: "hangar/1", envId }));
+      const inner = Status.parse(await dockerOn(meta, server).status({ protocol: "islet/1", envId }));
       return { ...inner, envId, owner: meta.owner, specHash: meta.specHash, labels: meta.labels, runtimes: meta.runtimes, placement: meta.placement, createdAt: meta.createdAt };
     } catch (error) {
       if (error instanceof HangarError && error.code === "not_found") return failed(meta, "node_lost", "the environment's container is not on its server");
@@ -1156,7 +1156,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       if (!meta.volumeId) throw new HangarError("conflict", `environment ${envId} never finished its create; delete it and create it again`);
       const [server] = await serversOf(envId, meta);
       if (server?.status === "running" && meta.server?.id === server.id && meta.server.hostKey) {
-        const inner = await Promise.resolve(dockerOn(meta, server).status({ protocol: "hangar/1", envId })).catch(() => undefined);
+        const inner = await Promise.resolve(dockerOn(meta, server).status({ protocol: "islet/1", envId })).catch(() => undefined);
         if (inner && inner.state !== "paused") return { state: inner.state };
         track(meta, "resume", { ...statusBase(meta), state: "bootstrapping" }, async (entry) => {
           const root = await ready(meta, server, phaseOf(entry, meta), () => !!entry.cancelled);
@@ -1204,7 +1204,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
         const cancelled = () => !!entry.cancelled;
         if (server.status === "running" && meta.server?.hostKey) {
           // The container stops first, so the environment's own shutdown (a snapshot, a flush) runs.
-          await Promise.resolve(dockerOn(meta, server).pause({ protocol: "hangar/1", envId })).catch((error: unknown) => logger.warn("Stopping the container failed; pausing the server anyway", { env_id: envId, error: HangarError.wrap(error).message }));
+          await Promise.resolve(dockerOn(meta, server).pause({ protocol: "islet/1", envId })).catch((error: unknown) => logger.warn("Stopping the container failed; pausing the server anyway", { env_id: envId, error: HangarError.wrap(error).message }));
         }
         if (entry.cancelled) throw deletedError();
         meta.phase = "paused";
@@ -1271,7 +1271,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       if (!address) throw new HangarError("backend_unavailable", "the server has no address the broker can reach");
       const host = address.includes(":") ? `[${address}]` : address;
       const privateIp = server.private_net[0]?.ip;
-      const { endpoints } = await dockerOn(meta, server).connect({ protocol: "hangar/1", envId });
+      const { endpoints } = await dockerOn(meta, server).connect({ protocol: "islet/1", envId });
       return {
         endpoints: endpoints.map((endpoint) => {
           if (endpoint.kind !== "ws") return endpoint;

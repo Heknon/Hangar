@@ -12,7 +12,7 @@ import { Ring } from "./ring.ts";
 import { assertionVerifier, parseStat, startControl, sttyKeys, type ControlServer } from "./server.ts";
 import { loginShell } from "./shell.ts";
 
-const ISSUER = "https://hangar.test";
+const ISSUER = "https://islet.test";
 const ENV_ID = "env-control1";
 const decoder = new TextDecoder();
 const hasSetsid = spawnSync("setsid", ["--help"], { stdio: "ignore" }).status === 0;
@@ -47,7 +47,7 @@ interface Seen {
 /** A session straight to the server, the assertion in the header the gateway sets. */
 async function open(request: ControlOpenInput, assertion?: string, at = url): Promise<Seen> {
   const seen = { stdout: "", stderr: "", bytes: 0 } as Seen;
-  const headers: Record<string, string> = assertion === "" ? {} : { "x-hangar-assertion": assertion ?? (await token()) };
+  const headers: Record<string, string> = assertion === "" ? {} : { "x-islet-assertion": assertion ?? (await token()) };
   seen.connection = openControl({
     url: at,
     open: request,
@@ -113,7 +113,7 @@ describe("the control runtime's front door", () => {
     // Its refusal says it is the runtime's own, so it reads apart from an answer from something in front of it.
     const refusal = await fetch(url.replace(/^ws/, "http"), { headers: { connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" } });
     expect(refusal.status).toBe(401);
-    expect(refusal.headers.get("x-hangar-control")).toBe("assertion-rejected");
+    expect(refusal.headers.get("x-islet-control")).toBe("assertion-rejected");
   });
 
   it("refuses a first message that opens nothing, and frames over the limit", async () => {
@@ -123,7 +123,7 @@ describe("the control runtime's front door", () => {
     // One byte over (the client splits its writes, so a raw socket): the server closes rather than buffer it.
     const raw = new Uint8Array(CONTROL_MAX_FRAME + 1);
     raw[0] = 1;
-    const socket = new WebSocket(url, { headers: { "x-hangar-assertion": await token() } } as unknown as string[]);
+    const socket = new WebSocket(url, { headers: { "x-islet-assertion": await token() } } as unknown as string[]);
     await new Promise((resolve) => socket.addEventListener("open", resolve));
     socket.send(JSON.stringify({ type: "run", argv: ["cat"] }));
     socket.send(raw);
@@ -333,7 +333,7 @@ describe("shell", () => {
     let offset = 0;
     // The ws package's client, which can stop reading, as a slow network does.
     const { WebSocket: Ws } = await import("ws");
-    const socket = new Ws(url, { headers: { "x-hangar-assertion": await token() } });
+    const socket = new Ws(url, { headers: { "x-islet-assertion": await token() } });
     socket.on("message", (data: Buffer, binary: boolean) => {
       if (!binary) return;
       if (data[0] === 2) received += data.length - 1;
@@ -578,7 +578,7 @@ describe("tcp", () => {
     /** A connection that says nothing yet (one of the pending ones), or how it was refused. */
     const silent = (assertion: string) =>
       new Promise<{ socket: WebSocket; opened: boolean }>((resolve) => {
-        const socket = new WebSocket(url, { headers: { "x-hangar-assertion": assertion } } as unknown as string[]);
+        const socket = new WebSocket(url, { headers: { "x-islet-assertion": assertion } } as unknown as string[]);
         socket.onopen = () => resolve({ socket, opened: true });
         socket.onerror = () => resolve({ socket, opened: false });
       });

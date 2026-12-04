@@ -9,7 +9,7 @@ Getting Hangar in is a two-step transfer: on a connected machine you fetch and v
 A release manifest lists every artifact a release needs, each pinned by SHA-256 digest: images, OCI artifacts, npm packages and plain files. The repository's `examples/release/islet-release.yaml` is one:
 
 ```yaml
-apiVersion: hangar/1
+apiVersion: islet/1
 kind: Release
 version: 0.1.0
 artifacts:

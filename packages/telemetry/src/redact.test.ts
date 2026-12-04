@@ -30,7 +30,7 @@ describe("redactSecrets", () => {
     const text = Object.values(shaped).map((value) => `value ${value} end`).join("\n");
     expect(findLeaks(redactSecrets(`Authorization: Bearer ${bearer}\n${text}`), { bearer, ...shaped })).toEqual([]);
     expect(redactSecrets(`token ${LEAK_SECRETS.environmentToken}`)).toBe("token hgv_[redacted]");
-    expect(redactSecrets(`https://env-a--p3000.envs.test/?hangar_link=${LEAK_SECRETS.previewLink}`)).toBe("https://env-a--p3000.envs.test/?hangar_link=[redacted]");
+    expect(redactSecrets(`https://env-a--p3000.envs.test/?islet_link=${LEAK_SECRETS.previewLink}`)).toBe("https://env-a--p3000.envs.test/?islet_link=[redacted]");
     expect(redactSecrets(`link ${LEAK_SECRETS.previewLink}`)).toBe("link hgl_[redacted]");
   });
 

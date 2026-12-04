@@ -10,7 +10,7 @@ Run coding agents in isolated workspaces on your own infrastructure, and give th
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-orange.svg)
-![Protocol: hangar/1](https://img.shields.io/badge/protocol-hangar%2F1-informational.svg)
+![Protocol: islet/1](https://img.shields.io/badge/protocol-hangar%2F1-informational.svg)
 ![Bun: >=1.4.4](https://img.shields.io/badge/bun-%3E%3D1.4.4-brightgreen.svg)
 
 </div>
@@ -38,7 +38,7 @@ Running coding agents locally breaks down as soon as you use them seriously, and
 | Air-gapped installs, internal Artifactory, forges and corporate CAs | Manual | ✗ | **✓** |
 | Deploy and test in Kubernetes namespaces and Compose stacks | Local only | ✗ | **✓ (Zones)** |
 
-[T3 Code](https://github.com/pingdotgg/t3code) is the first supported orchestrator, alongside Hangar's web console and CLI. Any orchestrator, internal portal or CI scheduler can drive Hangar through the `hangar/1` protocol.
+[T3 Code](https://github.com/pingdotgg/t3code) is the first supported orchestrator, alongside Hangar's web console and CLI. Any orchestrator, internal portal or CI scheduler can drive Hangar through the `islet/1` protocol.
 
 ---
 
@@ -127,7 +127,7 @@ flowchart TB
     E["<b>Environment</b><br/>any image + /opt/islet bundle<br/>T3 Code · Claude Code / Codex / OpenCode · MCP · skills · hangar zone"]
     Z["<b>Zones</b><br/>namespaces · compose stacks · plugin capacity"]
 
-    H -- "hangar/1" --> Broker
+    H -- "islet/1" --> Broker
     Broker -- "provider protocol" --> P
     Broker -- "zone verbs" --> ZP
     P -- "create · resume · pause · delete" --> E
@@ -140,7 +140,7 @@ flowchart TB
 
 Hangar is a few small protocols and replaceable pieces:
 
-1. **`hangar/1`** is what orchestrators, the CLI and the console speak: discovery, sign-in, environment lifecycle, server-sent events, snapshots and resume, zones and approvals.
+1. **`islet/1`** is what orchestrators, the CLI and the console speak: discovery, sign-in, environment lifecycle, server-sent events, snapshots and resume, zones and approvals.
 2. **The provider protocol** is eight JSON verbs (`capabilities`, `create`, `resume`, `pause`, `delete`, `status`, `connect`, `list`) over a CLI's stdin and stdout, or HTTP. If you can write a shell script, you can write a provider.
 3. **Zone verbs** extend it. A zone plugin implements four (`zoneCreate`, `zoneStatus`, `zoneCredentials`, `zoneDelete`), plus app verbs if its zones hold apps. Hangar does the quotas, budgets, approvals, checkpoints and cleanup; the plugin builds and gives back.
 4. **The resolver** merges operator defaults, a template, the repo's `devcontainer.json` and per-user overrides, enforces locked fields and `policy.yaml`, and hashes the result.
@@ -210,7 +210,7 @@ Zones are a template's to give, so the ceiling goes in the template, and a repos
 Specs request capabilities; only policy grants them. Everything defaults to deny.
 
 ```yaml
-apiVersion: hangar/1
+apiVersion: islet/1
 kind: Policy
 
 images:
@@ -353,7 +353,7 @@ hangar airgap import islet-0.1.0.tar --registry registry.internal/hangar --manif
 
 | Path | What it is |
 | --- | --- |
-| [`packages/protocol`](packages/protocol) | Wire schemas for `hangar/1`, the provider and zone protocols, the spec, policy and runtime manifests |
+| [`packages/protocol`](packages/protocol) | Wire schemas for `islet/1`, the provider and zone protocols, the spec, policy and runtime manifests |
 | [`packages/core`](packages/core) | The resolver (layers, merge, locks, `specHash`), policy, storage and zone decisions, secret resolution |
 | [`packages/provider-kit`](packages/provider-kit) | CLI and HTTP transports, clients, `defineZoneProvider`, and the environment and zone conformance suites |
 | [`packages/bundle`](packages/bundle) | What runs inside an environment: `hangar environment boot` (init), bootstrap, the MCP, skills and instructions materializer, `hangar package` (and its MCP tool), `hangar zone`, snapshots, the supervisor |
@@ -377,7 +377,7 @@ hangar airgap import islet-0.1.0.tar --registry registry.internal/hangar --manif
 Hangar is written in TypeScript so its protocol types can be shared directly with orchestrators like T3 Code. It runs on Bun: `bun install`, then `bun run check` (typecheck and every test, with Docker running) before you send a change. `bun run build:binaries` compiles the `hangar` CLI for linux, macOS and Windows. The most useful things right now:
 
 - **Write a provider or a zone plugin** for Nomad, Firecracker, Proxmox, cloud VMs or an internal device farm. The conformance suites tell you when it is right.
-- **Connect another orchestrator.** If you build an agent app, a team portal or a CI scheduler, `hangar/1` should fit you too; open an issue where it does not.
+- **Connect another orchestrator.** If you build an agent app, a team portal or a CI scheduler, `islet/1` should fit you too; open an issue where it does not.
 - **Report network edge cases:** air-gapped clusters, OpenShift restricted SCC, TLS-intercepting proxies, self-hosted Artifactory and GitLab.
 
 ## License

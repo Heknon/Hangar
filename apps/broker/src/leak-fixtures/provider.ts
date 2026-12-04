@@ -39,7 +39,7 @@ const names = (): Record<string, string> => {
 const record = async (envId: string) => {
   let status: object = { envId };
   try {
-    status = await inner.status({ protocol: "hangar/1", envId } as never);
+    status = await inner.status({ protocol: "islet/1", envId } as never);
   } catch {
     // Gone from the backend: the name it kept is still there.
   }

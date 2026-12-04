@@ -77,7 +77,7 @@ const TOKEN_PATTERNS: RegExp[] = [
   /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]{0,8192}?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|$)/g,
   // JWTs: gateway tokens, OIDC tokens, assertions.
   /\beyJ[A-Za-z0-9_-]{5,2048}\.[A-Za-z0-9_-]{5,4096}\.[A-Za-z0-9_-]{0,2048}/g,
-  // Hangar's own tokens: environment credentials, sessions, personal API tokens, preview share links.
+  // Islet's own tokens: environment credentials, sessions, personal API tokens, preview share links.
   /\bhg[vsrl]_[A-Za-z0-9_-]{6,256}/g,
   // Forges.
   /\b(?:gh[pousr]_[A-Za-z0-9]{20,255}|github_pat_[A-Za-z0-9_]{20,255}|gl(?:pat|oas|rt|dt|ptt|cbt|imt|agent|ft)-[A-Za-z0-9_-]{16,255})/g,
@@ -103,11 +103,11 @@ const looksLikeToken = (value: string) => /[0-9._~+/=-]/.test(value);
 /** Cookie headers carry sessions whatever their names. */
 const COOKIE = /\b(Set-Cookie|Cookie)(\s{0,8}:\s{0,8})[^\r\n]{1,4096}/gi;
 /** Credential headers by name. */
-const HEADER = /\b(X-Api-Key|Api-Key|X-Auth-Token|X-Hangar-Token|X-Hangar-Assertion|Proxy-Authorization)(\s{0,8}:\s{0,8})[^\r\n]{1,4096}/gi;
+const HEADER = /\b(X-Api-Key|Api-Key|X-Auth-Token|X-Islet-Token|X-Islet-Assertion|Proxy-Authorization)(\s{0,8}:\s{0,8})[^\r\n]{1,4096}/gi;
 /** `user:password@` in URLs. */
 const URL_USERINFO = /\b([a-z][a-z0-9+.-]{0,30}:\/\/)([^/\s:@'"]{1,256}):([^/\s@'"]{1,512})@/gi;
 /** Credential query parameters, whatever their value looks like (OAuth codes, signatures, tokens). */
-const QUERY = /([?&](?:code|state|token|access_token|refresh_token|id_token|client_secret|hangar_token|hangar_link|password|sig|signature|key|api_key|apikey|X-Amz-[A-Za-z-]{1,40})=)([^&\s#"'<>]{1,4096})/gi;
+const QUERY = /([?&](?:code|state|token|access_token|refresh_token|id_token|client_secret|islet_token|islet_link|password|sig|signature|key|api_key|apikey|X-Amz-[A-Za-z-]{1,40})=)([^&\s#"'<>]{1,4096})/gi;
 const SECRET_WORDS = "password|passwd|passphrase|pass|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|credentials?|signature|accountkey|sharedaccesskey|sharedaccesssignature|session[_-]?token";
 /** `password=x`, `"password": "x"`, `{\"password\":\"x\"}`, `aws_secret_access_key = x`, `PASS=x`: a value of 8 or more characters. */
 const KEY_VALUE = new RegExp(`((?<![A-Za-z0-9])[A-Za-z0-9_-]{0,40}?(?:${SECRET_WORDS})\\\\?["']?\\s{0,4}[=:]\\s{0,4}\\\\?["']?)([^\\s&;,"'})\\\\]{8,4096})`, "gi");
@@ -144,7 +144,7 @@ export { setTelemetryKey, telemetryKey, telemetryKeyConfigured } from "./key.ts"
 
 /** The telemetry key a deployment gets from its encryption key when `telemetry.hashKey` is unset. */
 export function deriveTelemetryKey(encryptionKey: Buffer): Buffer {
-  return createHmac("sha256", encryptionKey).update("hangar telemetry pseudonyms v1").digest();
+  return createHmac("sha256", encryptionKey).update("islet telemetry pseudonyms v1").digest();
 }
 
 const hmac16 = (key: Buffer, value: string) => createHmac("sha256", key).update(value).digest("hex").slice(0, 16);
@@ -298,9 +298,9 @@ export const TELEMETRY_FIELDS: Readonly<Record<string, Rule>> = {
   // OpenTelemetry attribute names.
   "http.request.method": "method", "http.route": "route", "http.response.status_code": "number", "error.type": "label",
   "db.system.name": "label", "db.operation.name": "label", "db.query.text": "sql",
-  "hangar.verb": "label", "hangar.provider": "label", "hangar.provider.transport": "label", "hangar.gateway.kind": "label", "hangar.runtime": "label",
-  "hangar.step": "label", "hangar.snapshot.reason": "label", "hangar.snapshot.bytes": "number",
-  "hangar.env_id": "id", "hangar.zone_id": "id", "hangar.request_id": "id", "hangar.user_id": "pseudonym", "hangar.org_id": "pseudonym", "hangar.provider_kind": "label",
+  "islet.verb": "label", "islet.provider": "label", "islet.provider.transport": "label", "islet.gateway.kind": "label", "islet.runtime": "label",
+  "islet.step": "label", "islet.snapshot.reason": "label", "islet.snapshot.bytes": "number",
+  "islet.env_id": "id", "islet.zone_id": "id", "islet.request_id": "id", "islet.user_id": "pseudonym", "islet.org_id": "pseudonym", "islet.provider_kind": "label",
 };
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;

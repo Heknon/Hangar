@@ -242,7 +242,7 @@ resource "hangar_provider" "p" {
 func TestAccToken(t *testing.T) {
 	need(t)
 	config := header + fmt.Sprintf(`
-resource "hangar_token" "ci" {
+resource "islet_token" "ci" {
   name            = "ci-%s"
   expires_in_days = 30
   scopes          = ["envs:read", "envs:create"]
@@ -250,20 +250,20 @@ resource "hangar_token" "ci" {
 }
 `, suffix)
 	check := resource.ComposeAggregateTestCheckFunc(
-		resource.TestMatchResourceAttr("hangar_token.ci", "token", regexpOf(`^hgr_`)),
-		resource.TestCheckResourceAttr("hangar_token.ci", "scopes.#", "2"),
-		resource.TestCheckResourceAttr("hangar_token.ci", "limit_template", "ci"),
-		resource.TestCheckResourceAttrSet("hangar_token.ci", "expires_at"),
-		resource.TestCheckResourceAttr("hangar_token.ci", "expires_in_days", "30"),
+		resource.TestMatchResourceAttr("islet_token.ci", "token", regexpOf(`^hgr_`)),
+		resource.TestCheckResourceAttr("islet_token.ci", "scopes.#", "2"),
+		resource.TestCheckResourceAttr("islet_token.ci", "limit_template", "ci"),
+		resource.TestCheckResourceAttrSet("islet_token.ci", "expires_at"),
+		resource.TestCheckResourceAttr("islet_token.ci", "expires_in_days", "30"),
 	)
 	// A token cannot be changed, only revoked: drift is a revoked one, which the plan makes again.
 	revoke := func(id string) { api(t, client.OpDeleteToken, []string{id}, nil) }
-	steps := lifecycle(t, "hangar_token.ci", config, check, []string{"token"}, revoke, revoke)
+	steps := lifecycle(t, "islet_token.ci", config, check, []string{"token"}, revoke, revoke)
 	// A different lifetime is a new token.
 	steps = append(steps, resource.TestStep{
 		Config:           strings.Replace(config, "expires_in_days = 30", "expires_in_days = 7", 1),
-		ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("hangar_token.ci", plancheck.ResourceActionReplace)}},
-		Check:            resource.TestCheckResourceAttr("hangar_token.ci", "expires_in_days", "7"),
+		ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("islet_token.ci", plancheck.ResourceActionReplace)}},
+		Check:            resource.TestCheckResourceAttr("islet_token.ci", "expires_in_days", "7"),
 	})
 	resource.Test(t, resource.TestCase{ProtoV6ProviderFactories: factories, Steps: steps})
 }
@@ -305,32 +305,32 @@ func TestAccOrgAndMember(t *testing.T) {
 	slug := "tf-" + suffix
 	config := func(name, role string) string {
 		return header + fmt.Sprintf(`
-resource "hangar_org" "o" {
+resource "islet_org" "o" {
   slug = %q
   name = %q
 }
 
 resource "hangar_org_member" "m" {
-  org  = hangar_org.o.slug
+  org  = islet_org.o.slug
   user = %q
   role = %q
 }
 
 data "hangar_user" "me" {
-  depends_on = [hangar_org.o]
+  depends_on = [islet_org.o]
 }
 `, slug, name, env["ISLET_TEST_MEMBER"], role)
 	}
 	orgCheck := resource.ComposeAggregateTestCheckFunc(
-		resource.TestCheckResourceAttr("hangar_org.o", "id", slug),
-		resource.TestCheckResourceAttr("hangar_org.o", "name", "Terraform"),
+		resource.TestCheckResourceAttr("islet_org.o", "id", slug),
+		resource.TestCheckResourceAttr("islet_org.o", "name", "Terraform"),
 		resource.TestCheckResourceAttr("data.hangar_user.me", "orgs."+slug, "owner"),
 	)
 	memberCheck := resource.ComposeAggregateTestCheckFunc(
 		resource.TestCheckResourceAttr("hangar_org_member.m", "id", slug+"/"+env["ISLET_TEST_MEMBER"]),
 		resource.TestCheckResourceAttr("hangar_org_member.m", "role", "member"),
 	)
-	org := lifecycle(t, "hangar_org.o", config("Terraform", "member"), resource.ComposeAggregateTestCheckFunc(orgCheck, memberCheck), nil,
+	org := lifecycle(t, "islet_org.o", config("Terraform", "member"), resource.ComposeAggregateTestCheckFunc(orgCheck, memberCheck), nil,
 		func(id string) {
 			api(t, client.OpRenameOrg, []string{id}, map[string]string{"name": "Renamed by hand"})
 		},
@@ -346,7 +346,7 @@ data "hangar_user" "me" {
 	steps = append(steps, resource.TestStep{
 		Config: config("Terraform Org", "admin"),
 		Check: resource.ComposeAggregateTestCheckFunc(
-			resource.TestCheckResourceAttr("hangar_org.o", "name", "Terraform Org"),
+			resource.TestCheckResourceAttr("islet_org.o", "name", "Terraform Org"),
 			resource.TestCheckResourceAttr("hangar_org_member.m", "role", "admin"),
 		),
 	})
@@ -409,14 +409,14 @@ func TestAccGatewayOrg(t *testing.T) {
 	need(t)
 	slug := "tfg-" + suffix
 	config := header + fmt.Sprintf(`
-resource "hangar_org" "o" {
+resource "islet_org" "o" {
   slug = %q
   name = "Gateways"
 }
 
 resource "hangar_gateway" "g" {
   url = "http://gw-org-%s.example.test:8081"
-  org = hangar_org.o.slug
+  org = islet_org.o.slug
 }
 `, slug, suffix)
 	check := resource.ComposeAggregateTestCheckFunc(
@@ -440,15 +440,15 @@ func TestAccEmptyStrings(t *testing.T) {
   source      = "{}"
   description = ""
 }`,
-		"token limit_template": `resource "hangar_token" "x" {
+		"token limit_template": `resource "islet_token" "x" {
   name           = "empty"
   limit_template = ""
 }`,
-		"token limit_name": `resource "hangar_token" "x" {
+		"token limit_name": `resource "islet_token" "x" {
   name       = "empty"
   limit_name = ""
 }`,
-		"token limit_provider": `resource "hangar_token" "x" {
+		"token limit_provider": `resource "islet_token" "x" {
   name           = "empty"
   limit_provider = ""
 }`,

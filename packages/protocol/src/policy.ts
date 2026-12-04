@@ -49,7 +49,7 @@ export type CostPolicy = z.infer<typeof CostPolicy>;
 
 /** policy.yaml: operator-owned; a spec can request capabilities, only policy grants them. */
 export const Policy = z.strictObject({
-  apiVersion: z.literal("hangar/1"),
+  apiVersion: z.literal("islet/1"),
   kind: z.literal("Policy"),
   images: z.strictObject({ allow: z.array(Glob).default([]) }).default({ allow: [] }),
   features: z.strictObject({ allow: z.array(Glob).default([]) }).default({ allow: [] }),

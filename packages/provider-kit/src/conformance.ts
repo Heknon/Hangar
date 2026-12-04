@@ -65,11 +65,11 @@ export async function runConformance(client: ProviderClient, options: Conformanc
     owner: "conformance",
     spec: options.spec,
     specHash: specHash(options.spec),
-    labels: { "hangar.dev/conformance": "true" },
+    labels: { "islet.dev/conformance": "true" },
     runtimes: options.runtimes ?? [],
   };
 
-  await step("capabilities speaks hangar/1", async () => {
+  await step("capabilities speaks islet/1", async () => {
     if (!capabilities.protocols.includes(PROTOCOL)) throw new Error(`protocols: ${capabilities.protocols.join(", ")}`);
   });
   await step("refuses an unknown protocol major", () =>
@@ -111,7 +111,7 @@ export async function runConformance(client: ProviderClient, options: Conformanc
     if (status.owner !== "conformance") throw new Error(`owner ${status.owner}`);
   });
   await step("list finds it by owner and label", async () => {
-    const { items } = await client.call("list", { owner: "conformance", labels: { "hangar.dev/conformance": "true" } });
+    const { items } = await client.call("list", { owner: "conformance", labels: { "islet.dev/conformance": "true" } });
     if (!items.some((item) => item.envId === envId)) throw new Error("not listed");
   });
   await step("connect returns declared endpoint kinds", async () => {

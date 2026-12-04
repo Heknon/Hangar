@@ -158,10 +158,10 @@ describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
     const t3 = endpoints.find((e) => e.runtime === "t3-server" && e.kind === "ws")!;
     expect(t3.url).toContain(`/e/${env.envId}/t3-server/`);
     const http = t3.url.replace(/^ws/, "http");
-    const gateway = { "x-hangar-token": t3.token };
+    const gateway = { "x-islet-token": t3.token };
 
     // The gateway forwards its verified assertion (replacing any the client sends); T3 Code checks it against the broker's keys.
-    const signIn = await fetch(`${http}api/auth/hangar`, { method: "POST", headers: { ...gateway, "x-hangar-assertion": "forged" } });
+    const signIn = await fetch(`${http}api/auth/hangar`, { method: "POST", headers: { ...gateway, "x-islet-assertion": "forged" } });
     expect(signIn.status, await signIn.clone().text()).toBe(200);
     const { credential } = (await signIn.json()) as { credential: string };
     expect(credential).toEqual(expect.any(String));

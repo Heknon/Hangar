@@ -20,7 +20,7 @@ describe("hangar admin billing", () => {
       const res = await fetch(`${t.fake.url}/transactions`, {
         method: "POST",
         headers: { authorization: `Bearer ${KEY}`, "paddle-version": "1", "content-type": "application/json" },
-        body: JSON.stringify({ items: [{ price_id: PRICES.year, quantity }], custom_data: { hangar_org: acmeId } }),
+        body: JSON.stringify({ items: [{ price_id: PRICES.year, quantity }], custom_data: { islet_org: acmeId } }),
       });
       made.push(await t.fake.completeCheckout(((await res.json()) as { data: { checkout: { url: string } } }).data.checkout.url));
     }

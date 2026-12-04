@@ -45,7 +45,7 @@ Make the role with either generated artifact. Both come from the same permission
   ```hcl
   module "hangar_aws" {
     source      = "github.com/heknon/hangar//deploy/terraform/islet-aws"
-    oidc_issuer = "https://hangar.example.com"   # keyless: the issuer the setup steps show
+    oidc_issuer = "https://islet.example.com"   # keyless: the issuer the setup steps show
     external_id = "hangar-..."                    # the one the form shows
     # trusted_principal_arn = "arn:aws:iam::111122223333:user/islet-broker"   # instead of oidc_issuer, with a key
     # create_oidc_provider  = false   # the account already has an OIDC provider for this issuer

@@ -165,7 +165,7 @@ export function hostBlock(options: { host: string; envId: string; user: string; 
     `  ProxyCommand ${options.proxy.map(quoteWord).join(" ")}`,
     `  IdentityFile ${quoteWord(options.identity)}`,
     `  HostKeyAlias ${alias(envId)}`,
-    `  UserKnownHostsFile ~/.ssh/hangar_known_hosts`,
+    `  UserKnownHostsFile ~/.ssh/islet_known_hosts`,
     `  StrictHostKeyChecking accept-new`,
     `  ServerAliveInterval 30`,
     END(envId),
@@ -252,7 +252,7 @@ async function interactive(env: string, ctx: Ctx, client: BrokerClient, port: nu
   return spawnSsh(ctx, [
     "-o", `ProxyCommand=${proxyFor(client, envId, port).map(quoteWord).join(" ")}`,
     "-o", `HostKeyAlias=${alias(envId)}`,
-    "-o", `UserKnownHostsFile=${join(home, ".ssh", "hangar_known_hosts")}`,
+    "-o", `UserKnownHostsFile=${join(home, ".ssh", "islet_known_hosts")}`,
     "-o", "StrictHostKeyChecking=accept-new",
     "-i", keyFile.replace(/\.pub$/, ""),
     // The user as its own option, and -- before the host: nothing from the environment can be read as an ssh option.

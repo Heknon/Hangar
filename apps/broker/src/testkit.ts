@@ -49,7 +49,7 @@ export function tempDir(): string {
 export function testConfig(dataDir: string, extra: Record<string, unknown> = {}): BrokerConfig {
   return BrokerConfig.parse({
     instanceName: "test",
-    publicUrl: "https://hangar.test",
+    publicUrl: "https://islet.test",
     gatewayUrl: "wss://envs.test",
     listen: { host: "127.0.0.1", port: 0 },
     dataDir,
@@ -72,7 +72,7 @@ export function testConfig(dataDir: string, extra: Record<string, unknown> = {})
 
 export const testPolicy = (limits = { running: 2, total: 3 }): Policy =>
   Policy.parse({
-    apiVersion: "hangar/1",
+    apiVersion: "islet/1",
     kind: "Policy",
     images: { allow: ["registry.internal/**"] },
     networkProfiles: { restricted: { egress: [], default: true }, open: { egress: ["**"] } },

@@ -6,7 +6,7 @@ import { startGateway } from "./server.ts";
 import { GATEWAY_SECRET, testBroker } from "./testkit.ts";
 
 const gatewayConfig = (hashKey?: string, brokerUrl = "http://127.0.0.1:9") =>
-  GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { brokerUrl, listen: { host: "127.0.0.1", port: 0 } }, ...(hashKey ? { telemetry: { hashKey } } : {}) });
+  GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { brokerUrl, listen: { host: "127.0.0.1", port: 0 } }, ...(hashKey ? { telemetry: { hashKey } } : {}) });
 
 // In order: the module-wide key is what these tests are about, so they start from none (another file in a
 // shared process may have set one).

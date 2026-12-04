@@ -20,7 +20,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
-// tokenResource is hangar_token: an API token of the user's, for CI or a harness. Tokens cannot be changed,
+// tokenResource is islet_token: an API token of the user's, for CI or a harness. Tokens cannot be changed,
 // so any change makes a new one.
 type tokenResource struct{ configured }
 

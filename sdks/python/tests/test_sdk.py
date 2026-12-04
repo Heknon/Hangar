@@ -21,7 +21,7 @@ class Receiver(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         body = self.rfile.read(int(self.headers["content-length"]))
-        Receiver.got.append((self.headers["x-hangar-signature"], body))
+        Receiver.got.append((self.headers["x-islet-signature"], body))
         self.send_response(204)
         self.end_headers()
 

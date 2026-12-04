@@ -81,7 +81,7 @@ describe("zones", () => {
       rule: "payments",
       handle: expect.stringMatching(/^islet-z-/),
       expiresAt: new Date(t.now() + 24 * HOUR).toISOString(),
-      labels: { "app.kubernetes.io/part-of": `zone-${granted.body.zoneId}`, "hangar.dev/zone": granted.body.zoneId, "hangar.dev/zone-env": envId },
+      labels: { "app.kubernetes.io/part-of": `zone-${granted.body.zoneId}`, "islet.dev/zone": granted.body.zoneId, "islet.dev/zone-env": envId },
       pending: [],
     });
     const credentials = await agent<{ kind: string; namespace: string }>("GET", `/v1/environment/zones/${granted.body.zoneId}/credentials`);

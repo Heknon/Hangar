@@ -1214,7 +1214,7 @@ export function ConnectDialog({ envId, onClose }: { envId: string | undefined; o
 
 function EndpointCard({ endpoint }: { endpoint: Endpoint }) {
   if (endpoint.kind === "ws") {
-    const openUrl = endpoint.token ? `${endpoint.url.replace(/^ws(s?):/, "http$1:")}${endpoint.url.includes("?") ? "&" : "?"}hangar_token=${encodeURIComponent(endpoint.token)}` : endpoint.url.replace(/^ws(s?):/, "http$1:");
+    const openUrl = endpoint.token ? `${endpoint.url.replace(/^ws(s?):/, "http$1:")}${endpoint.url.includes("?") ? "&" : "?"}islet_token=${encodeURIComponent(endpoint.token)}` : endpoint.url.replace(/^ws(s?):/, "http$1:");
     return (
       <section className="endpoint card-inset">
         <header className="endpoint-head">

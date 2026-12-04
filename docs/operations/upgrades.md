@@ -2,7 +2,7 @@
 
 Upgrading Hangar means replacing the `hangar` binary (or image) the broker, the gateway and the providers run, and rebuilding the bundle environments mount. The database schema migrates itself when the new broker starts.
 
-Hangar is pre-alpha. Read the release notes before each upgrade, since the `hangar/1` protocol may still change before 1.0.
+Hangar is pre-alpha. Read the release notes before each upgrade, since the `islet/1` protocol may still change before 1.0.
 
 ## Before you start
 

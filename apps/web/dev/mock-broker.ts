@@ -111,7 +111,7 @@ const retentionView = (settings: Record<string, number>) => ({
 });
 
 const POLICY = Policy.parse({
-  apiVersion: "hangar/1",
+  apiVersion: "islet/1",
   kind: "Policy",
   images: { allow: ["mirror.gcr.io/**", "docker.io/library/**", "registry.internal/**", "ghcr.io/corp/**", "nvcr.io/nvidia/**"] },
   features: { allow: ["ghcr.io/devcontainers/features/**"] },
@@ -616,14 +616,14 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
   }
 }
 
-const cookieSession = (req: IncomingMessage) => /(?:^|;\s*)hangar_session=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
+const cookieSession = (req: IncomingMessage) => /(?:^|;\s*)islet_session=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
 
 function principal(req: IncomingMessage): string {
   // The console's HttpOnly cookie, with the CSRF header on changes; or a bearer token (CLI, scripts).
   const cookie = cookieSession(req);
   const fromCookie = cookie ? sessions.get(cookie) : undefined;
   if (fromCookie && fromCookie.expiresAt > Date.now()) {
-    if (!["GET", "HEAD"].includes(req.method ?? "GET") && req.headers["x-hangar-csrf"] !== fromCookie.csrf) return fail("forbidden", "this change needs the session's CSRF token (X-Hangar-CSRF)");
+    if (!["GET", "HEAD"].includes(req.method ?? "GET") && req.headers["x-islet-csrf"] !== fromCookie.csrf) return fail("forbidden", "this change needs the session's CSRF token (X-Islet-CSRF)");
     return fromCookie.user;
   }
   const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
@@ -753,8 +753,8 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   await delay(120);
 
   if (method === "GET" && path === "/healthz") return send(res, 200, { ok: true });
-  if (method === "GET" && path === "/.well-known/hangar") {
-    return send(res, 200, { name: "hangar", instanceName: "dev-eu1", protocols: ["hangar/1"], apiBase: "/v1", auth: { kind: "token" } });
+  if (method === "GET" && path === "/.well-known/islet") {
+    return send(res, 200, { name: "hangar", instanceName: "dev-eu1", protocols: ["islet/1"], apiBase: "/v1", auth: { kind: "token" } });
   }
   if (method === "GET" && path === "/v1/auth/providers") return send(res, 200, { items: SIGN_IN });
   const startSession = (username: string, remember: boolean) => {
@@ -763,7 +763,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     const expiresAt = Date.now() + 12 * 3600e3;
     sessions.set(token, { user: username, expiresAt, csrf });
     const u = USERS[username]!;
-    const cookie = `hangar_session=${token}; Path=/; HttpOnly; SameSite=Lax${remember ? `; Max-Age=${12 * 3600}` : ""}`;
+    const cookie = `islet_session=${token}; Path=/; HttpOnly; SameSite=Lax${remember ? `; Max-Age=${12 * 3600}` : ""}`;
     return { cookie, body: { user: { id: username, name: u.name, email: u.email, admin: u.admin, via: "session" }, expiresAt: new Date(expiresAt).toISOString(), csrf } };
   };
   if (method === "POST" && path === "/v1/auth/session") {
@@ -847,7 +847,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   }
   if (method === "DELETE" && path === "/v1/auth/session") {
     sessions.delete(cookieSession(req) ?? "");
-    return send(res, 200, {}, { "set-cookie": "hangar_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" });
+    return send(res, 200, {}, { "set-cookie": "islet_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" });
   }
   if (method === "POST" && path === "/v1/auth/invites") {
     if (!u.admin) return fail("forbidden", "only admins invite people");
@@ -1005,7 +1005,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   if (method === "POST" && path === "/v1/hello") {
     const mine = environments.filter((e) => e.owner === user);
     return send(res, 200, {
-      protocol: "hangar/1",
+      protocol: "islet/1",
       user: { id: user, name: u.name },
       quotas: { running: 4, total: 20, used: { running: mine.filter((e) => !["paused", "failed", "deleted"].includes(e.state)).length, total: mine.length } },
       runtimes: RUNTIMES,
@@ -1253,7 +1253,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     if (!p) return fail("not_found", "no such provider");
     if (provMatch[2] && method === "POST") {
       await delay(900);
-      const result = p.scope === "shared" ? { ok: true, testedAt: now(), checks: [{ name: "Provider responds", ok: true, message: "capabilities: docker 0.1.0, hangar/1" }] } : testProvider({ ...p, auth: (p.secret as object) ?? { method: p.authMethod } });
+      const result = p.scope === "shared" ? { ok: true, testedAt: now(), checks: [{ name: "Provider responds", ok: true, message: "capabilities: docker 0.1.0, islet/1" }] } : testProvider({ ...p, auth: (p.secret as object) ?? { method: p.authMethod } });
       p.lastTest = result;
       return send(res, 200, result);
     }
@@ -1372,7 +1372,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
       if (e.state !== "ready") fail("conflict", `environment is ${e.state}; connect needs ready`);
       const expiresAt = new Date(Date.now() + 15 * 60e3).toISOString();
       const jwt = (runtime: string) =>
-        [{ alg: "ES256", typ: "JWT" }, { iss: "https://hangar.corp.example", aud: e.envId, sub: user, runtime, exp: Math.floor(Date.now() / 1000) + 900 }]
+        [{ alg: "ES256", typ: "JWT" }, { iss: "https://islet.corp.example", aud: e.envId, sub: user, runtime, exp: Math.floor(Date.now() / 1000) + 900 }]
           .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
           .join(".") + "." + randomBytes(32).toString("base64url");
       const endpoints = e.runtimes.flatMap((r): object[] => {

@@ -196,8 +196,8 @@ installs the bundle as a Dev Container Feature at image build, so there is nothi
   "runtimes": [{ "name": "t3-server", "version": ">=0.0.40" }],
   "secrets": { "llm-key": "…" },           // values; written to /run/islet/secrets/<name> mode 0400
   "git": { "username": "oauth2", "secret": "gitlab-token" },  // optional: which secret clones the repo
-  "assertion": { "issuer": "https://hangar.internal", "jwksUrl": "https://hangar.internal/.well-known/jwks.json" },  // optional
-  "hangar": { "url": "https://hangar.internal", "token": "hgv_…" },  // optional: the environment's credential for its forge and Artifactory tokens
+  "assertion": { "issuer": "https://islet.internal", "jwksUrl": "https://islet.internal/.well-known/jwks.json" },  // optional
+  "hangar": { "url": "https://islet.internal", "token": "hgv_…" },  // optional: the environment's credential for its forge and Artifactory tokens
   "telemetry": { "traceparent": "00-…-…-01", "otlpEndpoint": "http://otel.internal:4318" }  // optional: the trace bootstrap continues, and where it sends spans
 }
 ```
@@ -230,7 +230,7 @@ runtime's or command's output stays in the step log and the report; it is never 
 
 With `telemetry` in inputs, init loads the OpenTelemetry SDK and runs every step as a `bootstrap <step>` span
 under the inputs' traceparent (on a later boot of the same container, a new trace linked to it), and records
-`hangar_bootstrap_step_duration_seconds` once. Both go only to `telemetry.otlpEndpoint`: OTEL_* variables in
+`islet_bootstrap_step_duration_seconds` once. Both go only to `telemetry.otlpEndpoint`: OTEL_* variables in
 the image are the user's, removed from init's own process before the SDK starts (hooks and runtimes still get
 them), and the sampler, headers and timeouts are Hangar's. Spans are flushed once bootstrap ends and at stop,
 each time for at most a second, so an unreachable collector never delays a boot or a stop. Without the field
@@ -284,16 +284,16 @@ passes through unchanged. This is the form harnesses should use: T3 Code's clien
 connects to `/ws` at the origin's root, so it cannot live under a path prefix. Without a host suffix,
 URLs are `https://<gateway>/e/<envId>/<runtime>/` and the prefix is stripped. envIds never contain
 `--`, so the host split is unambiguous. With a suffix, the path form stays for programs only: it takes a token
-in `Authorization` or `X-Hangar-Token`, never the query or a cookie, so no browser opens a page there (see
+in `Authorization` or `X-Islet-Token`, never the query or a cookie, so no browser opens a page there (see
 "Cookies across origins"); the broker hands out host URLs, and dials the path form itself (`gatewayInternalUrl`).
 
-**Tokens.** The gateway accepts `Authorization: Bearer`, `X-Hangar-Token`, `?hangar_token=` (then sets
+**Tokens.** The gateway accepts `Authorization: Bearer`, `X-Islet-Token`, `?islet_token=` (then sets
 an HttpOnly cookie and strips the parameter) and that cookie, and uses the first one that verifies.
 A harness whose app needs its own `Authorization` header sends the Hangar token another way; the
 app's header then passes through untouched.
 
-**Identity upstream.** The gateway strips any client-sent `X-Hangar-*` headers, then sets
-`X-Hangar-Assertion: <the verified JWT>` and `X-Hangar-User: <sub>`. The broker hands the environment
+**Identity upstream.** The gateway strips any client-sent `X-Islet-*` headers, then sets
+`X-Islet-Assertion: <the verified JWT>` and `X-Islet-User: <sub>`. The broker hands the environment
 its issuer and JWKS URL (`assertion` in create/start, then in inputs; the JWKS is on
 `environmentBrokerUrl`, which environments can reach, while the issuer stays `publicUrl`), so an app
 inside can verify the assertion itself and trust the gateway's user without a shared secret. Init
@@ -303,7 +303,7 @@ audience (envId) and subject (owner) against them and returns a one-time pairing
 the broker so the idle reaper knows the environment is in use (see the busy signal for work that
 continues after the client leaves).
 
-**Gateway verdicts.** Responses the gateway writes itself carry `X-Hangar-Gateway` (exposed to browser
+**Gateway verdicts.** Responses the gateway writes itself carry `X-Islet-Gateway` (exposed to browser
 clients through `Access-Control-Expose-Headers`): `token-rejected` on a 401 for a missing, expired,
 tampered or mismatched token, and `upstream-unavailable` on a 502 when the runtime's port does not
 answer (typically a paused environment). A client that sees the first connects again for a fresh
@@ -323,7 +323,7 @@ token), it could change every route with a visitor's cookie; so none is (see "Ro
 call each other (`<envId>--p3000` and `<envId>--p8080`). A token sent in a header or the query is the page's
 own to use and is never checked this way. The gateway answers CORS preflights itself, with credentials only for
 a request this check could let through with the cookie (a read from anywhere, a change from the route's own
-site); any other origin gets CORS without credentials, enough for a page that sends its own token. Every value of a cookie named `hangar_token` is tried, so one set for
+site); any other origin gets CORS without credentials, enough for a page that sends its own token. Every value of a cookie named `islet_token` is tried, so one set for
 the whole host suffix by a page on a sibling host cannot shadow the gateway's.
 
 `ssh` endpoints are passed through: providers sign short-lived user certificates with the operator CA.
@@ -372,7 +372,7 @@ SCC and with an assigned uid that has no passwd entry), whatever else was reques
 out unless asked for it by name (`{ "runtime": "control" }`).
 
 **Who may connect.** The port takes only connections that carry the gateway's assertion
-(`X-Hangar-Assertion`, which the gateway sets after verifying the client's token): an ES256 JWT the broker
+(`X-Islet-Assertion`, which the gateway sets after verifying the client's token): an ES256 JWT the broker
 signed, issued by it, for this envId and for runtime `control`. The broker hands environments its public
 keys with the assertion settings (`assertion.keys`, then `ISLET_ASSERTION_KEYS`), so the runtime verifies
 without reaching the broker; a key it does not have is looked up at the JWKS URL. A token may be scoped by
@@ -457,9 +457,9 @@ runtime with a WebSocket it can pause, pauses while the response is full, and re
 backpressure reaches the runtime and the command; past 8 MiB queued anyway it hangs the command up and ends
 with an error line. The broker dials the gateway at `gatewayInternalUrl` when set (path form), else at
 `gatewayUrl`: with host routing a broker often cannot resolve `<envId>--control.<suffix>`. A run that never
-connected is put down to what the broker reached: an answer marked `X-Hangar-Gateway` is the gateway's
+connected is put down to what the broker reached: an answer marked `X-Islet-Gateway` is the gateway's
 (`upstream-unavailable`: the control runtime did not answer; `token-rejected`: the gateway's keys are not the
-broker's), one marked `X-Hangar-Control` the runtime's (`assertion-rejected`: the keys it was started with do
+broker's), one marked `X-Islet-Control` the runtime's (`assertion-rejected`: the keys it was started with do
 not hold the broker's current one; `busy`), and anything else, an unmarked answer from an ingress in front of
 the gateway, a refused or reset connection or a TLS failure, is "could not reach the gateway" with the
 `gatewayInternalUrl` hint. A key mismatch is the instance's: a 503 naming the keys, never a 401 that would send
@@ -532,10 +532,10 @@ address in `X-Forwarded-Host`. Previews carry WebSocket upgrades (Vite's HMR, sa
 environment (the user role up, and `envs:run` for an API token: a viewer sees its ports and opens none); the broker mints the token from `:connect` with `{ runtime: "p3000" }` for an exposed port of a
 running environment. A browser that opens a private preview's URL without a token is sent to the console's
 `/open/<envId>/p<port>?path=…`, which mints one for whoever is signed in and goes back, so the URL is a lasting
-address (it never sends anyone to an address outside the runtime's). The app gets `X-Hangar-User` and the
+address (it never sends anyone to an address outside the runtime's). The app gets `X-Islet-User` and the
 assertion. `link`: also anyone with a share link (`POST …/ports/{port}/links` with `{ expiresIn }`, default 1h,
 at most policy's `ports.linkMaxTtl`, 24h by default; `ports.links: false` turns them off). Its URL carries a secret
-(`?hangar_link=hgl_…`, kept only as a hash) that the gateway turns into an HttpOnly cookie on the preview's own
+(`?islet_link=hgl_…`, kept only as a hash) that the gateway turns into an HttpOnly cookie on the preview's own
 origin and redeems with the broker (`POST /v1/internal/preview-links`, the gateway secret) for a 5-minute token
 the visitor never holds; it asks again every 30 s, so revoking the links (`DELETE …/links`), making the port
 private or closing it (`DELETE …/ports/{port}`) takes effect within that, for open connections too: a link
@@ -561,7 +561,7 @@ receives (enough of them make requests too large, 431). So `gatewayHostSuffix` m
 owns and uses for nothing else (not the console's), ideally registered as a private entry in the Public Suffix
 List, which makes browsers refuse such cookies outright. On https the console's cookies are `__Host-`, which
 no other host can set; on a plain-http `publicUrl` they are not, so the broker refuses to start when the
-console's host and the preview hosts share a parent domain (`hangar.example.com` and `apps.example.com` share
+console's host and the preview hosts share a parent domain (`islet.example.com` and `apps.example.com` share
 `example.com`; `localhost` and `localhost` share `localhost`) unless `allowSharedHost` is set, and then warns.
 Names are compared the way a browser holds them: in punycode, lowercase, without a trailing dot (`app.bücher.test`
 and `preview.bücher.test` share `xn--bcher-kva.test`; `app.rv.test.` and `preview.rv.test` share `rv.test`).
@@ -579,7 +579,7 @@ upgrade within 30 s (`upgradeTimeoutMs`) gets its channel closed and the visitor
 
 **Telemetry.** A preview's port is the environment's own business: logs and spans call its runtime `preview`,
 never `p<port>`, and carry no hostname, path, query, header, cookie or body. A link visitor has no user id. Share
-link secrets (`hgl_`, `hangar_link=`) are redacted like Hangar's other tokens. The leak test drives the port
+link secrets (`hgl_`, `islet_link=`) are redacted like Hangar's other tokens. The leak test drives the port
 routes, both access modes, a WebSocket, refusals and a closed port through the gateway process.
 
 **`hangar port forward`** listens on `127.0.0.1:<local port>` and carries each connection over a control
@@ -785,7 +785,7 @@ read storage classes, it also makes a 1 Gi test claim, a clone and a VolumeSnaps
 (60 s at most) and deletes all three; with `WaitForFirstConsumer` it reports available with an untried note,
 since nothing binds until a pod uses it. Missing `volumesnapshots` rights are a warning in the provider
 test: light snapshots and forks need none. A disk restore (the environment paused, its pod gone) makes a new
-claim from the VolumeSnapshot under a new name (`<disk>-r<hex>`), points the inputs Secret's `hangar.dev/disk`
+claim from the VolumeSnapshot under a new name (`<disk>-r<hex>`), points the inputs Secret's `islet.dev/disk`
 at it, and only then deletes the old claim: a claim the cluster refuses leaves the old disk in place. When pointing
 at it fails, the Secret is read again: a patch that applied with its answer lost goes on as a restore, one that
 did not deletes the new claim, and when the read fails too both claims stay. A
@@ -862,10 +862,10 @@ user for `user`), `size`, `access` (`exclusive` = ReadWriteOnce, `shared` = Read
 `class`. Providers only ever see the resolved volume.
 
 On Kubernetes, a `template` or `user` volume is one PersistentVolumeClaim per volume and key
-(`islet-vol-<name>-<hash(key)>`, labelled `hangar.dev/role=volume`); each environment mounts
+(`islet-vol-<name>-<hash(key)>`, labelled `islet.dev/role=volume`); each environment mounts
 `envs/<envId>/workspace` and `envs/<envId>/home` from it. Before starting an environment on an
 exclusive volume the provider looks for another environment's live pod carrying the claim in
-`hangar.dev/volume`, and refuses with `conflict` naming it. Templates on a shared volume never use warm
+`islet.dev/volume`, and refuses with `conflict` naming it. Templates on a shared volume never use warm
 pools, whose pods bring a disk of their own. Deleting an environment runs a short cleanup pod (the
 bundle image, `rm -rf envs/<envId>/`) and keeps the claim: shared volumes outlive their environments,
 and operators remove them. `scope: environment` is an ordinary per-environment disk with the volume's
@@ -1022,7 +1022,7 @@ served it, it goes when the fork uploads a snapshot of its own, the one taken as
 otherwise with the fork's retention; a snapshot of the user's own that an environment restored is never
 removed this way) and
 named as its `restoreFrom` before its credential works. Both are recorded only once the provider's create
-has said the envId, so the create's `hangar.restore` tells the environment a snapshot is coming: its restore
+has said the envId, so the create's `islet.restore` tells the environment a snapshot is coming: its restore
 step asks again on 401, 204 or 404 for up to 2 minutes (a create with `restoreFrom`, and the resume of a deleted environment, likewise).
 A snapshot it is to restore that is gone (its row deleted, or its archive missing from the store) answers 410
 with why: the restore step stops at once and reports the broker's words. A snapshot an environment that is
@@ -1030,7 +1030,7 @@ still starting has not been served yet cannot be deleted (409, naming that envir
 `source: {method, envId | handle}`. The answer says `method`, `fidelity` (`disk` or `workspace`), the
 methods it `skipped` and why (in the provider's words, with credentials redacted), and `notes`; `dryRun`
 returns only that, which is what the CLI and console show before a fork that is not a whole-disk copy.
-`hangar_forks_total` (method, result) and `hangar_fork_duration_seconds` count them. A fork needs the
+`islet_forks_total` (method, result) and `islet_fork_duration_seconds` count them. A fork needs the
 `envs:create` scope, not `snapshots:write`, though a light fork of a running source takes a fresh light
 snapshot of it (an unnamed one of the source's, under its retention): the snapshot is how it copies, not one the
 caller keeps. The caller's role on the source (`snapshots`) and their token's scope are checked when the fork
@@ -1052,7 +1052,7 @@ at a time; whoever asks meanwhile shares its result. Clients word capabilities o
 `unsupported` (HTTP 501, not retryable) when the provider has no handler for it, and a provider answers it
 too when a capability it advertised turns out not to work at the call (RBAC revoked after the probe, a
 class removed). A fork that meets `unsupported` marks that method unavailable for the scope, counts
-`hangar_capability_drift_total`, re-probes in the background and tries the next method, ending at light, so
+`islet_capability_drift_total`, re-probes in the background and tries the next method, ending at light, so
 a stale probe costs one failed call at most and never a failed fork.
 
 ## Environment networks
@@ -1083,7 +1083,7 @@ asking side), the ports the peer published to that network, `allowed` (which of 
 may reach: those published to the network they share), key, and routes. A route is a URL and a broker ES256 token (`aud` the peer's envId, `sub` `env:<self>`, `control: "peer"`),
 which opens only a peer channel, never a shell. `relay` is the environments' gateway URL in path form
 (`<environmentGatewayUrl>/e/<peerEnvId>/control/`, sent as `Authorization: Bearer`); `direct` lists the peer's
-control addresses on a private network (`x-hangar-assertion`), given only when both providers name the same scope
+control addresses on a private network (`x-islet-assertion`), given only when both providers name the same scope
 in `capabilities.network.direct`. A paused peer has no routes; a deleted one leaves every network. Taking a member
 out, or deleting a network, revokes the pairs that no longer share a network at the gateways
 (`/v1/internal/revocations`), which cut their relayed connections at once.
@@ -1133,7 +1133,7 @@ never part of what it matches. The control runtime keeps one for the audience
 sts.amazonaws.com` asks the broker for another audience. `policy.identity.enabled` turns it off. The fake STS
 (`@islet/aws/testing`, re-exported by `apps/broker/src/fake-aws-sts.ts`) is AWS STS's
 `AssumeRoleWithWebIdentity`, written from its documentation (OIDC provider URL and client IDs, discovery, JWKS,
-trust conditions on `:sub` and `:aud`), which the tests use. `hangar_identity_tokens` counts issued tokens,
+trust conditions on `:sub` and `:aud`), which the tests use. `islet_identity_tokens` counts issued tokens,
 without labels.
 
 The same issuer signs the broker's own keyless sign-in to a user's AWS account (`aws-kind.ts`, through
@@ -1192,13 +1192,13 @@ provider took before). Docker (57), Kubernetes (48, so `hangar-<envId>-cleanup` 
 way, dry run included, before anything is made there. Moving to the same provider is refused with a pointer at fork (`--region`). `dryRun` says what it
 carries (`fidelity: "workspace"`, with notes), and refuses what the real move would refuse. `hangar move` asks for
 the environment's name, as the console does, and waits until it is ready. Its peers see the new provider at the
-next refresh, and its new control runtime registers a new key. `hangar_moves` counts moves by result.
+next refresh, and its new control runtime registers a new key. `islet_moves` counts moves by result.
 
 `POST /v1/environments/{id}:fork` takes `provider` and `overrides.region` too: the same light path into a new
 environment, keeping the source.
 
 **Conformance.** `runCrossProviderConformance(a, b)` (`packages/provider-kit/src/cross-conformance.ts`) runs a pair:
-both speak `hangar/1`, an environment on each becomes ready with a control endpoint, direct addresses only when the
+both speak `islet/1`, an environment on each becomes ready with a control endpoint, direct addresses only when the
 provider names a network (and the pair's own reachability check), each keeps its labels, inside each (given an
 `inside` probe: `insideByExec`, or the memory provider's `inside`) the spec's user, workspace, at least its CPUs and
 memory, the contract's variables and the spec's own, the same on both, an envId deleted on one starts on the other
@@ -1314,9 +1314,9 @@ the ID token's email is verified and belongs to exactly one user.
 - *OIDC.* The broker is a confidential client for the console: authorization code with PKCE (S256), a
   `state` stored hashed in `oidc_flows` (single use, 10 minutes), a `nonce` checked in the ID token, and a
   browser cookie whose hash the flow keeps, so a callback finishes only in the browser that started it. On
-  https that cookie is `__Host-hangar_oidc` (Secure, Path=/, host-only), so a sibling host cannot toss a
+  https that cookie is `__Host-islet_oidc` (Secure, Path=/, host-only), so a sibling host cannot toss a
   flow cookie of its own into the visitor's browser and sign them in as itself; on plain http it is
-  `hangar_oidc`. A callback that carries more than one is refused, since which is the browser's own cannot
+  `islet_oidc`. A callback that carries more than one is refused, since which is the browser's own cannot
   be told. The return path is same-origin only, checked again once its dot segments are resolved (`/.//evil`
   resolves to `//evil`). ID tokens are verified against the issuer's JWKS with
   asymmetric algorithms only; `iss` must equal the configured issuer (as the discovery document must also
@@ -1353,8 +1353,8 @@ case folded), so `ALICE`, ` alice` and full-width `ａｌｉｃｅ` share alice'
 **Sessions.** A session is an `hgs_` token stored as SHA-256 with its user and expiry
 (`auth.sessionTtlHours`, default 12, not extended by use). The CLI gets the token in the body of
 `POST /v1/auth/login`. The console never sees it: `POST /v1/auth/session` (and the OIDC callback) set it as
-the console's session cookie: `__Host-hangar_session` (Secure, Path=/, host-only by its prefix) when
-`publicUrl` is https, `hangar_session` (host-only, not Secure) on a plain-http laptop; HttpOnly,
+the console's session cookie: `__Host-islet_session` (Secure, Path=/, host-only by its prefix) when
+`publicUrl` is https, `islet_session` (host-only, not Secure) on a plain-http laptop; HttpOnly,
 SameSite=Lax, persistent only with "keep me signed in". A console session (`hgc_`) works only as that
 cookie: as a bearer token it is refused, so a copy of it cannot mint API tokens from a script (the CLI's
 sessions, `hgs_`, are bearer tokens). Cookies ignore ports, so **the gateway must be on another host name
@@ -1369,7 +1369,7 @@ refused: a browser sends one per path and domain it was set for, so the second w
 header, never a cookie.) The gateway also never
 passes either session cookie to an app, nor lets an app set one (HTTP and upgrade answers alike). `GET /v1/auth/session` answers the user, the expiry and the session's CSRF
 token, an HMAC of the session token, so every replica computes the same one. A request authenticated by
-the cookie that changes anything must carry it in `X-Hangar-CSRF`; one without is refused before its
+the cookie that changes anything must carry it in `X-Islet-CSRF`; one without is refused before its
 route runs. Bearer requests need no CSRF token, which is why `corsOrigins: ["*"]` stays safe: CORS never
 allows credentials. `DELETE /v1/auth/session` ends it. Login CSRF (another site signing the visitor's
 browser in as someone else) is refused twice over: every JSON route takes a body only with Content-Type
@@ -1486,9 +1486,9 @@ and encrypted, ten minutes, single use) with the user, and sets an HttpOnly cook
 this browser; the forge redirects to `GET /v1/oauth/callback`, which needs both, exchanges the code, asks
 the forge who the token belongs to, and redirects to the console. The cookie stops an attacker from
 completing their own authorize link in a victim's browser, which is why, as the OIDC flow's, it is
-`__Host-hangar_oauth` (Secure, Path=/, host-only) on https: a preview's page could otherwise set one for
+`__Host-islet_oauth` (Secure, Path=/, host-only) on https: a preview's page could otherwise set one for
 the parent domain (document.cookie) and finish the attacker's flow with the victim's forge account. On
-plain http it is `hangar_oauth` on the callback path. A callback that carries two connects nothing. The
+plain http it is `islet_oauth` on the callback path. A callback that carries two connects nothing. The
 gateway also keeps apps from setting any of these names. A personal access
 token (`PUT /v1/forges/{host}/token`) is checked against the forge's user API first. Disconnect revokes
 an OAuth grant at the forge; a personal token is the user's to revoke.
@@ -1812,7 +1812,7 @@ editing, unpublishing or deleting a template never changes existing environments
 (http.ts) is the list of every route the broker answers; `ROUTE_DOCS` (openapi/routes.ts) gives each one
 its operation id, summary, tag, and the Zod schemas of its body, query and answer (or what it streams:
 NDJSON, SSE, gzip, a redirect, a WebSocket). Nothing about paths is written twice: a route added to
-`API_ROUTES` appears in the document at once, as `x-hangar-undocumented` with a derived id and its method
+`API_ROUTES` appears in the document at once, as `x-islet-undocumented` with a derived id and its method
 and path as the summary until it is described; the test lists such routes without failing. Path parameters
 are named after the word before them (`/v1/orgs/{org}/members/{member}`; a word with no entry is made
 singular, and a name the path already has gets a number, so `/v1/budgets/{id}/{id}` is
@@ -1820,7 +1820,7 @@ singular, and a name the path already has gets a number, so `/v1/budgets/{id}/{i
 the router itself follows: it answers every route that is not `signed-in` before asking who is calling, and
 refuses with an internal error if one gets past that point. GET under `/.well-known/` is public by rule. So
 the document says what the broker enforces: a bearer token with the scope `scopes.ts` requires (also as
-`x-hangar-scope`), a console session (cookie, plus the CSRF header on unsafe methods), the gateway or cron
+`x-islet-scope`), a console session (cookie, plus the CSRF header on unsafe methods), the gateway or cron
 secret, an environment credential, or nothing. The authz test checks the table against its matrix, naming
 each route that differs, and calls every route without credentials.
 
@@ -1841,7 +1841,7 @@ as `info.version`, the same as the committed copy. Routes only the deployment's 
 call (`/v1/internal/*`, `/internal/tick/*`) are left out of the published document; tests build a copy
 with them (`internal: true`) to check their security. The environment list's query comes from the
 protocol's own `ListEnvironmentsQuery`, where `label` and `state` repeat. A route answering a second
-success status (a fork's dry run answers 200, not 202) lists it marked `x-hangar-also`, and the SDKs keep
+success status (a fork's dry run answers 200, not 202) lists it marked `x-islet-also`, and the SDKs keep
 the first.
 
 The SDKs are a thin layer over that: a client with a base URL and a token, a generic call by operation
@@ -1969,7 +1969,7 @@ before a gated action: sharing through an org and zone requests and approvals so
   (`billing_checkouts`), never by its buyer-set custom data; what does not fit goes to
   `billing_conflicts` (billing.md).
 - **The console** shows Billing (`/orgs/{slug}/billing`) to owners and admins when
-  `/.well-known/hangar` says `cloud`; checkout and the portal are Paddle's hosted pages, so no card
+  `/.well-known/islet` says `cloud`; checkout and the portal are Paddle's hosted pages, so no card
   data or payment script reaches the console. Paddle's default payment link is the broker's
   `GET /v1/billing/paddle/pay`, a page of its own (with its own CSP) that loads Paddle.js and opens
   the checkout's transaction.
@@ -2194,20 +2194,20 @@ SIGTERM, for at most a second.
 **Metrics** are served as Prometheus text on a listener of their own (`telemetry.metrics.listen`, off by
 default; never the API or gateway port), and pushed over OTLP when the endpoint is set.
 `telemetry.metrics.tokenEnv` names a bearer token /metrics then requires; a name whose variable is empty
-fails at startup. The broker: `hangar_http_request_duration_seconds` (route, method, status class, code),
-`hangar_provider_request_duration_seconds` (provider, verb, code), `hangar_environments` and `hangar_zones`
+fails at startup. The broker: `islet_http_request_duration_seconds` (route, method, status class, code),
+`islet_provider_request_duration_seconds` (provider, verb, code), `islet_environments` and `islet_zones`
 (counted in Postgres every 30 s, untraced, one refresh at a time, on the probe pool described under Health, so
 a scrape never waits on the database; every replica reports the same totals, so take the max),
-`hangar_environment_ready_seconds` (from just before the provider's create or resume, recorded in the
+`islet_environment_ready_seconds` (from just before the provider's create or resume, recorded in the
 environment's row, until first seen ready, by whichever replica sees it; a wait not seen within an hour
 records nothing, and the reaper clears it),
-`hangar_recovery_attempts_total` (problem, result), `hangar_reaper_actions_total`, `hangar_snapshot_size_bytes`,
-`hangar_snapshot_store_duration_seconds`, `hangar_zone_approval_wait_seconds`, `hangar_forks_total` (method,
-result), `hangar_fork_duration_seconds` (method), `hangar_capability_drift_total` (provider, with user-defined
-ones as `user`, and kind: the capability) and `hangar_audit_dropped_total`. Recovery and reaper counters count each replica's own actions; until background
+`islet_recovery_attempts_total` (problem, result), `islet_reaper_actions_total`, `islet_snapshot_size_bytes`,
+`islet_snapshot_store_duration_seconds`, `islet_zone_approval_wait_seconds`, `islet_forks_total` (method,
+result), `islet_fork_duration_seconds` (method), `islet_capability_drift_total` (provider, with user-defined
+ones as `user`, and kind: the capability) and `islet_audit_dropped_total`. Recovery and reaper counters count each replica's own actions; until background
 work takes advisory locks (phase 4), replicas acting on the same environment both count. The gateway:
-`hangar_gateway_request_duration_seconds` (kind, outcome), `hangar_gateway_websockets` and
-`hangar_gateway_proxied_bytes_total` (direction). Environments: `hangar_bootstrap_step_duration_seconds` (step,
+`islet_gateway_request_duration_seconds` (kind, outcome), `islet_gateway_websockets` and
+`islet_gateway_proxied_bytes_total` (direction). Environments: `islet_bootstrap_step_duration_seconds` (step,
 result), over OTLP. [`deploy/observability`](../deploy/observability) has a Grafana dashboard and Prometheus
 alert rules for these.
 
@@ -2232,7 +2232,7 @@ never passes through the logger or the trace pipeline, and telemetry never carri
 removed from its action and result. The OTLP sink sends only to its endpoint, with none of the
 `OTEL_EXPORTER_OTLP_*` settings (headers, certificates) the collector uses. The HTTP sink sends in order,
 retries with backoff, and holds at most 1000 entries, dropping the oldest; what is still queued five seconds
-into shutdown is dropped too; both are counted in `hangar_audit_dropped_total`. The `postgres` sink writes
+into shutdown is dropped too; both are counted in `islet_audit_dropped_total`. The `postgres` sink writes
 to the broker's own `audit_entries` table, each entry owned by the owner of the environment it is about, else
 by the org it is about (`org:<slug>`: its members, retention and gateways, once the actor was found to act for
 it; an outsider's refused try stays the outsider's), else by whoever acted, and is the one sink that follows

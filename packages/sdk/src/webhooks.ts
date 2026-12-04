@@ -5,7 +5,7 @@ import type { WebhookEventType } from "./generated.ts";
  * The header a delivery's signature comes in: `t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">`. For a while
  * after its secret is rotated there are two `v1=`, one per secret (new, then old): one matching is enough.
  */
-export const SIGNATURE_HEADER = "x-hangar-signature";
+export const SIGNATURE_HEADER = "x-islet-signature";
 /** How old a delivery may be before it is taken for a replay. */
 export const DEFAULT_TOLERANCE_SECONDS = 300;
 

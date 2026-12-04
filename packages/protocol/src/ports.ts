@@ -69,7 +69,7 @@ export type PreviewLink = z.infer<typeof PreviewLink>;
 /** The prefix of a share link's secret, so the redactor knows one. */
 export const PREVIEW_LINK_PREFIX = "hgl_";
 /** The query parameter a share link carries its secret in; the gateway turns it into a cookie of the same name. */
-export const PREVIEW_LINK_PARAM = "hangar_link";
+export const PREVIEW_LINK_PARAM = "islet_link";
 
 /** The runtime name a port's preview is routed by. Runtime manifests may not take a name of this shape. */
 export const PREVIEW_RUNTIME = /^p([1-9][0-9]{0,4})$/;

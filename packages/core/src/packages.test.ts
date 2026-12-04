@@ -8,7 +8,7 @@ import { checkPolicy, loadPolicy, parsePolicyText } from "./policy.ts";
 import { checkUserLayer, resolveSpec } from "./resolve.ts";
 
 const policy = parsePolicyText(`
-apiVersion: hangar/1
+apiVersion: islet/1
 kind: Policy
 images: { allow: ["**"] }
 networkProfiles: { restricted: { default: true } }
@@ -56,7 +56,7 @@ describe("package sources and environment instructions", () => {
       }
     };
     expect(deny(() => check(resolved({ packages: { npm: { default: "npm-remote-public" } } })))).toBe("policy_denied:customizations.hangar.packages.npm.default");
-    const bare = parsePolicyText("apiVersion: hangar/1\nkind: Policy\nimages: { allow: ['**'] }\nnetworkProfiles: { open: {} }\n");
+    const bare = parsePolicyText("apiVersion: islet/1\nkind: Policy\nimages: { allow: ['**'] }\nnetworkProfiles: { open: {} }\n");
     expect(deny(() => check(resolved({ packages: { pypi: { default: "pypi-team" } } }), bare))).toBe("policy_denied:customizations.hangar.packages");
     expect(check(resolved({}), bare).customizations.hangar.operator).toBeUndefined();
   });
@@ -70,7 +70,7 @@ describe("package sources and environment instructions", () => {
     expect(text.endsWith("## Your own instructions\n\nAnswer in French.")).toBe(true);
     expect(() => checkUserLayer({ customizations: { hangar: { instructions: "x" } } })).not.toThrow();
 
-    const own = parsePolicyText("apiVersion: hangar/1\nkind: Policy\nimages: { allow: ['**'] }\nnetworkProfiles: { open: {} }\ninstructions: Never push to main.\n");
+    const own = parsePolicyText("apiVersion: islet/1\nkind: Policy\nimages: { allow: ['**'] }\nnetworkProfiles: { open: {} }\ninstructions: Never push to main.\n");
     expect(check(resolved({}), own).customizations.hangar.instructions).toBe("## From your operator\n\nNever push to main.\n\n## From the template\n\nUse the shared build cache.");
   });
 
@@ -86,7 +86,7 @@ describe("package sources and environment instructions", () => {
   it("reads CA and key paths relative to policy.yaml", () => {
     const dir = mkdtempSync(join(tmpdir(), "islet-policy-"));
     writeFileSync(join(dir, "ca.pem"), "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----\n");
-    writeFileSync(join(dir, "policy.yaml"), "apiVersion: hangar/1\nkind: Policy\nca: ca.pem\nartifactory:\n  url: https://a.corp/artifactory\n  ca: |\n    -----BEGIN CERTIFICATE-----\n    BBB\n    -----END CERTIFICATE-----\n");
+    writeFileSync(join(dir, "policy.yaml"), "apiVersion: islet/1\nkind: Policy\nca: ca.pem\nartifactory:\n  url: https://a.corp/artifactory\n  ca: |\n    -----BEGIN CERTIFICATE-----\n    BBB\n    -----END CERTIFICATE-----\n");
     const loaded = loadPolicy(join(dir, "policy.yaml"));
     expect(loaded.ca).toContain("AAA");
     const spec = check({ image: "x", customizations: { hangar: {} } } as ResolvedSpec, { ...loaded, images: { allow: ["**"] }, networkProfiles: { open: { egress: [] } } });

@@ -22,7 +22,7 @@ const server = createServer((request, response) => {
   if (request.url === "/islet-env") {
     const env = Object.fromEntries(IDENTITY.filter((key) => process.env[key]).map((key) => [key, process.env[key]]));
     response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ env, headers: { user: request.headers["x-hangar-user"] ?? null } }));
+    response.end(JSON.stringify({ env, headers: { user: request.headers["x-islet-user"] ?? null } }));
     return;
   }
   // Test hooks: act busy (the harness side of the activity contract), or crash to exercise degraded runtimes.

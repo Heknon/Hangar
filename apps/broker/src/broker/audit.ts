@@ -141,7 +141,7 @@ export function auditSinks(
     } else if (sink.kind === "otlp") {
       // Its own endpoint only: the audit trail never goes to the telemetry collector by default.
       const records = otlpRecordSink({ service: "islet-broker", endpoint: sink.endpoint });
-      writers.push((entry) => records.emit("hangar.audit", Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== null && value !== undefined)) as Record<string, string | number>));
+      writers.push((entry) => records.emit("islet.audit", Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== null && value !== undefined)) as Record<string, string | number>));
       closers.push(() => records.shutdown());
     } else if (sink.kind === "postgres") {
       // The broker's own table, kept per owner for as long as each owner chooses (auditDays). Written in order,

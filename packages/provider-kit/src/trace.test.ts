@@ -54,7 +54,7 @@ describe("trace context across provider transports", () => {
     expect(new Set([api, call, handler].map((span) => span.spanContext().traceId)).size).toBe(1);
     expect(call.parentSpanContext?.spanId).toBe(api.spanContext().spanId);
     expect(handler.parentSpanContext?.spanId).toBe(call.spanContext().spanId);
-    expect(handler.attributes["hangar.env_id"]).toBe("env-1");
+    expect(handler.attributes["islet.env_id"]).toBe("env-1");
   });
 
   it("nests an in-process provider's span under the call", async () => {

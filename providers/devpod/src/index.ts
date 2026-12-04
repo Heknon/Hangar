@@ -71,7 +71,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       return undefined;
     }
   };
-  const sidecarOf = (envId: string) => (envIdAdoptable(ENV_IDS, envId) ? readJson<Sidecar>(join(envDir(envId), "hangar.json")) : undefined);
+  const sidecarOf = (envId: string) => (envIdAdoptable(ENV_IDS, envId) ? readJson<Sidecar>(join(envDir(envId), "islet.json")) : undefined);
   const mustSidecar = (envId: string) => {
     const sidecar = sidecarOf(envId);
     if (!sidecar) throw new HangarError("not_found", `environment ${envId} not found`);
@@ -166,7 +166,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
   // Where and on what a workspace runs is the DevPod provider's to decide, so devpod promises no region or architecture.
   const capabilities = (): Capabilities => ({
     provider: { name: "devpod", version: VERSION },
-    protocols: ["hangar/1"],
+    protocols: ["islet/1"],
     supportedFields: SUPPORTED,
     connectKinds: ["ssh"],
     maxResources: {},
@@ -212,7 +212,7 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
         ...(resolved.remoteUser ? { remoteUser: resolved.remoteUser } : {}),
         spec: resolved,
       };
-      writeFileSync(join(dir, "hangar.json"), JSON.stringify(sidecar, null, 2));
+      writeFileSync(join(dir, "islet.json"), JSON.stringify(sidecar, null, 2));
       const providerOptions = Object.entries(config.providerOptions).flatMap(([k, v]) => ["--provider-option", `${k}=${v}`]);
       launchUp(sidecar, ["up", join(dir, "workspace"), "--id", workspaceOf(envId), "--ide", "none", "--provider", config.provider, "--configure-ssh=false", ...providerOptions], secrets, hangar, telemetry, context);
       return { envId, state: "pending" };

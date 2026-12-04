@@ -228,7 +228,7 @@ const TICK_ROUTE = /^\/internal\/tick\/([^/]+)$/;
 
 /** Every path the API answers that has no variable part. */
 const STATIC_PATHS = new Set([
-  "/.well-known/hangar", "/.well-known/jwks.json", "/healthz", "/readyz", "/v1/internal/activity", "/v1/internal/revocations", "/v1/internal/preview-links", "/v1/environment/credentials",
+  "/.well-known/islet", "/.well-known/jwks.json", "/healthz", "/readyz", "/v1/internal/activity", "/v1/internal/revocations", "/v1/internal/preview-links", "/v1/environment/credentials",
   "/v1/environment/snapshot", "/v1/environment/zones:kinds", "/v1/environment/forge-tokens", "/v1/oauth/callback", "/v1/auth/login",
   "/v1/auth/logout", "/v1/me", "/v1/me/tokens", "/v1/forges", "/v1/artifactory", "/v1/artifactory/token", "/v1/artifactory/repositories",
   "/v1/secrets", "/v1/network-profiles", "/v1/storage-volumes", "/v1/environments/events", "/v1/zone-requests/events", "/v1/hello",
@@ -290,7 +290,7 @@ export function routeTemplate(path: string): string {
  */
 export const API_ROUTES: ReadonlySet<string> = new Set([
   // Public, or with credentials of their own (a gateway's, the scheduler's, an environment's, a sign-in flow's).
-  "GET /.well-known/hangar",
+  "GET /.well-known/islet",
   "GET /.well-known/jwks.json",
   // The workload identity issuer's discovery and keys, for clouds (next.md section 19).
   "GET /.well-known/openid-configuration",
@@ -535,7 +535,7 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 /**
  * The console's session cookie: host-only, Path=/, HttpOnly, SameSite=Lax, and persistent only when asked to be. On
- * https it is `__Host-hangar_session` and Secure (accounts.ts, SESSION_COOKIES).
+ * https it is `__Host-islet_session` and Secure (accounts.ts, SESSION_COOKIES).
  */
 function sessionCookie(broker: Broker, session: { token: string; expiresAt: string; remember: boolean } | undefined): string {
   const name = sessionCookieName(broker.config.publicUrl);
@@ -594,7 +594,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       throw new HangarError("not_found", `no file ${path}`);
     }
     if (!API_ROUTES.has(`${method} ${routeTemplate(path)}`)) throw new HangarError("not_found", `no route ${method} ${path}`);
-    if (method === "GET" && path === "/.well-known/hangar") return sendJson(res, 200, broker.wellKnown());
+    if (method === "GET" && path === "/.well-known/islet") return sendJson(res, 200, broker.wellKnown());
     if (method === "GET" && path === "/.well-known/jwks.json") return sendJson(res, 200, broker.signer.jwks);
     if (method === "GET" && path === "/.well-known/openid-configuration") return sendJson(res, 200, broker.identity.discovery(), { "cache-control": "public, max-age=300" });
     if (method === "GET" && path === "/.well-known/identity-jwks.json") return sendJson(res, 200, await broker.identity.jwks(), { "cache-control": "public, max-age=300" });
@@ -804,7 +804,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     const user: Principal = cookieSession ? await broker.accounts.cookieSession(cookieSession) : await broker.accounts.authenticate(authorization);
     // A cookie is sent by the browser whoever made the request: anything that changes state needs the session's CSRF token too.
     if (cookieSession && !SAFE_METHODS.has(method)) {
-      const header = req.headers["x-hangar-csrf"];
+      const header = req.headers["x-islet-csrf"];
       broker.accounts.checkCsrf(cookieSession, typeof header === "string" ? header : undefined);
     }
     // An API token does only what its scopes allow, here, before any route runs: a route nobody listed needs `admin`.
@@ -1157,7 +1157,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     }
     // The caller sees the names it chose in the message, but never a secret: the deployment's, or its own.
     const body = { ...error.toBody(), message: redactSecrets(error.message) };
-    res.setHeader("x-hangar-error-code", error.code);
+    res.setHeader("x-islet-error-code", error.code);
     sendJson(res, status, { error: body }, typeof retryAfter === "number" ? { "retry-after": String(retryAfter) } : {});
   };
 
@@ -1200,7 +1200,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
           // An event stream lives as long as the client watches: it gets no span, and its polls none either.
           return route.endsWith("/events")
             ? withoutTracing(() => handle(req, res))
-            : withSpan(`${method} ${route}`, { kind: SpanKind.SERVER, attributes: { "http.request.method": method, "http.route": route, "hangar.request_id": requestId } }, async (span) => {
+            : withSpan(`${method} ${route}`, { kind: SpanKind.SERVER, attributes: { "http.request.method": method, "http.route": route, "islet.request_id": requestId } }, async (span) => {
                 await handle(req, res);
                 span.setAttribute("http.response.status_code", res.statusCode);
                 const code = (res as WithCode)[ERROR_CODE];
@@ -1326,7 +1326,7 @@ export function createUpgradeHandler(broker: Broker, options: HttpOptions) {
         code = error.code;
         if (status >= 500) logger.error("Request failed", { code, error });
         const body = JSON.stringify({ error: { ...error.toBody(), message: redactSecrets(error.message) } });
-        socket.end(`HTTP/1.1 ${status} ${code}\r\ncontent-type: application/json\r\nx-hangar-error-code: ${code}\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`);
+        socket.end(`HTTP/1.1 ${status} ${code}\r\ncontent-type: application/json\r\nx-islet-error-code: ${code}\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`);
       }
       broker.metrics.httpDuration.record((performance.now() - started) / 1000, { route, method: "GET", status_class: statusClass(status), code: code ?? "ok" });
       logger.info("Request", { method: "GET", route, status, ...(code ? { code } : {}), duration_ms: Math.round(performance.now() - started), client_ip: clientIp });

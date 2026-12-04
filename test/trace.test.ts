@@ -164,10 +164,10 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
     const bootstrap = one("islet-bundle", "bootstrap");
     expect(api.parentSpanId).toBe("10f067aa0ba902b7");
     expect(descends(call, api)).toBe(true);
-    expect(call.attributes["hangar.provider.transport"]).toBe("cli");
+    expect(call.attributes["islet.provider.transport"]).toBe("cli");
     expect(provider.parentSpanId).toBe(call.spanId);
     expect(bootstrap.parentSpanId).toBe(provider.spanId);
-    expect(bootstrap.attributes["hangar.env_id"]).toBe(envId);
+    expect(bootstrap.attributes["islet.env_id"]).toBe(envId);
     const steps = spans.filter((span) => span.parentSpanId === bootstrap.spanId).map((span) => span.name);
     expect(steps).toEqual(expect.arrayContaining(["bootstrap inputs", "bootstrap secrets", "bootstrap user", "bootstrap components", "bootstrap clone", "bootstrap runtimes"]));
     expect(spans.some((span) => span.service === "islet-broker" && span.name.startsWith("db ") && descends(span, api))).toBe(true);
@@ -180,7 +180,7 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
     const provider = one("islet-provider-docker", "serve create");
     const bootstrap = one("islet-bundle", "bootstrap");
     expect(descends(call, api)).toBe(true);
-    expect(call.attributes["hangar.provider.transport"]).toBe("http");
+    expect(call.attributes["islet.provider.transport"]).toBe("http");
     expect(provider.parentSpanId).toBe(call.spanId);
     expect(bootstrap.parentSpanId).toBe(provider.spanId);
   }, 300_000);

@@ -42,7 +42,7 @@ describe.skipIf(!dockerOk)("OIDC against a real Dex", () => {
         oauth2: { skipApprovalScreen: true, responseTypes: ["code"] },
         enablePasswordDB: true,
         staticPasswords: [{ email: "grace@example.test", hash, username: "grace", userID: "5c1e4b7e-2b56-4f0e-9a5b-2f6d1f2f7a10" }],
-        staticClients: [{ id: "islet-console", secret: "dex-console-secret-0123", name: "Hangar", redirectURIs: ["https://hangar.test/v1/auth/oidc/callback"] }],
+        staticClients: [{ id: "islet-console", secret: "dex-console-secret-0123", name: "Hangar", redirectURIs: ["https://islet.test/v1/auth/oidc/callback"] }],
       }),
     );
     // Dex runs as a user of its own: it must be able to read the directory.
@@ -69,14 +69,14 @@ describe.skipIf(!dockerOk)("OIDC against a real Dex", () => {
     try {
       const start = await fetch(`${t.url}/v1/auth/oidc/dex/start?return=/environments`, { redirect: "manual" });
       expect(start.status).toBe(302);
-      const flowCookie = start.headers.getSetCookie().find((c) => c.startsWith("__Host-hangar_oidc="))!.split(";")[0]!;
+      const flowCookie = start.headers.getSetCookie().find((c) => c.startsWith("__Host-islet_oidc="))!.split(";")[0]!;
       // The browser's way through Dex: its connector choice, its login form, then back to the broker.
       let location = start.headers.get("location")!;
       expect(new URL(location).searchParams.get("code_challenge_method")).toBe("S256");
       let callback: URL | undefined;
       for (let hop = 0; hop < 10 && !callback; hop++) {
         const url = new URL(location, issuer);
-        if (url.origin === "https://hangar.test") {
+        if (url.origin === "https://islet.test") {
           callback = url;
           break;
         }
@@ -91,7 +91,7 @@ describe.skipIf(!dockerOk)("OIDC against a real Dex", () => {
       expect(callback).toBeDefined();
       const done = await fetch(`${t.url}${callback!.pathname}${callback!.search}`, { redirect: "manual", headers: { cookie: flowCookie } });
       expect([done.status, done.headers.get("location")]).toEqual([302, "/environments"]);
-      const session = done.headers.getSetCookie().find((c) => c.startsWith("__Host-hangar_session="))!.split(";")[0]!;
+      const session = done.headers.getSetCookie().find((c) => c.startsWith("__Host-islet_session="))!.split(";")[0]!;
       const view = (await (await fetch(`${t.url}/v1/auth/session`, { headers: { cookie: session } })).json()) as ConsoleSession;
       expect(view.user).toMatchObject({ id: "grace", email: "grace@example.test", via: "session" });
 

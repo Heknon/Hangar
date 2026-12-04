@@ -16,40 +16,40 @@ export const paths = {
 };
 
 export const LABEL = {
-  managed: "hangar.dev/managed",
-  envId: "hangar.dev/env-id",
-  ownerHash: "hangar.dev/owner-hash",
-  shape: "hangar.dev/shape",
+  managed: "islet.dev/managed",
+  envId: "islet.dev/env-id",
+  ownerHash: "islet.dev/owner-hash",
+  shape: "islet.dev/shape",
   /** On warm pods and their disks until an environment claims them. */
-  pool: "hangar.dev/pool",
+  pool: "islet.dev/pool",
   /** `environment`, `disk`, `volume`, `pool` or `cleanup`: what a managed object is for. */
-  role: "hangar.dev/role",
+  role: "islet.dev/role",
   /** On an environment's pod: the claim it mounts, so exclusive volumes can tell they are busy. */
-  volume: "hangar.dev/volume",
+  volume: "islet.dev/volume",
   /** On a cleanup pod: the environment whose directory it removes from a shared volume. */
-  cleanupOf: "hangar.dev/cleanup-of",
+  cleanupOf: "islet.dev/cleanup-of",
 } as const;
 
 export const ANNOTATION = {
-  owner: "hangar.dev/owner",
-  requestId: "hangar.dev/request-id",
-  specHash: "hangar.dev/spec-hash",
-  labels: "hangar.dev/labels",
-  runtimes: "hangar.dev/runtimes",
+  owner: "islet.dev/owner",
+  requestId: "islet.dev/request-id",
+  specHash: "islet.dev/spec-hash",
+  labels: "islet.dev/labels",
+  runtimes: "islet.dev/runtimes",
   /** The environment's pod, when it has one (a claimed warm pod keeps its pool name). */
-  pod: "hangar.dev/pod",
+  pod: "islet.dev/pod",
   /** The environment's PersistentVolumeClaim, when it is persistent. */
-  disk: "hangar.dev/disk",
+  disk: "islet.dev/disk",
   /** The environment's directory on a shared volume, e.g. `envs/env-abc/`. */
-  diskPrefix: "hangar.dev/disk-prefix",
+  diskPrefix: "islet.dev/disk-prefix",
   /** `running` or `paused`: what the last resume or pause asked for. */
-  desired: "hangar.dev/desired",
+  desired: "islet.dev/desired",
   /** `exec` when the current pod receives inputs.json through exec (a claimed warm pod). */
-  delivery: "hangar.dev/delivery",
+  delivery: "islet.dev/delivery",
   /** Why the API server refused the environment's last pod (quota, SCC, PodSecurity), until the next start. */
-  podError: "hangar.dev/pod-error",
+  podError: "islet.dev/pod-error",
   /** Where it runs (region, arch, capacity), as JSON: what status reports. */
-  placement: "hangar.dev/placement",
+  placement: "islet.dev/placement",
 } as const;
 
 export const MAIN = "workspace";
@@ -331,8 +331,8 @@ export function volumeClaim(name: string, spec: ResolvedSpec, config: Kubernetes
     ...claim,
     metadata: {
       ...claim.metadata,
-      labels: { [LABEL.managed]: "true", [LABEL.role]: "volume", [LABEL.volume]: volume.name, "hangar.dev/scope": volume.scope },
-      annotations: { "hangar.dev/scope-key": volume.key ?? "" },
+      labels: { [LABEL.managed]: "true", [LABEL.role]: "volume", [LABEL.volume]: volume.name, "islet.dev/scope": volume.scope },
+      annotations: { "islet.dev/scope-key": volume.key ?? "" },
     },
   };
 }
@@ -450,7 +450,7 @@ export function warmPod(name: string, pool: string, shape: string, template: str
   return {
     apiVersion: "v1",
     kind: "Pod",
-    metadata: { name, namespace: config.namespace, labels, annotations: { "hangar.dev/template": template } },
+    metadata: { name, namespace: config.namespace, labels, annotations: { "islet.dev/template": template } },
     spec: podSpec(spec, config, persistent ? { disk: { claimName: diskName(name) } } : {}),
   };
 }

@@ -59,7 +59,7 @@ export function dispatch(provider: ProviderHandlers & { name?: string }, verb: s
     const image = (raw.spec as { image?: unknown } | undefined)?.image;
     if (typeof image === "string") addImageReferences([image]);
     // The span's name is fixed text: never a name a user chose, nor a verb a caller made up.
-    return withSpan(`serve ${isVerb(verb) ? verb : "unknown"}`, { attributes: { "hangar.verb": verb, ...(envId ? { "hangar.env_id": envId } : {}), ...(zoneId ? { "hangar.zone_id": zoneId } : {}) } }, (span) =>
+    return withSpan(`serve ${isVerb(verb) ? verb : "unknown"}`, { attributes: { "islet.verb": verb, ...(envId ? { "islet.env_id": envId } : {}), ...(zoneId ? { "islet.zone_id": zoneId } : {}) } }, (span) =>
       handle(provider, verb, raw).then((response) => {
         if (isErrorResponse(response)) span.setAttribute("error.type", response.error.code);
         return response;
@@ -80,7 +80,7 @@ export function userTemplate(spec: unknown): string[] {
 async function handle(provider: ProviderHandlers, verb: string, raw: Record<string, unknown>): Promise<unknown | ErrorResponse> {
   try {
     if (!isVerb(verb)) throw new HangarError("not_found", `unknown verb ${verb}`);
-    checkProtocol(raw.protocol ?? "hangar/1");
+    checkProtocol(raw.protocol ?? "islet/1");
     const parsed = Verbs[verb].request.safeParse(raw);
     if (!parsed.success) {
       const issue = parsed.error.issues[0]!;

@@ -2,7 +2,7 @@
 
     ISLET_WEBHOOK_SECRET=whsec_... PORT=8000 python3 examples/webhooks/verify.py
 
-Every delivery is signed: X-Hangar-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">, keyed with
+Every delivery is signed: X-Islet-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">, keyed with
 the webhook's secret. Check it against the raw body before parsing, and refuse one older than five minutes (a
 replay). After the secret is rotated there are two v1= for a while (new, then old): one matching is enough. With the
 Python SDK, `hangar_sdk.verify_webhook` does the same.
@@ -41,7 +41,7 @@ def verify(secret: str, header: str | None, body: bytes, now: int | None = None)
 class Receiver(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         body = self.rfile.read(int(self.headers.get("content-length", 0)))
-        ok, result = verify(os.environ.get("ISLET_WEBHOOK_SECRET", ""), self.headers.get("x-hangar-signature"), body)
+        ok, result = verify(os.environ.get("ISLET_WEBHOOK_SECRET", ""), self.headers.get("x-islet-signature"), body)
         # Answer fast: a 2xx is all the broker needs; do slow work after, once per event id.
         print(f"event {result['type']} {result['id']}" if ok else f"refused: {result}", flush=True)
         self.send_response(204 if ok else 401)

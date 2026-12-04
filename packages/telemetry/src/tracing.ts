@@ -7,7 +7,7 @@ import { redactSecrets, scrubText } from "./redact.ts";
 
 export { SpanKind, SpanStatusCode, type Span, type Attributes, type Link };
 
-/** Hangar's version, reported as `service.version` and in every log line. */
+/** Islet's version, reported as `service.version` and in every log line. */
 export const ISLET_VERSION = "0.1.0";
 
 // Context and W3C propagation are local and cheap, so they are always on: an incoming `traceparent`
@@ -74,7 +74,7 @@ export async function initTracing(options: TracingOptions): Promise<Tracing> {
     const { registerTracing } = await import("./tracing-sdk.ts");
     return registerTracing(options, url);
   } catch (error) {
-    process.stderr.write(`hangar: tracing is off: ${redactSecrets(error instanceof Error ? error.message : String(error))}\n`);
+    process.stderr.write(`islet: tracing is off: ${redactSecrets(error instanceof Error ? error.message : String(error))}\n`);
     return TRACING_OFF;
   }
 }
@@ -91,7 +91,7 @@ export function capped(promise: Promise<unknown>, ms: number): Promise<void> {
   ]).finally(() => clearTimeout(timer));
 }
 
-const tracer = () => trace.getTracer("hangar", ISLET_VERSION);
+const tracer = () => trace.getTracer("islet", ISLET_VERSION);
 
 export interface SpanOptions {
   kind?: SpanKind;

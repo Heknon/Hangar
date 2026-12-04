@@ -26,12 +26,12 @@ const withProtocol = (request: object) => ({ protocol: PROTOCOL, ...request });
 
 /** A client span around one provider call; the transport puts its context on the wire. */
 const callSpan = <T>(transport: string, verb: string, fn: () => Promise<T>): Promise<T> =>
-  withSpan(`provider ${verb}`, { kind: SpanKind.CLIENT, attributes: { "hangar.verb": verb, "hangar.provider.transport": transport, ...providerAttribute() } }, fn);
+  withSpan(`provider ${verb}`, { kind: SpanKind.CLIENT, attributes: { "islet.verb": verb, "islet.provider.transport": transport, ...providerAttribute() } }, fn);
 
 /** The provider the caller is talking to, when it said (the broker labels its clients). */
-const providerAttribute = (): { "hangar.provider"?: string } => {
+const providerAttribute = (): { "islet.provider"?: string } => {
   const provider = currentContext().provider;
-  return provider ? { "hangar.provider": provider } : {};
+  return provider ? { "islet.provider": provider } : {};
 };
 
 /** Calls a provider object directly, through the same validation as the other transports. */

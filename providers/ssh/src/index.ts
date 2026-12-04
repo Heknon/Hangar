@@ -116,7 +116,7 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
 
   /** What each host says it can do; a host that cannot answer is left out, as it is of scheduling. */
   const hostCapabilities = async () => {
-    const answers = await Promise.allSettled(pool.map((member) => member.docker.capabilities({ protocol: "hangar/1" })));
+    const answers = await Promise.allSettled(pool.map((member) => member.docker.capabilities({ protocol: "islet/1" })));
     return answers.flatMap((answer, i) => (answer.status === "fulfilled" ? [{ member: pool[i]!, capabilities: Verbs.capabilities.response.parse(answer.value) }] : []));
   };
   const unique = <T>(values: T[]) => [...new Set(values)];
@@ -125,7 +125,7 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
   const capabilities = async (): Promise<Capabilities> => {
     const hosts = await hostCapabilities();
     // No host answers: the first one's own error says why.
-    const first = hosts[0]?.capabilities ?? Verbs.capabilities.response.parse(await pool[0]!.docker.capabilities({ protocol: "hangar/1" }));
+    const first = hosts[0]?.capabilities ?? Verbs.capabilities.response.parse(await pool[0]!.docker.capabilities({ protocol: "islet/1" }));
     const all = hosts.map((h) => h.capabilities.placement);
     return {
       ...first,

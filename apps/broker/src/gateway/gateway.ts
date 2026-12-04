@@ -16,8 +16,8 @@ import { OAUTH_COOKIES } from "../broker/forges.ts";
 import { ChannelError, linkRedeemer, previewChannel, type ChannelStream } from "./preview.ts";
 import { directAddress, guarded } from "../broker/http.ts";
 
-export const TOKEN_COOKIE = "hangar_token";
-const TOKEN_PARAM = "hangar_token";
+export const TOKEN_COOKIE = "islet_token";
+const TOKEN_PARAM = "islet_token";
 /** A share link's secret, in the query of its URL and then in a cookie on the preview's own origin. */
 export const LINK_COOKIE = PREVIEW_LINK_PARAM;
 /**
@@ -25,10 +25,10 @@ export const LINK_COOKIE = PREVIEW_LINK_PARAM;
  * (should the gateway share a host name with the console, which it must not: accounts.ts, SESSION_COOKIES).
  */
 const OWN_COOKIES: readonly string[] = [TOKEN_COOKIE, LINK_COOKIE, ...SESSION_COOKIES, ...OIDC_COOKIES, ...OAUTH_COOKIES];
-const ownCookie = (name: string) => OWN_COOKIES.includes(name) || name.startsWith("__Host-hangar_") || name.startsWith("__Secure-hangar_");
+const ownCookie = (name: string) => OWN_COOKIES.includes(name) || name.startsWith("__Host-islet_") || name.startsWith("__Secure-hangar_");
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const HOP_BY_HOP = ["connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"];
-const CLIENT_STRIPPED = ["x-hangar-assertion", "x-hangar-user", "x-hangar-token"];
+const CLIENT_STRIPPED = ["x-islet-assertion", "x-islet-user", "x-islet-token"];
 
 export interface GatewayOptions {
   /** Where the broker serves `/.well-known/jwks.json` and `/v1/internal/activity`. */
@@ -130,7 +130,7 @@ interface Verified {
   expiresAt: number;
   /** When the broker issued the token (ms, to the second). */
   issuedAt: number;
-  /** The request path with `hangar_token` (and `hangar_link`) removed. */
+  /** The request path with `islet_token` (and `islet_link`) removed. */
   rest: string;
   /** A share link's secret and when the link expires, when that is what let the request in. */
   link?: { secret: string; expiresAt: number } | undefined;
@@ -192,7 +192,7 @@ function findTokens(req: IncomingMessage, route: Route): { candidates: { token: 
   const links = route.preview !== undefined && route.hostRouted;
   const link = links ? url.searchParams.get(PREVIEW_LINK_PARAM) : null;
   if (route.preview !== undefined) url.searchParams.delete(PREVIEW_LINK_PARAM);
-  const header = req.headers["x-hangar-token"];
+  const header = req.headers["x-islet-token"];
   const found: [string | undefined, TokenSource][] = [
     [/^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1], "authorization"],
     [typeof header === "string" ? header : undefined, "header"],
@@ -226,8 +226,8 @@ function upstreamHeaders(req: IncomingMessage, verified: Verified, target: URL, 
   headers["x-forwarded-for"] = [req.headers["x-forwarded-for"], directAddress(req)].filter(Boolean).join(", ");
   // A share link's visitor is nobody the environment knows: the app gets no identity for them.
   if (!isLink(verified.source)) {
-    headers["x-hangar-assertion"] = verified.token;
-    headers["x-hangar-user"] = verified.user;
+    headers["x-islet-assertion"] = verified.token;
+    headers["x-islet-user"] = verified.user;
   }
   return headers;
 }
@@ -302,7 +302,7 @@ function request(target: URL, connection: RequestOptions | undefined, options: R
  * Marks responses the gateway wrote itself, so clients can tell "renew the Hangar token" (401
  * `token-rejected`) and "wake the environment" (502 `upstream-unavailable`) from the app's own errors.
  */
-export const GATEWAY_HEADER = "x-hangar-gateway";
+export const GATEWAY_HEADER = "x-islet-gateway";
 /** `port-unavailable`: a preview's port has nothing listening inside the environment (the app is not started). */
 export type GatewayVerdict = "token-rejected" | "upstream-unavailable" | "port-unavailable";
 
@@ -331,7 +331,7 @@ function gatewayHeaders(req: IncomingMessage, error: HangarError): { status: num
       // Readable from browser apps on other origins; the body is only the gateway's own error.
       "access-control-allow-origin": origin ?? "*",
       ...(origin ? { "access-control-allow-credentials": "true", vary: "Origin" } : {}),
-      "access-control-expose-headers": "X-Hangar-Gateway",
+      "access-control-expose-headers": "X-Islet-Gateway",
     },
   };
 }
@@ -512,7 +512,7 @@ export function createGateway(options: GatewayOptions): Gateway {
 
   /**
    * A server span for one proxied request or upgrade, under the client's traceparent; it ends when `fn`
-   * settles, and its duration goes to hangar_gateway_request_duration_seconds by kind and outcome.
+   * settles, and its duration goes to islet_gateway_request_duration_seconds by kind and outcome.
    */
   const traced = (req: IncomingMessage, kind: "http" | "websocket", fn: (call: Call) => Promise<void>) => {
     const header = (name: string) => (typeof req.headers[name] === "string" ? (req.headers[name] as string) : undefined);
@@ -522,7 +522,7 @@ export function createGateway(options: GatewayOptions): Gateway {
     const started = performance.now();
     return context.with(caller, () =>
       withContext({}, () =>
-        withSpan(`gateway ${kind}`, { kind: SpanKind.SERVER, attributes: { "hangar.gateway.kind": kind } }, async (span) => {
+        withSpan(`gateway ${kind}`, { kind: SpanKind.SERVER, attributes: { "islet.gateway.kind": kind } }, async (span) => {
           const call: Call = { span, outcome: "ok" };
           await fn(call);
           metrics.requestDuration.record((performance.now() - started) / 1000, { kind, outcome: call.outcome });
@@ -546,7 +546,7 @@ export function createGateway(options: GatewayOptions): Gateway {
 
   /** Ids once a route is known and its token verified: logs and spans then say which environment, and whose (as a pseudonym). */
   const identify = (span: Span, route: Route, user?: string) => {
-    span.setAttribute("hangar.runtime", route.preview !== undefined ? "preview" : route.runtime);
+    span.setAttribute("islet.runtime", route.preview !== undefined ? "preview" : route.runtime);
     // A share link's visitor has no user: the link's id is not anyone's.
     addContext({ env_id: route.envId, ...(user && !user.startsWith("link:") ? { user_id: user } : {}) });
   };
@@ -569,7 +569,7 @@ export function createGateway(options: GatewayOptions): Gateway {
 
   /**
    * The first candidate that verifies wins, so an app's own `Authorization` header does not shadow
-   * an `X-Hangar-Token`, query or cookie token; it is then passed upstream untouched. A preview's share link
+   * an `X-Islet-Token`, query or cookie token; it is then passed upstream untouched. A preview's share link
    * comes last: the gateway redeems it with the broker for a token the visitor never sees.
    */
   const verify = async (req: IncomingMessage, route: Route): Promise<Verified> => {

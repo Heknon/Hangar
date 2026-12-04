@@ -6,7 +6,7 @@ import { Placement, PlacementCapabilities } from "./placement.ts";
 import { Spec } from "./spec.ts";
 import { ZoneApp, ZoneAppName, ZoneCredentials, ZoneKind, ZoneKindInfo, ZoneSize, ZoneTarget } from "./zones.ts";
 
-export const PROTOCOL = "hangar/1";
+export const PROTOCOL = "islet/1";
 export const PROTOCOL_MAJOR = 1;
 
 export const ErrorCode = z.enum([
@@ -253,7 +253,7 @@ export type Endpoint = z.infer<typeof Endpoint>;
 export type WsEndpoint = z.infer<typeof WsEndpoint>;
 export type SshEndpoint = z.infer<typeof SshEndpoint>;
 
-/** How the environment can verify gateway-forwarded `X-Hangar-Assertion` tokens. */
+/** How the environment can verify gateway-forwarded `X-Islet-Assertion` tokens. */
 export const AssertionConfig = z.object({
   issuer: z.string(),
   jwksUrl: z.string(),

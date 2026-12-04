@@ -233,8 +233,8 @@ export function zoneLabels(zoneId: string, envId: string): Record<string, string
     "app.kubernetes.io/managed-by": "hangar",
     "app.kubernetes.io/part-of": `zone-${zoneId}`,
     "app.kubernetes.io/instance": `zone-${zoneId}`,
-    "hangar.dev/zone": zoneId,
-    "hangar.dev/zone-env": envId,
+    "islet.dev/zone": zoneId,
+    "islet.dev/zone-env": envId,
   };
 }
 

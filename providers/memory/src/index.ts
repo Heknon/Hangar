@@ -166,7 +166,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
 
   const capabilities = (): Capabilities => ({
     provider: { name: "memory", version: "0.1.0" },
-    protocols: ["hangar/1"],
+    protocols: ["islet/1"],
     supportedFields: supported,
     connectKinds: ["ws"],
     maxResources: {},
@@ -247,7 +247,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       const handle = target.mode === "fixed" ? target.namespace : `islet-z-${zoneId.slice(2)}`;
       zones[zoneId] = { zoneId, envId, handle, size };
       save(store);
-      return { zoneId, handle, state: "ready" as const, warnings: target.mode === "fixed" ? [`namespace ${handle} is shared: only objects labelled hangar.dev/zone=${zoneId} are cleaned up`] : [] };
+      return { zoneId, handle, state: "ready" as const, warnings: target.mode === "fixed" ? [`namespace ${handle} is shared: only objects labelled islet.dev/zone=${zoneId} are cleaned up`] : [] };
     },
     zoneResize: ({ zoneId, size }) => {
       const store = load();

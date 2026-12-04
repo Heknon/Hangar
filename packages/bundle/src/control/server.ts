@@ -108,7 +108,7 @@ const SCOPES: readonly string[] = ["run", "context", "snapshot", PEER_CONTROL_SC
 export type Verifier = (token: string) => Promise<Caller>;
 
 /**
- * Checks the gateway's X-Hangar-Assertion: signed by the broker (its keys from inputs, else its JWKS URL),
+ * Checks the gateway's X-Islet-Assertion: signed by the broker (its keys from inputs, else its JWKS URL),
  * issued by it, for this environment, and for the control runtime.
  */
 export function assertionVerifier(options: { issuer: string; audience: string; jwksUrl?: string | undefined; keys?: JWK[] | undefined }): Verifier {
@@ -931,7 +931,7 @@ export function startControl(options: ControlOptions) {
       const url = new URL(request.url);
       if (url.pathname === "/healthz") return new Response("ok\n");
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("the control runtime speaks WebSocket only\n", { status: 426 });
-      const assertion = request.headers.get("x-hangar-assertion");
+      const assertion = request.headers.get("x-islet-assertion");
       let caller: Caller;
       try {
         if (!assertion) throw new Error("no assertion");

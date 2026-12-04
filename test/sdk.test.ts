@@ -41,7 +41,7 @@ beforeAll(async () => {
     let body = "";
     req.setEncoding("utf8");
     req.on("data", (chunk: string) => (body += chunk));
-    req.on("end", () => (received.push({ path: req.url ?? "", signature: String(req.headers["x-hangar-signature"]), body }), res.writeHead(200).end()));
+    req.on("end", () => (received.push({ path: req.url ?? "", signature: String(req.headers["x-islet-signature"]), body }), res.writeHead(200).end()));
   });
   await new Promise<void>((done) => receiver.listen(0, "127.0.0.1", done));
   hookUrl = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/hangar`;
@@ -64,12 +64,12 @@ beforeAll(async () => {
   }), {
     db: testDb(),
     providers: { local: inProcessClient(dockerProvider({ namePrefix: prefix, bundleDir, networks: { e2e: "bridge" } }, { logger: silentLogger })) },
-    policy: Policy.parse({ apiVersion: "hangar/1", kind: "Policy", images: { allow: ["**"] }, networkProfiles: { e2e: { egress: ["**"], default: true } }, snapshots: { enabled: true }, limits: { perUser: { running: 4, total: 8 } } }),
+    policy: Policy.parse({ apiVersion: "islet/1", kind: "Policy", images: { allow: ["**"] }, networkProfiles: { e2e: { egress: ["**"], default: true } }, snapshots: { enabled: true }, limits: { perUser: { running: 4, total: 8 } } }),
     templates: new Map([["default", { name: "default", spec: { image: IMAGE } }]]),
     reaper: false,
     logger: silentLogger,
   });
-  gateway = await startGateway(GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }), { logger: silentLogger });
+  gateway = await startGateway(GatewayFileConfig.parse({ publicUrl: "https://islet.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }), { logger: silentLogger });
 }, 900_000);
 
 afterAll(async () => {

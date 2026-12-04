@@ -73,7 +73,7 @@ async function add(argv: string[], ctx: Ctx): Promise<number> {
     ctx.out(
       `webhook ${hook.id} sends ${hook.events.join(", ")} to ${hook.url}\n` +
         `secret ${hook.secret}\n` +
-        `This secret is shown once. Your receiver checks X-Hangar-Signature with it.\n` +
+        `This secret is shown once. Your receiver checks X-Islet-Signature with it.\n` +
         next(`hangar webhook test ${hook.id}`),
     );
   }

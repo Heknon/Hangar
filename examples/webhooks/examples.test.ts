@@ -159,15 +159,15 @@ async function exercise(alice: ReturnType<typeof broker.as>, hook: WebhookCreate
   // A delivery signed rightly, but ten minutes ago: a replay.
   const body = JSON.stringify({ id: "evt-replayed", type: "env.ready", createdAt: new Date().toISOString(), owner: "alice", data: {} });
   const old = Math.floor(Date.now() / 1000) - 600;
-  const replay = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-hangar-signature": webhookSignature(hook.secret, old, body) }, body });
+  const replay = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-islet-signature": webhookSignature(hook.secret, old, body) }, body });
   expect(replay.status).toBe(401);
   await printed(running, "refused: too old");
-  const malformed = await fetch(url, { method: "POST", headers: { "x-hangar-signature": "t=now,v1=zz" }, body });
+  const malformed = await fetch(url, { method: "POST", headers: { "x-islet-signature": "t=now,v1=zz" }, body });
   expect(malformed.status).toBe(401);
   await printed(running, "refused: malformed signature");
   // The same body signed now, with the secret the receiver holds, is accepted: only its age was wrong.
   // Signed now with a secret the receiver does not hold and the one it does, as during a rotation: accepted.
-  const fresh = await fetch(url, { method: "POST", headers: { "x-hangar-signature": webhookSignature([rotated.body.secret, hook.secret], Math.floor(Date.now() / 1000), body) }, body });
+  const fresh = await fetch(url, { method: "POST", headers: { "x-islet-signature": webhookSignature([rotated.body.secret, hook.secret], Math.floor(Date.now() / 1000), body) }, body });
   expect(fresh.status).toBe(204);
   await printed(running, "event env.ready evt-replayed");
 }

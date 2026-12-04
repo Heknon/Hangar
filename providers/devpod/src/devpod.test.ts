@@ -100,7 +100,7 @@ describe("devpod provider with a fake devpod CLI", () => {
     const { envId } = await client.call("create", { requestId: "r1", owner: "alice", spec, specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "s3cret" } });
     await waitForState(client, envId, ["ready"], { timeoutMs: 10_000 });
     expect(fake.devpodState()[`hangar-${envId}`]!.run.inputs).toMatchObject({ envId, owner: "alice", secrets: { "llm-key": "s3cret" } });
-    const sidecar = readFileSync(join(fake.config.stateDir, envId, "hangar.json"), "utf8");
+    const sidecar = readFileSync(join(fake.config.stateDir, envId, "islet.json"), "utf8");
     expect(sidecar).not.toContain("s3cret");
     expect(JSON.parse(readFileSync(join(fake.config.stateDir, envId, "workspace", ".devcontainer", "devcontainer.json"), "utf8")).customizations).toEqual({ vscode: { extensions: ["x"] } });
 

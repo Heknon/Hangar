@@ -60,7 +60,7 @@ os.execve(os.path.join(BIN, argv[0]), argv, env)
 /** islet-enroll: the host key's proof, once setup is done (exit 75 before). */
 export const ENROLL = `#!/bin/sh
 [ -f "@STATE@/ready" ] && [ -f "@STATE@/enroll.proof" ] || exit 75
-printf 'HANGAR-ENROLL %s\\n' "$(cat "@STATE@/enroll.proof")"
+printf 'ISLET-ENROLL %s\\n' "$(cat "@STATE@/enroll.proof")"
 `;
 
 /** sshd: root logs in only with a key that has a forced command, and nothing but that command runs. */

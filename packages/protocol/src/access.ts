@@ -20,7 +20,7 @@ export type AuthProviderInfo = z.infer<typeof AuthProviderInfo>;
 /**
  * POST /v1/auth/session: the console's sign-in with a username and password (LDAP or local accounts). The
  * session is an HttpOnly cookie, never in the body, so a script on the page cannot read it; `csrf` goes in
- * the `X-Hangar-CSRF` header of every request that changes something.
+ * the `X-Islet-CSRF` header of every request that changes something.
  */
 export const SessionRequest = z.object({
   /** The provider's id from GET /v1/auth/providers; omitted: the only one that takes passwords. */

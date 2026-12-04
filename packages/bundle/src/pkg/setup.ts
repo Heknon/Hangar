@@ -120,7 +120,7 @@ async function setupOne(ecosystem: Ecosystem, ctx: SetupContext, distro: Distro 
         ...(config.ca ? [writeSystem(ctx, "etc/apt/apt.conf.d/50hangar-ca", `Acquire::https::${host.replace(/:\d+$/, "")}::CaInfo "${paths.caBundle}";\n`, 0o644)] : []),
         ...(key ? [key] : []),
       ];
-      const moved = disableOthers(ctx, "etc/apt/sources.list.d", "hangar.sources", /\.(list|sources)$/, ["etc/apt/sources.list"]);
+      const moved = disableOthers(ctx, "etc/apt/sources.list.d", "islet.sources", /\.(list|sources)$/, ["etc/apt/sources.list"]);
       return done(wrote, `apt uses ${chosen.repo} (${chosen.how})${moved.length ? `; moved aside ${moved.length} other source(s)` : ""}`);
     }
     case "rpm": {
@@ -141,7 +141,7 @@ async function setupOne(ecosystem: Ecosystem, ctx: SetupContext, distro: Distro 
         }
       }
       const wrote = [writeSystem(ctx, "etc/yum.repos.d/hangar.repo", yumRepo(url, chosen.repo, credentials, key ? keyPath : undefined, config.ca ? paths.caBundle : undefined), 0o600), ...(key ? [key] : [])];
-      const moved = disableOthers(ctx, "etc/yum.repos.d", "hangar.repo", /\.repo$/);
+      const moved = disableOthers(ctx, "etc/yum.repos.d", "islet.repo", /\.repo$/);
       return done(wrote, `dnf/yum use ${chosen.repo} (${chosen.how})${moved.length ? `; moved aside ${moved.length} other repo file(s)` : ""}`);
     }
   }

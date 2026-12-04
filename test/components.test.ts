@@ -63,7 +63,7 @@ async function start(suffix: string, image: string, mount: string, hangar: Recor
     envId: `env-${suffix}`,
     owner: "alice",
     runtimes: [{ name: hasT3() ? "t3-server" : "echo" }],
-    assertion: { issuer: "https://hangar.test", jwksUrl: "https://hangar.test/.well-known/jwks.json" },
+    assertion: { issuer: "https://islet.test", jwksUrl: "https://islet.test/.well-known/jwks.json" },
     spec: { image, remoteUser: "dev", workspaceFolder: "/workspaces/demo", customizations: { hangar } },
   };
   docker(["exec", "-i", name, "sh", "-c", "umask 077; cat > /run/islet/inputs.json"], JSON.stringify(inputs));

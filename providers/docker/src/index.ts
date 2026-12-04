@@ -691,7 +691,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     const arch = await archOf();
     return {
       provider: { name: options.name ?? "docker", version: "0.1.0" },
-      protocols: ["hangar/1"],
+      protocols: ["islet/1"],
       supportedFields,
       connectKinds: ["ws"],
       maxResources: { gpu: false },

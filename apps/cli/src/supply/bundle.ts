@@ -164,7 +164,7 @@ export async function mirror(argv: string[], ctx: Ctx): Promise<number> {
       entries.push(await mirrorArtifact(artifact, { ctx, work, plainHttp: values["plain-http"] ?? false }));
     }
     writeFileSync(join(work, MANIFEST_FILE), text);
-    const index: BundleIndex = { apiVersion: "hangar/1", kind: "BundleIndex", version: manifest.version, manifestSha256: sha256(text), artifacts: entries };
+    const index: BundleIndex = { apiVersion: "islet/1", kind: "BundleIndex", version: manifest.version, manifestSha256: sha256(text), artifacts: entries };
     writeFileSync(join(work, INDEX_FILE), `${JSON.stringify(index, null, 2)}\n`);
     const partial = `${out}.partial`;
     await mustExec("tar", ["-cf", partial, "-C", work, MANIFEST_FILE, INDEX_FILE, "blobs"]);

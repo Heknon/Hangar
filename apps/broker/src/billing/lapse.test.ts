@@ -15,7 +15,7 @@ setDefaultTimeout(30_000);
 const HOUR = 3_600_000;
 const gateway = (t: Billed) => api(t.url, GATEWAY_SECRET);
 const redeem = (t: Billed, envId: string, port: number, link: PreviewLink) =>
-  gateway(t)("POST", "/v1/internal/preview-links", { envId, port, link: new URL(link.url).searchParams.get("hangar_link") });
+  gateway(t)("POST", "/v1/internal/preview-links", { envId, port, link: new URL(link.url).searchParams.get("islet_link") });
 
 /** acme (bob an admin), and an environment alice made in it; the notice ends an hour after this returns. */
 async function lapsing(t: Billed): Promise<Environment> {
