@@ -111,6 +111,11 @@ export interface DockerProviderOptions {
   publicId?: (envId: string) => string;
   /** The clock for caching what the daemon could not say (tests). */
   now?: () => number;
+  /**
+   * The host is not trusted with what reaches the broker's status and logs (a server in someone's cloud project):
+   * failures say which command failed and how it was classified, never the host's own output.
+   */
+  quietOutput?: boolean;
 }
 
 /** How long an architecture the daemon could not report stays unknown before it is asked again. */
@@ -146,12 +151,13 @@ const time = (value: string | undefined) => {
   return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : undefined;
 };
 
-function runError(what: string, r: RunResult): HangarError {
+/** A failed command's error; `quiet` (an untrusted host) keeps what kind of failure it was and drops the host's text. */
+function runError(what: string, r: RunResult, quiet = false): HangarError {
   const detail = tail(r);
   if (/cannot connect to the docker daemon|is the docker daemon running|error during connect|connection refused/i.test(detail)) {
-    return new HangarError("backend_unavailable", `${what}: ${detail}`);
+    return new HangarError("backend_unavailable", `${what}: ${quiet ? "the docker daemon cannot be reached" : detail}`);
   }
-  return new HangarError("internal", `${what} failed (exit ${r.code}): ${detail}`);
+  return new HangarError("internal", `${what} failed (exit ${r.code})${quiet ? "" : `: ${detail}`}`);
 }
 
 export const homeOf = (spec: Spec) => (!spec.remoteUser || spec.remoteUser === "root" ? "/root" : `/home/${spec.remoteUser}`);
@@ -409,18 +415,21 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
   const runner = options.runner ?? localRunner(config.bin);
   const logger = options.logger ?? createLogger({ service: `hangar-provider-${options.name ?? "docker"}` });
   const pending = new Map<string, Pending>();
+  const quiet = options.quietOutput === true;
+  /** What a failed command printed, for a message: nothing from a quiet host. */
+  const said = (r: RunResult, lines?: number) => (quiet ? `exit ${r.code}` : tail(r, lines));
 
   const run = (argv: string[], opts: { stdin?: string; timeoutMs?: number } = {}) => runner(argv, opts);
   const must = async (what: string, argv: string[], opts: { stdin?: string; timeoutMs?: number } = {}) => {
     const r = await run(argv, opts);
-    if (r.code !== 0) throw runError(what, r);
+    if (r.code !== 0) throw runError(what, r, quiet);
     return r.stdout;
   };
 
   const inspect = async (names: string[]): Promise<Inspect[]> => {
     if (!names.length) return [];
     const r = await run(["inspect", "--type", "container", ...names]);
-    if (r.code !== 0 && !isNoSuch(r)) throw runError("docker inspect", r);
+    if (r.code !== 0 && !isNoSuch(r)) throw runError("docker inspect", r, quiet);
     const parsed = parseJson(r.stdout);
     return Array.isArray(parsed) ? (parsed as Inspect[]) : [];
   };
@@ -486,11 +495,11 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     const r = await run(["pull", ref], { timeoutMs: config.pullTimeoutMs });
     if (r.code === 0) return;
     // The bundle image is the operator's, not the user's spec: whatever stops it is the provider being unusable.
-    if (path === "bundleImage") throw new HangarError("backend_unavailable", `the provider's bundle image ${ref} cannot be pulled (${tail(r)}); point the provider at a bundle that exists (bundleDir or bundleImage)`);
+    if (path === "bundleImage") throw new HangarError("backend_unavailable", `the provider's bundle image ${ref} cannot be pulled (${said(r)}); point the provider at a bundle that exists (bundleDir or bundleImage)`);
     if (/not found|manifest unknown|denied|invalid reference|repository does not exist/i.test(tail(r))) {
-      throw new HangarError("invalid_spec", `cannot pull the image: ${withoutRef(tail(r), ref)}`, { path });
+      throw new HangarError("invalid_spec", `cannot pull the image: ${quiet ? "the registry refused it or it does not exist" : withoutRef(tail(r), ref)}`, { path });
     }
-    throw new HangarError("backend_unavailable", `pulling the image failed: ${withoutRef(tail(r), ref)}`);
+    throw new HangarError("backend_unavailable", `pulling the image failed: ${withoutRef(said(r), ref)}`);
   };
 
   const resolveImage = async (spec: Spec, specHash: string): Promise<string> => {
@@ -504,7 +513,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     logger.info("Building the environment's image", { image_hash: tag });
     const args = Object.entries(spec.build.args ?? {}).flatMap(([k, v]) => ["--build-arg", `${k}=${v}`]);
     const r = await run(["build", "-t", tag, "-f", dockerfile, ...args, context], { timeoutMs: config.pullTimeoutMs });
-    if (r.code !== 0) throw new HangarError("invalid_spec", `docker build failed: ${tail(r, 10)}`, { path: "build" });
+    if (r.code !== 0) throw new HangarError("invalid_spec", `docker build failed: ${said(r, 10)}`, { path: "build" });
     return tag;
   };
 
@@ -536,7 +545,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     const names = [...new Set([CONTROL_RUNTIME, ...runtimes.map((r) => r.name)])];
     const script = 'for n do echo "--- $n"; cat "/opt/hangar/runtimes/$n/runtime.json" 2>/dev/null; echo; done';
     const r = await run(["run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "/bin/sh", ...bundle, image, "-c", script, "sh", ...names]);
-    if (r.code !== 0) logger.warn("Could not read the bundle's runtime manifests, so the default ports are used", { error: tail(r) });
+    if (r.code !== 0) logger.warn("Could not read the bundle's runtime manifests, so the default ports are used", { error: said(r) });
     const sections = new Map<string, string>();
     for (const part of r.code === 0 ? r.stdout.split(/^--- /m).slice(1) : []) {
       const newline = part.indexOf("\n");
@@ -559,7 +568,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     if (["none", "bridge", "host"].includes(network)) return network;
     if ((await run(["network", "inspect", network])).code === 0) return network;
     const r = await run(["network", "create", "--label", "dev.hangar.managed=true", network]);
-    if (r.code !== 0 && !/already exists/i.test(r.stderr)) throw runError(`docker network create ${network}`, r);
+    if (r.code !== 0 && !/already exists/i.test(r.stderr)) throw runError(`docker network create ${network}`, r, quiet);
     return network;
   };
 
@@ -597,12 +606,12 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
 
   const removeAll = async (envId: string, keepDisk: boolean) => {
     const r = await run(["rm", "-f", containerName(config.namePrefix, envId)]);
-    if (r.code !== 0 && !isNoSuch(r)) throw runError("docker rm", r);
+    if (r.code !== 0 && !isNoSuch(r)) throw runError("docker rm", r, quiet);
     // A disk under volumeRoot is the caller's: it removes it (or keeps it) itself.
     if (keepDisk || config.volumeRoot) return;
     const { workspace, home } = volumeNames(config.namePrefix, envId);
     const v = await run(["volume", "rm", "-f", workspace, home]);
-    if (v.code !== 0 && !isNoSuch(v)) throw runError("docker volume rm", v);
+    if (v.code !== 0 && !isNoSuch(v)) throw runError("docker volume rm", v, quiet);
   };
 
   /**
@@ -625,7 +634,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     const created = await run(argv);
     if (created.code !== 0) {
       if (isConflict(created)) return undefined;
-      throw runError("docker create", created);
+      throw runError("docker create", created, quiet);
     }
     const id = created.stdout.trim().split("\n").at(-1) || containerName(config.namePrefix, envId);
     await must("docker start", ["start", id]);
@@ -641,12 +650,12 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
   const removeCancelled = async (envId: string, id: string | undefined, keepDisk: boolean) => {
     if (id) {
       const r = await run(["rm", "-f", id]);
-      if (r.code !== 0 && !isNoSuch(r)) throw runError("docker rm", r);
+      if (r.code !== 0 && !isNoSuch(r)) throw runError("docker rm", r, quiet);
     }
     if (keepDisk || config.volumeRoot || (await find(envId))) return;
     const { workspace, home } = volumeNames(config.namePrefix, envId);
     const v = await run(["volume", "rm", "-f", workspace, home]);
-    if (v.code !== 0 && !isNoSuch(v)) throw runError("docker volume rm", v);
+    if (v.code !== 0 && !isNoSuch(v)) throw runError("docker volume rm", v, quiet);
   };
 
   /**
