@@ -7,7 +7,7 @@ import { fullTree } from "../../cli/src/commands/full.ts";
 import { loadSpec, operationsByTag } from "./api.ts";
 import { buildSite, consoleTokens, type BuildResult } from "./build.ts";
 import { CLI_REFERENCE_PATH, cliReference } from "./cli-reference.ts";
-import { DEMO_IDS, readDemo, recordDemo } from "./demo.ts";
+import { DEMO_IDS, normalize, readDemo, recordDemo } from "./demo.ts";
 import { DOCS_DIR } from "./docs.ts";
 import { CUTS, HEADLINE, KEEP, SUBHEAD, transcript } from "./landing.ts";
 import { NAV } from "./nav.ts";
@@ -71,6 +71,19 @@ describe("drift", () => {
     // Recorded again from the CLI: a change to what the CLI prints must be recorded (bun apps/site/src/demo.ts --write).
     expect(await recordDemo()).toEqual(demo);
   }, 180_000);
+
+  it("folds every time that changes between recordings", () => {
+    // Two recordings minutes apart print different times; normalized, they are the same text.
+    const status = (created: string, ago: string, active: string, since: string, took: string) =>
+      `created    ${created} (${ago} ago)\nactive     ${active} (${since} ago)\nDELETED  ${since} ago\nready ${took}\nbroker http://127.0.0.1:${ago.length}4321\n`;
+    const first = normalize(status("2026-12-04T21:06:39.695Z", "1s", "2026-12-04T21:06:40Z", "0s", "(2.4s)"), {});
+    const later = normalize(status("2026-12-05T09:12:01Z", "12m", "2026-12-05T09:30:59.1Z", "3h", "(31s)"), {});
+    expect(later).toBe(first);
+    expect(first).toBe("created    2026-12-01T10:00:00Z (1m ago)\nactive     2026-12-01T10:00:00Z (1m ago)\nDELETED  1m ago\nready (3s)\nbroker http://127.0.0.1:8080\n");
+    // Nothing in the committed recording escaped it.
+    const recorded = JSON.stringify(readDemo());
+    expect(recorded.match(/\b\d+[smhd] ago\b/g)?.filter((ago) => ago !== "1m ago") ?? []).toEqual([]);
+  });
 
   it("prices the plans in the docs as the broker's billing defaults do", () => {
     const pricing = readFileSync(join(DOCS_DIR, "pricing.md"), "utf8");

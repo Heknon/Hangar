@@ -4,7 +4,7 @@
     "hero": [
       {
         "command": "hangar new api --provider aws --repo https://github.com/acme/api --cpus 2 --memory 4gb",
-        "output": "estimate: $0.0491/hr on aws (sample prices as of 2026-11-01)\ncreating api on aws: ready\napi is ready on aws (2 CPUs, 4gb memory; eu-de)\ncost: $0.0491/hr (estimate, sample prices as of 2026-11-01)\nnext: hangar shell api\n",
+        "output": "estimate: $0.0491/hr on aws (sample prices as of 2026-11-01)\ncreating api on aws: ready\napi is ready on aws (2 CPUs, 4gb memory; eu-central-1)\ncost: $0.0491/hr (estimate, sample prices as of 2026-11-01)\nnext: hangar shell api\n",
         "code": 0
       },
       {
@@ -14,7 +14,7 @@
       },
       {
         "command": "hangar status api",
-        "output": "name       api\nenvId      env-7f3k2q\nstate      ready\nowner      alice\nprovider   hetzner\nsize       2 CPUs, 4gb memory\ncost       $0.0072/hr (estimate, sample prices as of 2026-11-01)\nspent      $0.00 so far, $0.00 this month (estimate)\nruns on    eu-de\ntemplate   default\nrepo       https://github.com/acme/api\nruntimes   control, agents\ncreated    2026-12-01T10:00:00Z (1s ago)\nactive     2026-12-01T10:00:00Z (0s ago)\nlifecycle  pauses in 1h if idle\nnext: hangar shell api\n",
+        "output": "name       api\nenvId      env-7f3k2q\nstate      ready\nowner      alice\nprovider   hetzner\nsize       2 CPUs, 4gb memory\ncost       $0.0072/hr (estimate, sample prices as of 2026-11-01)\nspent      $0.00 so far, $0.00 this month (estimate)\nruns on    fsn1\ntemplate   default\nrepo       https://github.com/acme/api\nruntimes   control, agents\ncreated    2026-12-01T10:00:00Z (1m ago)\nactive     2026-12-01T10:00:00Z (1m ago)\nlifecycle  pauses in 1h if idle\nnext: hangar shell api\n",
         "code": 0
       }
     ],
@@ -62,7 +62,7 @@
     "status": [
       {
         "command": "hangar status api",
-        "output": "name       api\nenvId      env-7f3k2q\nstate      ready\nowner      alice\nprovider   hetzner\nsize       2 CPUs, 4gb memory\ncost       $0.0072/hr (estimate, sample prices as of 2026-11-01)\nspent      $0.00 so far, $0.00 this month (estimate)\nruns on    eu-de\ntemplate   default\nrepo       https://github.com/acme/api\nruntimes   control, agents\ncreated    2026-12-01T10:00:00Z (1s ago)\nactive     2026-12-01T10:00:00Z (0s ago)\nlifecycle  pauses in 1h if idle\nnext: hangar shell api\n",
+        "output": "name       api\nenvId      env-7f3k2q\nstate      ready\nowner      alice\nprovider   hetzner\nsize       2 CPUs, 4gb memory\ncost       $0.0072/hr (estimate, sample prices as of 2026-11-01)\nspent      $0.00 so far, $0.00 this month (estimate)\nruns on    fsn1\ntemplate   default\nrepo       https://github.com/acme/api\nruntimes   control, agents\ncreated    2026-12-01T10:00:00Z (1m ago)\nactive     2026-12-01T10:00:00Z (1m ago)\nlifecycle  pauses in 1h if idle\nnext: hangar shell api\n",
         "code": 0
       }
     ]

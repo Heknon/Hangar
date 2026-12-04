@@ -138,7 +138,7 @@ function calculator(table: PriceTable): Raw {
 </details>
 <div class="table-wrap">
 <table class="grid calc-out">
-<thead><tr><th scope="col">Where</th><th scope="col">Per hour</th><th scope="col">Compute</th><th scope="col">Disk</th><th scope="col">Month</th></tr></thead>
+<thead><tr><th scope="col">Where</th><th scope="col">Compute per hour</th><th scope="col">Compute</th><th scope="col">Disk</th><th scope="col">Month</th></tr></thead>
 <tbody aria-live="polite">${calculatorRows(table)}</tbody>
 </table>
 </div>
@@ -250,7 +250,7 @@ ${terminal(transcript(demo, CUTS.hero), {
   hero: true,
   title: "~/api",
   label: "Terminal recording: hangar new on AWS, hangar move to Hetzner, hangar status",
-  caption: `Recorded from the ${CLI} CLI with two test providers priced from the bundled AWS and Hetzner sheets; some lines left out.`,
+  caption: `Recorded from the ${CLI} CLI with two test providers priced from the bundled AWS and Hetzner sheets; some lines left out. Its hourly figures are compute and disk together.`,
 })}
 </section>
 

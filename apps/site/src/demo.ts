@@ -60,13 +60,18 @@ const freePort = () =>
     });
   });
 
-/** What changes from one recording to the next: ports, ids, temporary paths, times. */
+/**
+ * What changes from one recording to the next: ports, ids, temporary paths, times. Times are folded to fixed ones:
+ * timestamps to 2026-12-01T10:00:00Z, how long ago (`1s ago`, `12m ago`, the CLI's `age`) to `1m ago`, and how long
+ * a step took (`(3.2s)`) to `(3s)`.
+ */
 export function normalize(text: string, known: Record<string, string>): string {
   let out = text;
   for (const [from, to] of Object.entries(known)) if (from) out = out.split(from).join(to);
   return out
     .replace(/127\.0\.0\.1:\d+/g, "127.0.0.1:8080")
     .replace(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b/g, "2026-12-01T10:00:00Z")
+    .replace(/\b\d+[smhd] ago\b/g, "1m ago")
     .replace(/\(\d+(?:\.\d+)?s\)/g, "(3s)");
 }
 
@@ -105,7 +110,7 @@ export async function recordDemo(): Promise<Demo> {
   const restoring = new Map<string, Promise<void>>();
 
   const pricedProvider = (name: string, cloud: string, region: string) => {
-    const memory = memoryProvider({ readyAfterMs: 0, regions: ["eu-de"], disk: { methods: ["volume-clone"], snapshots: true }, pricing: { cloud, region } });
+    const memory = memoryProvider({ readyAfterMs: 0, regions: [region], disk: { methods: ["volume-clone"], snapshots: true }, pricing: { cloud, region } });
     const remember = (request: unknown) => {
       const r = request as { envId: string; hangar?: HangarAccess };
       if (r.hangar) access.set(r.envId, r.hangar);
