@@ -80,6 +80,9 @@ const Activity = P.ActivityReport;
 const Jwks = z.object({ keys: z.array(z.record(z.string(), z.unknown())) });
 const PaymentAck = z.object({ ok: z.literal(true), duplicate: z.boolean().optional().describe("The event was applied already.") });
 const BoundSubscription = z.object({ org: z.string(), subscription: z.string(), status: z.string() });
+const CurrencyQuery = z.object({
+  org: z.string().optional().describe("An org's choice, for its amounts (its members)."),
+});
 const CostQuery = z.object({
   owner: z.string().optional().describe("Someone else's (operator admins)."),
   org: z.string().optional().describe("An org's (its admins)."),
@@ -177,6 +180,9 @@ export const ROUTE_DOCS: Record<string, RouteDoc> = {
   "PUT /v1/budgets/{id}/{id}": { operationId: "putBudget", summary: "Set a user's, org's or template's monthly budget", tag: cost, body: P.BudgetRequest, response: P.BudgetStatus },
   "DELETE /v1/budgets/{id}/{id}": { operationId: "deleteBudget", summary: "Remove a budget", tag: cost, response: Empty },
   "GET /v1/environments/{id}/cost": { operationId: "environmentCost", summary: "An environment's estimated cost and its ledger", tag: cost, response: P.EnvironmentCostDetail },
+  "GET /v1/currency": { operationId: "currency", summary: "The currency amounts are shown in, and the rates to convert US dollars to it", tag: cost, query: CurrencyQuery, response: P.CurrencyView },
+  "PUT /v1/me/currency": { operationId: "setMyCurrency", summary: "Choose the currency you see amounts in (null: the org's, else US dollars)", tag: cost, body: P.DisplayCurrencyRequest, response: P.CurrencyView },
+  "PUT /v1/orgs/{id}/currency": { operationId: "setOrgCurrency", summary: "Choose the currency an org's amounts are shown in (its admins)", tag: org, body: P.DisplayCurrencyRequest, response: P.CurrencyView },
 
   "GET /v1/networks": { operationId: "listNetworks", summary: "Your networks and your orgs'", tag: net, response: P.NetworkList },
   "POST /v1/networks": { operationId: "createNetwork", summary: "Create a network", tag: net, body: P.CreateNetworkRequest, response: P.Network, status: 201 },

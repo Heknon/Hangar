@@ -65,6 +65,8 @@ export function testConfig(dataDir: string, extra: Record<string, unknown> = {})
     // Tests read the trail back with readAudit.
     audit: { sinks: [{ kind: "file" }] },
     ...extra,
+    // Tests never reach the ECB: no exchange rates unless a test sets its own.
+    cost: { exchangeRates: { source: "none" }, ...(extra.cost as Record<string, unknown> | undefined) },
   });
 }
 

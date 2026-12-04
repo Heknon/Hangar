@@ -968,6 +968,11 @@ async function phaseFour(): Promise<void> {
   await call("org-member-unknown", "POST", `/v1/orgs/${ORG}/members`, { user: email });
   await call("org-member", "POST", `/v1/orgs/${ORG}/members`, { user: LOCAL_USER });
   await call("org-view", "GET", `/v1/orgs/${ORG}`);
+  // Phase 6c: the currency amounts are shown in, the person's and the org's (named for the person).
+  await call("currency-set", "PUT", "/v1/me/currency", { currency: "EUR" });
+  await call("currency-set-unknown", "PUT", "/v1/me/currency", { currency: "ZZZ" });
+  await call("currency-org-set", "PUT", `/v1/orgs/${ORG}/currency`, { currency: "GBP" });
+  await call("currency-org", "GET", `/v1/currency?org=${ORG}`);
   await call("org-hidden", "GET", `/v1/orgs/${environmentName}`, undefined, asLocal);
   await call("share-org", "POST", path(shared, "/shares"), { with: `org:${ORG}`, role: "viewer" });
   const orgEnv = String((await call("org-env", "POST", "/v1/environments", { template: "default", name: NAMES.orgEnv, org: ORG, labels: { task: NAMES.label } }, asLocal)).envId);
@@ -1827,6 +1832,10 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["hz-readonly-env"]).toMatch(/^503.*refused a change: the provider.s API key is read-only/);
     expect(responses["hz-env-resume-failed"]).toMatch(/^200 .*"state":"failed".*failed \(exit 1\)/);
     expect(responses["hz-provider-delete"]).toMatch(/^200/);
+    expect(responses["currency-set"]).toMatch(/^200 .*"display":"EUR"/);
+    expect(responses["currency-set-unknown"]).toMatch(/^400 .*ZZZ is not a currency code/);
+    expect(responses["currency-org-set"]).toMatch(/^200 .*"display":"GBP","displayFrom":"org"/);
+    expect(responses["currency-org"]).toMatch(/^200 .*"display":"GBP"/);
     // Hetzner's own text never comes back (the fake's says "fake hetzner says"), and no answer carries its secrets.
     for (const [name, text] of Object.entries(responses)) {
       expect(text, name).not.toContain("fake hetzner says");

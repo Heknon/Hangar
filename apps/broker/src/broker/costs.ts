@@ -22,7 +22,7 @@ import {
 } from "@hangar/protocol";
 import { createHash } from "node:crypto";
 import { globAny, parseOrThrow, specHash } from "@hangar/core";
-import { BUNDLED_AS_OF, HOURS_PER_MONTH, rateCardEstimate } from "@hangar/pricing";
+import { BASE_CURRENCY, BUNDLED_AS_OF, estimateInBase, type ExchangeRates, HOURS_PER_MONTH, rateCardEstimate } from "@hangar/pricing";
 import type { ProviderClient } from "@hangar/provider-kit";
 import { addPersonal, withContext, type Logger } from "@hangar/telemetry";
 import type { Audited } from "./audit.ts";
@@ -72,6 +72,10 @@ export interface CostsOptions {
   onSync?: (kind: string, result: string) => void;
   /** What else decides what providers price, the same for every broker of a deployment: `providerSettingsDigest` of broker.yaml's providers. */
   pricingSettings?: string;
+  /** Exchange rates (broker.yaml `cost.exchangeRates`): a price in another currency is converted to US dollars with them. */
+  rates?: () => Promise<ExchangeRates | undefined>;
+  /** Which rates those are (broker.yaml's setting, as JSON): part of `pricingKey`, so "not priced" is asked again when they change. */
+  ratesKey?: string;
 }
 
 /** The rate of an interval, per hour: compute, plus storage per GB-hour times the GB it kept. */
@@ -203,7 +207,7 @@ export class Costs {
   pricingKey(capabilities: Pick<Capabilities, "provider" | "estimate">): string {
     const provider = { provider: capabilities.provider, estimate: capabilities.estimate ?? null };
     return createHash("sha256")
-      .update(`${JSON.stringify(this.#policy().cost)}\0${this.#options.pricingSettings ?? ""}\0${BUNDLED_AS_OF}\0${JSON.stringify(provider)}`)
+      .update(`${JSON.stringify(this.#policy().cost)}\0${this.#options.pricingSettings ?? ""}${this.#options.ratesKey ? `\0${this.#options.ratesKey}` : ""}\0${BUNDLED_AS_OF}\0${JSON.stringify(provider)}`)
       .digest("hex")
       .slice(0, 24);
   }
@@ -231,9 +235,21 @@ export class Costs {
         if (rows[0] && rows[0].estimate.currency === cost.currency) return { estimate: this.#withArchive(rows[0].estimate, levels) };
       }
       try {
-        const estimate = await target.client.call("estimate", { spec, sources: [source] });
+        const said = await target.client.call("estimate", { spec, sources: [source] });
+        // A price in another currency is converted to US dollars, Hangar's base currency, with the broker's
+        // exchange rates, keeping what the source said beside it (`original`). A policy in another currency
+        // (before amounts were all in dollars) converts nothing.
+        const convertible = said.currency !== cost.currency && cost.currency === BASE_CURRENCY;
+        const rates = convertible ? await this.#rates() : undefined;
+        const estimate = convertible ? (estimateInBase(said, rates) ?? said) : said;
+        // Rates the broker has a source for but could not fetch (the ECB unreachable): asked again later, as when
+        // a pricing source cannot be reached, rather than decided unpriced.
+        if (convertible && !rates && this.#options.rates) {
+          failed = true;
+          continue;
+        }
         // Prices in another currency than policy's would be added to its budgets and reports as if they were
-        // the same money: the next source, or no price, rather than a wrong one (there is no conversion). Said
+        // the same money: the next source, or no price, rather than a wrong one (no rates to convert with). Said
         // once under this policy, not for every environment the source would price.
         if (estimate.currency !== cost.currency) {
           reason ??= `priced in ${estimate.currency}; policy is ${cost.currency}`;
@@ -262,6 +278,11 @@ export class Costs {
     }
     this.#options.onEstimate?.("none");
     return failed ? {} : { unpriced: { reason: reason ?? NO_SOURCE, key: this.pricingKey(capabilities) } };
+  }
+
+  /** The exchange rates in force, or none: a source that cannot be reached prices nothing it would convert. */
+  async #rates(): Promise<ExchangeRates | undefined> {
+    return (await this.#options.rates?.().catch(() => undefined)) ?? undefined;
   }
 
   /** Whether `key` is new under the policy in force: a warning is said once per policy, not per environment. */

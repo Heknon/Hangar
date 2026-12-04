@@ -97,6 +97,8 @@ const ROUTES: Record<string, TokenScope | "any"> = {
   "GET /v1/orgs": "envs:read",
   "GET /v1/orgs/{id}": "envs:read",
   "GET /v1/me/retention": "envs:read",
+  // What amounts are shown in: reading it is reading costs; choosing one is the account's (admin, by being absent).
+  "GET /v1/currency": "envs:read",
   "GET /v1/orgs/{id}/retention": "envs:read",
   "GET /v1/gateways": "envs:read",
 

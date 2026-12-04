@@ -314,6 +314,13 @@ Credential = TypedDict("Credential", {
 
 Currency = str
 
+CurrencyView = TypedDict("CurrencyView", {
+    "base": Required["Currency"],
+    "display": Required["Currency"],
+    "displayFrom": Required[Literal["user", "org", "default"]],
+    "rates": NotRequired["ExchangeRatesView"],
+}, total=False)
+
 DiagnosticEvent = TypedDict("DiagnosticEvent", {
     "count": NotRequired[int],
     "lastSeen": NotRequired[str],
@@ -327,6 +334,10 @@ Diagnostics = TypedDict("Diagnostics", {
     "events": Required[list["DiagnosticEvent"]],
     "logs": Required[list[dict[str, Any]]],
     "pod": NotRequired["PodSummary"],
+}, total=False)
+
+DisplayCurrencyRequest = TypedDict("DisplayCurrencyRequest", {
+    "currency": Required[Union["Currency", None]],
 }, total=False)
 
 Duration = str
@@ -479,12 +490,14 @@ ErrorResponse = TypedDict("ErrorResponse", {
 
 Estimate = TypedDict("Estimate", {
     "computeHourly": Required[float],
+    "computeMonthlyCap": NotRequired[float],
     "costHourly": Required[float],
     "currency": Required["Currency"],
     "estimatedMonthly": Required[float],
     "label": NotRequired[str],
     "levels": Required[list["LevelCost"]],
     "notes": Required[list["Note"]],
+    "original": NotRequired["OriginalAmounts"],
     "pricingSource": Required["PricingSource"],
     "size": Required["PricedSize"],
     "snapshotGbMonthly": NotRequired[float],
@@ -492,6 +505,12 @@ Estimate = TypedDict("Estimate", {
     "storageGbMonthly": Required[float],
     "storageMonthly": Required[float],
     "updatedAt": Required[str],
+}, total=False)
+
+ExchangeRatesView = TypedDict("ExchangeRatesView", {
+    "asOf": Required[str],
+    "perUsd": Required[dict[str, float]],
+    "source": Required["RatesSource"],
 }, total=False)
 
 ExposePortRequest = TypedDict("ExposePortRequest", {
@@ -920,6 +939,17 @@ OrgRole = Literal["owner", "admin", "member"]
 
 OrgSlug = str
 
+OriginalAmounts = TypedDict("OriginalAmounts", {
+    "computeHourly": Required[float],
+    "costHourly": Required[float],
+    "currency": Required["Currency"],
+    "estimatedMonthly": Required[float],
+    "rate": Required[float],
+    "ratesAsOf": Required[str],
+    "ratesSource": Required["RatesSource"],
+    "storageGbMonthly": Required[float],
+}, total=False)
+
 PackageOverrides = TypedDict("PackageOverrides", {
     "apt": NotRequired[dict[str, Any]],
     "docker": NotRequired[dict[str, Any]],
@@ -1188,6 +1218,8 @@ PublishNetworkPortRequest = TypedDict("PublishNetworkPortRequest", {
     "network": NotRequired[str],
     "port": Required["PortNumber"],
 }, total=False)
+
+RatesSource = Literal["ecb", "fixed"]
 
 Readiness = TypedDict("Readiness", {
     "checks": Required[dict[str, dict[str, Any]]],
@@ -1844,6 +1876,7 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "createTemplate": ("POST", "/v1/templates", (), (), 201, "json", "admin"),
     "createToken": ("POST", "/v1/me/tokens", (), (), 201, "json", "admin"),
     "createWebhook": ("POST", "/v1/webhooks", (), (), 201, "json", "webhooks:manage"),
+    "currency": ("GET", "/v1/currency", (), ("org",), 200, "json", "envs:read"),
     "deleteBudget": ("DELETE", "/v1/budgets/{budget}/{budget2}", ("budget", "budget2"), (), 200, "json", "admin"),
     "deleteConsoleSession": ("DELETE", "/v1/auth/session", (), (), 200, "json", "any"),
     "deleteCredential": ("DELETE", "/v1/me/credentials/{credential}", ("credential",), (), 200, "json", "admin"),
@@ -1971,8 +2004,10 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "runCommand": ("POST", "/v1/environments/{env}:run", ("env",), (), 200, "ndjson", "envs:run"),
     "runCommandSocket": ("GET", "/v1/environments/{env}:run", ("env",), (), 101, "websocket", "envs:run"),
     "saveSnapshot": ("POST", "/v1/environments/{env}/snapshots", ("env",), (), 201, "json", "snapshots:write"),
+    "setMyCurrency": ("PUT", "/v1/me/currency", (), (), 200, "json", "admin"),
     "setMyOverrides": ("PUT", "/v1/me/overrides", (), (), 200, "json", "admin"),
     "setMyRetention": ("PUT", "/v1/me/retention", (), (), 200, "json", "admin"),
+    "setOrgCurrency": ("PUT", "/v1/orgs/{org}/currency", ("org",), (), 200, "json", "admin"),
     "setOrgRetention": ("PUT", "/v1/orgs/{org}/retention", ("org",), (), 200, "json", "admin"),
     "share": ("POST", "/v1/environments/{env}/shares", ("env",), (), 200, "json", "admin"),
     "startForgeOAuth": ("POST", "/v1/forges/{host}/oauth:start", ("host",), (), 200, "json", "admin"),
