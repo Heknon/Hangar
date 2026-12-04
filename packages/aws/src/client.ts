@@ -84,6 +84,8 @@ export interface AwsClientOptions {
   credentials: () => AwsCredentials | Promise<AwsCredentials>;
   /** Per-service base URLs (a fake's, or a VPC endpoint); every other service uses AWS's public endpoint. */
   endpoints?: Record<string, string>;
+  /** The region a service's requests are signed for, where it is not the client's (the Price List API in ap-south-1). */
+  signingRegions?: Record<string, string>;
   transport?: Transport;
   timeoutMs?: number;
   now?: () => number;
@@ -109,7 +111,7 @@ export function awsClient(options: AwsClientOptions): AwsClient {
   const backoff = options.backoffMs ?? [300, 1000, 3000];
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const now = options.now ?? Date.now;
-  const signingRegion = (service: string) => GLOBAL[service]?.region ?? options.region;
+  const signingRegion = (service: string) => options.signingRegions?.[service] ?? GLOBAL[service]?.region ?? options.region;
   const endpoint = (service: string): URL => {
     const configured = options.endpoints?.[service];
     if (configured) return new URL(configured.endsWith("/") ? configured : `${configured}/`);
