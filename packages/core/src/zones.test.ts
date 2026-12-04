@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { ZoneCeiling } from "@hangar/protocol";
+import type { ZoneCeiling } from "@islet/protocol";
 import { parsePolicyText } from "./policy.ts";
 import { resolveSpec } from "./resolve.ts";
 import { canApprove, checkZoneNarrowing, mayDecide, decideExtend, decideZone, type CountedZone, type ZoneContext } from "./zones.ts";

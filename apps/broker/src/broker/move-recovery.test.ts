@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
-import { Policy, type Environment } from "@hangar/protocol";
-import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { silentLogger } from "@hangar/telemetry";
+import { Policy, type Environment } from "@islet/protocol";
+import { inProcessClient, type ProviderClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { silentLogger } from "@islet/telemetry";
 import { startBroker } from "../server.ts";
 import { api, readAudit, removeContainers, spyClient, startPostgresContainer, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 import { postgresDb } from "./db.ts";

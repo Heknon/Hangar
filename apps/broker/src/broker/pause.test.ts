@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { HangarError, Policy, type Environment, type VerbRequest } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { HangarError, Policy, type Environment, type VerbRequest } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
-import { capturingLogger } from "@hangar/telemetry/testing";
+import { capturingLogger } from "@islet/telemetry/testing";
 import { api, readAudit, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 
 const HOUR = 3_600_000;

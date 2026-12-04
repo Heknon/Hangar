@@ -1,5 +1,5 @@
-import { BYTES_BUCKETS, createMetrics, SECONDS_BUCKETS, type Metrics } from "@hangar/telemetry/metrics";
-import { withoutTracing } from "@hangar/telemetry";
+import { BYTES_BUCKETS, createMetrics, SECONDS_BUCKETS, type Metrics } from "@islet/telemetry/metrics";
+import { withoutTracing } from "@islet/telemetry";
 import { probe, type Db } from "./db.ts";
 
 /** How long one gauge refresh may wait on Postgres. */

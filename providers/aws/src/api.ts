@@ -1,4 +1,4 @@
-import { type AwsClient, type AwsCredentials, awsClient, type AwsClientOptions, filters, isAwsError, items, numbered, tags, tagSpecifications, text, type XmlNode } from "@hangar/aws";
+import { type AwsClient, type AwsCredentials, awsClient, type AwsClientOptions, filters, isAwsError, items, numbered, tags, tagSpecifications, text, type XmlNode } from "@islet/aws";
 
 /**
  * The AWS calls the provider makes, typed: EC2 (query protocol), SSM, STS, IAM's policy simulator and Service

@@ -3,7 +3,7 @@
  * installs the process's last resort as the CLI does, prints `BROKER <url>` and `GATEWAY <url>`, logs, and serves
  * until killed. With `throw` it instead checks that last resort: it throws, rejects, and says ALIVE if it lived.
  */
-import { createLogger } from "@hangar/telemetry";
+import { createLogger } from "@islet/telemetry";
 import { guardProcess, startGateway } from "./server.ts";
 import { GATEWAY_SECRET, TOKENS, testBroker } from "./testkit.ts";
 

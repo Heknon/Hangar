@@ -1,5 +1,5 @@
 import { createContext, useContext, type ReactNode } from "react";
-import type { CurrencyView } from "@hangar/protocol";
+import type { CurrencyView } from "@islet/protocol";
 import { api } from "./api.ts";
 import { moneyIn } from "./format.ts";
 import { useResource } from "./hooks.ts";

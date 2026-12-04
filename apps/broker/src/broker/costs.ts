@@ -19,12 +19,12 @@ import {
   type Policy,
   type PricingSource,
   type ResolvedSpec,
-} from "@hangar/protocol";
+} from "@islet/protocol";
 import { createHash } from "node:crypto";
-import { globAny, parseOrThrow, specHash } from "@hangar/core";
-import { BASE_CURRENCY, BUNDLED_AS_OF, estimateInBase, type ExchangeRates, HOURS_PER_MONTH, rateCardEstimate } from "@hangar/pricing";
-import type { ProviderClient } from "@hangar/provider-kit";
-import { addPersonal, withContext, type Logger } from "@hangar/telemetry";
+import { globAny, parseOrThrow, specHash } from "@islet/core";
+import { BASE_CURRENCY, BUNDLED_AS_OF, estimateInBase, type ExchangeRates, HOURS_PER_MONTH, rateCardEstimate } from "@islet/pricing";
+import type { ProviderClient } from "@islet/provider-kit";
+import { addPersonal, withContext, type Logger } from "@islet/telemetry";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import type { BilledSource } from "./billed.ts";

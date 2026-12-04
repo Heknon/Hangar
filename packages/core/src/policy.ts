@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { CONTROL_RUNTIME, HangarError, OS_ECOSYSTEMS, Policy, type ResolvedVolume, type ArtifactoryEcosystems, type Ecosystem, type OperatorEnvironment, type PackageOverrides, type ResolvedSpec, type RuntimeRequest } from "@hangar/protocol";
+import { CONTROL_RUNTIME, HangarError, OS_ECOSYSTEMS, Policy, type ResolvedVolume, type ArtifactoryEcosystems, type Ecosystem, type OperatorEnvironment, type PackageOverrides, type ResolvedSpec, type RuntimeRequest } from "@islet/protocol";
 import { joinInstructions, operatorInstructions } from "./instructions.ts";
 import { parseOrThrow } from "./parse.ts";
 

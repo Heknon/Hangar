@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type Snapshot, type Template, type VerbRequest } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { Policy, type Environment, type Snapshot, type Template, type VerbRequest } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
-import { runCli, serveProvider } from "@hangar/provider-kit";
-import { createLogger } from "@hangar/telemetry";
+import { runCli, serveProvider } from "@islet/provider-kit";
+import { createLogger } from "@islet/telemetry";
 import { kubernetesProvider, loadConfig } from "./index.ts";
 
 /** `hangar provider serve kubernetes [--config file] <verb>`, or `--serve` for HTTP (HANGAR_PROVIDER_TOKEN). */

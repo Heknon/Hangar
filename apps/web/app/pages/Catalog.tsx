@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import type { TemplateView } from "@hangar/protocol";
+import type { TemplateView } from "@islet/protocol";
 import { api, isApiError } from "../lib/api.ts";
 import { useDebounced, useResource } from "../lib/hooks.ts";
 import { slugify } from "../lib/format.ts";

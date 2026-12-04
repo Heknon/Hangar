@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import type { Transport } from "@hangar/aws";
-import { parseSize, placementFor } from "@hangar/core";
-import { bundledSheet, cloudEstimate, type LivePricing, type PriceSheet, pickSku, sizeOf, type Sku } from "@hangar/pricing";
+import type { Transport } from "@islet/aws";
+import { parseSize, placementFor } from "@islet/core";
+import { bundledSheet, cloudEstimate, type LivePricing, type PriceSheet, pickSku, sizeOf, type Sku } from "@islet/pricing";
 import {
   type Capabilities,
   CONTROL_RUNTIME,
@@ -18,11 +18,11 @@ import {
   type RuntimeRequest,
   type Spec,
   Status,
-} from "@hangar/protocol";
-import { defineProvider, pauseLevel, type Provider, refuseSharedVolume, refuseUnmet } from "@hangar/provider-kit";
-import { dockerProvider } from "@hangar/provider-docker";
-import { createLogger, type Logger } from "@hangar/telemetry";
-import { privateDir, stateDirPath, writePrivateFile } from "@hangar/vm";
+} from "@islet/protocol";
+import { defineProvider, pauseLevel, type Provider, refuseSharedVolume, refuseUnmet } from "@islet/provider-kit";
+import { dockerProvider } from "@islet/provider-docker";
+import { createLogger, type Logger } from "@islet/telemetry";
+import { privateDir, stateDirPath, writePrivateFile } from "@islet/vm";
 import { type HcloudApi, hcloudApi, hcloudClient, type HcloudServer, type HcloudSshKey, type HcloudVolume, type FirewallRule, isHcloudError } from "./api.ts";
 import { type HetznerConfig, type HetznerConfigInput, locationsFor, locationsOf, offeredRegions, parseConfig, PORTABLE_LOCATIONS, ZONE_LOCATIONS } from "./config.ts";
 import { decodeDoc, encodeDoc, enrollNonce, envSshKey, LABEL_VALUE, natSshKey, opaque } from "./keys.ts";

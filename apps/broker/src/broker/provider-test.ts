@@ -1,5 +1,5 @@
-import { HangarError, type ProviderTestResult } from "@hangar/protocol";
-import { PERMISSIONS, WITHOUT, type KubeClient } from "@hangar/provider-kubernetes";
+import { HangarError, type ProviderTestResult } from "@islet/protocol";
+import { PERMISSIONS, WITHOUT, type KubeClient } from "@islet/provider-kubernetes";
 
 type Check = ProviderTestResult["checks"][number];
 

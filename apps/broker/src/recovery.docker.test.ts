@@ -3,13 +3,13 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, expect, it } from "bun:test";
-import type { Environment, State } from "@hangar/protocol";
-import { permissivePolicy } from "@hangar/core";
-import { inProcessClient } from "@hangar/provider-kit";
-import { dockerProvider } from "@hangar/provider-docker";
+import type { Environment, State } from "@islet/protocol";
+import { permissivePolicy } from "@islet/core";
+import { inProcessClient } from "@islet/provider-kit";
+import { dockerProvider } from "@islet/provider-docker";
 import { startBroker, type RunningBroker } from "./server.ts";
 import { principal, tempDir, testConfig, testDb, testTemplates } from "./testkit.ts";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 const prefix = `hangar-test-recover-${randomBytes(3).toString("hex")}`;

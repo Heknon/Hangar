@@ -1,6 +1,6 @@
 import pg from "pg";
-import { HangarError } from "@hangar/protocol";
-import { SpanKind, SpanStatusCode, withSpan } from "@hangar/telemetry";
+import { HangarError } from "@islet/protocol";
+import { SpanKind, SpanStatusCode, withSpan } from "@islet/telemetry";
 
 export type Row = Record<string, unknown>;
 

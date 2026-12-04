@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
-import type { ArtifactoryView, ForgeView } from "@hangar/protocol";
+import type { ArtifactoryView, ForgeView } from "@islet/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";

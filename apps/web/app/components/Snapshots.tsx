@@ -1,4 +1,4 @@
-import { SnapshotName, type Snapshot, type SnapshotKind } from "@hangar/protocol";
+import { SnapshotName, type Snapshot, type SnapshotKind } from "@islet/protocol";
 import { useId, useState } from "react";
 import { api, describeError, isApiError } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";

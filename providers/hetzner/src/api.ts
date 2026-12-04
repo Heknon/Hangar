@@ -1,5 +1,5 @@
-import { fetchTransport, type Transport } from "@hangar/aws";
-import { HangarError } from "@hangar/protocol";
+import { fetchTransport, type Transport } from "@islet/aws";
+import { HangarError } from "@islet/protocol";
 
 /**
  * A small client for the Hetzner Cloud API (https://docs.hetzner.cloud), written from its documentation:

@@ -1,4 +1,4 @@
-import type { PackageOverrides, Policy, ResolvedSpec } from "@hangar/protocol";
+import type { PackageOverrides, Policy, ResolvedSpec } from "@islet/protocol";
 
 const LAYER_KEYS: Record<string, string> = {
   "From the template": "1-template",

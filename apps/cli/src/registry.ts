@@ -1,4 +1,4 @@
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 import { UsageError, type Ctx } from "./io.ts";
 
 /**

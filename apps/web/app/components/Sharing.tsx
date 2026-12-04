@@ -1,5 +1,5 @@
 import { useId, useState, type FormEvent } from "react";
-import type { Environment, ShareList, ShareRole } from "@hangar/protocol";
+import type { Environment, ShareList, ShareRole } from "@islet/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { useResource } from "../lib/hooks.ts";
 import { Badge, Button, Callout, Field, Loading, Select, TextInput, useConfirm, useToast } from "./ui.tsx";

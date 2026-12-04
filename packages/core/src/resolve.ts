@@ -1,4 +1,4 @@
-import { HangarError, ZoneCeiling, type ResolvedSpec, type Spec } from "@hangar/protocol";
+import { HangarError, ZoneCeiling, type ResolvedSpec, type Spec } from "@islet/protocol";
 import { canonicalJson, getPath, isPlainObject, specHash } from "./util.ts";
 import { checkZoneNarrowing } from "./zones.ts";
 

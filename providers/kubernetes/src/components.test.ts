@@ -3,8 +3,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { resolveSpec } from "@hangar/core";
-import type { ResolvedSpec } from "@hangar/protocol";
+import { resolveSpec } from "@islet/core";
+import type { ResolvedSpec } from "@islet/protocol";
 import { parseConfig } from "./config.ts";
 import { podSpec, shapeHash } from "./manifests.ts";
 

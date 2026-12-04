@@ -22,13 +22,13 @@ import {
   type Spec,
   type State,
   type Status,
-} from "@hangar/protocol";
-import { neededComponents, parseSize, placementFor } from "@hangar/core";
-import { bootstrapProblem, boundDiagnostics, defineProvider, inputsContext, inputsTelemetry, latest, pauseLevel, problem, readyStatus, refuseSharedVolume, refuseUnmet, type Provider } from "@hangar/provider-kit";
+} from "@islet/protocol";
+import { neededComponents, parseSize, placementFor } from "@islet/core";
+import { bootstrapProblem, boundDiagnostics, defineProvider, inputsContext, inputsTelemetry, latest, pauseLevel, problem, readyStatus, refuseSharedVolume, refuseUnmet, type Provider } from "@islet/provider-kit";
 import { parseConfig, type DockerConfig, type DockerConfigInput } from "./config.ts";
 import { localRunner, type RunResult, type Runner } from "./runner.ts";
 import { composeZoneHandlers } from "./zones.ts";
-import { createLogger, type Logger } from "@hangar/telemetry";
+import { createLogger, type Logger } from "@islet/telemetry";
 
 export * from "./config.ts";
 export * from "./runner.ts";

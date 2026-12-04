@@ -1,4 +1,4 @@
-import { CONTROL_PORT } from "@hangar/protocol";
+import { CONTROL_PORT } from "@islet/protocol";
 import type { JWK } from "jose";
 import { bundlePaths } from "../paths.ts";
 import { readFileSync } from "node:fs";

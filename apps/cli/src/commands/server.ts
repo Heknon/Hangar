@@ -4,8 +4,8 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rm
 import { createServer as createNetServer } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { permissivePolicy } from "@hangar/core";
-import { HangarError, Policy } from "@hangar/protocol";
+import { permissivePolicy } from "@islet/core";
+import { HangarError, Policy } from "@islet/protocol";
 import { parse, positionals } from "../args.ts";
 import { configPath, updateConfig } from "../config.ts";
 import { embeddedConsoleDir } from "../console.ts";
@@ -85,8 +85,8 @@ async function serverStart(argv: string[], ctx: Ctx): Promise<number> {
   const localOnly = (["port", "data", "bundle"] as const).find((flag) => values[flag] !== undefined);
   if (localOnly) throw new UsageError(`--${localOnly} goes with --local`, serverStartUsage);
   if (!values.config) throw new UsageError("missing --config <broker.yaml> (or --local, to run Hangar on this machine)", serverStartUsage);
-  const { defaultUiDir, guardProcess, loadBrokerConfig, startBroker, startGateway } = await import("@hangar/broker");
-  const { createLogger, initTracing } = await import("@hangar/telemetry");
+  const { defaultUiDir, guardProcess, loadBrokerConfig, startBroker, startGateway } = await import("@islet/broker");
+  const { createLogger, initTracing } = await import("@islet/telemetry");
   guardProcess(createLogger({ service: "hangar-broker" }));
   const loaded = loadBrokerConfig(resolve(ctx.cwd, values.config));
   // The compiled binary carries the console: written out under dataDir, unless broker.yaml names one.
@@ -293,8 +293,8 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
     const user = localOwner(ctx.env);
     const bridge = dockerBridge();
     const publicUrl = `http://127.0.0.1:${port}`;
-    const { BrokerConfig, adaptPglite, defaultUiDir, guardProcess, startBroker, startGateway } = await import("@hangar/broker");
-    const { createLogger, initTracing } = await import("@hangar/telemetry");
+    const { BrokerConfig, adaptPglite, defaultUiDir, guardProcess, startBroker, startGateway } = await import("@islet/broker");
+    const { createLogger, initTracing } = await import("@islet/telemetry");
     guardProcess(createLogger({ service: "hangar-broker" }));
     const { openLocalDb } = await import("./local-db.ts");
     const uiDir = defaultUiDir() ?? (await embeddedConsoleDir(dataDir));
@@ -350,7 +350,7 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
         `  gateway          ws://127.0.0.1:${port + 1}`,
         `  data             ${dataDir}`,
         `  bundle           ${bundle.says}`,
-        ...(uiDir ? [] : ["  console          not built: bun run --filter @hangar/web build, then start again"]),
+        ...(uiDir ? [] : ["  console          not built: bun run --filter @islet/web build, then start again"]),
         `This CLI now uses it (instance ${name}${switched}).`,
         "Ctrl-C stops it; environments keep their disks.",
         next("hangar new my-app, in another terminal").trimEnd(),
@@ -382,8 +382,8 @@ async function gatewayStart(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { config: { type: "string" }, broker: { type: "string" }, listen: { type: "string" } }, gatewayStartUsage);
   positionals(rest, [], gatewayStartUsage);
   if (!values.config === !values.broker) throw new UsageError("give either --config <gateway.yaml> or --broker <url>", gatewayStartUsage);
-  const { guardProcess, loadGatewayConfig, startGateway, startRegisteredGateway } = await import("@hangar/broker");
-  const { createLogger, initTracing } = await import("@hangar/telemetry");
+  const { guardProcess, loadGatewayConfig, startGateway, startRegisteredGateway } = await import("@islet/broker");
+  const { createLogger, initTracing } = await import("@islet/telemetry");
   guardProcess(createLogger({ service: "hangar-gateway" }));
   let listenAt = { host: "0.0.0.0", port: 8081 };
   if (values.listen !== undefined) {
@@ -404,13 +404,13 @@ async function gatewayStart(argv: string[], ctx: Ctx): Promise<number> {
 const KINDS = ["docker", "kubernetes", "ssh", "devpod", "aws", "hetzner", "memory"] as const;
 type Kind = (typeof KINDS)[number];
 const MAINS: Record<Kind, () => Promise<{ main(argv: string[], options?: { self?: string[] }): Promise<void> }>> = {
-  docker: () => import("@hangar/provider-docker/main"),
-  kubernetes: () => import("@hangar/provider-kubernetes/main"),
-  ssh: () => import("@hangar/provider-ssh/main"),
-  devpod: () => import("@hangar/provider-devpod/main"),
-  aws: () => import("@hangar/provider-aws/main"),
-  hetzner: () => import("@hangar/provider-hetzner/main"),
-  memory: () => import("@hangar/provider-memory/main"),
+  docker: () => import("@islet/provider-docker/main"),
+  kubernetes: () => import("@islet/provider-kubernetes/main"),
+  ssh: () => import("@islet/provider-ssh/main"),
+  devpod: () => import("@islet/provider-devpod/main"),
+  aws: () => import("@islet/provider-aws/main"),
+  hetzner: () => import("@islet/provider-hetzner/main"),
+  memory: () => import("@islet/provider-memory/main"),
 };
 
 const providerServeUsage = `usage: hangar provider serve <kind> [options] <verb> < request.json
@@ -443,7 +443,7 @@ const providerWorkerUsage = "usage: hangar provider worker devpod < request.json
 async function providerWorker(argv: string[]): Promise<number> {
   const [kind] = positionals(argv, ["kind"], providerWorkerUsage);
   if (kind !== "devpod") throw new UsageError(`no worker for ${kind}; only devpod has one`, providerWorkerUsage);
-  const { worker } = await import("@hangar/provider-devpod/main");
+  const { worker } = await import("@islet/provider-devpod/main");
   await worker();
   return 0;
 }

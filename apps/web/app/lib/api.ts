@@ -77,7 +77,7 @@ import {
   WebhookDelivery,
   type WebhookRequest,
   type WebhookUpdate,
-} from "@hangar/protocol";
+} from "@islet/protocol";
 import { csrfToken } from "./session.ts";
 
 const PortItems = z.object({ items: z.array(z.number().int()) });

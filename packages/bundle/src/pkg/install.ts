@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { PACKAGE_TYPE, RepoKey } from "@hangar/protocol";
+import { PACKAGE_TYPE, RepoKey } from "@islet/protocol";
 import type { ArtifactoryClient } from "./client.ts";
 import type { PkgConfig, PkgCredentials, PkgPaths } from "./config.ts";
 import { detectDistro } from "./distro.ts";

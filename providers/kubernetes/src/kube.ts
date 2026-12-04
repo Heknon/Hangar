@@ -5,7 +5,7 @@ import { request as httpsRequest, type RequestOptions } from "node:https";
 import type { Duplex } from "node:stream";
 import { homedir } from "node:os";
 import { parse as parseYaml } from "yaml";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 
 export interface KubeAuth {
   server: string;

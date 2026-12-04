@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { HangarError, RuntimeManifest, type RuntimeRequest } from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
+import { HangarError, RuntimeManifest, type RuntimeRequest } from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
 import { satisfies } from "./semver.ts";
 
 export interface RuntimeEntry {

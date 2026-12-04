@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
-import { Arch, HangarError, Region } from "@hangar/protocol";
+import { Arch, HangarError, Region } from "@islet/protocol";
 
 export const DockerConfig = z.strictObject({
   /** Prefix for containers, volumes and built images, so several providers can share a daemon. */

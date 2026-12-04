@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 import { parseSpecText } from "./parse.ts";
 import { checkPolicy, parsePolicyText, stdioIdentity } from "./policy.ts";
 import { defaultWorkspaceFolder, resolveSpec } from "./resolve.ts";

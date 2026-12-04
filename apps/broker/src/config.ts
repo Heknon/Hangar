@@ -3,8 +3,8 @@ import { isIP } from "node:net";
 import { dirname, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { parseOrThrow } from "@hangar/core";
-import { KubernetesConfig } from "@hangar/provider-kubernetes";
+import { parseOrThrow } from "@islet/core";
+import { KubernetesConfig } from "@islet/provider-kubernetes";
 
 const Listen = z.strictObject({ host: z.string().default("0.0.0.0"), port: z.number().int().min(0).default(8080) });
 
@@ -279,7 +279,7 @@ const Telemetry = z.strictObject({
 /** A price as a decimal string in the plan's currency: `"5.00"`. */
 const Price = z.string().regex(/^\d{1,6}(\.\d{2})?$/, "a decimal price like 5.00");
 const Cidr = z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8");
-/** The ECB's daily reference rates (as @hangar/pricing's ECB_DAILY_URL). */
+/** The ECB's daily reference rates (as @islet/pricing's ECB_DAILY_URL). */
 const ECB_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml";
 
 /** Paddle Billing (API v2): the account's API key and webhook secret come from the environment, never broker.yaml. */

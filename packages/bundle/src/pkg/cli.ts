@@ -1,5 +1,5 @@
 import { dirname, join } from "node:path";
-import { BootstrapReport, ECOSYSTEMS, Ecosystem, HangarError, type ComponentStatus } from "@hangar/protocol";
+import { BootstrapReport, ECOSYSTEMS, Ecosystem, HangarError, type ComponentStatus } from "@islet/protocol";
 import { artifactoryClient } from "./client.ts";
 import { loadConfig, loadCredentials, pkgPaths, readText, type PkgConfig, type PkgPaths } from "./config.ts";
 import { detectDistro, osDefault } from "./distro.ts";

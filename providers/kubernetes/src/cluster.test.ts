@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { resolveSpec } from "@hangar/core";
-import { inProcessClient, runConformance } from "@hangar/provider-kit";
+import { resolveSpec } from "@islet/core";
+import { inProcessClient, runConformance } from "@islet/provider-kit";
 import { kubernetesProvider } from "./index.ts";
 import { kubeClient, loadKubeAuth } from "./kube.ts";
 import { paths } from "./manifests.ts";

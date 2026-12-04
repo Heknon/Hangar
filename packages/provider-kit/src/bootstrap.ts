@@ -1,5 +1,5 @@
-import { currentCarrier, redactSecrets } from "@hangar/telemetry";
-import { HangarError, PROBLEM_RETRYABLE, type EnvironmentTelemetry, type BootstrapReport, type Diagnostics, type Problem, type ProblemCode, type Status } from "@hangar/protocol";
+import { currentCarrier, redactSecrets } from "@islet/telemetry";
+import { HangarError, PROBLEM_RETRYABLE, type EnvironmentTelemetry, type BootstrapReport, type Diagnostics, type Problem, type ProblemCode, type Status } from "@islet/protocol";
 
 export const MAX_EVENTS = 20;
 export const MAX_LOG_LINES = 100;

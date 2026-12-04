@@ -1,11 +1,11 @@
-import { HangarError, type TokenLimits, type TokenScope, type PauseState, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@hangar/protocol";
+import { HangarError, type TokenLimits, type TokenScope, type PauseState, type ZoneApproval, type ZoneKind, type ZoneSize, type ZoneState, type ZoneTarget, type Problem, type ProviderTestResult, type ResolvedSpec, type RuntimeRequest, type Spec, type State } from "@islet/protocol";
 import { randomBytes } from "node:crypto";
-import { parseDuration } from "@hangar/core";
+import { parseDuration } from "@islet/core";
 import { probe, type Db, type Queryable } from "./db.ts";
 import { heldLease, leaseLost } from "./lease.ts";
 import { migrate } from "./migrations.ts";
 import type { SecretBox } from "./secretbox.ts";
-import { addSecrets } from "@hangar/telemetry";
+import { addSecrets } from "@islet/telemetry";
 import type { RetentionKind, RetentionRule } from "./retention.ts";
 
 export type ProviderScope = "shared" | "user";

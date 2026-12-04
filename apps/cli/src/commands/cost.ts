@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BudgetRequest, BudgetStatus, CostMonth, CostReport, CurrencyView, EnvironmentCostDetail, Me, type CostLine } from "@hangar/protocol";
+import { BudgetRequest, BudgetStatus, CostMonth, CostReport, CurrencyView, EnvironmentCostDetail, Me, type CostLine } from "@islet/protocol";
 import { clientFor, environments } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { fields, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";

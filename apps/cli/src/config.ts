@@ -2,8 +2,8 @@ import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, rm
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { HangarError } from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
+import { HangarError } from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
 
 /** One Hangar instance this CLI knows: its URL and, while signed in, its tokens. */
 export const InstanceEntry = z.object({

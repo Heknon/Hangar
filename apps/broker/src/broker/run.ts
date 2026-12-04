@@ -1,9 +1,9 @@
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { Duplex } from "node:stream";
-import { HangarError, RunRequest, type RunEvent } from "@hangar/protocol";
-import { controlFailure, openControl, parseOrThrow, type ControlFailure } from "@hangar/core";
-import { addPersonal } from "@hangar/telemetry";
+import { HangarError, RunRequest, type RunEvent } from "@islet/protocol";
+import { controlFailure, openControl, parseOrThrow, type ControlFailure } from "@islet/core";
+import { addPersonal } from "@islet/telemetry";
 import { WebSocket as WsWebSocket } from "ws";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { HangarError, Region } from "@hangar/protocol";
+import { HangarError, Region } from "@islet/protocol";
 
 export const SshHost = z.strictObject({
   /** Short name encoded in envIds (`env-<name>-<hex>`), so it must stay stable while environments exist. */

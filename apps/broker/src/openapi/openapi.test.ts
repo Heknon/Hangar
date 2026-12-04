@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { tempDir, testConfig, testDb, testPolicy, testTemplates } from "../testkit.ts";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { silentLogger } from "@hangar/telemetry";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { silentLogger } from "@islet/telemetry";
 import { API_ROUTES } from "../broker/http.ts";
 import { requiredScope } from "../broker/scopes.ts";
 import { operations, typescript, type Document } from "./codegen.ts";

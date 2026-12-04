@@ -1,9 +1,9 @@
-import { PROTOCOL, type Capabilities } from "@hangar/protocol";
-import { awsProvider } from "@hangar/provider-aws";
-import { dockerProvider } from "@hangar/provider-docker";
-import { hetznerProvider } from "@hangar/provider-hetzner";
-import { kubernetesProvider } from "@hangar/provider-kubernetes";
-import { sshProvider } from "@hangar/provider-ssh";
+import { PROTOCOL, type Capabilities } from "@islet/protocol";
+import { awsProvider } from "@islet/provider-aws";
+import { dockerProvider } from "@islet/provider-docker";
+import { hetznerProvider } from "@islet/provider-hetzner";
+import { kubernetesProvider } from "@islet/provider-kubernetes";
+import { sshProvider } from "@islet/provider-ssh";
 import { BUILT_IN_KINDS } from "../../broker/src/broker/provider-kinds.ts";
 
 /**

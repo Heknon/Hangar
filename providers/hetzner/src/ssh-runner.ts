@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { HangarError } from "@hangar/protocol";
-import { localRunner, type RunResult, type Runner } from "@hangar/provider-docker";
-import { SSH_FAILURE, type SshConfig, type SshHost, sshArgv } from "@hangar/provider-ssh";
-import { writePrivateFile } from "@hangar/vm";
+import { HangarError } from "@islet/protocol";
+import { localRunner, type RunResult, type Runner } from "@islet/provider-docker";
+import { SSH_FAILURE, type SshConfig, type SshHost, sshArgv } from "@islet/provider-ssh";
+import { writePrivateFile } from "@islet/vm";
 import { proofMatches } from "./keys.ts";
 
 /**

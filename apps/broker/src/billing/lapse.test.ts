@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
-import type { Environment, ExposedPort, PreviewLink } from "@hangar/protocol";
+import type { Environment, ExposedPort, PreviewLink } from "@islet/protocol";
 import { api, GATEWAY_SECRET } from "../testkit.ts";
 import { acme, type Billed, cleanup, DAY, setup } from "./testing.ts";
 

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { HangarError, type Policy } from "@hangar/protocol";
+import { HangarError, type Policy } from "@islet/protocol";
 
 /** Per-user credentials (e.g. a GitLab token) stored by the broker, looked up by provider name. */
 export type UserCredentialLookup = (user: string, provider: string) => Promise<string | undefined>;

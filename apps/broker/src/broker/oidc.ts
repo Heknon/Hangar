@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { createRemoteJWKSet, customFetch, decodeProtectedHeader, jwtVerify, type JWTPayload } from "jose";
 import { z } from "zod";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 import type { OidcProviderConfig } from "../config.ts";
 
 /** Signature algorithms an ID token may use: asymmetric only, so `none` and HS256-with-the-public-key never pass. */

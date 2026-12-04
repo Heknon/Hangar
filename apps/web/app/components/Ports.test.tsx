@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, mock } from "bun:test";
-import type { ExposedPort, PreviewLink } from "@hangar/protocol";
+import type { ExposedPort, PreviewLink } from "@islet/protocol";
 import { ToastProvider } from "./ui.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

@@ -1,5 +1,5 @@
-import type { Spec } from "@hangar/protocol";
-import { expandSecrets } from "@hangar/core";
+import type { Spec } from "@islet/protocol";
+import { expandSecrets } from "@islet/core";
 import type { UserInfo } from "./user.ts";
 
 type EnvMap = Record<string, string | null> | undefined;

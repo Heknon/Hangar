@@ -13,7 +13,7 @@ import {
   type SnapshotKind,
   type RuntimeRequest,
   type Spec,
-} from "@hangar/protocol";
+} from "@islet/protocol";
 import { BrokerClient } from "./broker.ts";
 import { selectInstance } from "./config.ts";
 import type { Ctx } from "./io.ts";

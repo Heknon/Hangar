@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
-import { runCli, serveProvider } from "@hangar/provider-kit";
-import { createLogger } from "@hangar/telemetry";
-import { detached, LASTING, openWorkerLog, workerLogPath as vmWorkerLogPath } from "@hangar/vm";
+import { runCli, serveProvider } from "@islet/provider-kit";
+import { createLogger } from "@islet/telemetry";
+import { detached, LASTING, openWorkerLog, workerLogPath as vmWorkerLogPath } from "@islet/vm";
 import { awsProvider } from "./index.ts";
 import type { AwsConfigInput } from "./config.ts";
 

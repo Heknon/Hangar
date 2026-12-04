@@ -8,8 +8,8 @@ import {
   type VerbResponseInput,
   type OptionalVerb,
   ZONE_VERBS,
-} from "@hangar/protocol";
-import { addEnvironmentNames, addImageReferences, addPersonal, addSecrets, withContext, withSpan } from "@hangar/telemetry";
+} from "@islet/protocol";
+import { addEnvironmentNames, addImageReferences, addPersonal, addSecrets, withContext, withSpan } from "@islet/telemetry";
 
 type MaybePromise<T> = T | Promise<T>;
 

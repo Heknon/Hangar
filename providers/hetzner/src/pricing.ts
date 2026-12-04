@@ -1,5 +1,5 @@
-import { bundledSheet, type LivePricing, type PriceSheet } from "@hangar/pricing";
-import { HangarError } from "@hangar/protocol";
+import { bundledSheet, type LivePricing, type PriceSheet } from "@islet/pricing";
+import { HangarError } from "@islet/protocol";
 import type { HcloudApi, HcloudPricing, HcloudServerType } from "./api.ts";
 
 /** Hetzner's architectures in Hangar's words. */

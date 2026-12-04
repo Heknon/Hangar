@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import type { Environment, ProviderTestResult, ProviderView } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import type { Environment, ProviderTestResult, ProviderView } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { FakeKubeApi } from "../../../../providers/kubernetes/src/fake-api.ts";
-import type { KubeObject } from "@hangar/provider-kubernetes";
+import type { KubeObject } from "@islet/provider-kubernetes";
 import { readAudit, testBroker, TOKENS } from "../testkit.ts";
 import { kubeIdentity } from "./providers.ts";
 

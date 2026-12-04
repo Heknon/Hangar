@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 import { substitute } from "../env.ts";
 import { appendLog, tailLines } from "../step-log.ts";
 import { exitCode, run, spawnLogged, stopChild, type Identity } from "../proc.ts";

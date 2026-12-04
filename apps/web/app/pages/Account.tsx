@@ -1,5 +1,5 @@
 import { useId, useMemo, useState, type FormEvent } from "react";
-import type { ApiToken, Invite, RetentionView, TokenScope } from "@hangar/protocol";
+import type { ApiToken, Invite, RetentionView, TokenScope } from "@islet/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";

@@ -1,8 +1,8 @@
 import { createHmac } from "node:crypto";
-import { HangarError, HETZNER_LOCATIONS, HETZNER_NETWORK_ZONES, HetznerAuth, HetznerProviderSettings, type ProviderKindView, type ProviderPermission } from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
-import type { Transport } from "@hangar/aws";
-import { type HetznerConfigInput, hetznerProvider, OBJECT_STORAGE_LOCATIONS, objectStorageEndpoint, testHetznerConnection, ZONE_LOCATIONS } from "@hangar/provider-hetzner";
+import { HangarError, HETZNER_LOCATIONS, HETZNER_NETWORK_ZONES, HetznerAuth, HetznerProviderSettings, type ProviderKindView, type ProviderPermission } from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
+import type { Transport } from "@islet/aws";
+import { type HetznerConfigInput, hetznerProvider, OBJECT_STORAGE_LOCATIONS, objectStorageEndpoint, testHetznerConnection, ZONE_LOCATIONS } from "@islet/provider-hetzner";
 import { guardedTransport } from "./identity-kms.ts";
 import type { KindContext, KindDefinition, ProviderKindDefinition } from "./provider-kinds.ts";
 import type { ProviderAuthRow, ProviderRow, ProviderSettingsRow } from "./store.ts";

@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { afterAll, describe, expect, it } from "bun:test";
-import { resolveSpec } from "@hangar/core";
-import { cliClient, httpClient, inProcessClient, runConformance, runContractConformance, runCrossProviderConformance, serveProvider, type ProviderClient } from "@hangar/provider-kit";
+import { resolveSpec } from "@islet/core";
+import { cliClient, httpClient, inProcessClient, runConformance, runContractConformance, runCrossProviderConformance, serveProvider, type ProviderClient } from "@islet/provider-kit";
 import { memoryProvider } from "./index.ts";
 
 const { spec } = resolveSpec({ defaults: { image: "alpine:3.20" } });

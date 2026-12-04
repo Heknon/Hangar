@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { sshArgv } from "@hangar/provider-ssh";
+import { sshArgv } from "@islet/provider-ssh";
 import { enrollNonce, envSshKey } from "./keys.ts";
 import { HELPERS_MARK, networkRules, userData } from "./scripts.ts";
 import { sshRunners } from "./ssh-runner.ts";

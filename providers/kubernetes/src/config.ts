@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { Arch, HangarError, Region } from "@hangar/protocol";
+import { Arch, HangarError, Region } from "@islet/protocol";
 
 const LabelMap = z.record(z.string(), z.string());
 const Selector = z.strictObject({ namespaceSelector: LabelMap.optional(), podSelector: LabelMap.optional() });

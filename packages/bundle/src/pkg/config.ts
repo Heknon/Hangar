@@ -1,7 +1,7 @@
 import { chownSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { ArtifactoryEcosystems, EnvironmentArtifactory, type Ecosystem } from "@hangar/protocol";
+import { ArtifactoryEcosystems, EnvironmentArtifactory, type Ecosystem } from "@islet/protocol";
 import type { Owner } from "../materialize/fsutil.ts";
 
 /**

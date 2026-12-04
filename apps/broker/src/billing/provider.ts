@@ -1,4 +1,4 @@
-import type { BillingInterval, BillingInvoice } from "@hangar/protocol";
+import type { BillingInterval, BillingInvoice } from "@islet/protocol";
 
 /**
  * The payment provider interface (billing.md, "Payment providers"). Everything outside an adapter works with

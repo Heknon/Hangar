@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { HangarError, type TokenLimits, type TokenScope } from "@hangar/protocol";
+import { HangarError, type TokenLimits, type TokenScope } from "@islet/protocol";
 import type { AuthConfig } from "../config.ts";
 
 export type AuthVia = "session" | "api-token" | "static-token" | "oidc";

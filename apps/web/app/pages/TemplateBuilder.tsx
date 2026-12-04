@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from "react";
 import type { JSONPath } from "jsonc-parser";
-import type { ForgeView, ImageView, SpecPreviewResponse, TemplateView } from "@hangar/protocol";
+import type { ForgeView, ImageView, SpecPreviewResponse, TemplateView } from "@islet/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import {
   coerceScalar,

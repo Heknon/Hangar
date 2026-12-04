@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { fieldShown, fillSetup, ProviderKindList, providerInputFrom, ProviderTestResult, ProviderView, switchValue, type ProviderFormField, type ProviderKindView } from "@hangar/protocol";
+import { fieldShown, fillSetup, ProviderKindList, providerInputFrom, ProviderTestResult, ProviderView, switchValue, type ProviderFormField, type ProviderKindView } from "@islet/protocol";
 import { clientFor } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { interactive, json, next, table, UsageError, type Ctx } from "../io.ts";

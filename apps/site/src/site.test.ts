@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
-import { Spec } from "@hangar/protocol";
+import { Spec } from "@islet/protocol";
 import { BILLING_DEFAULTS } from "../../broker/src/config.ts";
 import { fullTree } from "../../cli/src/commands/full.ts";
 import { answerText, loadSpec, operationsByTag } from "./api.ts";

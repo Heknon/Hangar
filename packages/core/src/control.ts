@@ -7,7 +7,7 @@ import {
   HangarError,
   type ControlChannel,
   type ControlOpenInput,
-} from "@hangar/protocol";
+} from "@islet/protocol";
 
 /**
  * The control runtime's framing (docs/architecture.md, "The control runtime"), shared by the runtime, the

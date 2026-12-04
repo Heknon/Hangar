@@ -1,10 +1,10 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
-import { HangarError, ProviderInput, ProviderUpdate, type Capabilities, type ProbeResult, type ProviderKindView, type ProviderTestResult, type ProviderView } from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
-import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
-import { addEnvironmentNames, addPersonal, addSecrets, type Logger, silentLogger, withContext } from "@hangar/telemetry";
-import { kubeClient, type KubeAuth, type KubeClient } from "@hangar/provider-kubernetes";
+import { HangarError, ProviderInput, ProviderUpdate, type Capabilities, type ProbeResult, type ProviderKindView, type ProviderTestResult, type ProviderView } from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
+import { inProcessClient, type ProviderClient } from "@islet/provider-kit";
+import { addEnvironmentNames, addPersonal, addSecrets, type Logger, silentLogger, withContext } from "@islet/telemetry";
+import { kubeClient, type KubeAuth, type KubeClient } from "@islet/provider-kubernetes";
 import type { BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";

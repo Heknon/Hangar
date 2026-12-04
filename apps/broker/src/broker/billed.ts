@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import type { BlockList } from "node:net";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 import { checkedRequest, OutboundRefused } from "./outbound.ts";
-import { signRequest, type AwsCredentials as S3Credentials } from "@hangar/aws";
+import { signRequest, type AwsCredentials as S3Credentials } from "@islet/aws";
 
 /** One day of what a cloud billed for one environment (by its `hangar-env` tag). */
 export interface BilledDay {

@@ -1,5 +1,5 @@
 {
-  "name": "@hangar/bundle",
+  "name": "@islet/bundle",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -17,16 +17,16 @@
     "build": "bun src/build.ts"
   },
   "dependencies": {
-    "@hangar/protocol": "workspace:*",
-    "@hangar/telemetry": "workspace:*",
-    "@hangar/core": "workspace:*",
+    "@islet/protocol": "workspace:*",
+    "@islet/telemetry": "workspace:*",
+    "@islet/core": "workspace:*",
     "jose": "^6.1.0",
     "ws": "^8.18.3",
     "zod": "^4.1.12"
   },
   "devDependencies": {
-    "@hangar/provider-docker": "workspace:*",
-    "@hangar/provider-kit": "workspace:*",
+    "@islet/provider-docker": "workspace:*",
+    "@islet/provider-kit": "workspace:*",
     "@types/ws": "^8.18.1"
   }
 }

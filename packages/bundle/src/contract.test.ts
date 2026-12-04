@@ -3,10 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { resolveSpec } from "@hangar/core";
-import { inProcessClient, insideByExec, runContractConformance, runCrossProviderConformance } from "@hangar/provider-kit";
-import { dockerProvider } from "@hangar/provider-docker";
-import { silentLogger } from "@hangar/telemetry";
+import { resolveSpec } from "@islet/core";
+import { inProcessClient, insideByExec, runContractConformance, runCrossProviderConformance } from "@islet/provider-kit";
+import { dockerProvider } from "@islet/provider-docker";
+import { silentLogger } from "@islet/telemetry";
 import { buildBundle } from "./build.ts";
 
 /**

@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, mock } from "bun:test";
-import type { MoveResult, Network } from "@hangar/protocol";
+import type { MoveResult, Network } from "@islet/protocol";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

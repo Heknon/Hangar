@@ -1,5 +1,5 @@
-import { awsClient, type AwsClientOptions } from "@hangar/aws";
-import { AWS_SKUS, type LivePricing, PriceSheet } from "@hangar/pricing";
+import { awsClient, type AwsClientOptions } from "@islet/aws";
+import { AWS_SKUS, type LivePricing, PriceSheet } from "@islet/pricing";
 import { awsApi } from "./api.ts";
 
 /**

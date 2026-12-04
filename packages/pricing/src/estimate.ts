@@ -1,5 +1,5 @@
-import { HangarError, type Estimate, type LevelCost, type Note, type PauseDescriptor, type PricedSize, type ProviderPricingSource, type RateCard, type Spec } from "@hangar/protocol";
-import { parseSize } from "@hangar/core";
+import { HangarError, type Estimate, type LevelCost, type Note, type PauseDescriptor, type PricedSize, type ProviderPricingSource, type RateCard, type Spec } from "@islet/protocol";
+import { parseSize } from "@islet/core";
 import { BUNDLED_LABEL, bundledSheet, cloudRegion, SKUS } from "./bundled.ts";
 import type { LivePricing } from "./live.ts";
 import { HOURS_PER_MONTH, type PriceSheet, type Sku } from "./sheet.ts";

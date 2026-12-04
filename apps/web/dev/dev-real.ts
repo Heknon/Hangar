@@ -1,5 +1,5 @@
 /**
- * `bun run --filter @hangar/web dev:real`: the real broker (embedded Postgres, the memory provider, with
+ * `bun run --filter @islet/web dev:real`: the real broker (embedded Postgres, the memory provider, with
  * HANGAR_DEV_KUBECONFIG a real cluster too, and with HANGAR_DEV_USER_PROVIDERS=1 users' own clusters) behind
  * Vite, seeded with environments, zones, apps, approvals and snapshots. Sign in as alice, bob (an approver)
  * or root (admin); the password is `hangar`. `local` and `eu-small` price from AWS's bundled sheet (Costs), with
@@ -11,7 +11,7 @@
 import { existsSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "vite";
-import { Policy, type Template, type VerbRequest } from "@hangar/protocol";
+import { Policy, type Template, type VerbRequest } from "@islet/protocol";
 import { inProcessClient, type ProviderClient } from "../../../packages/provider-kit/src/index.ts";
 import { memoryProvider } from "../../../providers/memory/src/index.ts";
 import { kubernetesProvider } from "../../../providers/kubernetes/src/index.ts";

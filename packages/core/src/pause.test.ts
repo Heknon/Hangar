@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { PauseDescriptor } from "@hangar/protocol";
+import type { PauseDescriptor } from "@islet/protocol";
 import { choosePauseLevel } from "./pause.ts";
 
 const level = (descriptor: Partial<PauseDescriptor> & Pick<PauseDescriptor, "level">): PauseDescriptor & { costHourly?: number } => ({

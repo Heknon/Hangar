@@ -2,10 +2,10 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Policy, type HangarAccess } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { silentLogger } from "@hangar/telemetry";
+import { Policy, type HangarAccess } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { silentLogger } from "@islet/telemetry";
 import { assertionVerifier, startControl, type ControlServer } from "../../../packages/bundle/src/control/server.ts";
 import { applySnapshot, downloadSnapshot, takeSnapshot, uploadSnapshot } from "../../../packages/bundle/src/snapshot.ts";
 import { GatewayFileConfig } from "../../broker/src/config.ts";

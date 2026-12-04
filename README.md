@@ -327,7 +327,7 @@ file and its own environment, never a `.env` beside it. A provider the broker st
 script whose `#!` line runs bun, gets the same options; one started through a wrapper (`env bun …`, `sh -c …`)
 does not, so name `bun` or the script directly.
 
-Build the console (`bun run --filter @hangar/web build`) and the broker serves it at http://127.0.0.1:8080/.
+Build the console (`bun run --filter @islet/web build`) and the broker serves it at http://127.0.0.1:8080/.
 
 ### Conformance
 

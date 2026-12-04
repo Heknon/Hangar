@@ -1,4 +1,4 @@
-import { HangarError, HelloResponse, PROTOCOL, type Environment, type EnvironmentCost, type PricingSource, type State } from "@hangar/protocol";
+import { HangarError, HelloResponse, PROTOCOL, type Environment, type EnvironmentCost, type PricingSource, type State } from "@islet/protocol";
 import type { BrokerClient } from "../broker.ts";
 import type { ApiEnvironment, Environments } from "../api.ts";
 import { isAvailable } from "../available.ts";

@@ -1,5 +1,5 @@
-import { resolveSpec } from "@hangar/core";
-import { inProcessClient } from "@hangar/provider-kit";
+import { resolveSpec } from "@islet/core";
+import { inProcessClient } from "@islet/provider-kit";
 import { kubernetesProvider } from "./src/index.ts";
 const config = { warmPools: { warm: { replicas: 1 } }, kubeconfig: "/tmp/claude-0/ns-admin.kubeconfig", namespace: "hangar-test", bundleImage: "hangar-bundle:dev", networkProfiles: { open: { egress: ["0.0.0.0/0"] } }, defaultNetworkProfile: "open", gateway: { podSelector: { "app.kubernetes.io/name": "hangar-gateway" } } };
 const c = inProcessClient(kubernetesProvider({ config }));

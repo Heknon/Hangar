@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import type { ConsoleSession } from "@hangar/protocol";
+import type { ConsoleSession } from "@islet/protocol";
 import { testBroker, TOKENS } from "../testkit.ts";
 
 /**

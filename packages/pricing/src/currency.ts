@@ -1,4 +1,4 @@
-import { type Estimate, type ExchangeRatesView, HangarError } from "@hangar/protocol";
+import { type Estimate, type ExchangeRatesView, HangarError } from "@islet/protocol";
 
 /**
  * Currencies (next.md section 10): Hangar stores and computes every amount in US dollars. A price sheet in another

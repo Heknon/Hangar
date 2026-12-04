@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
-import { resolveSpec } from "@hangar/core";
-import { inProcessClient } from "@hangar/provider-kit";
-import type { ResolvedSpec, VerbRequest } from "@hangar/protocol";
+import { resolveSpec } from "@islet/core";
+import { inProcessClient } from "@islet/provider-kit";
+import type { ResolvedSpec, VerbRequest } from "@islet/protocol";
 import { FakeKubeApi } from "./fake-api.ts";
 import { kubernetesProvider } from "./index.ts";
 import { kubeClient, type KubeObject } from "./kube.ts";

@@ -1,4 +1,4 @@
-import { CONTROL_RUNTIME, parseRuntimeRef, type RuntimeRequest } from "@hangar/protocol";
+import { CONTROL_RUNTIME, parseRuntimeRef, type RuntimeRequest } from "@islet/protocol";
 
 /** What runs besides control when no layer of the spec names runtimes. */
 export const DEFAULT_RUNTIMES: readonly string[] = ["agents"];

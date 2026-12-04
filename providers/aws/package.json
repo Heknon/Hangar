@@ -1,5 +1,5 @@
 {
-  "name": "@hangar/provider-aws",
+  "name": "@islet/provider-aws",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -10,18 +10,18 @@
     "./testing": "./src/testing.ts"
   },
   "dependencies": {
-    "@hangar/aws": "workspace:*",
-    "@hangar/core": "workspace:*",
-    "@hangar/pricing": "workspace:*",
-    "@hangar/protocol": "workspace:*",
-    "@hangar/provider-docker": "workspace:*",
-    "@hangar/provider-kit": "workspace:*",
-    "@hangar/telemetry": "workspace:*",
-    "@hangar/vm": "workspace:*",
+    "@islet/aws": "workspace:*",
+    "@islet/core": "workspace:*",
+    "@islet/pricing": "workspace:*",
+    "@islet/protocol": "workspace:*",
+    "@islet/provider-docker": "workspace:*",
+    "@islet/provider-kit": "workspace:*",
+    "@islet/telemetry": "workspace:*",
+    "@islet/vm": "workspace:*",
     "zod": "^4.1.12"
   },
   "devDependencies": {
-    "@hangar/bundle": "workspace:*",
-    "@hangar/provider-memory": "workspace:*"
+    "@islet/bundle": "workspace:*",
+    "@islet/provider-memory": "workspace:*"
   }
 }

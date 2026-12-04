@@ -2,7 +2,7 @@
  * The landing page's console screenshot (apps/site/assets/console-{light,dark}.png), taken from the real console
  * against apps/web's mock broker and its demo data, so the page shows the console as it is:
  *
- *   bun run --filter @hangar/web dev:mock              in one terminal (the console on :5173)
+ *   bun run --filter @islet/web dev:mock              in one terminal (the console on :5173)
  *   bun apps/site/scripts/console-shot.ts [url]        in another
  *
  * It needs Playwright with Chromium, which the workspace does not install: put it where Node resolution finds it,

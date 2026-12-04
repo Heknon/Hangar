@@ -1,5 +1,5 @@
-import { runCli, serveProvider } from "@hangar/provider-kit";
-import { createLogger } from "@hangar/telemetry";
+import { runCli, serveProvider } from "@islet/provider-kit";
+import { createLogger } from "@islet/telemetry";
 import { configFromArgs, dockerProvider } from "./index.ts";
 
 /** `hangar provider serve docker [options] <verb>`: one verb over the CLI transport, or `--serve <port>` for HTTP. */

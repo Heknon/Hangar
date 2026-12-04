@@ -14,10 +14,10 @@ import {
   type ZoneCredentials,
   type ZoneKindInfo,
   type VerbResponse,
-} from "@hangar/protocol";
-import { canApprove, parseSize, decideExtend, decideZone, matchZoneRule, mayDecide, zoneRuleByName, type CountedZone, type ZoneContext, type ZoneDecision } from "@hangar/core";
-import type { ProviderClient } from "@hangar/provider-kit";
-import type { Logger } from "@hangar/telemetry";
+} from "@islet/protocol";
+import { canApprove, parseSize, decideExtend, decideZone, matchZoneRule, mayDecide, zoneRuleByName, type CountedZone, type ZoneContext, type ZoneDecision } from "@islet/core";
+import type { ProviderClient } from "@islet/provider-kit";
+import type { Logger } from "@islet/telemetry";
 import type { Principal } from "./auth.ts";
 import type { EnvRow, Store, ZoneRequestRow, ZoneRow } from "./store.ts";
 

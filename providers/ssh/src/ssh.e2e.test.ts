@@ -4,13 +4,13 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
-import { resolveSpec } from "@hangar/core";
-import { cliClient, inProcessClient, runConformance, runContractConformance, runCrossProviderConformance, waitForState } from "@hangar/provider-kit";
+import { resolveSpec } from "@islet/core";
+import { cliClient, inProcessClient, runConformance, runContractConformance, runCrossProviderConformance, waitForState } from "@islet/provider-kit";
 import { memoryProvider } from "../../memory/src/index.ts";
 import { buildBundle } from "../../../packages/bundle/src/build.ts";
-import type { VerbResponse } from "@hangar/protocol";
+import type { VerbResponse } from "@islet/protocol";
 import { parseEnvId, sshProvider, type SshConfigInput } from "./index.ts";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 
 const dockerAvailable = spawnSync("docker", ["info", "--format", "{{.ServerVersion}}"], { encoding: "utf8" }).status === 0;
 if (!dockerAvailable) console.warn("skipping ssh provider e2e tests: `docker info` failed (no docker daemon)");

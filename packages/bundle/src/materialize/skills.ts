@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 import { pullOci, type OciRef } from "./oci.ts";
 
 export type SkillSource =

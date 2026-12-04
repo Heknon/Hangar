@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { Policy, type CostReport } from "@hangar/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { Policy, type CostReport } from "@islet/protocol";
 import { testBroker, testPolicy, TOKENS } from "../../../broker/src/testkit.ts";
 import { cli } from "../test-helpers.ts";
 import * as costCommand from "./cost.ts";

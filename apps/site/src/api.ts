@@ -191,7 +191,7 @@ function samples(spec: OpenApi, path: string, method: string, op: Operation): Ra
   if (query.length) tsArgs.push(`query: { ${query.map((q) => `${q.name}: "<${q.name}>"`).join(", ")} }`);
   if (body !== undefined) tsArgs.push(`body: ${json.replace(/\n/g, "\n  ")}`);
   const tsCall = `${ndjson ? "for await (const event of hangar.stream" : "await hangar.call"}("${op.operationId}"${tsArgs.length ? `, {\n  ${tsArgs.join(",\n  ")},\n}` : ""})${ndjson ? ") console.log(event);" : ";"}`;
-  const ts = `import { Hangar } from "@hangar/sdk";\n\nconst hangar = new Hangar({ url: process.env.HANGAR_URL!, token: process.env.HANGAR_TOKEN });\n${ndjson ? tsCall : `const answer = ${tsCall}`}`;
+  const ts = `import { Hangar } from "@islet/sdk";\n\nconst hangar = new Hangar({ url: process.env.HANGAR_URL!, token: process.env.HANGAR_TOKEN });\n${ndjson ? tsCall : `const answer = ${tsCall}`}`;
 
   const pyArgs: string[] = [];
   if (params.length) pyArgs.push(`params={${params.map((p) => `"${p.name}": "<${p.name}>"`).join(", ")}}`);

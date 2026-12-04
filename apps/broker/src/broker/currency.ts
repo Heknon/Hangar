@@ -1,7 +1,7 @@
-import { CurrencyView, DisplayCurrencyRequest, HangarError } from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
-import { BASE_CURRENCY, ecbRates, fixedRates, type ExchangeRates } from "@hangar/pricing";
-import type { Logger } from "@hangar/telemetry";
+import { CurrencyView, DisplayCurrencyRequest, HangarError } from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
+import { BASE_CURRENCY, ecbRates, fixedRates, type ExchangeRates } from "@islet/pricing";
+import type { Logger } from "@islet/telemetry";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import type { BrokerConfig } from "../config.ts";

@@ -1,4 +1,4 @@
-import { OPTIONAL_FIELDS, PORTABLE_REGION, REQUIRED_FIELDS, type Arch, type Capabilities, type Capacity, type Placement, type Spec, type UnmetField } from "@hangar/protocol";
+import { OPTIONAL_FIELDS, PORTABLE_REGION, REQUIRED_FIELDS, type Arch, type Capabilities, type Capacity, type Placement, type Spec, type UnmetField } from "@islet/protocol";
 import { chosenRuntimes } from "./runtimes.ts";
 import { parseSize } from "./util.ts";
 

@@ -32,7 +32,7 @@ afterAll(async () => {
 
 const client = (token = TOKENS.alice) => new Hangar({ url: `${broker.url}/`, token });
 
-describe("@hangar/sdk", () => {
+describe("@islet/sdk", () => {
   it("creates, lists page by page, waits for, renames, pauses, resumes and deletes environments", async () => {
     const hangar = client();
     expect((await hangar.me()).id).toBe("alice");

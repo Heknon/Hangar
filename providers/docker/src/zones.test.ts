@@ -2,10 +2,10 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { parse } from "yaml";
 import { describe, expect, it } from "bun:test";
-import { inProcessClient } from "@hangar/provider-kit";
+import { inProcessClient } from "@islet/provider-kit";
 import { dockerProvider } from "./index.ts";
 import { prepareCompose } from "./zones.ts";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 
 const zone = { zoneId: "z-abc", envId: "env-1", network: "hangar-z-abc", cpus: 2, memory: "1gb" };
 

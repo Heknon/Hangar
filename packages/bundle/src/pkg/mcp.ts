@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline";
-import { Ecosystem } from "@hangar/protocol";
+import { Ecosystem } from "@islet/protocol";
 import { z } from "zod";
 
 /** The MCP tools hangar package serves; `call` gets validated arguments and returns JSON-able results. */

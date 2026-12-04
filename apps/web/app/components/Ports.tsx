@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { CONTROL_PORT, type ExposedPort, type PreviewLink } from "@hangar/protocol";
+import { CONTROL_PORT, type ExposedPort, type PreviewLink } from "@islet/protocol";
 import { api, describeError } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";

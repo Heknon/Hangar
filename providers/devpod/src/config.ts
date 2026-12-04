@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 
 export const DevpodConfig = z.strictObject({
   /** The devpod CLI, e.g. "devpod" or ["/usr/local/bin/devpod"]. */

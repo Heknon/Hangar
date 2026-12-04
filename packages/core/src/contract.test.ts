@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { Verbs, type Capabilities, type Spec } from "@hangar/protocol";
+import { Verbs, type Capabilities, type Spec } from "@islet/protocol";
 import { isPortableRegion, pickRegion, placementFor, unmetFields } from "./contract.ts";
 
 const capabilities = (extra: Record<string, unknown> = {}): Capabilities =>

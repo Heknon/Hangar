@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { ConnectionOptions } from "node:tls";
 import { Client, InvalidCredentialsError, SizeLimitExceededError, type Entry } from "ldapts";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 import type { LdapConfig } from "../config.ts";
 
 export interface PasswordIdentity {

@@ -1,7 +1,7 @@
-import { DOCKER, diskHelper, engineSetup, heredoc } from "@hangar/vm";
+import { DOCKER, diskHelper, engineSetup, heredoc } from "@islet/vm";
 
 /**
- * What runs on a server. User data installs the container engine (rootless Podman, @hangar/vm), locks SSH down to
+ * What runs on a server. User data installs the container engine (rootless Podman, @islet/vm), locks SSH down to
  * Hangar's helpers, and proves the server's host key (keys.ts). It carries no inputs, secrets, owner or spec: one
  * enrollment nonce, worthless once the provider pinned the key. The bundle comes as the docker provider's bundle
  * image, pulled over the engine; everything an environment needs reaches it later over SSH, secrets on stdin.

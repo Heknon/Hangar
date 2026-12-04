@@ -2,9 +2,9 @@ import { accessSync, constants, createReadStream, fstatSync, mkdirSync, openSync
 import { dirname, join, normalize } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 import { OutboundRefused } from "./outbound.ts";
-import { type AwsCredentials, awsEncode as encode, sha256Hex, signRequest } from "@hangar/aws";
+import { type AwsCredentials, awsEncode as encode, sha256Hex, signRequest } from "@islet/aws";
 
 /** An archive as it is read: `size` when the store knows it up front. */
 export interface ArchiveStream {

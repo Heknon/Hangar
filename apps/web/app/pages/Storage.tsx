@@ -1,5 +1,5 @@
 import { useId, useMemo, useState, type FormEvent } from "react";
-import { sortStorage, State, type Org, type StorageItem, type StorageQuota, type StorageSort, type StoreInput, type StoreTestResult, type StoreUpdate, type StoreView } from "@hangar/protocol";
+import { sortStorage, State, type Org, type StorageItem, type StorageQuota, type StorageSort, type StoreInput, type StoreTestResult, type StoreUpdate, type StoreView } from "@islet/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";

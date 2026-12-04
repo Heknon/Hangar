@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { HangarError, WellKnown } from "@hangar/protocol";
+import { HangarError, WellKnown } from "@islet/protocol";
 import type { InstanceEntry } from "./config.ts";
 
 const trim = (url: string) => url.replace(/\/+$/, "");

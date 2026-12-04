@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
-import { HangarError, zoneLabels, type ParsedRequest, type VerbResponseInput, computeSize, type ComputeSize, type ZoneSize, type ZoneTarget } from "@hangar/protocol";
-import { parseSize } from "@hangar/core";
+import { HangarError, zoneLabels, type ParsedRequest, type VerbResponseInput, computeSize, type ComputeSize, type ZoneSize, type ZoneTarget } from "@islet/protocol";
+import { parseSize } from "@islet/core";
 import type { KubernetesConfig } from "./config.ts";
 import type { KubeClient, KubeObject } from "./kube.ts";
 import { LABEL, objectName, ownerHash, paths } from "./manifests.ts";

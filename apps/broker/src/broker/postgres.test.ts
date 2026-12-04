@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type StorageUsage } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { Policy, type Environment, type StorageUsage } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startFakeIdp } from "../fake-idp.ts";
 import { startBroker } from "../server.ts";
 import { api, removeContainers, startPostgresContainer, tempDir, testConfig, testPolicy, testTemplates, TOKENS } from "../testkit.ts";

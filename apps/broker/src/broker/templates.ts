@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Template } from "@hangar/protocol";
-import { parseSpecText } from "@hangar/core";
+import type { Template } from "@islet/protocol";
+import { parseSpecText } from "@islet/core";
 
 /** A shared (operator) template; `source` is the file text when it came from disk. */
 export type SharedTemplate = Template & { source?: string };

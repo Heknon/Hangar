@@ -1,4 +1,4 @@
-import { HangarError, PROTOCOL, type ParsedRequest, type VerbResponseInput, type ZoneKindInfo, type ZoneVerb } from "@hangar/protocol";
+import { HangarError, PROTOCOL, type ParsedRequest, type VerbResponseInput, type ZoneKindInfo, type ZoneVerb } from "@islet/protocol";
 import { defineProvider, type Provider } from "./provider.ts";
 
 type MaybePromise<T> = T | Promise<T>;

@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 
 /**
  * The lifecycle lease a piece of work holds (next.md section 5; `Broker.#withLease`), carried with the work

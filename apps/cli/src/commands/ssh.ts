@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { ConnectResponse, HangarError, type SshEndpoint } from "@hangar/protocol";
+import { ConnectResponse, HangarError, type SshEndpoint } from "@islet/protocol";
 import { parse, positionals, splitCommand, splitDashDash } from "../args.ts";
 import type { BrokerClient } from "../broker.ts";
 import { json, next, UsageError, type Ctx } from "../io.ts";

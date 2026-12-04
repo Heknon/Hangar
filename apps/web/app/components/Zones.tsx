@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Zone, ZoneApp, ZoneCeiling } from "@hangar/protocol";
+import type { Zone, ZoneApp, ZoneCeiling } from "@islet/protocol";
 import { api } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";

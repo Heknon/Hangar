@@ -1,4 +1,4 @@
-import type { ConsoleSession, Me } from "@hangar/protocol";
+import type { ConsoleSession, Me } from "@islet/protocol";
 
 /**
  * The console's session. The session itself is an HttpOnly cookie the broker sets, which no script on the

@@ -74,7 +74,7 @@ X-Hangar-Signature: t=1763630042,v1=5f2b9c...
 The SDKs do all three:
 
 ```ts
-import { verifyWebhook } from "@hangar/sdk";
+import { verifyWebhook } from "@islet/sdk";
 
 const event = verifyWebhook({ secret: process.env.HANGAR_WEBHOOK_SECRET!, signature: request.headers.get("x-hangar-signature"), body: await request.text() });
 ```

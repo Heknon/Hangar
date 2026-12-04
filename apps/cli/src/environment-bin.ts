@@ -3,7 +3,7 @@
  * server, gateway, provider and airgap, compiled into the bundle's platform/linux-<arch>/hangar. The bundle's
  * bin/hangar starts it, and as the container's entrypoint (`hangar environment boot`) it runs init.
  */
-import { restoreImageEnv } from "@hangar/bundle/image-env";
+import { restoreImageEnv } from "@islet/bundle/image-env";
 import { environmentTree } from "./commands/index.ts";
 import { processCtx, run } from "./main.ts";
 

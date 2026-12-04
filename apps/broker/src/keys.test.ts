@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "bun:test";
-import { pseudonym, telemetryKeyConfigured } from "@hangar/telemetry";
-import { capturingLogger, forgetTelemetryKey } from "@hangar/telemetry/testing";
+import { pseudonym, telemetryKeyConfigured } from "@islet/telemetry";
+import { capturingLogger, forgetTelemetryKey } from "@islet/telemetry/testing";
 import { GatewayFileConfig } from "./config.ts";
 import { startGateway } from "./server.ts";
 import { GATEWAY_SECRET, testBroker } from "./testkit.ts";
@@ -14,7 +14,7 @@ beforeAll(() => forgetTelemetryKey());
 describe("telemetry keys", () => {
   it("a gateway without telemetry.hashKey that cannot ask the broker says its pseudonyms will not match the broker's", async () => {
     // Forgetting the key is a test helper only: the package itself offers no way to drop a configured key.
-    expect(Object.keys(await import("@hangar/telemetry"))).not.toContain("forgetTelemetryKey");
+    expect(Object.keys(await import("@islet/telemetry"))).not.toContain("forgetTelemetryKey");
     expect(telemetryKeyConfigured()).toBe(false);
     const logger = capturingLogger("hangar-gateway");
     const gateway = await startGateway(gatewayConfig(), { logger });

@@ -1,4 +1,4 @@
-import type { ProviderKindView, ProviderTestResult, ProviderView } from "@hangar/protocol";
+import type { ProviderKindView, ProviderTestResult, ProviderView } from "@islet/protocol";
 import { useState } from "react";
 import { api } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";

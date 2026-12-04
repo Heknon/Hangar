@@ -1,8 +1,8 @@
 import { createHmac } from "node:crypto";
 import { parseArgs } from "node:util";
-import { runCli, serveProvider } from "@hangar/provider-kit";
-import { createLogger } from "@hangar/telemetry";
-import { detached, LASTING, workerLogPath as vmWorkerLogPath } from "@hangar/vm";
+import { runCli, serveProvider } from "@islet/provider-kit";
+import { createLogger } from "@islet/telemetry";
+import { detached, LASTING, workerLogPath as vmWorkerLogPath } from "@islet/vm";
 import type { HetznerConfigInput } from "./config.ts";
 import { hetznerProvider } from "./index.ts";
 

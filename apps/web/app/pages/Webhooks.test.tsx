@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, mock } from "bun:test";
-import { WEBHOOK_EVENTS, type Webhook, type WebhookDelivery } from "@hangar/protocol";
+import { WEBHOOK_EVENTS, type Webhook, type WebhookDelivery } from "@islet/protocol";
 import { createClient } from "../lib/api.ts";
 import { DeliveryList, EVENT_GROUPS, PausedNotice, WebhookTable, deliveryOutcome } from "./Webhooks.tsx";
 

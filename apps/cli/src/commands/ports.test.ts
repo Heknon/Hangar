@@ -4,9 +4,9 @@ import { connect, createServer, type AddressInfo, type Server as NetServer } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { silentLogger } from "@hangar/telemetry";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { silentLogger } from "@islet/telemetry";
 import { assertionVerifier, startControl, type ControlServer } from "../../../../packages/bundle/src/control/server.ts";
 import { GatewayFileConfig } from "../../../broker/src/config.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../../../broker/src/server.ts";

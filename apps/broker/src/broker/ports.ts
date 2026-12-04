@@ -13,9 +13,9 @@ import {
   type PortVisibility,
   type PreviewLink,
   type PreviewLinkInfo,
-} from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
-import { addSecrets } from "@hangar/telemetry";
+} from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
+import { addSecrets } from "@islet/telemetry";
 import type { Db } from "./db.ts";
 import { sha256Hex } from "./secretbox.ts";
 

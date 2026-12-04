@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { CONTROL_RUNTIME, HangarError, type Capabilities, type ResolvedSpec, type RuntimeRequest, type WsEndpoint } from "@hangar/protocol";
-import { parseSize, specHash } from "@hangar/core";
+import { CONTROL_RUNTIME, HangarError, type Capabilities, type ResolvedSpec, type RuntimeRequest, type WsEndpoint } from "@islet/protocol";
+import { parseSize, specHash } from "@islet/core";
 import { waitForState, type ProviderClient } from "./client.ts";
 import type { ConformanceResult } from "./conformance.ts";
 import type { ContractExec } from "./contract-conformance.ts";

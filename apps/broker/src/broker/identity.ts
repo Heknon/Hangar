@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK, SignJWT, type CryptoKey, type JWK } from "jose";
-import { IDENTITY_JWKS_PATH, IDENTITY_TOKEN_TTL_SECONDS, type IdentityClaims, type OpenIdConfiguration } from "@hangar/protocol";
+import { IDENTITY_JWKS_PATH, IDENTITY_TOKEN_TTL_SECONDS, type IdentityClaims, type OpenIdConfiguration } from "@islet/protocol";
 import type { KmsSigner } from "./identity-kms.ts";
 import type { Store } from "./store.ts";
 

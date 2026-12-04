@@ -1,4 +1,4 @@
-import { HangarError, type PauseDescriptor, type PauseLevel } from "@hangar/protocol";
+import { HangarError, type PauseDescriptor, type PauseLevel } from "@islet/protocol";
 
 /**
  * The level a provider's `pause` goes to: the one asked for, which must be one it describes, or else its

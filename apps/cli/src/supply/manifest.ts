@@ -1,6 +1,6 @@
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { parseOrThrow } from "@hangar/core";
+import { parseOrThrow } from "@islet/core";
 
 export const Sha256Digest = z.string().regex(/^sha256:[0-9a-f]{64}$/, "expected a digest like sha256:<64 hex characters>");
 const Hex = z.string().regex(/^[0-9a-f]{64}$/);

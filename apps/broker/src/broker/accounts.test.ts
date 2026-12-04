@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { HangarError, type ApiToken, type LoginResponse, type Me } from "@hangar/protocol";
+import { HangarError, type ApiToken, type LoginResponse, type Me } from "@islet/protocol";
 import { readAudit, tempDir, testBroker, testConfig, TOKENS } from "../testkit.ts";
 import type { IncomingMessage } from "node:http";
 import { LoginLimiter, safeReturnPath } from "./accounts.ts";

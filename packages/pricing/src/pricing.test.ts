@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { Estimate, RateCard, type PauseDescriptor, type Spec } from "@hangar/protocol";
+import { Estimate, RateCard, type PauseDescriptor, type Spec } from "@islet/protocol";
 import { accrued, BUNDLED, BUNDLED_LABEL, bundledSheet, cloudEstimate, convert, ECB_DAILY_URL, ecbRates, estimateInBase, fakeLivePricing, fixedRates, httpLivePricing, intervalAmount, levelCosts, monthBounds, parseEcbRates, rateCardEstimate, sizeOf } from "./index.ts";
 import { startPriceServer } from "./testing.ts";
 

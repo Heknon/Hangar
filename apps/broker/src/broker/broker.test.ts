@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { decodeJwt } from "jose";
-import type { ConnectResponse, Environment, HelloResponse, Spec, Template, VerbRequest } from "@hangar/protocol";
-import { cliClient, inProcessClient, type ProviderClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import type { ConnectResponse, Environment, HelloResponse, Spec, Template, VerbRequest } from "@islet/protocol";
+import { cliClient, inProcessClient, type ProviderClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { api, fakeRepoReader, principal, readAudit, readEvents, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS, type ApiBody, shareEnv } from "../testkit.ts";
 import { join } from "node:path";

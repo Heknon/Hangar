@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { ErrorBody, HangarError, IDENTITY_DEFAULT_AUDIENCE, IdentityAudience, IdentityTokenResponse } from "@hangar/protocol";
+import { ErrorBody, HangarError, IDENTITY_DEFAULT_AUDIENCE, IdentityAudience, IdentityTokenResponse } from "@islet/protocol";
 import { bundlePaths } from "./paths.ts";
 
 /**

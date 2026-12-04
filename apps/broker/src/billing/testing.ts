@@ -1,8 +1,8 @@
 import { expect } from "bun:test";
-import { Policy, type BillingRedirect, type BillingView, type Environment, type Template, type VerbRequest } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import type { Logger } from "@hangar/telemetry";
+import { Policy, type BillingRedirect, type BillingView, type Environment, type Template, type VerbRequest } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import type { Logger } from "@islet/telemetry";
 import type { Db } from "../broker/db.ts";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { api, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";

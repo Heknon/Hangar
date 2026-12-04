@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { HangarError, PROTOCOL, ZoneCredentials, type ZoneSize } from "@hangar/protocol";
+import { HangarError, PROTOCOL, ZoneCredentials, type ZoneSize } from "@islet/protocol";
 import type { ProviderClient } from "./client.ts";
 import type { ConformanceResult } from "./conformance.ts";
 

@@ -1,5 +1,5 @@
-import { HangarError, type ControlExit } from "@hangar/protocol";
-import type { ControlConnection } from "@hangar/core";
+import { HangarError, type ControlExit } from "@islet/protocol";
+import type { ControlConnection } from "@islet/core";
 import { parse, positionals } from "../args.ts";
 import { clientFor, environments } from "../api.ts";
 import type { Command } from "../registry.ts";

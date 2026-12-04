@@ -6,7 +6,7 @@ Neither client is on a package registry yet. Install them from a checkout of the
 
 ## TypeScript
 
-The TypeScript client is `@hangar/sdk` in `packages/sdk`. It is TypeScript source with no dependencies. Bun runs it as it is; Node needs a TypeScript loader.
+The TypeScript client is `@islet/sdk` in `packages/sdk`. It is TypeScript source with no dependencies. Bun runs it as it is; Node needs a TypeScript loader.
 
 ```sh
 bun add /path/to/Hangar/packages/sdk
@@ -15,7 +15,7 @@ bun add /path/to/Hangar/packages/sdk
 Create a client with your broker's URL and an API token from `hangar token create`:
 
 ```ts
-import { Hangar } from "@hangar/sdk";
+import { Hangar } from "@islet/sdk";
 
 const hangar = new Hangar({ url: "https://hangar.example.com", token: process.env.HANGAR_TOKEN });
 

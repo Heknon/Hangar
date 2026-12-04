@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BillingConflict, capabilityLabel, parseRuntimeRef, ProbeResult, ProviderTestResult, ProviderView } from "@hangar/protocol";
+import { BillingConflict, capabilityLabel, parseRuntimeRef, ProbeResult, ProviderTestResult, ProviderView } from "@islet/protocol";
 import { clientFor } from "../api.ts";
 import { parse, parseSeconds, positionals, splitDashDash } from "../args.ts";
 import { interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
@@ -108,8 +108,8 @@ async function providerTest(argv: string[], ctx: Ctx): Promise<number> {
   );
   positionals(rest, [], providerTestUsage);
   if (!after?.length) throw new UsageError("missing the provider command after --", providerTestUsage);
-  const { resolveSpec } = await import("@hangar/core");
-  const { cliClient, runConformance } = await import("@hangar/provider-kit");
+  const { resolveSpec } = await import("@islet/core");
+  const { cliClient, runConformance } = await import("@islet/provider-kit");
   const { spec } = resolveSpec({ defaults: { image: values.image ?? "alpine:3.20" } });
   const results = await runConformance(cliClient(after, { env: ctx.env as NodeJS.ProcessEnv }), {
     spec,

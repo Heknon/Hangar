@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Capacity, HangarError, Region } from "@hangar/protocol";
+import { Capacity, HangarError, Region } from "@islet/protocol";
 
 /**
  * An AWS region in Hangar's portable words (next.md section 9, "Placement"): what a spec's `region: eu-de` means

@@ -8,7 +8,7 @@
  * SSM agent (as a snap), python3, openssl 3 and cloud-init, and runs user data as root once at first boot; an EBS
  * volume on a Nitro instance shows up as /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol<id without the dash>.
  */
-import { DOCKER, diskHelper, engineSetup, heredoc, metadataRules } from "@hangar/vm";
+import { DOCKER, diskHelper, engineSetup, heredoc, metadataRules } from "@islet/vm";
 
 export { DOCKER };
 
@@ -149,7 +149,7 @@ main(sys.argv[1:])
 `;
 
 /**
- * hangar-disk (@hangar/vm's diskHelper) for EBS: a Nitro instance shows the volume as an NVMe device whose serial
+ * hangar-disk (@islet/vm's diskHelper) for EBS: a Nitro instance shows the volume as an NVMe device whose serial
  * is the volume id without its dash; a Xen one as the name it was attached as.
  */
 export const DISK = diskHelper({
@@ -171,7 +171,7 @@ const METADATA = { ip: ["169.254.169.254"], ip6: ["fd00:ec2::254"] };
 
 /**
  * The instance metadata service hands out the instance role's credentials to whoever asks from the instance; the
- * SSM agent (root) keeps it, environments do not (@hangar/vm's metadataRules).
+ * SSM agent (root) keeps it, environments do not (@islet/vm's metadataRules).
  */
 export const imdsRules = (uids: string): string => metadataRules(uids, METADATA);
 

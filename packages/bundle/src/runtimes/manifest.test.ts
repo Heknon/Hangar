@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { CONTROL_PORT } from "@hangar/protocol";
+import { CONTROL_PORT } from "@islet/protocol";
 import { loadRuntimes, resolveRuntimes } from "./manifest.ts";
 import { satisfies } from "./semver.ts";
 import { runtimeEnv } from "./supervisor.ts";

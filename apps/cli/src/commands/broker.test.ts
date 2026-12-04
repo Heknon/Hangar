@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ServerResponse } from "node:http";
 import { afterEach, describe, expect, it } from "bun:test";
-import type { Environment, PauseDescriptor } from "@hangar/protocol";
+import type { Environment, PauseDescriptor } from "@islet/protocol";
 import { loadConfig, saveConfig } from "../config.ts";
 import { cli, environment, sendError, sendJson, serve, tempDir, type RecordedRequest } from "../test-helpers.ts";
 

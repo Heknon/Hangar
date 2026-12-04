@@ -1,8 +1,8 @@
 import { createHash, createPublicKey } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { exportJWK, type JWK } from "jose";
-import { type AwsClient, type AwsCredentials, type Transport } from "@hangar/aws";
-import { webIdentityCredentials } from "@hangar/provider-aws";
+import { type AwsClient, type AwsCredentials, type Transport } from "@islet/aws";
+import { webIdentityCredentials } from "@islet/provider-aws";
 import { allowList, checkedRequest } from "./outbound.ts";
 
 /**

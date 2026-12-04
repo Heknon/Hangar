@@ -1,4 +1,4 @@
-import { HangarError, type BillingConflict, type BillingInvoice, type BillingRedirect, type BillingView, type PlanFeature, type PlanQuota } from "@hangar/protocol";
+import { HangarError, type BillingConflict, type BillingInvoice, type BillingRedirect, type BillingView, type PlanFeature, type PlanQuota } from "@islet/protocol";
 import type { Principal } from "./auth.ts";
 
 /**

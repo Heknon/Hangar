@@ -1,10 +1,10 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
-import { HangarError, Policy, type Template } from "@hangar/protocol";
-import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { silentLogger } from "@hangar/telemetry";
+import { HangarError, Policy, type Template } from "@islet/protocol";
+import { inProcessClient, type ProviderClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { silentLogger } from "@islet/telemetry";
 import { runtimesFromBundle } from "../config.ts";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { principal, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates } from "../testkit.ts";

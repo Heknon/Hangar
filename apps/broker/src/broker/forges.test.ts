@@ -3,11 +3,11 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { text } from "node:stream/consumers";
 import { afterEach, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type EnvironmentForgeToken, type ForgeView, type VerbRequest } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { Policy, type Environment, type EnvironmentForgeToken, type ForgeView, type VerbRequest } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { fakeRepoReader, readAudit, spyClient, testBroker, testPolicy, TOKENS } from "../testkit.ts";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 
 type Items<T> = { items: T[] };
 

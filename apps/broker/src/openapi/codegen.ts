@@ -1,6 +1,6 @@
 /**
  * The SDKs' generated code, from the OpenAPI document alone (never from the broker's own types): TypeScript types and
- * an operation table for @hangar/sdk, TypedDicts and an operation table for the Python SDK, and Go structs and
+ * an operation table for @islet/sdk, TypedDicts and an operation table for the Python SDK, and Go structs and
  * operation constants for the Terraform provider's client. `generate.ts` writes them; the drift test checks them.
  */
 

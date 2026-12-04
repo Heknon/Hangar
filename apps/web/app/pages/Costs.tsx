@@ -1,5 +1,5 @@
 import { Fragment, useId, useState, type FormEvent } from "react";
-import { CostMonth, type BudgetKind, type BudgetStatus, type CostLine, type CostReport } from "@hangar/protocol";
+import { CostMonth, type BudgetKind, type BudgetStatus, type CostLine, type CostReport } from "@islet/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { monthName, recentMonths } from "../lib/format.ts";
 import { CurrencyProvider, useCurrency, useMoney } from "../lib/currency.tsx";
@@ -12,7 +12,7 @@ import { Button, Checkbox, Empty, ErrorState, Field, Loading, PageHeader, Segmen
 
 /** The most a budget can be: the API's limit. */
 const MAX_BUDGET = 1e9;
-import type { State } from "@hangar/protocol";
+import type { State } from "@islet/protocol";
 
 type GroupBy = "environment" | "provider" | "template" | "person";
 

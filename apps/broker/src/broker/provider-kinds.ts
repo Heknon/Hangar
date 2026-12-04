@@ -1,10 +1,10 @@
-import type { Logger } from "@hangar/telemetry";
+import type { Logger } from "@islet/telemetry";
 import { X509Certificate } from "node:crypto";
 import { parse as parseYaml } from "yaml";
-import { ClusterAuth, fieldShown, HangarError, KubernetesProviderSettings, type ProviderFormField, type ProviderKindView, type ProviderTestResult } from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
-import type { Provider } from "@hangar/provider-kit";
-import { clusterRoleYaml, kubeAuthFromValues, kubernetesProvider, OPENSHIFT_DEFAULTS, permissionViews, roleYaml, type KubeAuth, type KubeClient } from "@hangar/provider-kubernetes";
+import { ClusterAuth, fieldShown, HangarError, KubernetesProviderSettings, type ProviderFormField, type ProviderKindView, type ProviderTestResult } from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
+import type { Provider } from "@islet/provider-kit";
+import { clusterRoleYaml, kubeAuthFromValues, kubernetesProvider, OPENSHIFT_DEFAULTS, permissionViews, roleYaml, type KubeAuth, type KubeClient } from "@islet/provider-kubernetes";
 import type { BrokerConfig } from "../config.ts";
 import { awsKind } from "./aws-kind.ts";
 import { hetznerKind } from "./hetzner-kind.ts";

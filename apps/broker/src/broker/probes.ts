@@ -1,5 +1,5 @@
-import { HangarError, ProbeResult, type Capabilities, type DiskMethod, type ProbeCheck, type ProbeScope } from "@hangar/protocol";
-import { redactSecrets } from "@hangar/telemetry";
+import { HangarError, ProbeResult, type Capabilities, type DiskMethod, type ProbeCheck, type ProbeScope } from "@islet/protocol";
+import { redactSecrets } from "@islet/telemetry";
 import type { Db, Row } from "./db.ts";
 import type { ProviderScope } from "./store.ts";
 

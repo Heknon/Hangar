@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { HangarError, PROTOCOL, type ResolvedSpec, type RuntimeRequest, type VerbResponse } from "@hangar/protocol";
-import { specHash } from "@hangar/core";
+import { HangarError, PROTOCOL, type ResolvedSpec, type RuntimeRequest, type VerbResponse } from "@islet/protocol";
+import { specHash } from "@islet/core";
 import { waitForState, type ProviderClient } from "./client.ts";
 
 export interface ConformanceOptions {

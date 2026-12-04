@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { CreateOrgRequest, HangarError, OrgMemberRequest, type Org, type OrgRole } from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
+import { CreateOrgRequest, HangarError, OrgMemberRequest, type Org, type OrgRole } from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import type { Store } from "./store.ts";

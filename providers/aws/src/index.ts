@@ -1,7 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
-import { type AwsClient, awsClient, type Transport, isAwsError } from "@hangar/aws";
-import { parseSize, placementFor } from "@hangar/core";
-import { AWS_SKUS, bundledSheet, cloudEstimate, type LivePricing, pickSku, sizeOf } from "@hangar/pricing";
+import { type AwsClient, awsClient, type Transport, isAwsError } from "@islet/aws";
+import { parseSize, placementFor } from "@islet/core";
+import { AWS_SKUS, bundledSheet, cloudEstimate, type LivePricing, pickSku, sizeOf } from "@islet/pricing";
 import {
   type Capabilities,
   type Capacity,
@@ -18,10 +18,10 @@ import {
   type RuntimeRequest,
   type Spec,
   Status,
-} from "@hangar/protocol";
-import { defineProvider, pauseLevel, type Provider, refuseSharedVolume, refuseUnmet } from "@hangar/provider-kit";
-import { dockerProvider } from "@hangar/provider-docker";
-import { createLogger, type Logger } from "@hangar/telemetry";
+} from "@islet/protocol";
+import { defineProvider, pauseLevel, type Provider, refuseSharedVolume, refuseUnmet } from "@islet/provider-kit";
+import { dockerProvider } from "@islet/provider-docker";
+import { createLogger, type Logger } from "@islet/telemetry";
 import { type AwsApi, awsApi, type CredentialSource, type Instance, roleCredentials, type Snapshot, type Volume, webIdentityCredentials } from "./api.ts";
 import { type AwsConfig, type AwsConfigInput, offeredRegions, parseConfig } from "./config.ts";
 import { awsLivePricing } from "./pricing.ts";

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { componentsScript, resolveSpec } from "@hangar/core";
-import { inProcessClient, runConformance } from "@hangar/provider-kit";
-import type { ResolvedSpec } from "@hangar/protocol";
+import { componentsScript, resolveSpec } from "@islet/core";
+import { inProcessClient, runConformance } from "@islet/provider-kit";
+import type { ResolvedSpec } from "@islet/protocol";
 import { parseConfig } from "./config.ts";
 import { FakeKubeApi } from "./fake-api.ts";
 import { kubernetesProvider } from "./index.ts";

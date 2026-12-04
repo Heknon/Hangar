@@ -1,4 +1,4 @@
-import { capabilityLabel, HangarError, SnapshotName, type ForkPlan, type Snapshot } from "@hangar/protocol";
+import { capabilityLabel, HangarError, SnapshotName, type ForkPlan, type Snapshot } from "@islet/protocol";
 import { clientFor, environments, type Environments } from "../api.ts";
 import { parse, parseSeconds, positionals } from "../args.ts";
 import { age, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";

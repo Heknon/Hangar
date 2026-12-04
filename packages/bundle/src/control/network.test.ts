@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey, type JWK } from "jose";
-import type { EnvironmentNetwork, EnvironmentPeer } from "@hangar/protocol";
+import type { EnvironmentNetwork, EnvironmentPeer } from "@islet/protocol";
 import { hostsLines, startNetworkAgent, withPeerBlock, type NetworkAgent } from "./network.ts";
 import { assertionVerifier, startControl, type ControlServer } from "./server.ts";
 
@@ -303,7 +303,7 @@ describe("environment networks between two control runtimes", () => {
     closed.destroy();
     // Not a member: B's runtime does not know C's key, so its handshake fails.
     const token = await sign(B, `env:${C}`);
-    const { openControl } = await import("@hangar/core");
+    const { openControl } = await import("@islet/core");
     const { generateKeys, Initiator } = await import("./noise.ts");
     const { helloFrame, peerPrologue } = await import("./peer.ts");
     let error = "";
@@ -364,7 +364,7 @@ describe("what a peer channel holds to", () => {
   }, 30_000);
 
   it("refuses to resume a channel for an environment taken out while its socket was down (T5)", async () => {
-    const { openControl } = await import("@hangar/core");
+    const { openControl } = await import("@islet/core");
     const { Initiator, keysFromPrivate } = await import("./noise.ts");
     const { helloFrame, peerPrologue, parseFrame, PeerStream } = await import("./peer.ts");
     await until("peers again", () => sides.get(B)!.agent.peers().length === 1);
@@ -439,7 +439,7 @@ describe("what a peer channel holds to", () => {
   it("drops nothing for an acknowledgement the path made up (T3)", async () => {
     const { generateKeys, Initiator, Responder } = await import("./noise.ts");
     const { PeerStream } = await import("./peer.ts");
-    const { PEER_FRAME } = await import("@hangar/protocol");
+    const { PEER_FRAME } = await import("@islet/protocol");
     const ki = generateKeys();
     const kr = generateKeys();
     const i = new Initiator({ s: ki, rs: kr.publicKey, prologue: Buffer.from("p") });

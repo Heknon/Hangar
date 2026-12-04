@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 import { sha256Bytes } from "./exec.ts";
 import { Descriptor, parseImageRef } from "./manifest.ts";
 

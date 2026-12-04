@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { HangarError } from "@hangar/protocol";
-import { addPersonal, scrubText, withContext } from "@hangar/telemetry";
+import { HangarError } from "@islet/protocol";
+import { addPersonal, scrubText, withContext } from "@islet/telemetry";
 import { parseInputs, personalNames } from "./inputs.ts";
 import { hookCommands } from "./hooks.ts";
 import { userEnv } from "./env.ts";

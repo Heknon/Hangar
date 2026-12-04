@@ -1,4 +1,4 @@
-import type { ProviderPermission } from "@hangar/protocol";
+import type { ProviderPermission } from "@islet/protocol";
 
 /**
  * Everything the kubernetes provider may do, as data (next.md section 18): the probe checks each entry with an

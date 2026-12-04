@@ -2,8 +2,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
-import { resolveSpec } from "@hangar/core";
-import { inProcessClient, runConformance, waitForState } from "@hangar/provider-kit";
+import { resolveSpec } from "@islet/core";
+import { inProcessClient, runConformance, waitForState } from "@islet/provider-kit";
 import { hetznerProvider, LABEL } from "./index.ts";
 
 /**

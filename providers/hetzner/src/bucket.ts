@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { awsClient, isAwsError, type Transport } from "@hangar/aws";
-import { bucketLifecycleXml, type BucketCheck, checkBucket } from "@hangar/provider-aws";
+import { awsClient, isAwsError, type Transport } from "@islet/aws";
+import { bucketLifecycleXml, type BucketCheck, checkBucket } from "@islet/provider-aws";
 
 /**
  * The snapshot bucket: Hetzner Object Storage (S3-compatible, `https://<location>.your-objectstorage.com`, with

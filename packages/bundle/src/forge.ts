@@ -1,7 +1,7 @@
 import { chownSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { EnvironmentCredentials, EnvironmentForgeTokens, type EnvironmentArtifactory, type EnvironmentForgeToken, type HangarAccess } from "@hangar/protocol";
+import { EnvironmentCredentials, EnvironmentForgeTokens, type EnvironmentArtifactory, type EnvironmentForgeToken, type HangarAccess } from "@islet/protocol";
 import type { Owner } from "./materialize/fsutil.ts";
 
 /** Refetch this often, and this long before the earliest token expires. */

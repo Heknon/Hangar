@@ -4,12 +4,12 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { awsClient, fetchTransport, isAwsError, type Transport } from "@hangar/aws";
-import { startTestIssuer, type TestIssuer } from "@hangar/aws/testing";
+import { awsClient, fetchTransport, isAwsError, type Transport } from "@islet/aws";
+import { startTestIssuer, type TestIssuer } from "@islet/aws/testing";
 import { WEB_IDENTITY_AUDIENCE, webIdentityCredentials, webIdentitySubject } from "./api.ts";
 import { webIdentityTrust } from "./setup.ts";
 import { checkBucket, createBucket } from "./bucket.ts";
-import { bundledSheet } from "@hangar/pricing";
+import { bundledSheet } from "@islet/pricing";
 import { configFromArgs, detached, main, openWorkerLog, workerLogPath } from "./main.ts";
 import { unsupportedPartition } from "./config.ts";
 import { allActions, AWS_PERMISSIONS, MANAGED_TAG, rolePolicy, simulationPlan, UNSCOPED_NOTE } from "./permissions.ts";

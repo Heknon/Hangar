@@ -10,9 +10,9 @@ import {
   type WebhookEventType,
   type WebhookPauseReason,
   type WebhookPayload,
-} from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
-import { addPersonal, addSecrets, type Logger } from "@hangar/telemetry";
+} from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
+import { addPersonal, addSecrets, type Logger } from "@islet/telemetry";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import { orgOwner, orgSlugOf, type Orgs } from "./orgs.ts";

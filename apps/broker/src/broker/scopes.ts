@@ -1,4 +1,4 @@
-import { HangarError, type TokenLimits, type TokenScope } from "@hangar/protocol";
+import { HangarError, type TokenLimits, type TokenScope } from "@islet/protocol";
 import type { Principal } from "./auth.ts";
 
 /**

@@ -5,10 +5,10 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { escapeXml, parseAuthorization, verifySignature } from "@hangar/aws";
-import { stsErrorOf, type TrustPolicy, webIdentityAnswerXml, webIdentityAssumer } from "@hangar/aws/testing";
-import { AWS_SKUS, bundledSheet } from "@hangar/pricing";
-import { fakeDockerCli } from "@hangar/vm/testing";
+import { escapeXml, parseAuthorization, verifySignature } from "@islet/aws";
+import { stsErrorOf, type TrustPolicy, webIdentityAnswerXml, webIdentityAssumer } from "@islet/aws/testing";
+import { AWS_SKUS, bundledSheet } from "@islet/pricing";
+import { fakeDockerCli } from "@islet/vm/testing";
 import { helpersScript } from "./scripts.ts";
 
 /**
@@ -18,7 +18,7 @@ import { helpersScript } from "./scripts.ts";
  *
  * Its instances are directories: a launch runs the real user data's helper part (scripts.ts) there, so SSM
  * commands run the real hangar-ssm-exec and hangar-disk, with openssl and python3, against the instance's own
- * key. The container engine is the fake docker CLI (@hangar/vm/testing) or, with `docker: "real"`, the machine's
+ * key. The container engine is the fake docker CLI (@islet/vm/testing) or, with `docker: "real"`, the machine's
  * Docker daemon. Volumes and snapshots are directories too, so a fork or a restore carries files.
  */
 
@@ -604,7 +604,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
     const url = new URL(req.url!, `http://${req.headers.host}`);
     const by = parseAuthorization(req.headers.authorization);
     if (!by && req.method === "POST") {
-      // STS's one unsigned action: the token is the proof (fake-sts.ts in @hangar/aws checks it as AWS does).
+      // STS's one unsigned action: the token is the proof (fake-sts.ts in @islet/aws checks it as AWS does).
       const params = new URLSearchParams(body.toString("utf8"));
       if (params.get("Action") === "AssumeRoleWithWebIdentity") {
         calls.push("sts:AssumeRoleWithWebIdentity");

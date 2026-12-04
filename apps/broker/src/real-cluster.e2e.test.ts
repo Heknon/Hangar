@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type EnvironmentCostDetail, type Snapshot, type Template, type Zone } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { kubeClient, kubernetesProvider, loadKubeAuth } from "@hangar/provider-kubernetes";
+import { Policy, type Environment, type EnvironmentCostDetail, type Snapshot, type Template, type Zone } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { kubeClient, kubernetesProvider, loadKubeAuth } from "@islet/provider-kubernetes";
 import { startBroker, type RunningBroker } from "./server.ts";
 import { api, tempDir, testConfig, testDb, testPolicy, TOKENS } from "./testkit.ts";
 import { assertFreshBundleImage } from "../../../packages/bundle/src/source.ts";

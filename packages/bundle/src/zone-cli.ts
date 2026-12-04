@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { ErrorBody, HangarError, type ErrorCode } from "@hangar/protocol";
+import { ErrorBody, HangarError, type ErrorCode } from "@islet/protocol";
 
 /**
  * `hangar zone`: how an agent inside an environment asks for zones (extra namespaces to deploy into, test

@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 import { principal, removeContainers, startPostgresContainer } from "../testkit.ts";
 import { postgresDb } from "./db.ts";
 import { secretBox } from "./secretbox.ts";

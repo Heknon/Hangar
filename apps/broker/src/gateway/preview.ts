@@ -1,8 +1,8 @@
 import { Duplex } from "node:stream";
 import { createHash } from "node:crypto";
 import { WebSocket } from "ws";
-import { CONTROL_MAX_FRAME, ControlMessage, HangarError, RedeemPreviewLinkResponse, type ControlOpenInput } from "@hangar/protocol";
-import { decodeFrame, encodeFrame, frameJson } from "@hangar/core";
+import { CONTROL_MAX_FRAME, ControlMessage, HangarError, RedeemPreviewLinkResponse, type ControlOpenInput } from "@islet/protocol";
+import { decodeFrame, encodeFrame, frameJson } from "@islet/core";
 
 /**
  * How the gateway reaches a preview (next.md section 4): one control runtime tcp channel per connection to

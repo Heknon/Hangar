@@ -1,5 +1,5 @@
 {
-  "name": "@hangar/provider-devpod",
+  "name": "@islet/provider-devpod",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -8,10 +8,10 @@
     "./main": "./src/main.ts"
   },
   "dependencies": {
-    "@hangar/protocol": "workspace:*",
-    "@hangar/telemetry": "workspace:*",
-    "@hangar/core": "workspace:*",
-    "@hangar/provider-kit": "workspace:*",
+    "@islet/protocol": "workspace:*",
+    "@islet/telemetry": "workspace:*",
+    "@islet/core": "workspace:*",
+    "@islet/provider-kit": "workspace:*",
     "zod": "^4.1.12"
   }
 }

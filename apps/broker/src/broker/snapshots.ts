@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { HangarError, durationMs, storeLabel, type Policy, type Snapshot } from "@hangar/protocol";
-import { parseSize, sha256 } from "@hangar/core";
-import { addPersonal, scrubPersonal, type Logger } from "@hangar/telemetry";
+import { HangarError, durationMs, storeLabel, type Policy, type Snapshot } from "@islet/protocol";
+import { parseSize, sha256 } from "@islet/core";
+import { addPersonal, scrubPersonal, type Logger } from "@islet/telemetry";
 import { StoreGone, type EnvRow, type SnapshotRow, type Store } from "./store.ts";
 import { Readable } from "node:stream";
 import type { ArchiveStream, SnapshotStore } from "./snapshot-store.ts";

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from "react";
-import { CONTROL_RUNTIME, EnvironmentName, type Endpoint, type Environment, type PauseDescriptor, type Resumable, type Snapshot, type State, type ZoneCeiling } from "@hangar/protocol";
+import { CONTROL_RUNTIME, EnvironmentName, type Endpoint, type Environment, type PauseDescriptor, type Resumable, type Snapshot, type State, type ZoneCeiling } from "@islet/protocol";
 import { api, describeError, isApiError, type EnvironmentDetail } from "../lib/api.ts";
 import { applyEvent, filtersFrom, hasFilters, listQuery, STATE_FILTERS, type EnvFilters, type EnvPage, type StateFilter } from "../lib/envlist.ts";
 import { watchEnvironment, watchEnvironments } from "../lib/sse.ts";

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ZoneApproval } from "@hangar/protocol";
+import type { ZoneApproval } from "@islet/protocol";
 import { api } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";

@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
-import { EnvironmentName, PROTOCOL, type Environment, type SpecCheckResponse } from "@hangar/protocol";
+import { EnvironmentName, PROTOCOL, type Environment, type SpecCheckResponse } from "@islet/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { getHello } from "../lib/shared.ts";
 import { useResource } from "../lib/hooks.ts";

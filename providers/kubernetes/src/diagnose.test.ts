@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
-import { inProcessClient } from "@hangar/provider-kit";
-import type { Status } from "@hangar/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import type { Status } from "@islet/protocol";
 import { FakeKubeApi } from "./fake-api.ts";
 import { kubernetesProvider } from "./index.ts";
 import { kubeClient, type KubeObject } from "./kube.ts";

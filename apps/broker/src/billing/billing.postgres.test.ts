@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { afterAll, afterEach, beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
-import type { BillingRedirect } from "@hangar/protocol";
+import type { BillingRedirect } from "@islet/protocol";
 import { postgresDb } from "../broker/db.ts";
 import { removeContainers, startPostgresContainer } from "../testkit.ts";
 import { acme, cleanup, DAY, raceDeleteAndPay, setup } from "./testing.ts";

@@ -1,4 +1,4 @@
-import { HangarError, type AccessRole, type ShareRole } from "@hangar/protocol";
+import { HangarError, type AccessRole, type ShareRole } from "@islet/protocol";
 
 /**
  * What each role may do with an environment (next.md section 17). A role includes everything below it.

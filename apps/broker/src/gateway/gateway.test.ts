@@ -3,13 +3,13 @@ import { connect as netConnect, type AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { decodeJwt, generateKeyPair, SignJWT } from "jose";
 import { WebSocket, WebSocketServer } from "ws";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../server.ts";
 import { GatewayFileConfig } from "../config.ts";
-import { pseudonym, silentLogger } from "@hangar/telemetry";
-import { memoryTracing } from "@hangar/telemetry/testing";
-import type { ReadableSpan } from "@hangar/telemetry/testing";
+import { pseudonym, silentLogger } from "@islet/telemetry";
+import { memoryTracing } from "@islet/telemetry/testing";
+import type { ReadableSpan } from "@islet/telemetry/testing";
 import { GATEWAY_SECRET, rawRequest, principal, tempDir, testConfig, testDb, testPolicy, testTemplates } from "../testkit.ts";
 
 interface Echo {

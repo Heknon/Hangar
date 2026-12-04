@@ -1,8 +1,8 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { Policy, type Readiness } from "@hangar/protocol";
-import { capturingLogger, LEAK_SECRETS } from "@hangar/telemetry/testing";
+import { Policy, type Readiness } from "@islet/protocol";
+import { capturingLogger, LEAK_SECRETS } from "@islet/telemetry/testing";
 import { testBroker, testDb, testPolicy } from "../testkit.ts";
 import type { Db } from "./db.ts";
 import { filesystemStore, type SnapshotStore } from "./snapshot-store.ts";

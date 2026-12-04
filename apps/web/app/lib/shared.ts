@@ -1,4 +1,4 @@
-import type { HelloResponse } from "@hangar/protocol";
+import type { HelloResponse } from "@islet/protocol";
 import { api } from "./api.ts";
 
 /** POST /v1/hello once per page load: the runtimes the broker offers rarely change. */

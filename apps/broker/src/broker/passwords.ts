@@ -1,4 +1,4 @@
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 import { INVALID_LOGIN, type PasswordBackend } from "./ldap.ts";
 import type { Store } from "./store.ts";
 

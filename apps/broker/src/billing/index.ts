@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { BlockList } from "node:net";
-import { BillingView, BindSubscriptionRequest, CheckoutRequest, HangarError, type BillingConflict, type BillingInvoice, type BillingRedirect, type PlanFeature, type PlanQuota } from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
-import { addPersonal, pseudonym, withContext, type Logger } from "@hangar/telemetry";
+import { BillingView, BindSubscriptionRequest, CheckoutRequest, HangarError, type BillingConflict, type BillingInvoice, type BillingRedirect, type PlanFeature, type PlanQuota } from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
+import { addPersonal, pseudonym, withContext, type Logger } from "@islet/telemetry";
 import type { BrokerConfig } from "../config.ts";
 import type { Audited } from "../broker/audit.ts";
 import type { Principal } from "../broker/auth.ts";

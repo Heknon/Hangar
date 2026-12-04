@@ -22,8 +22,8 @@ import {
   type ControlRun,
   type ControlShell,
   type ControlTcp,
-} from "@hangar/protocol";
-import { CONTROL_CLOSE, decodeFrame, decodeResize, encodeFrame } from "@hangar/core";
+} from "@islet/protocol";
+import { CONTROL_CLOSE, decodeFrame, decodeResize, encodeFrame } from "@islet/core";
 import { requestSnapshot } from "../snapshot-requests.ts";
 import { Responder } from "./noise.ts";
 import { deliver, helloFrame, parseFrame, peerPrologue, PeerStream, resumeFrame, type PeerAnswer, type PeerDirectory } from "./peer.ts";

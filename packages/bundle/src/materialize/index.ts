@@ -1,6 +1,6 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import type { MaterializedReport, Spec } from "@hangar/protocol";
+import type { MaterializedReport, Spec } from "@islet/protocol";
 import { claudeCode } from "./claude.ts";
 import { codex } from "./codex.ts";
 import { readIfExists, replaceDir, writeOwned, type Owner } from "./fsutil.ts";

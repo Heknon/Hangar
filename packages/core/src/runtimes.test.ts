@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { Policy, Verbs, type Spec } from "@hangar/protocol";
+import { Policy, Verbs, type Spec } from "@islet/protocol";
 import { neededComponents } from "./components.ts";
 import { unmetFields } from "./contract.ts";
 import { checkPolicy } from "./policy.ts";

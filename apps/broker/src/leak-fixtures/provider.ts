@@ -15,11 +15,11 @@
  * each environment's name (LEAK_NAMES) and repeats it in every error, as a backend that keeps it would.
  */
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { HangarError } from "@hangar/protocol";
-import { defineProvider, runCli } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { createLogger } from "@hangar/telemetry";
-import { LEAK_PERSONAL, LEAK_SECRETS } from "@hangar/telemetry/testing";
+import { HangarError } from "@islet/protocol";
+import { defineProvider, runCli } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { createLogger } from "@islet/telemetry";
+import { LEAK_PERSONAL, LEAK_SECRETS } from "@islet/telemetry/testing";
 
 /** What any backend could print: token shapes, and personal data with a recognisable shape. */
 const { secretValue: _, awsSecretAccessKey: __, bearer: ___, ...shaped } = LEAK_SECRETS;

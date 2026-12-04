@@ -22,7 +22,7 @@ harness ──Hangar protocol──▶ broker ──provider protocol──▶ p
 | `packages/bundle` | What runs inside an environment: init (`hangar environment boot`), bootstrap, the materializer, the control runtime (`hangar environment control`), `hangar package` and `hangar zone`, runtime manifests, and the bundle build (which compiles the slim CLI into the bundle's one program). |
 | `providers/*` | One package per backend: `memory`, `docker`, `ssh`, `kubernetes`, `devpod`. |
 | `apps/broker` | The Hangar API, accounts, template catalog, user-defined providers, policy, audit log, idle reaper, the gateway, and serving the web console. |
-| `packages/sdk` | `@hangar/sdk`, the TypeScript SDK: generated types and operations, a hand-written layer, and webhook verification. See [The API document and the SDKs](#the-api-document-and-the-sdks). |
+| `packages/sdk` | `@islet/sdk`, the TypeScript SDK: generated types and operations, a hand-written layer, and webhook verification. See [The API document and the SDKs](#the-api-document-and-the-sdks). |
 | `sdks/python`, `sdks/terraform` | The Python SDK (`hangar-sdk`, standard library only) and the `hangar/hangar` Terraform provider (Go). |
 | `examples/webhooks` | Webhook receivers in TypeScript, Python and Go that check the signature, run by its test against a broker. |
 | `apps/site` | The docs (`/docs`) and cloud mode's landing page (`/`), built to static files beside the console. See [The public site and the docs](#the-public-site-and-the-docs). |
@@ -390,7 +390,7 @@ everything on the disk, the owner's secrets included. Share an environment only 
 your login on it to. (next.md section 17 records the question of shares without the control runtime.)
 
 **Protocol.** One WebSocket per session. The first message is a text frame with a JSON `ControlOpen`
-(`@hangar/protocol`), so nothing the user runs is in a URL:
+(`@islet/protocol`), so nothing the user runs is in a URL:
 
 | `type` | Fields | Opens |
 | --- | --- | --- |
@@ -1131,7 +1131,7 @@ never part of what it matches. The control runtime keeps one for the audience
 `hangar` at `HANGAR_IDENTITY_TOKEN_FILE` (`/run/hangar/identity/token`), refreshed when 5 minutes of it remain;
 `hangar identity token` prints it while it has a minute left, else asks the broker, and `--audience
 sts.amazonaws.com` asks the broker for another audience. `policy.identity.enabled` turns it off. The fake STS
-(`@hangar/aws/testing`, re-exported by `apps/broker/src/fake-aws-sts.ts`) is AWS STS's
+(`@islet/aws/testing`, re-exported by `apps/broker/src/fake-aws-sts.ts`) is AWS STS's
 `AssumeRoleWithWebIdentity`, written from its documentation (OIDC provider URL and client IDs, discovery, JWKS,
 trust conditions on `:sub` and `:aud`), which the tests use. `hangar_identity_tokens` counts issued tokens,
 without labels.
@@ -2050,7 +2050,7 @@ asked again. An environment priced in another currency than policy's is priced a
 prices it in policy's currency its prices stop (the ledger's interval ends).
 
 **Currencies.** US dollars are the base. When policy's currency is USD, an estimate a provider gives in
-another currency (Hetzner's euros) is converted when it is read (`estimateInBase` in `@hangar/pricing`), with
+another currency (Hetzner's euros) is converted when it is read (`estimateInBase` in `@islet/pricing`), with
 the original amounts, the rate and its date kept in the estimate's `original` and a note. Rates come from
 `cost.exchangeRates` in broker.yaml (`currency.ts`): `ecb` (the default, the ECB's daily reference rates,
 fetched through the outbound guard at most once a day), `fixed` (the operator's own, for an air-gapped broker)
@@ -2282,7 +2282,7 @@ Bun 1.2 cannot run the gateway, because a `node:http` server's upgrade socket ne
   with the two options and the line's own, then the script. Anything else (env or sh wrappers, other
   interpreters, compiled programs) runs unchanged and is not covered. Configure the broker with its config
   file and its environment, never a `.env` beside it. The compiled CLI reads neither.
-- **Version.** Every entry point, and the tests' preload, starts with `@hangar/core/require-bun`, which stops
+- **Version.** Every entry point, and the tests' preload, starts with `@islet/core/require-bun`, which stops
   with "Hangar needs Bun >=1.4.4, and this is …" on anything older (or on Node).
 - **Terminals.** `Bun.Terminal` gives a PTY of a given size, resizes it, and passes the shell's exit status
   back, but does not make the PTY the child's controlling terminal: without one the shell has no job

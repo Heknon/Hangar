@@ -394,7 +394,7 @@ cloned from a 1 GiB PVC, or an S3 put/get/delete.
 
 Results are stored per `(provider, scope)` in Postgres. The console's provider page lists them with
 the provider's `reason` text, unchanged. Capability names map to generic labels in one shared table
-in `@hangar/protocol`, not in the UI. The CLI's `hangar new` and `hangar fork` print the fork and snapshot fidelity ahead of time
+in `@islet/protocol`, not in the UI. The CLI's `hangar new` and `hangar fork` print the fork and snapshot fidelity ahead of time
 when it is lower than disk.
 
 **Choosing a method.** The broker reads the stored results for the environment's scope and picks the
@@ -523,7 +523,7 @@ scheduled again. `ProviderKind` gains only `aws` and `hetzner` for now.
 
 Every provider below is first-class once built. Each one:
 
-- implements the 8 environment verbs through `@hangar/provider-kit`, in-process and as a CLI;
+- implements the 8 environment verbs through `@islet/provider-kit`, in-process and as a CLI;
 - meets the environment contract (section 19): portable sizes, regions and arch, the same user,
   paths and variables, and says before create what it cannot meet;
 - describes in `capabilities.network.direct` which scopes its environments can reach directly, for
@@ -824,12 +824,12 @@ keys.
 ## 12. SDKs and webhooks
 
 - **OpenAPI 3.1** (`docs/api/openapi.json`) is generated from the broker's route table (`API_ROUTES`) and
-  the `@hangar/protocol` Zod schemas: no path is written by hand. Each route's auth (bearer token with its
+  the `@islet/protocol` Zod schemas: no path is written by hand. Each route's auth (bearer token with its
   scope, console session plus CSRF header, gateway or cron secret, environment credential, or none) comes
   from the same code that enforces it. The broker serves the document at `GET /v1/openapi.json`, without
   credentials. `bun run generate` writes it and the generated SDK code; `bun run check` fails when any of
   them drifts (`bun run generate:check` alone).
-- **`@hangar/sdk` (TypeScript, `packages/sdk`):** `new Hangar({ url, token })`, with `environments`
+- **`@islet/sdk` (TypeScript, `packages/sdk`):** `new Hangar({ url, token })`, with `environments`
   (`create`, `list`, `get`, `run`, `runStream`, `waitFor`, `pause`, `resume`, `fork`, `snapshot`, `restore`,
   `share`, `preview`, `ports`, ...), `zones`, `webhooks`, `templates` and `providers`, a typed `call(operation,
   args)` for every other route, `HangarError` (status, code, retryable, path, request id), and
@@ -1338,7 +1338,7 @@ Found in review, not blocking, each owned by the phase named:
   (7) and storage usage (6a). An event is written once per webhook that wants it, in the request that caused
   it; a broker that dies between the change and that write loses the event (no outbox).
 - Phase 5: the OpenAPI document describes NDJSON and SSE streams, the gzip snapshot upload and the WebSocket
-  routes by their media type only; their messages are in `@hangar/protocol`, not in the document.
+  routes by their media type only; their messages are in `@islet/protocol`, not in the document.
   Responses are open (`additionalProperties` is not false) so new fields do not break generated clients;
   requests are closed. The SDKs have no `shell()` or `forward()` (they need the control channel's
   WebSocket, which the CLI has).
@@ -1379,7 +1379,7 @@ Found in review, not blocking, each owned by the phase named:
   `limit(subject, "hosted_storage_bytes")` is passed as `hostedLimit`.
 - Phase 6b (docs/aws.md) built `aws`:
   - as a provider (providers/aws) and as a built-in kind given as data (apps/broker/src/broker/aws-kind.ts);
-  - a shared @hangar/aws signer and client, used by the snapshot store, billed cost and the provider;
+  - a shared @islet/aws signer and client, used by the snapshot store, billed cost and the provider;
   - keyless sign-in, the default: AssumeRoleWithWebIdentity with a token from the broker's identity issuer
     (subject `provider:<ExternalId>`), and the issuer's key optionally in AWS KMS (broker.yaml
     `identitySigning.kms`);

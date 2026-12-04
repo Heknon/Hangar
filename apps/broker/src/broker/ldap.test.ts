@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Attribute, Change, Client } from "ldapts";
-import type { LoginResponse } from "@hangar/protocol";
+import type { LoginResponse } from "@islet/protocol";
 import { LdapConfig } from "../config.ts";
 import { testBroker, TOKENS } from "../testkit.ts";
 import { escapeFilterValue, INVALID_LOGIN, ldapBackend, normalizeDn } from "./ldap.ts";

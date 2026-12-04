@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, mock } from "bun:test";
-import type { Environment } from "@hangar/protocol";
+import type { Environment } from "@islet/protocol";
 import { ApiError } from "../lib/api.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

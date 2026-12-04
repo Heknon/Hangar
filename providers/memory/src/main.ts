@@ -1,4 +1,4 @@
-import { runCli } from "@hangar/provider-kit";
+import { runCli } from "@islet/provider-kit";
 import { memoryProvider } from "./index.ts";
 
 /**

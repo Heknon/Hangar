@@ -1,5 +1,5 @@
-import type { Diagnostics, Environment, State } from "@hangar/protocol";
-import { durationMs } from "@hangar/protocol";
+import type { Diagnostics, Environment, State } from "@islet/protocol";
+import { durationMs } from "@islet/protocol";
 import { absoluteTime, relativeTime } from "../lib/format.ts";
 import { Badge, Callout } from "./ui.tsx";
 

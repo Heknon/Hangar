@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { ChosenName, HangarError, ImageInput, TemplateInput, type ImageView, type Spec, type TemplateView } from "@hangar/protocol";
-import { parseOrThrow, parseSpecText, sha256 } from "@hangar/core";
+import { ChosenName, HangarError, ImageInput, TemplateInput, type ImageView, type Spec, type TemplateView } from "@islet/protocol";
+import { parseOrThrow, parseSpecText, sha256 } from "@islet/core";
 import type { BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";

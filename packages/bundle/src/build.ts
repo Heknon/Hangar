@@ -1,12 +1,12 @@
-import "@hangar/core/require-bun";
+import "@islet/core/require-bun";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, closeSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { RuntimeManifest, type ComponentName } from "@hangar/protocol";
-import { COMPONENT_COMMANDS, componentsScript, neededComponents } from "@hangar/core";
+import { RuntimeManifest, type ComponentName } from "@islet/protocol";
+import { COMPONENT_COMMANDS, componentsScript, neededComponents } from "@islet/core";
 import { componentsText, type BundleComponent } from "./components.ts";
 import { GIT_CREDENTIAL_HELPER } from "./forge.ts";
 import { RUNTIME_VARIABLES } from "./image-env.ts";

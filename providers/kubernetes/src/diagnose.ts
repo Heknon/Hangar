@@ -1,5 +1,5 @@
-import type { DiagnosticEvent, Diagnostics, PodSummary, ProblemCode } from "@hangar/protocol";
-import { problem } from "@hangar/provider-kit";
+import type { DiagnosticEvent, Diagnostics, PodSummary, ProblemCode } from "@islet/protocol";
+import { problem } from "@islet/provider-kit";
 import type { KubeObject } from "./kube.ts";
 import { MAIN, PROBE } from "./manifests.ts";
 import { NO_SHELL, type Observed } from "./status.ts";

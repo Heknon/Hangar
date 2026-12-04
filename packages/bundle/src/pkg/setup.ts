@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { ECOSYSTEMS, type Ecosystem } from "@hangar/protocol";
+import { ECOSYSTEMS, type Ecosystem } from "@islet/protocol";
 import { artifactoryClient, type ArtifactoryClient } from "./client.ts";
 import { configured, readText, writePrivate, type PkgConfig, type PkgCredentials, type PkgPaths } from "./config.ts";
 import { detectDistro, osDefault, type Distro } from "./distro.ts";

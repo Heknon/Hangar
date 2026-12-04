@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 import { parseImageRef, parseManifest } from "./manifest.ts";
 
 const digest = `sha256:${"a".repeat(64)}`;

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 
 /**
  * The process's telemetry key for pseudonyms. Its own module so that resetting it is a test helper
- * (`@hangar/telemetry/testing`), not part of the package's API.
+ * (`@islet/telemetry/testing`), not part of the package's API.
  */
 let baseKey: Buffer = randomBytes(32);
 let keySource: "random" | "configured" = "random";

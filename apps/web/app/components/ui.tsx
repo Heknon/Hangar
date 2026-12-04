@@ -15,7 +15,7 @@ import {
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from "react";
-import type { PauseState, State } from "@hangar/protocol";
+import type { PauseState, State } from "@islet/protocol";
 import { describeError, isApiError } from "../lib/api.ts";
 import { capitalize, stateWords } from "../lib/pauseWords.ts";
 import { Icon, type IconName } from "./icons.tsx";

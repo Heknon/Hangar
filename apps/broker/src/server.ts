@@ -7,8 +7,8 @@ import { createBrokerServer, listen } from "./broker/http.ts";
 import { SESSION_COOKIES } from "./broker/accounts.ts";
 import { defaultUiDir, staticHandler } from "./broker/static.ts";
 import { createGateway, type Gateway } from "./gateway/gateway.ts";
-import { createLogger, registerSecret, setTelemetryKey, telemetryKeyConfigured, type Logger } from "@hangar/telemetry";
-import type { Metrics } from "@hangar/telemetry/metrics";
+import { createLogger, registerSecret, setTelemetryKey, telemetryKeyConfigured, type Logger } from "@islet/telemetry";
+import type { Metrics } from "@islet/telemetry/metrics";
 
 export interface RunningBroker {
   broker: Broker;

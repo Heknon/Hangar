@@ -10,9 +10,9 @@ import {
   type NetworkPortList,
   type NetworkList,
   type OpenIdConfiguration,
-} from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+} from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startFakeSts, type FakeSts } from "../fake-aws-sts.ts";
 import { readAudit, spyClient, testBroker, testPolicy, TOKENS } from "../testkit.ts";
 

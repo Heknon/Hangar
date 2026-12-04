@@ -11,8 +11,8 @@ import {
   type NetworkPath,
   type PeerNames,
   type PeerRoute,
-} from "@hangar/protocol";
-import { openControl, type ControlConnection } from "@hangar/core";
+} from "@islet/protocol";
+import { openControl, type ControlConnection } from "@islet/core";
 import { exportPrivate, generateKeys, Initiator, keysFromPrivate, type KeyPair } from "./noise.ts";
 import { deliver, parseFrame, peerPrologue, PeerStream, helloFrame, type PeerAnswer, type PeerDirectory } from "./peer.ts";
 

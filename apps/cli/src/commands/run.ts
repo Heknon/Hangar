@@ -1,4 +1,4 @@
-import { durationMs, HangarError, type ControlExit, type RunEvent } from "@hangar/protocol";
+import { durationMs, HangarError, type ControlExit, type RunEvent } from "@islet/protocol";
 import { parse, splitDashDash, positionals } from "../args.ts";
 import { clientFor, environments } from "../api.ts";
 import type { Command } from "../registry.ts";

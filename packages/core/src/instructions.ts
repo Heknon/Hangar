@@ -1,4 +1,4 @@
-import type { Policy } from "@hangar/protocol";
+import type { Policy } from "@islet/protocol";
 
 /** The heading of Hangar's region in every agent's instructions file. */
 export const INSTRUCTIONS_TITLE = "# Environment instructions (from Hangar)";

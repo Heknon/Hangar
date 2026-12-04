@@ -17,7 +17,7 @@ const zone = (verb: string, args: string, summary: string, body: string): Comman
     inside: true,
     usage,
     run: async (argv, ctx) => {
-      const { main } = await import("@hangar/bundle/zone");
+      const { main } = await import("@islet/bundle/zone");
       try {
         return await main([verb, ...argv], { out: ctx.out, err: ctx.err });
       } catch (error) {
@@ -104,7 +104,7 @@ const pkg = (verb: string, args: string, summary: string, body: string, extra: P
   inside: true,
   usage: `usage: hangar package ${verb}${args ? ` ${args}` : ""}\n\n${body}`,
   run: async (argv: string[], ctx: Ctx) => {
-    const { main } = await import("@hangar/bundle/pkg");
+    const { main } = await import("@islet/bundle/pkg");
     return main([verb, ...argv], { out: (text) => ctx.out(`${text}\n`), err: (text) => ctx.err(`${text}\n`) });
   },
   ...extra,
@@ -134,7 +134,7 @@ const environmentCommands: Command[] = [
     usage: "usage: hangar environment boot\n\nThe environment's entrypoint: bootstraps it, then runs and watches its\nruntimes. Providers start it; people never need to.\n",
     run: async () => {
       // Starts on import, and keeps the process until it stops on a signal.
-      await import("@hangar/bundle/init");
+      await import("@islet/bundle/init");
       return 0;
     },
   },
@@ -146,7 +146,7 @@ const environmentCommands: Command[] = [
     usage: "usage: hangar environment control\n\nThe control runtime, which hangar shell, run and ssh reach through the gateway.\nThe environment starts it; people never need to.\n",
     run: async () => {
       // Starts on import, and keeps the process until it stops on a signal.
-      await import("@hangar/bundle/control");
+      await import("@islet/bundle/control");
       return 0;
     },
   },
@@ -157,7 +157,7 @@ const environmentCommands: Command[] = [
     hidden: true,
     usage: "usage: hangar environment echo\n\nAn HTTP and WebSocket echo server: the echo runtime, for end-to-end tests.\n",
     run: async () => {
-      await import("@hangar/bundle/echo-server");
+      await import("@islet/bundle/echo-server");
       return 0;
     },
   },
@@ -174,7 +174,7 @@ const networkInside = (path: [string, string], verb: string, args: string, summa
     inside: true,
     usage,
     run: async (argv, ctx) => {
-      const { main } = await import("@hangar/bundle/network");
+      const { main } = await import("@islet/bundle/network");
       try {
         return await main([verb, ...argv], { out: ctx.out, err: ctx.err, env: ctx.env });
       } catch (error) {

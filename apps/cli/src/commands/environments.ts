@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { EnvironmentName, HangarError, parseRuntimeRef, PauseLevel, SpecCheckResponse, StorageUsage, type Spec, type WsEndpoint } from "@hangar/protocol";
-import { parseSpecText } from "@hangar/core";
+import { EnvironmentName, HangarError, parseRuntimeRef, PauseLevel, SpecCheckResponse, StorageUsage, type Spec, type WsEndpoint } from "@islet/protocol";
+import { parseSpecText } from "@islet/core";
 import { clientFor, environments, type ApiEnvironment } from "../api.ts";
 import { parse, parseLabels, parseSeconds, positionals, splitCommand } from "../args.ts";
 import { age, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";

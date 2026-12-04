@@ -1,6 +1,6 @@
 import { text } from "node:stream/consumers";
-import { HangarError, VERBS } from "@hangar/protocol";
-import { carrierFromEnv, context, contextFromCarrier, initTracing } from "@hangar/telemetry";
+import { HangarError, VERBS } from "@islet/protocol";
+import { carrierFromEnv, context, contextFromCarrier, initTracing } from "@islet/telemetry";
 import { dispatch, type Provider } from "./provider.ts";
 
 /** The most a CLI provider spends sending its spans once it has answered. */

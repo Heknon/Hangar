@@ -2,8 +2,8 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
-import { resolveSpec } from "@hangar/core";
-import { cliClient, inProcessClient, runConformance, waitForState } from "@hangar/provider-kit";
+import { resolveSpec } from "@islet/core";
+import { cliClient, inProcessClient, runConformance, waitForState } from "@islet/provider-kit";
 import { devcontainerFor, devpodProvider, parseConfig } from "./index.ts";
 
 const FAKE = join(import.meta.dirname, "..", "test", "fake-devpod.mjs");

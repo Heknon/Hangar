@@ -1,4 +1,4 @@
-import { durationMs, HangarError, type Policy, type ZoneCeiling, type ZonePolicyTarget, type ZoneRule, type ZoneSize, type ZoneTarget } from "@hangar/protocol";
+import { durationMs, HangarError, type Policy, type ZoneCeiling, type ZonePolicyTarget, type ZoneRule, type ZoneSize, type ZoneTarget } from "@islet/protocol";
 import { globAny, parseSize } from "./util.ts";
 
 /** A zone counted against limits: the environment's own, a rule's budget, or a fixed namespace. */

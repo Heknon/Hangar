@@ -1,6 +1,6 @@
 import { chownSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 import { appendLog } from "./step-log.ts";
 import { run, type Identity } from "./proc.ts";
 

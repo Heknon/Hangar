@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Environment, ErrorResponse, HangarError, type ErrorCode } from "@hangar/protocol";
+import { Environment, ErrorResponse, HangarError, type ErrorCode } from "@islet/protocol";
 import { discover, refreshTokens } from "./auth.ts";
 import type { SelectedInstance, InstanceEntry } from "./config.ts";
 

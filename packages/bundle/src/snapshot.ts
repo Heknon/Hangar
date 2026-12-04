@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import { chownSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { HangarError, type HangarAccess, type RuntimeManifest } from "@hangar/protocol";
-import { parseSize } from "@hangar/core";
+import { HangarError, type HangarAccess, type RuntimeManifest } from "@islet/protocol";
+import { parseSize } from "@islet/core";
 import { extractTar } from "./materialize/tar.ts";
 
 /**

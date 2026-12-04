@@ -1,7 +1,7 @@
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, mock } from "bun:test";
-import type { SpecPreviewResponse } from "@hangar/protocol";
+import type { SpecPreviewResponse } from "@islet/protocol";
 import { parseSource, setIn } from "../lib/devcontainer.ts";
 import { ForgesSection, InstructionsSection, PackagesSection } from "./TemplateBuilder.tsx";
 

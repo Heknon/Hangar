@@ -1,4 +1,4 @@
-import { PACKAGE_TYPE, type Ecosystem } from "@hangar/protocol";
+import { PACKAGE_TYPE, type Ecosystem } from "@islet/protocol";
 import { json, type ArtifactoryClient, type HttpResult } from "./client.ts";
 import type { PkgConfig } from "./config.ts";
 import { registryOf } from "./setup.ts";

@@ -3,8 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { HangarError } from "@hangar/protocol";
-import { REPO_SPEC_PATHS } from "@hangar/core";
+import { HangarError } from "@islet/protocol";
+import { REPO_SPEC_PATHS } from "@islet/core";
 
 const run = promisify(execFile);
 

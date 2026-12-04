@@ -2,8 +2,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HangarError } from "@hangar/protocol";
-import { canonicalJson, parseOrThrow, sha256 } from "@hangar/core";
+import { HangarError } from "@islet/protocol";
+import { canonicalJson, parseOrThrow, sha256 } from "@islet/core";
 import { parse, positionals } from "../args.ts";
 import { json, table, UsageError, type Ctx } from "../io.ts";
 import { mustExec, sha256File } from "./exec.ts";

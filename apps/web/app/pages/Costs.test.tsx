@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, mock } from "bun:test";
-import type { BudgetStatus, CostReport, Estimate } from "@hangar/protocol";
+import type { BudgetStatus, CostReport, Estimate } from "@islet/protocol";
 import { createClient } from "../lib/api.ts";
 import { money, recentMonths } from "../lib/format.ts";
 import { ApiError } from "../lib/api.ts";
@@ -8,7 +8,7 @@ import { BudgetCallout, CostSection, EstimateText, pressingBudget } from "../com
 import { billingText } from "../components/Pause.tsx";
 import { BadMonth, budgetErrorText, budgetProblems, BudgetMeter, DisplayCurrencySelect, Report } from "./Costs.tsx";
 import { CurrencyViewProvider } from "../lib/currency.tsx";
-import type { Environment } from "@hangar/protocol";
+import type { Environment } from "@islet/protocol";
 
 const budget: BudgetStatus = {
   kind: "user",

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 
 export interface ExecResult {
   code: number;

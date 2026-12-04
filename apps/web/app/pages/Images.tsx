@@ -1,5 +1,5 @@
 import { useId, useState, type FormEvent } from "react";
-import type { ImageView } from "@hangar/protocol";
+import type { ImageView } from "@islet/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { useResource } from "../lib/hooks.ts";
 import { Badge, Button, CopyButton, Dialog, Empty, ErrorState, Field, Loading, PageHeader, TextInput, useConfirm, useToast } from "../components/ui.tsx";

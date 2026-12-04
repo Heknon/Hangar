@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { ArtifactoryPolicy, type ArtifactoryRepository, type ArtifactoryView, type EnvironmentCredentials, type Environment, type SpecPreviewResponse, type VerbRequest } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { ArtifactoryPolicy, type ArtifactoryRepository, type ArtifactoryView, type EnvironmentCredentials, type Environment, type SpecPreviewResponse, type VerbRequest } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { fakeArtifactory } from "../../../../packages/bundle/test-fixtures/artifactory/fake-artifactory.ts";
 import { readAudit, spyClient, testBroker, testPolicy, TOKENS } from "../testkit.ts";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 
 const closers: (() => Promise<void>)[] = [];
 afterEach(async () => {

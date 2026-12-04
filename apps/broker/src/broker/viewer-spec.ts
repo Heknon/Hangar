@@ -1,4 +1,4 @@
-import type { AccessRole, McpServer, Spec } from "@hangar/protocol";
+import type { AccessRole, McpServer, Spec } from "@islet/protocol";
 import { atLeast } from "./roles.ts";
 
 /** What a viewer sees in place of a value that may be a secret. */

@@ -1,5 +1,5 @@
-import { HangarError, type Capabilities, type EnvironmentContext, type Placement, type Spec } from "@hangar/protocol";
-import { unmetFields } from "@hangar/core";
+import { HangarError, type Capabilities, type EnvironmentContext, type Placement, type Spec } from "@islet/protocol";
+import { unmetFields } from "@islet/core";
 
 /**
  * Refuse, before anything is created, a spec this provider cannot meet as its capabilities describe it:

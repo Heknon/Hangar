@@ -3,8 +3,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { ComponentName, type ComponentStatus, type HangarCustomizations } from "@hangar/protocol";
-import { COMPONENT_COMMANDS } from "@hangar/core";
+import { ComponentName, type ComponentStatus, type HangarCustomizations } from "@islet/protocol";
+import { COMPONENT_COMMANDS } from "@islet/core";
 import type { Identity } from "./proc.ts";
 import { satisfies } from "./runtimes/semver.ts";
 

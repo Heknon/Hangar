@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { BudgetStatus, Environment, Estimate, PricingSource } from "@hangar/protocol";
+import type { BudgetStatus, Environment, Estimate, PricingSource } from "@islet/protocol";
 import { api } from "../lib/api.ts";
 import { absoluteTime, hourly as plainHourly, relativeTime } from "../lib/format.ts";
 import { useMoney } from "../lib/currency.tsx";

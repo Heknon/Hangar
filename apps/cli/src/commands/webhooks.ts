@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Webhook, WebhookCreated, WebhookDelivery, WEBHOOK_EVENTS } from "@hangar/protocol";
+import { Webhook, WebhookCreated, WebhookDelivery, WEBHOOK_EVENTS } from "@islet/protocol";
 import { clientFor } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { age, fields, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";

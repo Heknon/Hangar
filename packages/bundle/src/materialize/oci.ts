@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 import { extractTar } from "./tar.ts";
 
 export interface OciRef {

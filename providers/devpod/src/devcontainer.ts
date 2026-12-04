@@ -1,4 +1,4 @@
-import { HangarError, type ResolvedSpec } from "@hangar/protocol";
+import { HangarError, type ResolvedSpec } from "@islet/protocol";
 import type { DevpodConfig } from "./config.ts";
 
 export const FEATURE_DIR = "hangar-agents";

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
-import type { BillingInvoice, BillingRedirect, BillingView, Environment, WellKnown } from "@hangar/protocol";
+import type { BillingInvoice, BillingRedirect, BillingView, Environment, WellKnown } from "@islet/protocol";
 import { api, readAudit, TOKENS } from "../testkit.ts";
 import { acme, cleanup, DAY, PRICES, setup, type Items } from "./testing.ts";
 

@@ -2,10 +2,10 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { ApiToken, Environment, Webhook, WebhookCreated, WebhookDelivery, WebhookPayload } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { Policy } from "@hangar/protocol";
+import type { ApiToken, Environment, Webhook, WebhookCreated, WebhookDelivery, WebhookPayload } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { Policy } from "@islet/protocol";
 import { testBroker, testPolicy, TOKENS } from "../testkit.ts";
 import { backoffMs, MAX_ATTEMPTS, webhookSignature } from "./webhooks.ts";
 

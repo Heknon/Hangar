@@ -1,5 +1,5 @@
-import { CONTROL_PORT, HangarError, type AssertionConfig, type EnvironmentTelemetry, type GitCredential, type HangarAccess, type ResolvedSpec, type RuntimeRequest } from "@hangar/protocol";
-import { COMPONENT_COMMANDS, canonicalJson, componentsScript, neededComponents, parseSize, sha256 } from "@hangar/core";
+import { CONTROL_PORT, HangarError, type AssertionConfig, type EnvironmentTelemetry, type GitCredential, type HangarAccess, type ResolvedSpec, type RuntimeRequest } from "@islet/protocol";
+import { COMPONENT_COMMANDS, canonicalJson, componentsScript, neededComponents, parseSize, sha256 } from "@islet/core";
 import type { KubernetesConfig } from "./config.ts";
 import type { KubeObject } from "./kube.ts";
 

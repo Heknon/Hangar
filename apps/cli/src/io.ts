@@ -1,4 +1,4 @@
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 
 /** Everything a command touches outside its arguments, so tests can run commands in-process. */
 export interface Ctx {

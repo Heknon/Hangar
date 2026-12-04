@@ -1,4 +1,4 @@
-import "@hangar/core/require-bun";
+import "@islet/core/require-bun";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";

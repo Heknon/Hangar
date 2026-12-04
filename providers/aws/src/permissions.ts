@@ -1,4 +1,4 @@
-import type { ProviderPermission } from "@hangar/protocol";
+import type { ProviderPermission } from "@islet/protocol";
 
 /**
  * What the role must allow (next.md section 18): one list that the connection test simulates, the docs page

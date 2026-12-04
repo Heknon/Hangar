@@ -1,6 +1,6 @@
 import { createServer, type Server, type Socket } from "node:net";
-import { ExposedPort, HangarError, PortList, PreviewLink, type WsEndpoint } from "@hangar/protocol";
-import { openControl, type ControlConnection } from "@hangar/core";
+import { ExposedPort, HangarError, PortList, PreviewLink, type WsEndpoint } from "@islet/protocol";
+import { openControl, type ControlConnection } from "@islet/core";
 import { parse, positionals } from "../args.ts";
 import type { BrokerClient } from "../broker.ts";
 import { clientFor, environments } from "../api.ts";

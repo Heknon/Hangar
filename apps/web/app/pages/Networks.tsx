@@ -1,5 +1,5 @@
 import { useId, useState, type FormEvent } from "react";
-import { NetworkName, type Network, type NetworkMember, type NetworkPair } from "@hangar/protocol";
+import { NetworkName, type Network, type NetworkMember, type NetworkPair } from "@islet/protocol";
 import { api, describeError, isApiError, type ApiError } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";

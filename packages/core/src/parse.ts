@@ -1,5 +1,5 @@
 import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
-import { HangarError, Spec } from "@hangar/protocol";
+import { HangarError, Spec } from "@islet/protocol";
 import type { z } from "zod";
 
 /** Paths of `.hangar/devcontainer.json` candidates, in the order the resolver looks for them. */

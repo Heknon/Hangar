@@ -1,4 +1,4 @@
-import * as P from "@hangar/protocol";
+import * as P from "@islet/protocol";
 import { z } from "zod";
 import { requiredScope } from "../broker/scopes.ts";
 import brokerPackage from "../../package.json" with { type: "json" };

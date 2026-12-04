@@ -8,7 +8,7 @@ import {
   type JSONPath,
   type ParseError,
 } from "jsonc-parser";
-import { Spec } from "@hangar/protocol";
+import { Spec } from "@islet/protocol";
 
 /**
  * The template builder keeps the devcontainer.json *text* as its single source of truth. The form

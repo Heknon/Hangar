@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
-import { runCli, serveProvider } from "@hangar/provider-kit";
-import { createLogger } from "@hangar/telemetry";
+import { runCli, serveProvider } from "@islet/provider-kit";
+import { createLogger } from "@islet/telemetry";
 import { devpodProvider, loadConfig } from "./index.ts";
 import { runOp } from "./op.ts";
 

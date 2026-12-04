@@ -3,13 +3,13 @@ import { promisify } from "node:util";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type Template, type Zone } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { dockerProvider } from "@hangar/provider-docker";
-import { kubeClient, kubernetesProvider, loadKubeAuth } from "@hangar/provider-kubernetes";
+import { Policy, type Environment, type Template, type Zone } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { dockerProvider } from "@islet/provider-docker";
+import { kubeClient, kubernetesProvider, loadKubeAuth } from "@islet/provider-kubernetes";
 import { startBroker, type RunningBroker } from "./server.ts";
 import { api, tempDir, testConfig, testDb, testPolicy, TOKENS } from "./testkit.ts";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 import { assertFreshBundle, assertFreshBundleImage } from "../../../packages/bundle/src/source.ts";
 
 /**

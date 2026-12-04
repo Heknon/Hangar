@@ -16,8 +16,8 @@ import {
   type Me,
   type Policy,
   type TokenScope,
-} from "@hangar/protocol";
-import { parseDuration, parseOrThrow } from "@hangar/core";
+} from "@islet/protocol";
+import { parseDuration, parseOrThrow } from "@islet/core";
 import { USER_ID, type BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
 import { bearer, chainAuthenticator, staticTokenVerifier, type Authenticator, type Principal, type Verifier } from "./auth.ts";

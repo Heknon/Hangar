@@ -46,8 +46,8 @@ for (const attempt of [() => fetch("https://api.paddle.com/"), () => dns.promise
 
 const { TOKENS, testBroker } = await import("./testkit.ts");
 const { allowAll } = await import("./broker/entitlements.ts");
-const { inProcessClient } = await import("@hangar/provider-kit");
-const { memoryProvider } = await import("@hangar/provider-memory");
+const { inProcessClient } = await import("@islet/provider-kit");
+const { memoryProvider } = await import("@islet/provider-memory");
 // The console's directory, with the docs and the public site built into it as the release build does (apps/site),
 // here, offline: the build fetches nothing either.
 const { buildSite } = await import("../../site/src/build.ts");

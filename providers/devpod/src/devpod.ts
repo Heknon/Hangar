@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 import type { DevpodConfig } from "./config.ts";
 
 export interface RunResult {

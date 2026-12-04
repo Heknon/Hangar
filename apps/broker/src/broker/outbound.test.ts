@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 import { allowList, checkedFetch, type CheckedInit } from "./outbound.ts";
 import { s3Store } from "./snapshot-store.ts";
 

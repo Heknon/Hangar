@@ -5,7 +5,7 @@
 // Every delivery is signed: X-Hangar-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">, keyed with
 // the webhook's secret. Check it against the raw body before parsing, and refuse one older than five minutes (a
 // replay). After the secret is rotated there are two v1= for a while (new, then old): one matching is enough. With
-// @hangar/sdk, `verifyWebhook` does the same.
+// @islet/sdk, `verifyWebhook` does the same.
 //
 // A delivery can come more than once (a retry after a lost answer, a redelivery): keep the event ids you handled
 // (the body's "id", the same on every retry) and drop a repeat.

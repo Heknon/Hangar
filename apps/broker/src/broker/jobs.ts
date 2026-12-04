@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { HangarError } from "@hangar/protocol";
-import type { Logger } from "@hangar/telemetry";
+import { HangarError } from "@islet/protocol";
+import type { Logger } from "@islet/telemetry";
 import type { Db } from "./db.ts";
 
 /**

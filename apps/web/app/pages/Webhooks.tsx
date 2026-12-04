@@ -1,5 +1,5 @@
 import { useId, useState, type FormEvent } from "react";
-import { WEBHOOK_EVENTS, type Org, type Webhook, type WebhookDelivery, type WebhookEventType } from "@hangar/protocol";
+import { WEBHOOK_EVENTS, type Org, type Webhook, type WebhookDelivery, type WebhookEventType } from "@islet/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";
 import { absoluteTime, relativeTime } from "../lib/format.ts";
@@ -244,7 +244,7 @@ function SecretShown({ secret }: { secret: string }) {
       <p className="small">
         Each delivery carries an <code>X-Hangar-Signature</code> header: an HMAC-SHA256 of its time and body, keyed with this secret. Check it before trusting the body, as the SDK does:
       </p>
-      <CodeBlock code={`import { verifyWebhook } from "@hangar/sdk";\nconst event = verifyWebhook({ secret, signature, body });`} label="Copy example" wrap />
+      <CodeBlock code={`import { verifyWebhook } from "@islet/sdk";\nconst event = verifyWebhook({ secret, signature, body });`} label="Copy example" wrap />
       <Callout tone="warn">Hangar does not show this secret again. Rotate it if it leaks.</Callout>
     </div>
   );

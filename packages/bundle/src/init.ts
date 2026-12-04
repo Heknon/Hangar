@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { durationMs, HangarError } from "@hangar/protocol";
-import { addContext, addEnvironmentNames, addPersonal, capped, contextFromCarrier, createLogger, initTracing, linkTo, registerSecret, TRACING_OFF, withContext, withSpan, type Tracing } from "@hangar/telemetry";
+import { durationMs, HangarError } from "@islet/protocol";
+import { addContext, addEnvironmentNames, addPersonal, capped, contextFromCarrier, createLogger, initTracing, linkTo, registerSecret, TRACING_OFF, withContext, withSpan, type Tracing } from "@islet/telemetry";
 import { ACTIVITY_POLL_MS, pollActivity } from "./activity.ts";
 import { bootstrap, StepFailed, type Snapshotter } from "./bootstrap.ts";
 import { parseInputs, personalNames, type Inputs } from "./inputs.ts";
@@ -118,7 +118,7 @@ async function waitForInputs(path: string): Promise<Inputs> {
 async function stepMetrics(endpoint: string | undefined) {
   if (!endpoint) return undefined;
   try {
-    const { createMetrics, SECONDS_BUCKETS } = await import("@hangar/telemetry/metrics");
+    const { createMetrics, SECONDS_BUCKETS } = await import("@islet/telemetry/metrics");
     const metrics = createMetrics({ service: "hangar-bundle", prometheus: false, otlpEndpoint: endpoint, otlpIntervalMs: 24 * 3600_000, env: {} });
     const histogram = metrics.histogram("hangar_bootstrap_step_duration_seconds", "How long each bootstrap step took", { unit: "s", buckets: SECONDS_BUCKETS });
     return { record: histogram.record, done: () => capped(metrics.shutdown(), TELEMETRY_FLUSH_MS) };

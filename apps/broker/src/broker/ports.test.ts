@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { decodeJwt } from "jose";
-import { Policy, type ConnectResponse, type ExposedPort, type PreviewLink, type RedeemPreviewLinkResponse } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { Policy, type ConnectResponse, type ExposedPort, type PreviewLink, type RedeemPreviewLinkResponse } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { GATEWAY_SECRET, readAudit, spyClient, testBroker, testPolicy, TOKENS } from "../testkit.ts";
 import { forwardedPorts } from "./ports.ts";
 

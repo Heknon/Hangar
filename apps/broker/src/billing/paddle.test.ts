@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { BlockList } from "node:net";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 import { allowList } from "../broker/outbound.ts";
 import { FakePaddle, paddleSignature } from "./paddle-fake.ts";
 import { ORG_KEY, paddleProvider, type PaddleOptions } from "./paddle.ts";

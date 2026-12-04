@@ -1,4 +1,4 @@
-import type { PauseBilling, PauseDescriptor, PauseLevel } from "@hangar/protocol";
+import type { PauseBilling, PauseDescriptor, PauseLevel } from "@islet/protocol";
 
 const BILLING_RANK: Record<PauseBilling, number> = { none: 0, storage: 1, compute: 2 };
 

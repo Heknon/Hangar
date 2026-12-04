@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll } from "bun:test";
-import type { Environment } from "@hangar/protocol";
+import type { Environment } from "@islet/protocol";
 import type { Ctx } from "./io.ts";
 import { fullTree } from "./commands/full.ts";
 import { run } from "./main.ts";

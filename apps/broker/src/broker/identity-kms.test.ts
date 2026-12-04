@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from "jose";
-import { awsClient } from "@hangar/aws";
-import { startFakeKms, type FakeKms } from "@hangar/aws/testing";
+import { awsClient } from "@islet/aws";
+import { startFakeKms, type FakeKms } from "@islet/aws/testing";
 import { IdentityIssuer } from "./identity.ts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

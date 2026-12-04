@@ -1,6 +1,6 @@
 import { createInterface } from "node:readline/promises";
 import { text } from "node:stream/consumers";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 import { splitDashDash, wantsHelp } from "./args.ts";
 import { setAvailable } from "./available.ts";
 import { renderError, UsageError, type Ctx } from "./io.ts";

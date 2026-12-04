@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MoveResult, Network, NetworkList, NetworkPortList, type NetworkMember, type NetworkPair } from "@hangar/protocol";
+import { MoveResult, Network, NetworkList, NetworkPortList, type NetworkMember, type NetworkPair } from "@islet/protocol";
 import { clientFor, environments } from "../api.ts";
 import { parse, parseSeconds, positionals } from "../args.ts";
 import { age, fields, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";

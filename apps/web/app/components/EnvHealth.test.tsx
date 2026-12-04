@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "bun:test";
-import type { Environment } from "@hangar/protocol";
+import type { Environment } from "@islet/protocol";
 import { HealthBadges, lifecycleDeadlines, RecoveryBanner, Why } from "./EnvHealth.tsx";
 
 const NOW = Date.parse("2026-06-01T12:00:00Z");

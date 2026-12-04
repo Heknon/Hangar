@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
-import type { AuthProviderInfo } from "@hangar/protocol";
+import type { AuthProviderInfo } from "@islet/protocol";
 import { api, isApiError } from "../lib/api.ts";
 import { navigate } from "../lib/router.tsx";
 import type { Session } from "../lib/session.ts";

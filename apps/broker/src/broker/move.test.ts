@@ -1,8 +1,8 @@
 import { describe, expect, it, setDefaultTimeout } from "bun:test";
-import { Policy, type Environment, type MoveResult, type Template } from "@hangar/protocol";
-import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { silentLogger } from "@hangar/telemetry";
+import { Policy, type Environment, type MoveResult, type Template } from "@islet/protocol";
+import { inProcessClient, type ProviderClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { silentLogger } from "@islet/telemetry";
 import { dockerProvider } from "../../../../providers/docker/src/index.ts";
 import { sshProvider } from "../../../../providers/ssh/src/index.ts";
 import { startBroker } from "../server.ts";

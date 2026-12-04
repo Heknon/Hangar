@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { ApiToken, HangarError, HelloResponse, LoginResponse, Me, PROTOCOL, TokenScope } from "@hangar/protocol";
-import { parseSpecText } from "@hangar/core";
+import { ApiToken, HangarError, HelloResponse, LoginResponse, Me, PROTOCOL, TokenScope } from "@islet/protocol";
+import { parseSpecText } from "@islet/core";
 import { clientFor } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { deviceLogin, discover } from "../auth.ts";

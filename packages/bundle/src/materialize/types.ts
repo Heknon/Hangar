@@ -1,5 +1,5 @@
-import { HangarError, type McpServer } from "@hangar/protocol";
-import { expandSecrets } from "@hangar/core";
+import { HangarError, type McpServer } from "@islet/protocol";
+import { expandSecrets } from "@islet/core";
 
 export type ResolvedMcp =
   | { type: "stdio"; command: string; args: string[]; env: Record<string, string> }

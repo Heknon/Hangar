@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { HangarError, PEER_ADDRESSES, peerAddress, type NetworkPair, type NetworkPath, type PeerNames } from "@hangar/protocol";
+import { HangarError, PEER_ADDRESSES, peerAddress, type NetworkPair, type NetworkPath, type PeerNames } from "@islet/protocol";
 import type { Db } from "./db.ts";
 
 /**

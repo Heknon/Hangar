@@ -2,12 +2,12 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, setDefaultTimeout } from "bun:test";
-import { resolveSpec } from "@hangar/core";
-import { cliClient, inProcessClient, runConformance, runCrossProviderConformance, waitForState, type ProviderClient } from "@hangar/provider-kit";
+import { resolveSpec } from "@islet/core";
+import { cliClient, inProcessClient, runConformance, runCrossProviderConformance, waitForState, type ProviderClient } from "@islet/provider-kit";
 import { memoryProvider } from "../../memory/src/index.ts";
-import type { VerbResponse } from "@hangar/protocol";
+import type { VerbResponse } from "@islet/protocol";
 import { dockerProvider } from "./index.ts";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 
 const dockerAvailable = spawnSync("docker", ["info", "--format", "{{.ServerVersion}}"], { encoding: "utf8" }).status === 0;
 if (!dockerAvailable) console.warn("skipping docker provider e2e tests: `docker info` failed (no docker daemon)");

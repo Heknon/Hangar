@@ -1,6 +1,6 @@
 import { parse as parseYaml, stringify as toYaml } from "yaml";
-import { computeSize, HangarError, type ParsedRequest, type VerbResponseInput, type ZoneApp } from "@hangar/protocol";
-import { parseSize } from "@hangar/core";
+import { computeSize, HangarError, type ParsedRequest, type VerbResponseInput, type ZoneApp } from "@islet/protocol";
+import { parseSize } from "@islet/core";
 import type { RunResult } from "./runner.ts";
 
 /**

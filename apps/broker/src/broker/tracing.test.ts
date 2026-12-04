@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { pseudonym } from "@hangar/telemetry";
-import { capturingLogger, memoryTracing, type MemoryTracing } from "@hangar/telemetry/testing";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { pseudonym } from "@islet/telemetry";
+import { capturingLogger, memoryTracing, type MemoryTracing } from "@islet/telemetry/testing";
 import { spyClient, testBroker, TOKENS } from "../testkit.ts";
 import { routeTemplate } from "./http.ts";
 

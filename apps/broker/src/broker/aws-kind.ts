@@ -1,9 +1,9 @@
 import { createHmac } from "node:crypto";
-import { AwsAuth, AwsProviderSettings, HangarError, type ProviderKindView } from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
-import type { AwsCredentials, Transport } from "@hangar/aws";
-import { AWS_PERMISSIONS, type AwsConfigInput, awsProvider, BUCKET_NAME, notPublic, roleCredentials, testConnection, UNSCOPED_NOTE, unsupportedPartition, WEB_IDENTITY_AUDIENCE, webIdentityCredentials, webIdentitySubject } from "@hangar/provider-aws";
-import { quickCreateLink } from "@hangar/provider-aws/setup";
+import { AwsAuth, AwsProviderSettings, HangarError, type ProviderKindView } from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
+import type { AwsCredentials, Transport } from "@islet/aws";
+import { AWS_PERMISSIONS, type AwsConfigInput, awsProvider, BUCKET_NAME, notPublic, roleCredentials, testConnection, UNSCOPED_NOTE, unsupportedPartition, WEB_IDENTITY_AUDIENCE, webIdentityCredentials, webIdentitySubject } from "@islet/provider-aws";
+import { quickCreateLink } from "@islet/provider-aws/setup";
 import { guardedTransport } from "./identity-kms.ts";
 import type { KindContext, KindDefinition, ProviderKindDefinition } from "./provider-kinds.ts";
 import type { ProviderAuthRow, ProviderRow, ProviderSettingsRow } from "./store.ts";

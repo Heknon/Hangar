@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { CONTROL_RUNTIME, HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Arch, type Capabilities, type DiskMethod, type DiskSource, type PauseDescriptor, type Problem, type State, type Status, type ZoneSize } from "@hangar/protocol";
-import { parseSize, placementFor } from "@hangar/core";
-import { defineProvider, pauseLevel, refuseUnmet, type Provider } from "@hangar/provider-kit";
-import { cloudEstimate, type LivePricing } from "@hangar/pricing";
+import { CONTROL_RUNTIME, HangarError, OPTIONAL_FIELDS, REQUIRED_FIELDS, type Arch, type Capabilities, type DiskMethod, type DiskSource, type PauseDescriptor, type Problem, type State, type Status, type ZoneSize } from "@islet/protocol";
+import { parseSize, placementFor } from "@islet/core";
+import { defineProvider, pauseLevel, refuseUnmet, type Provider } from "@islet/provider-kit";
+import { cloudEstimate, type LivePricing } from "@islet/pricing";
 
 interface Record_ {
   status: Omit<Status, "state" | "phase"> & { state: State };

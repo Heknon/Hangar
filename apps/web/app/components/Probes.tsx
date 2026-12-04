@@ -1,4 +1,4 @@
-import { capabilityLabel, type ProbeResult } from "@hangar/protocol";
+import { capabilityLabel, type ProbeResult } from "@islet/protocol";
 import { useState } from "react";
 import { useNow } from "../lib/hooks.ts";
 import { api } from "../lib/api.ts";

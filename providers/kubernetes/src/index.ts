@@ -13,11 +13,11 @@ import {
   type ResolvedSpec,
   type RuntimeRequest,
   type Status,
-} from "@hangar/protocol";
+} from "@islet/protocol";
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { placementFor, sha256 } from "@hangar/core";
-import { boundDiagnostics, defineProvider, startedRuntimes, inputsContext, inputsTelemetry, latest, MAX_LOG_LINES, pauseLevel, refuseUnmet, type Provider } from "@hangar/provider-kit";
+import { placementFor, sha256 } from "@islet/core";
+import { boundDiagnostics, defineProvider, startedRuntimes, inputsContext, inputsTelemetry, latest, MAX_LOG_LINES, pauseLevel, refuseUnmet, type Provider } from "@islet/provider-kit";
 import { explain, logTargets, newestFirst, podSummary, toEvent, type KubeEvent } from "./diagnose.ts";
 import { parseConfig, type KubernetesConfig, type KubernetesConfigInput } from "./config.ts";
 import { kubeClient, loadKubeAuth, type KubeClient, type KubeObject } from "./kube.ts";

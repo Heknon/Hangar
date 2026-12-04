@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import type { Environment, ProblemCode } from "@hangar/protocol";
-import { HangarError } from "@hangar/protocol";
-import { inProcessClient, problem, type ProviderClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import type { Environment, ProblemCode } from "@islet/protocol";
+import { HangarError } from "@islet/protocol";
+import { inProcessClient, problem, type ProviderClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { principal, readAudit, tempDir, testConfig, testDb, testPolicy, testTemplates } from "../testkit.ts";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 
 let running: RunningBroker[] = [];
 afterEach(async () => {

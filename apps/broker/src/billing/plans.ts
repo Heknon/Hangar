@@ -1,4 +1,4 @@
-import type { BillingStatus, PlanFeature, PlanName, PlanQuota } from "@hangar/protocol";
+import type { BillingStatus, PlanFeature, PlanName, PlanQuota } from "@islet/protocol";
 import type { Decision } from "../broker/entitlements.ts";
 import type { SubscriptionStatus } from "./provider.ts";
 

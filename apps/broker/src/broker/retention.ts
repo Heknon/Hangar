@@ -1,5 +1,5 @@
-import { HangarError, RetentionSettings, type Policy, type RetentionView } from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
+import { HangarError, RetentionSettings, type Policy, type RetentionView } from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
 import type { Audited } from "./audit.ts";
 import type { Store } from "./store.ts";
 

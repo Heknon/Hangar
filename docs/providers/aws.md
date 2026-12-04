@@ -322,7 +322,7 @@ provider over HTTP instead.
 
 - `providers/aws/src/fake-aws.ts` is a fake of EC2, STS, IAM's simulator, SSM, S3, Pricing and Service Quotas
   on loopback. It checks SigV4 signatures, the ExternalId, encryption, IMDSv2 and the tag on every create, and
-  AssumeRoleWithWebIdentity as AWS does (the fake STS in `@hangar/aws/testing`: the OIDC provider, the audience,
+  AssumeRoleWithWebIdentity as AWS does (the fake STS in `@islet/aws/testing`: the OIDC provider, the audience,
   the issuer's keys fetched from its discovery, expiry, and the trust policy's conditions). Its
   instances run the helpers for real, with a fake container engine or, with `docker: "real"`, this machine's
   Docker.

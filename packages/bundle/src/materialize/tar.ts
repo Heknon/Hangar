@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 
 const text = (block: Buffer, start: number, length: number) => {
   const raw = block.subarray(start, start + length);

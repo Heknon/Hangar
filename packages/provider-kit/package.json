@@ -1,12 +1,12 @@
 {
-  "name": "@hangar/provider-kit",
+  "name": "@islet/provider-kit",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "exports": { ".": "./src/index.ts" },
   "dependencies": {
-    "@hangar/core": "workspace:*",
-    "@hangar/protocol": "workspace:*",
-    "@hangar/telemetry": "workspace:*"
+    "@islet/core": "workspace:*",
+    "@islet/protocol": "workspace:*",
+    "@islet/telemetry": "workspace:*"
   }
 }

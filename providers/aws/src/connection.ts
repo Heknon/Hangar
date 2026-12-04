@@ -1,4 +1,4 @@
-import { awsClient, isAwsError, type AwsClientOptions } from "@hangar/aws";
+import { awsClient, isAwsError, type AwsClientOptions } from "@islet/aws";
 import { isIP } from "node:net";
 import { awsApi, roleCredentials, type CredentialSource, WEB_IDENTITY_AUDIENCE, webIdentityCredentials, webIdentitySubject } from "./api.ts";
 import { checkBucket, createBucket, partitionOf } from "./bucket.ts";

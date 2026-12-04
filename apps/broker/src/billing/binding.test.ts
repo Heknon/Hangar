@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
-import type { BillingConflict, BillingInvoice, BillingRedirect, Environment } from "@hangar/protocol";
-import { capturingLogger } from "@hangar/telemetry/testing";
+import type { BillingConflict, BillingInvoice, BillingRedirect, Environment } from "@islet/protocol";
+import { capturingLogger } from "@islet/telemetry/testing";
 import { api, tempDir, testConfig, testDb } from "../testkit.ts";
 import { loadBilling } from "./index.ts";
 import { acme, type Billed, cleanup, DAY, type Items, KEY, OTHER_PRICE, PRICES, setup } from "./testing.ts";

@@ -3,11 +3,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
-import { HangarError } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { containerName, LABEL, type Inspect, type Runner } from "@hangar/provider-docker";
+import { HangarError } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { containerName, LABEL, type Inspect, type Runner } from "@islet/provider-docker";
 import { certArgs, configFromArgs, issueCert, outerId, parseConfig, parseEnvId, shellQuote, sshArgv, sshProvider, sshRunner, USER_CA_ENV, type SshHost } from "./index.ts";
-import { silentLogger } from "@hangar/telemetry";
+import { silentLogger } from "@islet/telemetry";
 
 const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
 

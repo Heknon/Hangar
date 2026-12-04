@@ -1,10 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
-import { ForgeTokenRequest, HangarError, type EnvironmentForgeToken, type ForgeKind, type ForgeView, type Policy } from "@hangar/protocol";
-import { globAny, parseOrThrow } from "@hangar/core";
+import { ForgeTokenRequest, HangarError, type EnvironmentForgeToken, type ForgeKind, type ForgeView, type Policy } from "@islet/protocol";
+import { globAny, parseOrThrow } from "@islet/core";
 import type { BrokerConfig, ForgeConfig } from "../config.ts";
 import type { Audited, AuditLog } from "./audit.ts";
 import type { Principal } from "./auth.ts";
-import type { Logger } from "@hangar/telemetry";
+import type { Logger } from "@islet/telemetry";
 import { sha256Hex } from "./secretbox.ts";
 import type { EnvRow, ForgeAccountRow, Store } from "./store.ts";
 

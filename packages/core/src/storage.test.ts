@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { ResolvedSpec } from "@hangar/protocol";
+import type { ResolvedSpec } from "@islet/protocol";
 import { checkPolicy, parsePolicyText } from "./policy.ts";
 import { resolveSpec } from "./resolve.ts";
 

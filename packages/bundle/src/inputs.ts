@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { EnvironmentTelemetry, RuntimeRequest, Spec } from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
+import { EnvironmentTelemetry, RuntimeRequest, Spec } from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
 
 export const SecretName = z
   .string()

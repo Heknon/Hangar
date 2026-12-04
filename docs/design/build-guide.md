@@ -127,7 +127,7 @@ UI work is not done until it has been looked at.
   buildx` and the containerd image store, else add `--platform linux/amd64`), import it into the
   cluster, and run `providers/kubernetes/src/real-cluster.test.ts` and the broker's
   `*.e2e.test.ts` with the variables their headers name.
-- New wire types are Zod schemas in `@hangar/protocol`, and the OpenAPI spec is regenerated with no
+- New wire types are Zod schemas in `@islet/protocol`, and the OpenAPI spec is regenerated with no
   drift.
 - **Secrets:** a test pushes known secret values through every new log line, trace attribute, error
   and API response, and asserts that none come out.

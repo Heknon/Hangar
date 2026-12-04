@@ -36,7 +36,7 @@ releasing the zone is the whole promise.
 ## Define the kinds
 
 ```ts
-import { defineZoneProvider } from "@hangar/provider-kit";
+import { defineZoneProvider } from "@islet/provider-kit";
 
 export const plugin = defineZoneProvider({
   name: "sahara",
@@ -103,7 +103,7 @@ such field, keep a small table (zone id to lease id) in a store that outlives th
 The zone conformance suite checks what every zone provider must do, against any transport:
 
 ```ts
-import { cliClient, runZoneConformance } from "@hangar/provider-kit";
+import { cliClient, runZoneConformance } from "@islet/provider-kit";
 
 const results = await runZoneConformance(cliClient(["node", "src/bin.ts"]), {
   kind: "android-device",
@@ -125,7 +125,7 @@ Add it to `broker.yaml` as a CLI or an HTTP service:
 # broker.yaml
 zoneProviders:
   sahara:
-    cli: [node, /opt/hangar-zone-sahara/bin.js]     # its bin calls runCli(plugin) from @hangar/provider-kit
+    cli: [node, /opt/hangar-zone-sahara/bin.js]     # its bin calls runCli(plugin) from @islet/provider-kit
     env: { SAHARA_URL: https://sahara.internal, SAHARA_TOKEN_FILE: /etc/hangar/sahara-token }
   # or: sahara: { http: https://hangar-sahara.internal, token: ... }   # serveProvider(plugin, port)
 ```

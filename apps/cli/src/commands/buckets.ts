@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { StoreView, switchValue, type StoreUpdate } from "@hangar/protocol";
+import { StoreView, switchValue, type StoreUpdate } from "@islet/protocol";
 import { clientFor } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { interactive, json, next, UsageError, type Ctx } from "../io.ts";

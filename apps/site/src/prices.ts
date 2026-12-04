@@ -1,5 +1,5 @@
-import { BUNDLED, BUNDLED_AS_OF, BUNDLED_LABEL, cloudEstimate } from "@hangar/pricing";
-import type { Spec } from "@hangar/protocol";
+import { BUNDLED, BUNDLED_AS_OF, BUNDLED_LABEL, cloudEstimate } from "@islet/pricing";
+import type { Spec } from "@islet/protocol";
 import { rateKey, type PriceTable } from "./calc.ts";
 
 export { month, rateKey, type MonthInput, type PriceTable, type Rate } from "./calc.ts";

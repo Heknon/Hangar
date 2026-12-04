@@ -1,13 +1,13 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { GatewayRequest, HangarError, type GatewayCreated, type GatewayView } from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
-import { addSecrets } from "@hangar/telemetry";
+import { GatewayRequest, HangarError, type GatewayCreated, type GatewayView } from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
+import { addSecrets } from "@islet/telemetry";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import type { Signer } from "./keys.ts";
 import { orgOwner, orgSlugOf, type Orgs } from "./orgs.ts";
 import type { GatewayRow, Store } from "./store.ts";
-import type { Logger } from "@hangar/telemetry";
+import type { Logger } from "@islet/telemetry";
 import { allowList, checkedGet, OutboundRefused } from "./outbound.ts";
 
 /** What a registered gateway's activity token starts with, so it is never taken for a user's API token. */

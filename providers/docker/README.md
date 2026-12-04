@@ -1,4 +1,4 @@
-# @hangar/provider-docker
+# @islet/provider-docker
 
 Runs Hangar environments as local Docker or rootless Podman containers, for laptop testing and CI.
 All state lives in Docker (container labels, named volumes and `/run/hangar/bootstrap.json`), so the

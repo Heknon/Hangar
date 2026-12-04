@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PACKAGE_TYPE } from "@hangar/protocol";
+import { PACKAGE_TYPE } from "@islet/protocol";
 import { z } from "zod";
 import { json, type ArtifactoryClient } from "./client.ts";
 import { readJson, writePrivate, type PkgConfig, type PkgPaths } from "./config.ts";

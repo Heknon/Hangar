@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { Transport } from "@hangar/aws";
+import type { Transport } from "@islet/aws";
 import { hcloudApi, hcloudClient, isHcloudError } from "./api.ts";
 import { checkHetznerBucket, createHetznerBucket, type HetznerBucketOptions } from "./bucket.ts";
 import { ed25519FromSeed } from "./keys.ts";

@@ -81,7 +81,7 @@ import {
   type State,
   type Status,
   type WellKnown, type WebhookEventType, ShareRequest, type AccessRole, type Share, type ShareList, type ShareRole
-} from "@hangar/protocol";
+} from "@islet/protocol";
 import {
   checkPolicy,
   openControl,
@@ -110,11 +110,11 @@ import {
   sha256,
   specHash,
   validateSpec,
-} from "@hangar/core";
-import { cliClient, httpClient, latest, type ProviderClient } from "@hangar/provider-kit";
-import type { KubeAuth, KubeClient } from "@hangar/provider-kubernetes";
+} from "@islet/core";
+import { cliClient, httpClient, latest, type ProviderClient } from "@islet/provider-kit";
+import type { KubeAuth, KubeClient } from "@islet/provider-kubernetes";
 import { WebSocket as WsWebSocket } from "ws";
-import { addEnvironmentNames, addImageReferences, addPersonal, addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@hangar/telemetry";
+import { addEnvironmentNames, addImageReferences, addPersonal, addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@islet/telemetry";
 import { DEFAULT_RUNTIMES, runtimesFromBundle, type BrokerConfig, type RuntimeInfo } from "../config.ts";
 import { Accounts } from "./accounts.ts";
 import { Artifactory } from "./artifactory.ts";
@@ -149,7 +149,7 @@ import { checkForwardPorts, notExposed, Ports } from "./ports.ts";
 import { Networks, type NetworkRow } from "./networks.ts";
 import { IdentityIssuer } from "./identity.ts";
 import { awsCredentialChain, guardedTransport, KmsSigner, kmsRegion } from "./identity-kms.ts";
-import { awsClient } from "@hangar/aws";
+import { awsClient } from "@islet/aws";
 import { freeName } from "./names.ts";
 import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
@@ -158,7 +158,7 @@ import { Webhooks } from "./webhooks.ts";
 import { allowAll, planRequired, requireFeature, type BillingService, type Entitlements, type Subject } from "./entitlements.ts";
 import { Costs, personalAmounts, providerSettingsDigest, type BudgetNotifier, type Priced } from "./costs.ts";
 import { Currencies, ratesFromConfig } from "./currency.ts";
-import type { ExchangeRates } from "@hangar/pricing";
+import type { ExchangeRates } from "@islet/pricing";
 import { costExplorer, type BilledSource } from "./billed.ts";
 import { allowList } from "./outbound.ts";
 

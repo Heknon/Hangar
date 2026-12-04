@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ShareList, ShareRole } from "@hangar/protocol";
+import { ShareList, ShareRole } from "@islet/protocol";
 import { clientFor, environments } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { age, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";

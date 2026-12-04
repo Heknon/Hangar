@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { afterAll, describe, expect, it } from "bun:test";
-import { resolveSpec, sha256 } from "@hangar/core";
-import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
-import type { VerbRequest } from "@hangar/protocol";
+import { resolveSpec, sha256 } from "@islet/core";
+import { inProcessClient, type ProviderClient } from "@islet/provider-kit";
+import type { VerbRequest } from "@islet/protocol";
 import { roleYaml } from "./access.ts";
 import { kubernetesProvider } from "./index.ts";
 import { kubeAuthFromValues, kubeClient, loadKubeAuth, type KubeClient, type KubeObject } from "./kube.ts";

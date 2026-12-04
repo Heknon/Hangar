@@ -7,8 +7,8 @@ import {
   type ArtifactoryView,
   type EnvironmentArtifactory,
   type Policy,
-} from "@hangar/protocol";
-import { parseOrThrow } from "@hangar/core";
+} from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import type { EnvRow, Store } from "./store.ts";

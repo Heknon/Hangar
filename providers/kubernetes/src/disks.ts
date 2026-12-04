@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { HangarError, type DiskSource, type ProbeCheck, type ProbeResult, type ProbeScope } from "@hangar/protocol";
+import { HangarError, type DiskSource, type ProbeCheck, type ProbeResult, type ProbeScope } from "@islet/protocol";
 import type { KubernetesConfig } from "./config.ts";
 import type { KubeClient, KubeObject } from "./kube.ts";
 import { LABEL, paths } from "./manifests.ts";

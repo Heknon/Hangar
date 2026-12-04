@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { isAwsError, type AwsClient } from "@hangar/aws";
+import { isAwsError, type AwsClient } from "@islet/aws";
 import { MANAGED_TAG } from "./permissions.ts";
 
 /**

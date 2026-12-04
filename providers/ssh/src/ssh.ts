@@ -2,8 +2,8 @@ import { mkdirSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HangarError } from "@hangar/protocol";
-import { localRunner, type Runner } from "@hangar/provider-docker";
+import { HangarError } from "@islet/protocol";
+import { localRunner, type Runner } from "@islet/provider-docker";
 import type { SshConfig, SshHost } from "./config.ts";
 
 /** Quote one argument for a POSIX remote shell; ssh joins the remote command with spaces. */

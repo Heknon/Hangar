@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import type { ConsoleSession, Invite, Me } from "@hangar/protocol";
+import type { ConsoleSession, Invite, Me } from "@islet/protocol";
 import { startFakeIdp, type FakeIdp } from "../fake-idp.ts";
 import { readAudit, testBroker, TOKENS } from "../testkit.ts";
 

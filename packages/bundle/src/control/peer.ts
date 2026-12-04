@@ -1,5 +1,5 @@
 import type { Socket } from "node:net";
-import { PEER_FRAME } from "@hangar/protocol";
+import { PEER_FRAME } from "@islet/protocol";
 import { NOISE_MAX_MESSAGE, type KeyPair, type Transport } from "./noise.ts";
 
 /** What the answering side needs to know about its network: its own key, its peers', and what each may reach. */

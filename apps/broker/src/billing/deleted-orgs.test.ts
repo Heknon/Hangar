@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
-import type { BillingConflict, BillingRedirect } from "@hangar/protocol";
-import { capturingLogger } from "@hangar/telemetry/testing";
+import type { BillingConflict, BillingRedirect } from "@islet/protocol";
+import { capturingLogger } from "@islet/telemetry/testing";
 import { acme, type Billed, cleanup, type Items, raceDeleteAndPay, setup } from "./testing.ts";
 
 /**

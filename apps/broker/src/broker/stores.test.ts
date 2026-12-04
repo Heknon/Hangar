@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type Snapshot, type StorageUsage, type StoreTestResult, type StoreView } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { Policy, type Environment, type Snapshot, type StorageUsage, type StoreTestResult, type StoreView } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
 import { api, sandboxKind, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 import { filesystemStore, s3Store } from "./snapshot-store.ts";
-import { scrubText, withContext } from "@hangar/telemetry";
+import { scrubText, withContext } from "@islet/telemetry";
 
 /**
  * Snapshot store routing (next.md section 9, "Snapshot stores") and storage usage (section 6): a provider's bucket,

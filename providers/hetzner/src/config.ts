@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { HangarError, HETZNER_LOCATIONS, HETZNER_NETWORK_ZONES, Region } from "@hangar/protocol";
+import { HangarError, HETZNER_LOCATIONS, HETZNER_NETWORK_ZONES, Region } from "@islet/protocol";
 
 /** Hetzner's network zones and the locations in each (a private Network spans one zone). */
 export const ZONE_LOCATIONS: Record<(typeof HETZNER_NETWORK_ZONES)[number], readonly (typeof HETZNER_LOCATIONS)[number][]> = {

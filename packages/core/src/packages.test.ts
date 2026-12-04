@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { HangarError, type ResolvedSpec } from "@hangar/protocol";
+import { HangarError, type ResolvedSpec } from "@islet/protocol";
 import { DEFAULT_OPERATOR_INSTRUCTIONS, fillPlaceholders, joinInstructions } from "./instructions.ts";
 import { checkPolicy, loadPolicy, parsePolicyText } from "./policy.ts";
 import { checkUserLayer, resolveSpec } from "./resolve.ts";

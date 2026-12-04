@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
-import type { EnvironmentForgeToken } from "@hangar/protocol";
+import type { EnvironmentForgeToken } from "@islet/protocol";
 import { credentialAgent, forgeEnv, forgePaths, ghHosts, GIT_CREDENTIAL_HELPER, glabConfig, includeInSystemGitconfig, nextDelay, writeForgeFiles } from "./forge.ts";
 
 const temp = () => mkdtempSync(join(tmpdir(), "hangar-forge-"));

@@ -1,8 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { text } from "node:stream/consumers";
-import { HangarError, type Status } from "@hangar/protocol";
-import { context, contextFromCarrier, initTracing } from "@hangar/telemetry";
+import { HangarError, type Status } from "@islet/protocol";
+import { context, contextFromCarrier, initTracing } from "@islet/telemetry";
 import { dispatch, isErrorResponse, type Provider } from "./provider.ts";
 
 export interface HttpProviderOptions {

@@ -1,6 +1,6 @@
-import { ConnectResponse, HangarError, type WsEndpoint } from "@hangar/protocol";
-import { openControl, type ControlConnection, type ControlHandlers } from "@hangar/core";
-import type { ControlOpenInput } from "@hangar/protocol";
+import { ConnectResponse, HangarError, type WsEndpoint } from "@islet/protocol";
+import { openControl, type ControlConnection, type ControlHandlers } from "@islet/core";
+import type { ControlOpenInput } from "@islet/protocol";
 import type { BrokerClient } from "../broker.ts";
 
 /**

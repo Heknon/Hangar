@@ -1,9 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { memoryTracing } from "@hangar/telemetry/testing";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { memoryTracing } from "@islet/telemetry/testing";
 import { rawRequest, testBroker, TOKENS } from "../testkit.ts";
-import { HangarError, ZoneDeploy } from "@hangar/protocol";
+import { HangarError, ZoneDeploy } from "@islet/protocol";
 import { JSON_BODY_LIMIT, pathNames, ZONE_DEPLOY_BODY_LIMIT } from "./http.ts";
 
 describe("broker HTTP robustness", () => {

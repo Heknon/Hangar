@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
-import type { Webhook, WebhookCreated, WebhookDelivery } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { silentLogger } from "@hangar/telemetry";
+import type { Webhook, WebhookCreated, WebhookDelivery } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { silentLogger } from "@islet/telemetry";
 import { BrokerConfig } from "../config.ts";
 import { testBroker, TOKENS } from "../testkit.ts";
 import { MAX_ATTEMPTS, Webhooks } from "./webhooks.ts";

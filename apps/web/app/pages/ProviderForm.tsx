@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type ReactNode } from "react";
-import { fieldShown, fillSetup, providerInputFrom, type ProviderFormField, type ProviderInput, type ProviderKindView, type ProviderTestResult, type ProviderUpdate, type ProviderView } from "@hangar/protocol";
+import { fieldShown, fillSetup, providerInputFrom, type ProviderFormField, type ProviderInput, type ProviderKindView, type ProviderTestResult, type ProviderUpdate, type ProviderView } from "@islet/protocol";
 import { ProbesSection, ProbeTable, Waiting } from "../components/Probes.tsx";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
 import { useNow, useResource } from "../lib/hooks.ts";

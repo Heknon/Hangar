@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync } from "node:fs";
-import { ECOSYSTEMS, type EnvironmentArtifactory, type OperatorEnvironment } from "@hangar/protocol";
-import { fillPlaceholders } from "@hangar/core";
+import { ECOSYSTEMS, type EnvironmentArtifactory, type OperatorEnvironment } from "@islet/protocol";
+import { fillPlaceholders } from "@islet/core";
 import type { UserInfo } from "../user.ts";
 import { artifactoryClient } from "./client.ts";
 import { pkgEnv, usable, writePrivate, type OsPackages, type PkgConfig, type PkgPaths } from "./config.ts";

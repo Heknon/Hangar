@@ -1,4 +1,4 @@
-import { StorageSort, StorageUsage, type StorageQuota } from "@hangar/protocol";
+import { StorageSort, StorageUsage, type StorageQuota } from "@islet/protocol";
 import { clientFor } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { json, next, table, UsageError, type Ctx } from "../io.ts";

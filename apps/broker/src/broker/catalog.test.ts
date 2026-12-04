@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import type { Environment, ImageView, SpecPreviewResponse, TemplateView, VerbRequest } from "@hangar/protocol";
-import { defineProvider, inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import type { Environment, ImageView, SpecPreviewResponse, TemplateView, VerbRequest } from "@islet/protocol";
+import { defineProvider, inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { readAudit, spyClient, testBroker, TOKENS } from "../testkit.ts";
 import { copyName } from "./catalog.ts";
 

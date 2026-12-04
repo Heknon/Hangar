@@ -41,7 +41,7 @@ afterAll(() => {
 
 const at = (prefix: string, options: Partial<ConstructorParameters<typeof Hangar>[0]> = {}) => new Hangar({ url: `${url}/${prefix}`, token: "t", ...options });
 
-describe("@hangar/sdk on a bad network", () => {
+describe("@islet/sdk on a bad network", () => {
   it("has the defaults the Python SDK and the Terraform client have", () => {
     expect([DEFAULT_TIMEOUT_MS, DEFAULT_RETRIES]).toEqual([30_000, 2]);
   });

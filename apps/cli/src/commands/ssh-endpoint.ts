@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HangarError, type SshEndpoint } from "@hangar/protocol";
+import { HangarError, type SshEndpoint } from "@islet/protocol";
 
 /** A provider's own ssh address (the ssh provider's certificate endpoint), as ssh's arguments and files. */
 

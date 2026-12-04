@@ -1,7 +1,7 @@
 /**
  * An in-memory stand-in for the broker's console API, for developing and screenshotting the web
  * console without a cluster. It implements the contract in packages/protocol (console.ts, api.ts)
- * with realistic data, and uses the real resolver and policy checks from @hangar/core for
+ * with realistic data, and uses the real resolver and policy checks from @islet/core for
  * `POST /v1/specs:preview`, so builder errors look exactly like the broker's.
  *
  *   bun apps/web/dev/mock-broker.ts             # listens on 127.0.0.1:8787 (MOCK_BROKER_PORT)
@@ -12,7 +12,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 import { text } from "node:stream/consumers";
-import { checkPolicy, fillPlaceholders, INSTRUCTIONS_TITLE, operatorInstructions, parseSpecText, resolveSpec, specHash } from "@hangar/core";
+import { checkPolicy, fillPlaceholders, INSTRUCTIONS_TITLE, operatorInstructions, parseSpecText, resolveSpec, specHash } from "@islet/core";
 import {
   HangarError,
   Policy,
@@ -28,7 +28,7 @@ import {
   type Spec,
   type State,
   type TemplateView,
-} from "@hangar/protocol";
+} from "@islet/protocol";
 
 const PORT = Number(process.env.MOCK_BROKER_PORT ?? 8787);
 const HOST = process.env.MOCK_BROKER_HOST ?? "127.0.0.1";

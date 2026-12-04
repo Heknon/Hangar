@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { ECOSYSTEMS, type Ecosystem } from "@hangar/protocol";
+import { ECOSYSTEMS, type Ecosystem } from "@islet/protocol";
 import type { ArtifactoryClient } from "./client.ts";
 import { configured, readText, type PkgConfig, type PkgCredentials, type PkgPaths } from "./config.ts";
 import { APT_GET, DNF, registryOf } from "./setup.ts";

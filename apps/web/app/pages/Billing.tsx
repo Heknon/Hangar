@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import type { BillingInterval, BillingInvoice, BillingStatus, BillingView } from "@hangar/protocol";
+import type { BillingInterval, BillingInvoice, BillingStatus, BillingView } from "@islet/protocol";
 import { api } from "../lib/api.ts";
 import { useResource } from "../lib/hooks.ts";
 import { Link } from "../lib/router.tsx";

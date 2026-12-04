@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { BlockList } from "node:net";
-import { HangarError, type BillingInterval, type BillingInvoice } from "@hangar/protocol";
-import { addPersonal } from "@hangar/telemetry";
+import { HangarError, type BillingInterval, type BillingInvoice } from "@islet/protocol";
+import { addPersonal } from "@islet/telemetry";
 import { checkedRequest, OutboundRefused } from "../broker/outbound.ts";
 import type { PaymentEvent, PaymentProvider, RefundOutcome, SubscriptionState, SubscriptionStatus } from "./provider.ts";
 

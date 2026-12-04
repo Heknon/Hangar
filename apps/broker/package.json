@@ -1,5 +1,5 @@
 {
-  "name": "@hangar/broker",
+  "name": "@islet/broker",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -7,15 +7,15 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@hangar/aws": "workspace:*",
-    "@hangar/provider-aws": "workspace:*",
-    "@hangar/provider-hetzner": "workspace:*",
-    "@hangar/core": "workspace:*",
-    "@hangar/pricing": "workspace:*",
-    "@hangar/protocol": "workspace:*",
-    "@hangar/telemetry": "workspace:*",
-    "@hangar/provider-kit": "workspace:*",
-    "@hangar/provider-kubernetes": "workspace:*",
+    "@islet/aws": "workspace:*",
+    "@islet/provider-aws": "workspace:*",
+    "@islet/provider-hetzner": "workspace:*",
+    "@islet/core": "workspace:*",
+    "@islet/pricing": "workspace:*",
+    "@islet/protocol": "workspace:*",
+    "@islet/telemetry": "workspace:*",
+    "@islet/provider-kit": "workspace:*",
+    "@islet/provider-kubernetes": "workspace:*",
     "jose": "^6.1.0",
     "ldapts": "^9.3.6",
     "pg": "^8.23.1",
@@ -25,8 +25,8 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.1",
-    "@hangar/provider-docker": "workspace:*",
-    "@hangar/provider-memory": "workspace:*",
+    "@islet/provider-docker": "workspace:*",
+    "@islet/provider-memory": "workspace:*",
     "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.1"
   }

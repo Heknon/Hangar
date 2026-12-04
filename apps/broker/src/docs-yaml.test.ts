@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { parse } from "yaml";
-import { Policy } from "@hangar/protocol";
+import { Policy } from "@islet/protocol";
 import { BrokerConfig } from "./config.ts";
 
 /**

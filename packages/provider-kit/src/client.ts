@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { HangarError, PROTOCOL, Verbs, type Verb, type VerbRequest, type VerbResponse } from "@hangar/protocol";
-import { carrierEnv, currentContext, injectHeaders, SpanKind, withSpan } from "@hangar/telemetry";
+import { HangarError, PROTOCOL, Verbs, type Verb, type VerbRequest, type VerbResponse } from "@islet/protocol";
+import { carrierEnv, currentContext, injectHeaders, SpanKind, withSpan } from "@islet/telemetry";
 import { isolatedCommand } from "./bun-command.ts";
 import { dispatch, isErrorResponse, type Provider } from "./provider.ts";
 

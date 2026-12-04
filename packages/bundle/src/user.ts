@@ -1,5 +1,5 @@
 import { appendFileSync, chownSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { HangarError } from "@hangar/protocol";
+import { HangarError } from "@islet/protocol";
 
 export interface UserInfo {
   name: string;

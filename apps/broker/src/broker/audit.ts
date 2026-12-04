@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { HangarError } from "@hangar/protocol";
-import { redactSecrets, type Logger } from "@hangar/telemetry";
-import { otlpRecordSink } from "@hangar/telemetry/otlp-logs";
+import { HangarError } from "@islet/protocol";
+import { redactSecrets, type Logger } from "@islet/telemetry";
+import { otlpRecordSink } from "@islet/telemetry/otlp-logs";
 import type { BrokerConfig } from "../config.ts";
 import type { Store } from "./store.ts";
 

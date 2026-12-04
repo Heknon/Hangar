@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { fieldShown, fillSetup, ProviderKindList, providerInputFrom, type Environment, type ProviderKindView, type ProviderTestResult, type ProviderView } from "@hangar/protocol";
-import { PERMISSIONS } from "@hangar/provider-kubernetes";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
+import { fieldShown, fillSetup, ProviderKindList, providerInputFrom, type Environment, type ProviderKindView, type ProviderTestResult, type ProviderView } from "@islet/protocol";
+import { PERMISSIONS } from "@islet/provider-kubernetes";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
 import { sandboxKind, testBroker, TOKENS } from "../testkit.ts";
 import type { ProviderKindDefinition } from "./provider-kinds.ts";
 

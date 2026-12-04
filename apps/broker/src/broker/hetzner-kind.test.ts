@@ -1,10 +1,10 @@
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
-import { ProviderKindList, type Environment, type ProviderTestResult, type ProviderView } from "@hangar/protocol";
-import { inProcessClient } from "@hangar/provider-kit";
-import { memoryProvider } from "@hangar/provider-memory";
-import { LABEL } from "@hangar/provider-hetzner";
-import { startFakeHcloud, type FakeHcloud } from "@hangar/provider-hetzner/testing";
+import { ProviderKindList, type Environment, type ProviderTestResult, type ProviderView } from "@islet/protocol";
+import { inProcessClient } from "@islet/provider-kit";
+import { memoryProvider } from "@islet/provider-memory";
+import { LABEL } from "@islet/provider-hetzner";
+import { startFakeHcloud, type FakeHcloud } from "@islet/provider-hetzner/testing";
 import { testBroker, TOKENS } from "../testkit.ts";
 import { HETZNER_PERMISSIONS, hetznerKind, type HetznerKindOptions } from "./hetzner-kind.ts";
 

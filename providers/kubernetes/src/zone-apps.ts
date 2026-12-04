@@ -1,6 +1,6 @@
 import { parseAllDocuments } from "yaml";
-import { HangarError, zoneLabels, type ZoneApp, type ComputeSize } from "@hangar/protocol";
-import { parseSize } from "@hangar/core";
+import { HangarError, zoneLabels, type ZoneApp, type ComputeSize } from "@islet/protocol";
+import { parseSize } from "@islet/core";
 import type { KubernetesConfig } from "./config.ts";
 import type { KubeClient, KubeObject } from "./kube.ts";
 

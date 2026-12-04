@@ -1,5 +1,5 @@
-import type { BootstrapReport, Problem, State } from "@hangar/protocol";
-import { bootstrapProblem, problem, readyStatus } from "@hangar/provider-kit";
+import type { BootstrapReport, Problem, State } from "@islet/protocol";
+import { bootstrapProblem, problem, readyStatus } from "@islet/provider-kit";
 import type { KubeObject } from "./kube.ts";
 import { ANNOTATION, MAIN, PROBE } from "./manifests.ts";
 

@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { randomBytes } from "node:crypto";
-import { HangarError, sortStorage, StorageSort, storeLabel, StoreInput, StoreUpdate, type StorageItem, type StorageQuota, type StorageUsage, type StoreTestResult, type StoreView } from "@hangar/protocol";
-import { parseOrThrow, parseSize } from "@hangar/core";
-import { addPersonal, addSecrets } from "@hangar/telemetry";
+import { HangarError, sortStorage, StorageSort, storeLabel, StoreInput, StoreUpdate, type StorageItem, type StorageQuota, type StorageUsage, type StoreTestResult, type StoreView } from "@islet/protocol";
+import { parseOrThrow, parseSize } from "@islet/core";
+import { addPersonal, addSecrets } from "@islet/telemetry";
 import type { BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";

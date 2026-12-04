@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { HangarError } from "@hangar/protocol";
-import type { Runner } from "@hangar/provider-docker";
+import { HangarError } from "@islet/protocol";
+import type { Runner } from "@islet/provider-docker";
 import type { AwsApi } from "./api.ts";
 import { openAnswer, sealRequest } from "./seal.ts";
 import { COMMAND_CHUNK } from "./scripts.ts";

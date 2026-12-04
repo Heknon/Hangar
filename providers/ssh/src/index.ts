@@ -1,11 +1,11 @@
-import { HangarError, RuntimeManifest, Status, Verbs, type Capabilities, type RuntimeRequest, type Spec } from "@hangar/protocol";
+import { HangarError, RuntimeManifest, Status, Verbs, type Capabilities, type RuntimeRequest, type Spec } from "@islet/protocol";
 import type { z } from "zod";
-import { unmetFields } from "@hangar/core";
-import { defineProvider, refuseUnmet, type Provider } from "@hangar/provider-kit";
-import { containerName, dockerProvider, LABEL, type Inspect, type Runner } from "@hangar/provider-docker";
+import { unmetFields } from "@islet/core";
+import { defineProvider, refuseUnmet, type Provider } from "@islet/provider-kit";
+import { containerName, dockerProvider, LABEL, type Inspect, type Runner } from "@islet/provider-docker";
 import { parseConfig, type SshConfigInput, type SshHost } from "./config.ts";
 import { caPublicKey, issueCert, sshRunner } from "./ssh.ts";
-import { createLogger, type Logger } from "@hangar/telemetry";
+import { createLogger, type Logger } from "@islet/telemetry";
 
 export * from "./config.ts";
 export * from "./ssh.ts";

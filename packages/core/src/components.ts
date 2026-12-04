@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { ComponentName, HangarCustomizations } from "@hangar/protocol";
+import type { ComponentName, HangarCustomizations } from "@islet/protocol";
 
 /** The command that shows a component is in the image. */
 export const COMPONENT_COMMANDS: Record<ComponentName, string> = {
