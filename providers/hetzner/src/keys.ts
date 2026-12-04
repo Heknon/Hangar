@@ -81,10 +81,10 @@ export const LABEL_VALUE = /^(?:[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?)
  * is also the additional data: one provider's document does not open as another's). A document that does not
  * open (another key, an older plain one, a change by hand) reads as absent.
  */
-export const DOC_LABEL = "hangar-doc";
+export const DOC_LABEL = "islet-doc";
 const PART = 61;
 const docKey = (key: string | Buffer, prefix: string) => hmac(key, "doc", prefix);
-const docAad = (prefix: string) => Buffer.from(`hangar-doc\0${prefix}`);
+const docAad = (prefix: string) => Buffer.from(`islet-doc\0${prefix}`);
 
 export function encodeDoc(doc: unknown, key: string | Buffer, prefix: string): Record<string, string> {
   const iv = randomBytes(12);

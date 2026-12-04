@@ -1,6 +1,6 @@
 #!/bin/sh
 # Test stand-in for the bundle's hangar environment boot that runs only the sshd runtime, trusting $ISLET_SSH_USER_CA.
-R=/run/hangar
+R=/run/islet
 child=
 term() { [ -n "$child" ] && kill "$child" 2>/dev/null; exit 0; }
 trap term TERM INT

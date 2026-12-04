@@ -98,7 +98,7 @@ class Hangar:
         self.base_url = url.rstrip("/")
         self.timeout = timeout
         self.retries = retries
-        self._headers = {"user-agent": f"hangar-sdk-python/{__version__}", "accept": "application/json"}
+        self._headers = {"user-agent": f"islet-sdk-python/{__version__}", "accept": "application/json"}
         if token:
             self._headers["authorization"] = f"Bearer {token}"
         self._headers.update(headers or {})

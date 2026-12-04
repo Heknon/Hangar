@@ -1,7 +1,7 @@
 # Generated from providers/aws/src/permissions.ts by `bun run generate`. Do not edit: change the permission list instead.
 
 variable "oidc_issuer" {
-  description = "Keyless sign-in (recommended): Hangar's identity issuer URL (https, public). The role trusts it as an IAM OIDC provider, pinning the audience and the subject provider:<external_id>. Empty: trusted_principal_arn with the ExternalId instead."
+  description = "Keyless sign-in (recommended): Islet's identity issuer URL (https, public). The role trusts it as an IAM OIDC provider, pinning the audience and the subject provider:<external_id>. Empty: trusted_principal_arn with the ExternalId instead."
   type        = string
   default     = ""
   validation {
@@ -17,37 +17,37 @@ variable "create_oidc_provider" {
 }
 
 variable "trusted_principal_arn" {
-  description = "Without oidc_issuer: the IAM user or role whose keys the Hangar broker holds, the only principal that may assume the role."
+  description = "Without oidc_issuer: the IAM user or role whose keys the Islet broker holds, the only principal that may assume the role."
   type        = string
   default     = ""
 }
 
 variable "external_id" {
-  description = "The External ID Hangar showed you. Keyless, the token's subject is provider:<external_id>; with a key, AssumeRole must carry it."
+  description = "The External ID Islet showed you. Keyless, the token's subject is provider:<external_id>; with a key, AssumeRole must carry it."
   type        = string
   validation {
     condition     = length(var.external_id) >= 16
-    error_message = "Use the ExternalId Hangar gave you."
+    error_message = "Use the ExternalId Islet gave you."
   }
 }
 
 variable "role_name" {
-  description = "The role Hangar assumes. Its permission to check itself is limited to roles named hangar*."
+  description = "The role Islet assumes. Its permission to check itself is limited to roles named islet*."
   type        = string
-  default     = "hangar"
+  default     = "islet"
   validation {
-    condition     = startswith(var.role_name, "hangar")
-    error_message = "The role's name must start with hangar."
+    condition     = startswith(var.role_name, "islet")
+    error_message = "The role's name must start with islet."
   }
 }
 
 variable "instance_profile_name" {
-  description = "The instance role and profile environments' instances get. The role may pass only roles named hangar-instance*."
+  description = "The instance role and profile environments' instances get. The role may pass only roles named islet-instance*."
   type        = string
-  default     = "hangar-instance"
+  default     = "islet-instance"
   validation {
-    condition     = startswith(var.instance_profile_name, "hangar-instance")
-    error_message = "The name must start with hangar-instance."
+    condition     = startswith(var.instance_profile_name, "islet-instance")
+    error_message = "The name must start with islet-instance."
   }
 }
 
@@ -82,13 +82,13 @@ variable "zones" {
 }
 
 variable "subnet_ids" {
-  description = "Your own subnets Hangar may launch into (the provider's subnetIds). The ones create_network makes, and any tagged hangar-managed=true, need not be listed."
+  description = "Your own subnets Islet may launch into (the provider's subnetIds). The ones create_network makes, and any tagged islet-managed=true, need not be listed."
   type        = list(string)
   default     = []
 }
 
 variable "security_group_ids" {
-  description = "Your own security groups Hangar may launch with (the provider's securityGroupIds). The one create_network makes, and any tagged hangar-managed=true, need not be listed."
+  description = "Your own security groups Islet may launch with (the provider's securityGroupIds). The one create_network makes, and any tagged islet-managed=true, need not be listed."
   type        = list(string)
   default     = []
 }

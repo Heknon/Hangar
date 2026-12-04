@@ -3,7 +3,7 @@
  * stop, rm, ps, inspect, exec and logs for the docker provider to drive an environment through every verb.
  * State is a JSON file in the server's state directory ($ISLET_STATE); the fake cloud marks its containers
  * exited when it stops the server, and drops the file when it deletes it. The inputs written over
- * `exec -i ... cat > /run/hangar/inputs.json` land in $ISLET_STATE/inputs/<container>.json, for tests to read.
+ * `exec -i ... cat > /run/islet/inputs.json` land in $ISLET_STATE/inputs/<container>.json, for tests to read.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -108,7 +108,7 @@ const result = withLock((): [string, number, string] => {
     case "exec": {
       const c = byRef(containers, rest[0] === "-i" ? rest[1]! : rest[0]!);
       if (!c || c.status !== "running") return ["", 1, "Error: container is not running"];
-      if (rest.at(-1) === "/run/hangar/bootstrap.json") {
+      if (rest.at(-1) === "/run/islet/bootstrap.json") {
         const runtimes = [{ name: "control" }, ...(JSON.parse(c.labels["dev.hangar.runtimes"] ?? "[]") as { name: string }[])];
         const ports: Record<string, number> = { control: 7022, echo: 8080, "code-server": 13337, "t3-server": 3773 };
         const report = {

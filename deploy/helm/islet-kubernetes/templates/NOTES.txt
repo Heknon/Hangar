@@ -1,0 +1,9 @@
+Islet's identity is ready in namespace {{ include "islet.namespace" . }}.
+{{- if .Values.token.create }}
+
+Its token, to paste into Islet (Providers, Add provider, Service account token):
+
+  kubectl get secret {{ .Values.serviceAccount.name }}-token -n {{ include "islet.namespace" . }} -o jsonpath='{.data.token}' | base64 -d
+{{- end }}
+
+Then: islet provider add kubernetes --set namespace={{ include "islet.namespace" . }}

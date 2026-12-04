@@ -1,4 +1,4 @@
-export const mirrorUsage = `usage: hangar airgap mirror <hangar-release.yaml> --out <bundle.tar> [options]
+export const mirrorUsage = `usage: hangar airgap mirror <islet-release.yaml> --out <bundle.tar> [options]
 
 On the connected side of an air gap: fetch every artifact the release
 manifest lists, by digest, check each one, and write one tar with the
@@ -26,13 +26,13 @@ publish them. Any mismatch exits 1 with nothing imported.
   image          docker load, tag and push to <registry>/<name>:<tag>
   oci-artifact   pushed to <registry>/<name>:<tag> over the registry API
   npm            npm publish to --npm-registry, or copied to --out
-  file           copied to --out (default ./hangar-import)
+  file           copied to --out (default ./islet-import)
 
 <tag> is the tag in the artifact's ref, else the release version.
 
   --registry <host[/prefix]>  where images and OCI artifacts go
   --npm-registry <url>        where npm packages go
-  --out <dir>                 where files go (default ./hangar-import)
+  --out <dir>                 where files go (default ./islet-import)
   --manifest <trusted.yaml>   compare with a copy of the manifest carried
                               separately (recommended)
   --verify-only               check, and publish nothing

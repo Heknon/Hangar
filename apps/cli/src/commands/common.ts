@@ -108,7 +108,7 @@ export async function waitFor(ctx: Ctx, api: Environments, ref: string, targets:
 export async function workNext(env: Environment, client: BrokerClient): Promise<string> {
   if (isAvailable("shell")) return `hangar shell ${env.name}`;
   const known = await client
-    .json(HelloResponse, "POST", "/v1/hello", { body: { client: { name: "hangar-cli", version: "0.1.0" }, protocols: [PROTOCOL], runtimes: [] } })
+    .json(HelloResponse, "POST", "/v1/hello", { body: { client: { name: "islet-cli", version: "0.1.0" }, protocols: [PROTOCOL], runtimes: [] } })
     .then((hello) => hello.runtimes, () => []);
   const web = env.runtimes.some((runtime) => known.find((k) => k.name === runtime.name)?.kind === "ws");
   return web ? `hangar open ${env.name}` : `hangar status ${env.name}`;

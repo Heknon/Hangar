@@ -29,7 +29,7 @@ export async function main(argv: string[], options: MainOptions = {}): Promise<v
     const token = process.env.ISLET_PROVIDER_TOKEN;
     if (!token) throw new Error("--serve needs ISLET_PROVIDER_TOKEN");
     const server = await serveProvider(provider, Number(values.port), { token }, values.host);
-    createLogger({ service: "hangar-provider-devpod" }).info("Listening", { address: server.address() });
+    createLogger({ service: "islet-provider-devpod" }).info("Listening", { address: server.address() });
   } else {
     await runCli(provider, positionals);
   }

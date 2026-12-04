@@ -21,7 +21,7 @@ import { coalesce } from "./shell.ts";
 
 const BIN = join(import.meta.dirname, "..", "bin.ts");
 const hasSetsid = Bun.spawnSync(["setsid", "--help"]).exitCode === 0;
-const dir = mkdtempSync(join(tmpdir(), "hangar-work-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-work-"));
 const controls = new Map<string, ControlServer>();
 /** Environments whose `id` lies, printing ssh options instead of a user name. */
 const lying = new Set<string>();
@@ -380,9 +380,9 @@ describe("hangar ssh", () => {
     writeHostBlock(config, "env-mine", hostBlock({ host: "devbox", envId: "env-mine", user: "root", identity: "/k", proxy: ["hangar", "ssh", "env-mine", "--stdio"] }));
     const text = readFileSync(config, "utf8");
     expect(text.match(/^Host /gm)).toHaveLength(2);
-    expect(text).toContain("Host hangar-devbox\n  HostName hangar-env-mine\n  User root\n");
-    expect(text).toContain("Host hangar-alice-dev\n  HostName hangar-env-hers\n");
-    expect(text).not.toContain("Host hangar-dev\n");
+    expect(text).toContain("Host islet-devbox\n  HostName islet-env-mine\n  User root\n");
+    expect(text).toContain("Host islet-alice-dev\n  HostName islet-env-hers\n");
+    expect(text).not.toContain("Host islet-dev\n");
   });
 
   it("replaces the blocks an earlier version keyed by name, for this environment only", () => {
@@ -393,10 +393,10 @@ describe("hangar ssh", () => {
     writeHostBlock(config, "env-mine", hostBlock({ host: "dev", envId: "env-mine", user: "dev", identity: "/k", proxy: ["hangar", "ssh", "env-mine", "--stdio"] }));
     writeHostBlock(config, "env-alices", hostBlock({ host: "alice-dev", envId: "env-alices", user: "dev", identity: "/k", proxy: ["hangar", "ssh", "env-alices", "--stdio"] }));
     const text = readFileSync(config, "utf8");
-    expect(text.match(/^Host hangar-dev$/gm)).toHaveLength(1);
-    expect(text).toContain("Host hangar-dev\n  HostName hangar-env-mine\n");
-    expect(text).toContain("Host hangar-alice-dev\n  HostName hangar-env-alices\n");
-    expect(text).toContain("Host hangar-web\n  HostName hangar-env-web\n");
+    expect(text.match(/^Host islet-dev$/gm)).toHaveLength(1);
+    expect(text).toContain("Host islet-dev\n  HostName islet-env-mine\n");
+    expect(text).toContain("Host islet-alice-dev\n  HostName islet-env-alices\n");
+    expect(text).toContain("Host islet-web\n  HostName islet-env-web\n");
     expect(text).toContain("Host other\n  User someone\n");
     expect(text).not.toContain("# hangar ssh setup dev:");
   });
@@ -411,6 +411,6 @@ describe("hangar ssh", () => {
     expect([mine.code, shared.code], mine.err + shared.err).toEqual([0, 0]);
     const text = readFileSync(config, "utf8");
     expect(text).toContain(`Host hangar-${envName}\n  HostName hangar-${envId}\n`);
-    expect(text).toContain(`Host hangar-bob-${envName}\n  HostName hangar-${theirs.envId}\n`);
+    expect(text).toContain(`Host islet-bob-${envName}\n  HostName hangar-${theirs.envId}\n`);
   });
 });

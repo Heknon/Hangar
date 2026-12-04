@@ -46,7 +46,7 @@ export interface InsideView {
 export type InsideProbe = (envId: string) => Promise<InsideView>;
 
 /** Where the cross suite's postStartCommand writes what a hook saw: world-writable, whoever the user is. */
-const CROSS_REPORT = "/tmp/.hangar-cross";
+const CROSS_REPORT = "/tmp/.islet-cross";
 const crossHook = (keys: readonly string[]) =>
   [
     `{ echo "user=$(id -un)"; echo "pwd=$(pwd)"`,

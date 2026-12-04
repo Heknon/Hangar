@@ -36,7 +36,7 @@ let prefixes = 0;
 export const configFor = (f: FakeHcloud, extra: Partial<HetznerConfigInput> = {}): HetznerConfigInput => ({
   endpoint: f.url,
   allowFrom: ["127.0.0.1/32"],
-  bundleImage: "hangar-bundle:test",
+  bundleImage: "islet-bundle:test",
   namePrefix: `hzt${++prefixes}`,
   sshBin: f.sshBin,
   stateDir: join(f.root, `state-${prefixes}`),
@@ -119,7 +119,7 @@ describe("hetzner provider lifecycle on the fake Hetzner Cloud", () => {
     // Sealed: whoever lists the project's SSH keys reads neither the owner nor the person's labels.
     const listed = await (await fetch(`${fake.url}/ssh_keys?label_selector=${LABEL.role}%3Ddefinition`, { headers: { authorization: `Bearer ${fake.token}` } })).text();
     const plain = (labels: Record<string, string>) => {
-      const text = Object.keys(labels).filter((k) => k.startsWith("hangar-doc-")).sort().map((k) => labels[k]!.slice(1, -1)).join("");
+      const text = Object.keys(labels).filter((k) => k.startsWith("islet-doc-")).sort().map((k) => labels[k]!.slice(1, -1)).join("");
       try {
         return inflateRawSync(Buffer.from(text, "base64url")).toString("latin1");
       } catch {
@@ -132,7 +132,7 @@ describe("hetzner provider lifecycle on the fake Hetzner Cloud", () => {
     }
     expect(meta.server.hostKey).toBe(readFileSync(join(server!.dir, "sshd", "ssh_host_ed25519_key.pub"), "utf8").trim().split(" ").slice(0, 2).join(" "));
     // Root logs in only to the forced command.
-    expect(readFileSync(join(server!.dir, "auth"), "utf8")).toMatch(/^restrict,command="[^"]+hangar-ssh-exec" ssh-ed25519 /);
+    expect(readFileSync(join(server!.dir, "auth"), "utf8")).toMatch(/^restrict,command="[^"]+islet-ssh-exec" ssh-ed25519 /);
     // The secret reached the container's inputs over SSH, and nothing at Hetzner ever carried it.
     expect(fake.inputsOf(server!.server.id).join("\n")).toContain(SECRET);
     expect(server!.userData).not.toContain(SECRET);
@@ -552,7 +552,7 @@ describe("hetzner provider's rate limit, network and prices", () => {
     const ok = await testHetznerConnection({ token: fake.token, endpoint: fake.url, locations: ["fsn1", "hel1"], namePrefix: "hzconn" });
     expect(ok.filter((c) => !c.ok)).toEqual([]);
     expect(ok.find((c) => c.name === "project")?.message).toContain("whole project");
-    expect([...fake.sshKeys.values()].filter((k) => k.labels["hangar-role"] === "test")).toEqual([]);
+    expect([...fake.sshKeys.values()].filter((k) => k.labels["islet-role"] === "test")).toEqual([]);
     fake.readOnly = true;
     try {
       const ro = await testHetznerConnection({ token: fake.token, endpoint: fake.url, locations: ["fsn1"], namePrefix: "hzconn" });

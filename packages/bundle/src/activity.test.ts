@@ -18,10 +18,10 @@ describe("activity poller", () => {
     jest.useFakeTimers();
     const files: Record<string, number> = {};
     const seen: string[] = [];
-    const stop = pollActivity({ dir: "/run/hangar/activity", onActive: (at) => seen.push(at), intervalMs: 30_000, fs: fakeFs(files) });
+    const stop = pollActivity({ dir: "/run/islet/activity", onActive: (at) => seen.push(at), intervalMs: 30_000, fs: fakeFs(files) });
     expect(seen).toEqual([]);
 
-    files["/run/hangar/activity/t3-server"] = Date.parse("2026-01-01T00:00:00Z");
+    files["/run/islet/activity/t3-server"] = Date.parse("2026-01-01T00:00:00Z");
     jest.advanceTimersByTime(29_999);
     expect(seen).toEqual([]);
     jest.advanceTimersByTime(1);
@@ -29,12 +29,12 @@ describe("activity poller", () => {
 
     jest.advanceTimersByTime(30_000);
     expect(seen).toHaveLength(1);
-    files["/run/hangar/activity/t3-server"] = Date.parse("2026-01-01T00:01:00Z");
+    files["/run/islet/activity/t3-server"] = Date.parse("2026-01-01T00:01:00Z");
     jest.advanceTimersByTime(30_000);
     expect(seen.at(-1)).toBe("2026-01-01T00:01:00.000Z");
 
     stop();
-    files["/run/hangar/activity/t3-server"] = Date.parse("2026-01-01T00:02:00Z");
+    files["/run/islet/activity/t3-server"] = Date.parse("2026-01-01T00:02:00Z");
     jest.advanceTimersByTime(60_000);
     expect(seen).toHaveLength(2);
   });

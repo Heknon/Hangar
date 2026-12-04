@@ -13,7 +13,7 @@ import { ANNOTATION, diskName, inputsSecretName, objectName, paths } from "./man
  * readies snapshots of CSI classes with immediate binding.
  */
 
-const NS = "hangar-disks";
+const NS = "islet-disks";
 const SC = "/apis/storage.k8s.io/v1/storageclasses";
 const CSI = "/apis/storage.k8s.io/v1/csidrivers";
 const VS_API = "/apis/snapshot.storage.k8s.io/v1";
@@ -69,7 +69,7 @@ beforeEach(() => {
 });
 
 const provider = (storageClass?: string) =>
-  inProcessClient(kubernetesProvider({ config: { namespace: NS, bundleImage: "registry.internal/hangar-bundle:1", ...(storageClass ? { storageClass } : {}), suspendPollMs: 5 }, client: kubeClient({ server: url, token: fake.token }), diskWaitMs: 2000 }));
+  inProcessClient(kubernetesProvider({ config: { namespace: NS, bundleImage: "registry.internal/islet-bundle:1", ...(storageClass ? { storageClass } : {}), suspendPollMs: 5 }, client: kubeClient({ server: url, token: fake.token }), diskWaitMs: 2000 }));
 
 /** A k3s-like cluster: only local-path, which is not a CSI driver and binds once a pod uses a claim. */
 const k3sLike = () => fake.put(`${SC}/local-path`, sc("local-path", "rancher.io/local-path", "WaitForFirstConsumer", true));
@@ -102,20 +102,20 @@ describe("kubernetes probe", () => {
     expect(result.results).toEqual({ "fork.volume-clone": { available: true }, "fork.volume-snapshot": { available: true }, "snapshots.disk": { available: true } });
     expect(posts(paths.pvcs(NS))).toBe(2);
     expect(posts(VS)).toBe(1);
-    expect([...fake.objects.keys()].filter((key) => key.includes("hangar-probe"))).toEqual([]);
+    expect([...fake.objects.keys()].filter((key) => key.includes("islet-probe"))).toEqual([]);
   });
 
   it("names its test objects apart from another probe started in the same millisecond", async () => {
     csiCluster();
     // Two brokers (or two replicas) probing at once, on clocks that read the same.
     const at = (): number => 1_700_000_000_000;
-    const frozen = () => inProcessClient(kubernetesProvider({ config: { namespace: NS, bundleImage: "registry.internal/hangar-bundle:1", suspendPollMs: 5 }, client: kubeClient({ server: url, token: fake.token }), diskWaitMs: 2000, now: at }));
+    const frozen = () => inProcessClient(kubernetesProvider({ config: { namespace: NS, bundleImage: "registry.internal/islet-bundle:1", suspendPollMs: 5 }, client: kubeClient({ server: url, token: fake.token }), diskWaitMs: 2000, now: at }));
     const [a, b] = await Promise.all([frozen().call("probe", {}), frozen().call("probe", {})]);
     const all = { "fork.volume-clone": { available: true }, "fork.volume-snapshot": { available: true }, "snapshots.disk": { available: true } };
     expect(a.results).toEqual(all);
     expect(b.results).toEqual(all);
     expect(posts(paths.pvcs(NS))).toBe(4);
-    expect([...fake.objects.keys()].filter((key) => key.includes("hangar-probe"))).toEqual([]);
+    expect([...fake.objects.keys()].filter((key) => key.includes("islet-probe"))).toEqual([]);
   });
 
   it("tries with test objects when this identity may not read storage classes", async () => {
@@ -218,13 +218,13 @@ describe("kubernetes disk copies", () => {
     csiCluster();
     const client = provider();
     const put = (name: string, status?: Record<string, unknown>) => fake.put(`${VS}/${name}`, { apiVersion: "snapshot.storage.k8s.io/v1", kind: "VolumeSnapshot", metadata: { name, namespace: NS }, ...(status ? { status } : {}) } as KubeObject);
-    put("hangar-disk-pending", { readyToUse: false });
-    put("hangar-disk-ready", { readyToUse: true, restoreSize: "3Gi" });
-    put("hangar-disk-failed", { readyToUse: false, error: { message: "Failed to create snapshot: out of space" } });
-    expect(await client.call("snapshotStatus", { handle: "hangar-disk-pending" })).toEqual({ state: "pending" });
-    expect(await client.call("snapshotStatus", { handle: "hangar-disk-ready" })).toEqual({ state: "ready", size: 3 * 2 ** 30 });
-    expect(await client.call("snapshotStatus", { handle: "hangar-disk-failed" })).toEqual({ state: "failed", reason: "Failed to create snapshot: out of space" });
-    await expect(client.call("snapshotStatus", { handle: "hangar-disk-gone" })).rejects.toMatchObject({ code: "not_found" });
+    put("islet-disk-pending", { readyToUse: false });
+    put("islet-disk-ready", { readyToUse: true, restoreSize: "3Gi" });
+    put("islet-disk-failed", { readyToUse: false, error: { message: "Failed to create snapshot: out of space" } });
+    expect(await client.call("snapshotStatus", { handle: "islet-disk-pending" })).toEqual({ state: "pending" });
+    expect(await client.call("snapshotStatus", { handle: "islet-disk-ready" })).toEqual({ state: "ready", size: 3 * 2 ** 30 });
+    expect(await client.call("snapshotStatus", { handle: "islet-disk-failed" })).toEqual({ state: "failed", reason: "Failed to create snapshot: out of space" });
+    await expect(client.call("snapshotStatus", { handle: "islet-disk-gone" })).rejects.toMatchObject({ code: "not_found" });
   });
 
   it("keeps the old disk when the restored one cannot be made, so nothing is lost", async () => {

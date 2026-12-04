@@ -168,7 +168,7 @@ describe("user-defined providers", () => {
     expect([row.providerScope, row.providerOwner, row.provider]).toEqual(["user", "alice", "team-a"]);
 
     const pod = fake.objects.get(`/api/v1/namespaces/team-a/pods/hangar-${created.body.envId}`)!.spec as { containers: { image: string; securityContext: Record<string, unknown> }[]; initContainers: { name: string; image: string }[] };
-    expect(pod.initContainers.find((c) => c.name === "hangar-bundle")!.image).toBe("registry.internal/bundle:1");
+    expect(pod.initContainers.find((c) => c.name === "islet-bundle")!.image).toBe("registry.internal/bundle:1");
     expect(pod.containers[0]!.securityContext).toMatchObject({ runAsNonRoot: true });
     const policy = fake.objects.get(`/apis/networking.k8s.io/v1/namespaces/team-a/networkpolicies/hangar-${created.body.envId}`)!;
     expect(JSON.stringify(policy.spec)).toContain('"openshift-dns"');

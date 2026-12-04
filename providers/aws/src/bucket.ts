@@ -15,7 +15,7 @@ import { MANAGED_TAG } from "./permissions.ts";
 export const BUCKET_LIFECYCLE_DAYS = { abortMultipart: 1, noncurrent: 7 } as const;
 
 export const bucketLifecycleXml = () =>
-  `<LifecycleConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule><ID>hangar-cleanup</ID><Filter><Prefix></Prefix></Filter><Status>Enabled</Status><AbortIncompleteMultipartUpload><DaysAfterInitiation>${BUCKET_LIFECYCLE_DAYS.abortMultipart}</DaysAfterInitiation></AbortIncompleteMultipartUpload><NoncurrentVersionExpiration><NoncurrentDays>${BUCKET_LIFECYCLE_DAYS.noncurrent}</NoncurrentDays></NoncurrentVersionExpiration></Rule></LifecycleConfiguration>`;
+  `<LifecycleConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule><ID>islet-cleanup</ID><Filter><Prefix></Prefix></Filter><Status>Enabled</Status><AbortIncompleteMultipartUpload><DaysAfterInitiation>${BUCKET_LIFECYCLE_DAYS.abortMultipart}</DaysAfterInitiation></AbortIncompleteMultipartUpload><NoncurrentVersionExpiration><NoncurrentDays>${BUCKET_LIFECYCLE_DAYS.noncurrent}</NoncurrentDays></NoncurrentVersionExpiration></Rule></LifecycleConfiguration>`;
 
 /** The TLS-only policy; `arn` is the bucket's ARN as the template writes it (a literal, or a reference). */
 export const bucketPolicy = (arn: string) => ({
@@ -63,7 +63,7 @@ const reasonOf = (error: unknown) => (isAwsError(error) ? `S3 answered ${error.c
 /** Writes, reads back and deletes a test object: what snapshots need of the bucket, and nothing more. */
 export async function checkBucket(options: BucketOptions): Promise<BucketCheck> {
   const request = s3(options);
-  const key = `hangar-check/${randomBytes(8).toString("hex")}`;
+  const key = `islet-check/${randomBytes(8).toString("hex")}`;
   const body = `hangar bucket check ${key}`;
   try {
     await request("PUT", key, { body });
@@ -83,7 +83,7 @@ export async function checkBucket(options: BucketOptions): Promise<BucketCheck> 
 
 /**
  * Why Hangar may not configure a bucket the account already owns, or undefined when it may: only one tagged
- * hangar-managed=true (one Hangar made, by the setup or an earlier test, or one the user tagged to hand it
+ * islet-managed=true (one Hangar made, by the setup or an earlier test, or one the user tagged to hand it
  * over). Configuring replaces the bucket's policy, encryption and lifecycle, which on someone's own bucket
  * would be a silent change. An empty one gets the same answer with the way to hand it over: tagging it is the
  * user's confirmation.
@@ -107,7 +107,7 @@ async function ownedRefusal(request: ReturnType<typeof s3>): Promise<string | un
 }
 
 /**
- * Makes the bucket with Hangar's settings and tags it hangar-managed=true. One the account already owns is
+ * Makes the bucket with Hangar's settings and tags it islet-managed=true. One the account already owns is
  * configured the same way only when it carries that tag (ownedRefusal).
  */
 export async function createBucket(options: BucketOptions): Promise<BucketCheck> {

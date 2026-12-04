@@ -1,6 +1,6 @@
 # Generated from providers/aws/src/permissions.ts by `bun run generate`. Do not edit: change the permission list instead.
 #
-# Describe, Pricing and Cost Explorer actions cannot be scoped by tag: the role can read every EC2 resource's description and every price in the account. Everything it changes is limited to resources tagged hangar-managed=true.
+# Describe, Pricing and Cost Explorer actions cannot be scoped by tag: the role can read every EC2 resource's description and every price in the account. Everything it changes is limited to resources tagged islet-managed=true.
 
 data "aws_partition" "current" {}
 data "aws_caller_identity" "current" {}
@@ -12,7 +12,7 @@ locals {
   keyless   = var.oidc_issuer != ""
   oidc_host = trimprefix(var.oidc_issuer, "https://")
   # The OIDC provider made here, or the account's own for that URL.
-  oidc_provider_arn = try(aws_iam_openid_connect_provider.hangar[0].arn, "arn:${local.partition}:iam::${local.account}:oidc-provider/${local.oidc_host}")
+  oidc_provider_arn = try(aws_iam_openid_connect_provider.islet[0].arn, "arn:${local.partition}:iam::${local.account}:oidc-provider/${local.oidc_host}")
   # The subnets and security groups listed, as ARNs; the last matches none, so the list is never empty.
   launch_into = concat(
     [for id in var.subnet_ids : "arn:*:ec2:*:*:subnet/${id}"],
@@ -23,16 +23,16 @@ locals {
 
 # ---- Keyless sign-in: the broker's identity issuer as an IAM OIDC provider ----
 
-resource "aws_iam_openid_connect_provider" "hangar" {
+resource "aws_iam_openid_connect_provider" "islet" {
   count          = local.keyless && var.create_oidc_provider ? 1 : 0
   url            = var.oidc_issuer
   client_id_list = ["sts.amazonaws.com"]
-  tags           = { "hangar-managed" = "true" }
+  tags           = { "islet-managed" = "true" }
 }
 
-# ---- The role Hangar assumes ----
+# ---- The role Islet assumes ----
 
-resource "aws_iam_role" "hangar" {
+resource "aws_iam_role" "islet" {
   name = var.role_name
   assume_role_policy = local.keyless ? jsonencode({
       "Version": "2012-10-17",
@@ -60,7 +60,7 @@ resource "aws_iam_role" "hangar" {
       Condition = { StringEquals = { "sts:ExternalId" = var.external_id } }
     }]
   })
-  tags = { "hangar-managed" = "true" }
+  tags = { "islet-managed" = "true" }
   lifecycle {
     precondition {
       condition     = local.keyless || var.trusted_principal_arn != ""
@@ -69,9 +69,9 @@ resource "aws_iam_role" "hangar" {
   }
 }
 
-resource "aws_iam_role_policy" "hangar" {
-  name = "hangar"
-  role = aws_iam_role.hangar.id
+resource "aws_iam_role_policy" "islet" {
+  name = "islet"
+  role = aws_iam_role.islet.id
   policy = jsonencode({
     "Version": "2012-10-17",
     "Statement": [
@@ -91,7 +91,7 @@ resource "aws_iam_role_policy" "hangar" {
         ],
         "Condition": {
           "StringEquals": {
-            "aws:RequestTag/hangar-managed": "true"
+            "aws:RequestTag/islet-managed": "true"
           }
         }
       },
@@ -113,7 +113,7 @@ resource "aws_iam_role_policy" "hangar" {
         "Resource": "*",
         "Condition": {
           "StringEquals": {
-            "aws:ResourceTag/hangar-managed": "true"
+            "aws:ResourceTag/islet-managed": "true"
           }
         }
       },
@@ -142,7 +142,7 @@ resource "aws_iam_role_policy" "hangar" {
         "Resource": "arn:${local.partition}:ec2:*:*:image/*",
         "Condition": {
           "StringEquals": {
-            "aws:ResourceTag/hangar-managed": "true"
+            "aws:ResourceTag/islet-managed": "true"
           }
         }
       },
@@ -158,7 +158,7 @@ resource "aws_iam_role_policy" "hangar" {
         ],
         "Condition": {
           "StringEquals": {
-            "aws:ResourceTag/hangar-managed": "true"
+            "aws:ResourceTag/islet-managed": "true"
           }
         }
       },
@@ -211,7 +211,7 @@ resource "aws_iam_role_policy" "hangar" {
         "Resource": "arn:${local.partition}:ec2:*:${local.account}:instance/*",
         "Condition": {
           "StringEquals": {
-            "ssm:resourceTag/hangar-managed": "true"
+            "ssm:resourceTag/islet-managed": "true"
           }
         }
       },
@@ -241,7 +241,7 @@ resource "aws_iam_role_policy" "hangar" {
           "ssm:GetParametersByPath",
           "ssm:DeleteParameter"
         ],
-        "Resource": "arn:${local.partition}:ssm:*:${local.account}:parameter/hangar/*"
+        "Resource": "arn:${local.partition}:ssm:*:${local.account}:parameter/islet/*"
       },
       {
         "Sid": "UbuntuAmi",
@@ -257,7 +257,7 @@ resource "aws_iam_role_policy" "hangar" {
         "Action": [
           "iam:PassRole"
         ],
-        "Resource": "arn:${local.partition}:iam::${local.account}:role/hangar-instance*",
+        "Resource": "arn:${local.partition}:iam::${local.account}:role/islet-instance*",
         "Condition": {
           "StringEquals": {
             "iam:PassedToService": "ec2.amazonaws.com"
@@ -281,7 +281,7 @@ resource "aws_iam_role_policy" "hangar" {
         "Action": [
           "iam:SimulatePrincipalPolicy"
         ],
-        "Resource": "arn:${local.partition}:iam::${local.account}:role/hangar*"
+        "Resource": "arn:${local.partition}:iam::${local.account}:role/islet*"
       },
       {
         "Sid": "SpotRoleRead",
@@ -297,8 +297,8 @@ resource "aws_iam_role_policy" "hangar" {
 
 resource "aws_iam_role_policy" "snapshot_bucket" {
   count = var.snapshot_bucket == "" ? 0 : 1
-  name  = "hangar-snapshot-bucket"
-  role  = aws_iam_role.hangar.id
+  name  = "islet-snapshot-bucket"
+  role  = aws_iam_role.islet.id
   policy = jsonencode({
     "Version": "2012-10-17",
     "Statement": [
@@ -339,12 +339,12 @@ resource "aws_iam_role" "instance" {
     Version   = "2012-10-17"
     Statement = [{ Effect = "Allow", Principal = { Service = "ec2.amazonaws.com" }, Action = "sts:AssumeRole" }]
   })
-  tags = { "hangar-managed" = "true" }
+  tags = { "islet-managed" = "true" }
 }
 
 # Not AmazonSSMManagedInstanceCore: only what the SSM agent needs (no Parameter Store, no S3).
 resource "aws_iam_role_policy" "instance" {
-  name   = "hangar-instance"
+  name   = "islet-instance"
   role   = aws_iam_role.instance.id
   policy = jsonencode({
     "Version": "2012-10-17",
@@ -395,7 +395,7 @@ resource "aws_iam_instance_profile" "instance" {
 resource "aws_s3_bucket" "snapshots" {
   count  = var.create_bucket && var.snapshot_bucket != "" ? 1 : 0
   bucket = var.snapshot_bucket
-  tags   = { "hangar-managed" = "true" }
+  tags   = { "islet-managed" = "true" }
 }
 
 resource "aws_s3_bucket_public_access_block" "snapshots" {
@@ -450,7 +450,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "snapshots" {
   count  = length(aws_s3_bucket.snapshots)
   bucket = aws_s3_bucket.snapshots[0].id
   rule {
-    id     = "hangar-cleanup"
+    id     = "islet-cleanup"
     status = "Enabled"
     filter {}
     abort_incomplete_multipart_upload {
@@ -471,49 +471,49 @@ resource "aws_iam_service_linked_role" "spot" {
 
 # ---- An optional network ----
 
-resource "aws_vpc" "hangar" {
+resource "aws_vpc" "islet" {
   count                = var.create_network ? 1 : 0
   cidr_block           = "10.42.0.0/16"
   enable_dns_hostnames = true
-  tags                 = { Name = "hangar", "hangar-managed" = "true" }
+  tags                 = { Name = "islet", "islet-managed" = "true" }
 }
 
-resource "aws_internet_gateway" "hangar" {
-  count  = length(aws_vpc.hangar)
-  vpc_id = aws_vpc.hangar[0].id
-  tags   = { Name = "hangar", "hangar-managed" = "true" }
+resource "aws_internet_gateway" "islet" {
+  count  = length(aws_vpc.islet)
+  vpc_id = aws_vpc.islet[0].id
+  tags   = { Name = "islet", "islet-managed" = "true" }
 }
 
-resource "aws_subnet" "hangar" {
+resource "aws_subnet" "islet" {
   count                   = var.create_network ? length(var.zones) : 0
-  vpc_id                  = aws_vpc.hangar[0].id
+  vpc_id                  = aws_vpc.islet[0].id
   availability_zone       = var.zones[count.index]
   cidr_block              = cidrsubnet("10.42.0.0/16", 4, count.index)
   map_public_ip_on_launch = true
-  tags                    = { Name = "hangar-${var.zones[count.index]}", "hangar-managed" = "true" }
+  tags                    = { Name = "islet-${var.zones[count.index]}", "islet-managed" = "true" }
 }
 
-resource "aws_route_table" "hangar" {
-  count  = length(aws_vpc.hangar)
-  vpc_id = aws_vpc.hangar[0].id
+resource "aws_route_table" "islet" {
+  count  = length(aws_vpc.islet)
+  vpc_id = aws_vpc.islet[0].id
   route {
     cidr_block = "0.0.0.0/0"
-    gateway_id = aws_internet_gateway.hangar[0].id
+    gateway_id = aws_internet_gateway.islet[0].id
   }
-  tags = { Name = "hangar", "hangar-managed" = "true" }
+  tags = { Name = "islet", "islet-managed" = "true" }
 }
 
-resource "aws_route_table_association" "hangar" {
-  count          = length(aws_subnet.hangar)
-  subnet_id      = aws_subnet.hangar[count.index].id
-  route_table_id = aws_route_table.hangar[0].id
+resource "aws_route_table_association" "islet" {
+  count          = length(aws_subnet.islet)
+  subnet_id      = aws_subnet.islet[count.index].id
+  route_table_id = aws_route_table.islet[0].id
 }
 
-resource "aws_security_group" "hangar" {
-  count       = length(aws_vpc.hangar)
-  name        = "hangar"
-  description = "Hangar environments: the broker dials their published ports"
-  vpc_id      = aws_vpc.hangar[0].id
+resource "aws_security_group" "islet" {
+  count       = length(aws_vpc.islet)
+  name        = "islet"
+  description = "Islet environments: the broker dials their published ports"
+  vpc_id      = aws_vpc.islet[0].id
   ingress {
     description = "published runtime ports, from the broker"
     from_port   = 32768
@@ -534,5 +534,5 @@ resource "aws_security_group" "hangar" {
     protocol    = "-1"
     cidr_blocks = ["0.0.0.0/0"]
   }
-  tags = { Name = "hangar", "hangar-managed" = "true" }
+  tags = { Name = "islet", "islet-managed" = "true" }
 }

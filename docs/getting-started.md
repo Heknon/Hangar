@@ -20,7 +20,7 @@ bun install
 bun run build:local
 ```
 
-`bun run build:local` builds the bundle, which Hangar mounts read-only at `/opt/hangar` in every environment, and then writes `apps/cli/dist/hangar-<os>-<arch>` for each platform, with a copy of your machine's as `apps/cli/dist/hangar`. Put that one on your `PATH`:
+`bun run build:local` builds the bundle, which Hangar mounts read-only at `/opt/islet` in every environment, and then writes `apps/cli/dist/hangar-<os>-<arch>` for each platform, with a copy of your machine's as `apps/cli/dist/hangar`. Put that one on your `PATH`:
 
 ```sh
 sudo install apps/cli/dist/hangar /usr/local/bin/hangar
@@ -118,7 +118,7 @@ The console has the same flow under **Providers**, with each kind's setup steps.
 A team instance keeps its state in Postgres and reads its settings from `broker.yaml`. To try one on your machine, start a Postgres and the example configuration from the checkout:
 
 ```sh
-docker run -d --name hangar-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_USER=hangar -e POSTGRES_PASSWORD=hangar mirror.gcr.io/library/postgres:16
+docker run -d --name islet-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_USER=hangar -e POSTGRES_PASSWORD=hangar mirror.gcr.io/library/postgres:16
 hangar server start --config examples/local/broker.yaml
 ```
 

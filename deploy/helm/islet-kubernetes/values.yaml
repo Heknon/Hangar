@@ -7,12 +7,12 @@ namespace:
   create: false
 
 serviceAccount:
-  # The identity Hangar signs in as. The Role and its binding take this name too.
-  name: hangar
+  # The identity Islet signs in as. The Role and its binding take this name too.
+  name: islet
 
 # Optional permissions. The required ones are always granted.
 permissions:
-  # events and pods/log: lets Hangar explain why an environment failed to start.
+  # events and pods/log: lets Islet explain why an environment failed to start.
   diagnostics: true
   # volumesnapshots: disk snapshots and disk fork where the cluster has the VolumeSnapshot API.
   disks: true
@@ -20,12 +20,12 @@ permissions:
   reads: true
 
 token:
-  # A long-lived token Secret for the service account, to give Hangar.
+  # A long-lived token Secret for the service account, to give Islet.
   create: true
 
 volumeSnapshotClass:
   # A VolumeSnapshotClass for a CSI driver, for disk snapshots. Needs the external-snapshotter CRDs.
   create: false
-  name: hangar
+  name: islet
   driver: ""
   deletionPolicy: Delete

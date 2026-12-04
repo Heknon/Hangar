@@ -11,7 +11,7 @@ import { APT_GET, DNF } from "./setup.ts";
  * lets through only install/update of plain package names before running the real package manager.
  */
 export const WRAPPER_DIR = "usr/local/sbin";
-export const SUDOERS = "etc/sudoers.d/hangar";
+export const SUDOERS = "etc/sudoers.d/islet";
 
 export interface OsContext {
   allowed: boolean;
@@ -77,7 +77,7 @@ export function installSudo(ctx: OsContext & { bundleHome: string; log?: (line: 
   // `install` checks its own arguments as root, like the wrappers do.
   const commands = [...names.map((name) => `/${WRAPPER_DIR}/${name}`), ...setups.flatMap((ecosystem) => [`/${WRAPPER_DIR}/hangar package setup ${ecosystem}`, `/${WRAPPER_DIR}/hangar package install ${ecosystem} *`])];
   mkdirSync(dirname(sudoers), { recursive: true });
-  const tmp = `${sudoers}.hangar-tmp`;
+  const tmp = `${sudoers}.islet-tmp`;
   writeFileSync(tmp, sudoersRule(ctx.user, commands), { mode: 0o440 });
   const visudo = ["usr/sbin/visudo", "sbin/visudo"].map((path) => join(root, path)).find((path) => existsSync(path));
   if (visudo && root === "/") {

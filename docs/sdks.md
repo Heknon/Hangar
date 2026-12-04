@@ -47,7 +47,7 @@ The named methods are:
 
 ## Python
 
-The Python client is `hangar-sdk` in `sdks/python`. It needs Python 3.11 or later and uses only the standard library.
+The Python client is `islet-sdk` in `sdks/python`. It needs Python 3.11 or later and uses only the standard library.
 
 ```sh
 pip install /path/to/Hangar/sdks/python

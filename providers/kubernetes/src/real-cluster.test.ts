@@ -12,23 +12,23 @@ import { assertFreshBundleImage } from "../../../packages/bundle/src/source.ts";
 
 /**
  * The provider against a real cluster, with the real bundle (`bun packages/bundle/src/build.ts --image`,
- * loaded into the cluster as hangar-bundle:dev), as an identity that is admin of one namespace only:
- *   ISLET_K8S_REAL_KUBECONFIG=… ISLET_K8S_REAL_NAMESPACE=hangar-test bun test providers/kubernetes/src/real-cluster.test.ts
+ * loaded into the cluster as islet-bundle:dev), as an identity that is admin of one namespace only:
+ *   ISLET_K8S_REAL_KUBECONFIG=… ISLET_K8S_REAL_NAMESPACE=islet-test bun test providers/kubernetes/src/real-cluster.test.ts
  * (ISLET_K8S_REAL_BUNDLE_IMAGE names another bundle image, so a branch can test its own)
  */
 const kubeconfig = process.env.ISLET_K8S_REAL_KUBECONFIG;
-const namespace = process.env.ISLET_K8S_REAL_NAMESPACE ?? "hangar-test";
+const namespace = process.env.ISLET_K8S_REAL_NAMESPACE ?? "islet-test";
 const image = process.env.ISLET_K8S_REAL_IMAGE ?? "mirror.gcr.io/library/debian:bookworm-slim";
 
 const config = {
   kubeconfig,
   namespace,
-  // Another tag lets a branch test its own bundle without replacing the shared hangar-bundle:dev.
-  bundleImage: process.env.ISLET_K8S_REAL_BUNDLE_IMAGE ?? "hangar-bundle:dev",
+  // Another tag lets a branch test its own bundle without replacing the shared islet-bundle:dev.
+  bundleImage: process.env.ISLET_K8S_REAL_BUNDLE_IMAGE ?? "islet-bundle:dev",
   bundleImagePullPolicy: "IfNotPresent" as const,
   networkProfiles: { open: { egress: ["0.0.0.0/0"] } },
   defaultNetworkProfile: "open",
-  gateway: { podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
+  gateway: { podSelector: { "app.kubernetes.io/name": "islet-gateway" } },
   dns: { namespaceSelector: { "kubernetes.io/metadata.name": "kube-system" }, podSelector: { "k8s-app": "kube-dns" }, ports: [53] },
   warmPools: { warm: { replicas: 1 } },
 };
@@ -172,7 +172,7 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
     // The zone's own kubeconfig: it can look and exec, not write.
     const credentials = await zones.call("zoneCredentials", { zoneId: "z-real01" });
     if (credentials.kind !== "kubeconfig") throw new Error("expected a kubeconfig");
-    const dir = mkdtempSync(join(tmpdir(), "hangar-zone-kube-"));
+    const dir = mkdtempSync(join(tmpdir(), "islet-zone-kube-"));
     writeFileSync(join(dir, "config"), credentials.kubeconfig);
     const can = (...args: string[]) => {
       try {
@@ -194,7 +194,7 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
     expect(await kube.request("GET", `/apis/apps/v1/namespaces/${fixed}/deployments/web`, undefined, { allow404: true })).toBeUndefined();
     expect(await kube.request("GET", `/api/v1/namespaces/${fixed}/services/web`, undefined, { allow404: true })).toBeUndefined();
     expect(await kube.request("GET", `/api/v1/namespaces/${fixed}/configmaps/teams-own`, undefined, { allow404: true })).toBeDefined();
-    expect(await kube.request("GET", `/apis/rbac.authorization.k8s.io/v1/namespaces/${fixed}/roles/hangar-zone-z-real01`, undefined, { allow404: true })).toBeUndefined();
+    expect(await kube.request("GET", `/apis/rbac.authorization.k8s.io/v1/namespaces/${fixed}/roles/islet-zone-z-real01`, undefined, { allow404: true })).toBeUndefined();
   }, 300_000);
 
   /**
@@ -218,7 +218,7 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
       expect(ns).toMatch(/^hz-/);
       const nsObject = await adminKube.request("GET", `/api/v1/namespaces/${ns}`);
       expect(nsObject.metadata.labels).toMatchObject({ "hangar.dev/zone": zoneId, "pod-security.kubernetes.io/enforce": "baseline" });
-      const quota = await adminKube.request("GET", `/api/v1/namespaces/${ns}/resourcequotas/hangar-zone-${zoneId}`);
+      const quota = await adminKube.request("GET", `/api/v1/namespaces/${ns}/resourcequotas/islet-zone-${zoneId}`);
       expect((quota as unknown as { spec: { hard: Record<string, string> } }).spec.hard).toMatchObject({ "limits.cpu": "1", pods: "4" });
       // The environment runs elsewhere: no egress policy for a pod that is not in this cluster.
       const envPolicies = ((await adminKube.request("GET", `${paths.networkPolicies(namespace)}?labelSelector=hangar.dev%2Fzone%3D${zoneId}`)).items ?? []);
@@ -259,7 +259,7 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
       // From outside the cluster, as an SSH or Docker environment would: the zone's kubeconfig, through the API server.
       const credentials = await zones.call("zoneCredentials", { zoneId });
       if (credentials.kind !== "kubeconfig") throw new Error("expected a kubeconfig");
-      const dir = mkdtempSync(join(tmpdir(), "hangar-dyn-"));
+      const dir = mkdtempSync(join(tmpdir(), "islet-dyn-"));
       writeFileSync(join(dir, "config"), credentials.kubeconfig);
       const kubectl = (...args: string[]) => execFileSync("kubectl", ["--kubeconfig", join(dir, "config"), ...args], { encoding: "utf8" }).trim();
       expect(kubectl("config", "view", "--minify", "-o", "jsonpath={.contexts[0].context.namespace}")).toBe(ns);

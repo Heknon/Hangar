@@ -42,7 +42,7 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
     region: pick(values.region, "ISLET_AWS_REGION") ?? env.AWS_REGION,
     roleArn: pick(values["role-arn"], "ISLET_AWS_ROLE_ARN"),
     externalId: pick(values["external-id"], "ISLET_AWS_EXTERNAL_ID"),
-    instanceProfile: pick(values["instance-profile"], "ISLET_AWS_INSTANCE_PROFILE") ?? "hangar-instance",
+    instanceProfile: pick(values["instance-profile"], "ISLET_AWS_INSTANCE_PROFILE") ?? "islet-instance",
     subnetIds: list(pick(values.subnets, "ISLET_AWS_SUBNETS")),
     securityGroupIds: list(pick(values["security-groups"], "ISLET_AWS_SECURITY_GROUPS")),
     capacity: pick(values.capacity, "ISLET_AWS_CAPACITY"),
@@ -97,7 +97,7 @@ export async function main(argv: string[], options: { self?: string[]; env?: Nod
   if (serve) {
     if (!serve.token) throw new Error("--serve needs --token (or ISLET_AWS_TOKEN)");
     await serveProvider(provider, serve.port, { token: serve.token }, serve.host);
-    createLogger({ service: "hangar-provider-aws" }).info("Listening", { url: `http://${serve.host}:${serve.port}` });
+    createLogger({ service: "islet-provider-aws" }).info("Listening", { url: `http://${serve.host}:${serve.port}` });
   } else {
     await runCli(provider, positionals);
     // One verb per process: what it started (a create's provisioning, a pause) finishes before the process ends.

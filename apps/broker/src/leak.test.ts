@@ -225,7 +225,7 @@ let previewAppSaw: IncomingHttpHeaders = {};
 const CLIENT_IP = "127.0.0.77";
 const ROOT = join(import.meta.dirname, "..", "..", "..");
 
-const dir = mkdtempSync(join(tmpdir(), "hangar-leak-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-leak-"));
 const providerLog = join(dir, "provider.log");
 const failStatus = join(dir, "fail-status");
 const statusFailed = join(dir, "status-failed");
@@ -241,7 +241,7 @@ const euroEstimate = join(dir, "euro-estimate");
 const controlUrl = join(dir, "control-url");
 /** The gateway's port, known before the broker starts: the broker dials it for `:run`. */
 let gatewayPort = 0;
-const brokerLogger = capturingLogger("hangar-broker");
+const brokerLogger = capturingLogger("islet-broker");
 const gatewayLines: string[] = [];
 const responses: Record<string, string> = {};
 let tracing: MemoryTracing;
@@ -640,7 +640,7 @@ function start(db: Db) {
       auth: {
         tokens: { [TOKEN]: { user: username, name: displayName }, [`${TOKEN}-admin`]: { user: username, name: displayName, admin: true }, [TOKENS.root]: { user: "root", admin: true } },
         providers: [
-          { kind: "oidc", id: "idp", label: "Example IdP", issuer: idp.issuer, clientId: "hangar-console", clientSecret: OIDC_CLIENT_SECRET, cliClientId: "hangar-cli" },
+          { kind: "oidc", id: "idp", label: "Example IdP", issuer: idp.issuer, clientId: "islet-console", clientSecret: OIDC_CLIENT_SECRET, cliClientId: "islet-cli" },
           { kind: "password", label: "Hangar account" },
         ],
       },
@@ -907,7 +907,7 @@ async function phaseFour(): Promise<void> {
   // The CLI's ID tokens as bearer tokens: a good one, an expired one, one for the console's client.
   const idToken = await idp.idToken();
   const expired = await idp.idToken({ exp: Math.floor(Date.now() / 1000) - 600 });
-  const consoleAudience = await idp.idToken({}, "hangar-console");
+  const consoleAudience = await idp.idToken({}, "islet-console");
   Object.assign(minted, { idToken, expired, consoleAudience });
   await call("oidc-bearer", "GET", "/v1/me", undefined, { authorization: `Bearer ${idToken}` });
   await call("oidc-bearer-expired", "GET", "/v1/me", undefined, { authorization: `Bearer ${expired}` });
@@ -1186,7 +1186,7 @@ const PHASE5_STATUS: Record<string, number> = {
 beforeAll(async () => {
   forgetSecrets();
   setTelemetryKey(Buffer.alloc(32, 9));
-  tracing = memoryTracing("hangar-broker");
+  tracing = memoryTracing("islet-broker");
   collector = await otlpCollector();
   gatewayPort = await freePort();
   await userCluster();
@@ -1194,7 +1194,7 @@ beforeAll(async () => {
   kmsFake = await startFakeKms({ accessKeyId: LEAK_SECRETS.awsAccessKeyId, secretAccessKey: LEAK_SECRETS.awsSecretAccessKey });
   hzFake = await startFakeHcloud({ token: HETZNER_TOKEN });
   // The IdP knows the person by their own name, email and preferred user name.
-  idp = await startFakeIdp({ clientId: "hangar-console", clientSecret: OIDC_CLIENT_SECRET, cliClientId: "hangar-cli", person: { sub: `${username}-subject`, preferred_username: username, email, email_verified: true, name: displayName } });
+  idp = await startFakeIdp({ clientId: "islet-console", clientSecret: OIDC_CLIENT_SECRET, cliClientId: "islet-cli", person: { sub: `${username}-subject`, preferred_username: username, email, email_verified: true, name: displayName } });
   const db = testDb();
   // The fixed signing key, stored before the broker looks for one.
   mkdirSync(join(dir, "data"), { recursive: true, mode: 0o700 });
@@ -1908,8 +1908,8 @@ describe("leak test: secrets and personal data", () => {
     expect(readFileSync(providerLog, "utf8")).toContain("Status failed");
     expect(gatewayLines.join("\n")).toContain("Gateway rejected a token");
     expect((await tracing.spans()).length).toBeGreaterThan(20);
-    expect(collector.spans.some((span) => span.service === "hangar-provider-leaky")).toBe(true);
-    expect(collector.spans.some((span) => span.service === "hangar-gateway")).toBe(true);
+    expect(collector.spans.some((span) => span.service === "islet-provider-leaky")).toBe(true);
+    expect(collector.spans.some((span) => span.service === "islet-gateway")).toBe(true);
     expect(brokerLogger.text()).toContain(pseudonym(username));
     // The control runtime: a run streamed and a refused one through the broker, a run over its WebSocket, a shell and a tcp channel through the gateway.
     expect(responses["run"]).toMatch(/^200 [\s\S]*"channel":"exit","code":3/);
@@ -2007,7 +2007,7 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["preview-ws"]).toBe(`${NAMES.previewAnswer} ${NAMES.previewWsWord} ${email} ${ipv4}`);
     expect(responses["port-close-again"]).toMatch(/^404 /);
     expect(gatewayLines.join("\n")).toContain("Gateway found nothing listening on a preview's port");
-    expect(collector.spans.filter((span) => span.service === "hangar-gateway" && span.attributes["hangar.runtime"] === "preview").length).toBeGreaterThan(5);
+    expect(collector.spans.filter((span) => span.service === "islet-gateway" && span.attributes["hangar.runtime"] === "preview").length).toBeGreaterThan(5);
     if (dockerOk) {
       // The local server ran as the person, with their home in its data path, and answered as them.
       expect(localLines.filter((line) => !line.startsWith("{")).join("\n")).toContain(homePath);
@@ -2080,7 +2080,7 @@ describe("leak test: secrets and personal data", () => {
  * buyer and whose message names their ids. None of it may reach a log, span or metric.
  */
 describe("leak test: billing (cloud mode, Paddle)", () => {
-  const billingLogger = capturingLogger("hangar-broker");
+  const billingLogger = capturingLogger("islet-broker");
   const billingResponses: Record<string, string> = {};
   const WEBHOOK_SECRET = "pdl_ntfset_leak0webhook0secret0abc";
   const ADDRESS = { first_line: "12 Quillfeather Lane", city: "Brambleford", postal_code: "QX9 7ZZ", country_code: "GB" };

@@ -100,7 +100,7 @@ export function hetznerKind(options: HetznerKindOptions = {}): ProviderKindDefin
           // outbound guard. An operator's shared provider (broker.yaml) can use it.
         ],
       },
-      { key: "snapshotBucket", label: "Snapshot bucket", type: "text", code: true, pattern: { regex: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", message: "A bucket name: lowercase letters, digits, dots and dashes" }, hint: "Optional: Hetzner Object Storage, so snapshots stay in your project", placeholder: "my-hangar-snapshots" },
+      { key: "snapshotBucket", label: "Snapshot bucket", type: "text", code: true, pattern: { regex: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", message: "A bucket name: lowercase letters, digits, dots and dashes" }, hint: "Optional: Hetzner Object Storage, so snapshots stay in your project", placeholder: "my-islet-snapshots" },
       { key: "auth.s3AccessKeyId", label: "S3 access key", type: "text", code: true, hint: "Object Storage, Manage credentials, Generate credentials" },
       { key: "auth.s3SecretAccessKey", label: "S3 secret key", type: "secret", code: true },
       { key: "createBucket", label: "Make the bucket", type: "boolean", hint: "The connection test makes it (private, with Hangar's lifecycle rule). One you already own is used as it is" },
@@ -116,7 +116,7 @@ export function hetznerKind(options: HetznerKindOptions = {}): ProviderKindDefin
         { text: "Give the addresses this Hangar connects from (the operator knows them), choose a region, and test the connection: it reads and writes in the project, asks each location what it can make now, and checks the bucket." },
         { text: "A new project's limits are small (a few servers). Ask Hetzner to raise them before many environments run: a create past them is refused." },
       ],
-      note: "Hangar labels everything it makes (hangar-managed, hangar-env, an opaque hangar-owner) and removes what it made when an environment is deleted. Hetzner bills a powered-off server in full: parking, the default pause, deletes the server and keeps only its Volume.",
+      note: "Hangar labels everything it makes (islet-managed, islet-env, an opaque islet-owner) and removes what it made when an environment is deleted. Hetzner bills a powered-off server in full: parking, the default pause, deletes the server and keeps only its Volume.",
     },
     permissions: HETZNER_PERMISSIONS,
   };

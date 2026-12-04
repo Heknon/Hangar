@@ -1,5 +1,5 @@
 /**
- * hangar-disk: the environment's data volume on a server. `attach <volume> <envId>` finds the volume's device,
+ * islet-disk: the environment's data volume on a server. `attach <volume> <envId>` finds the volume's device,
  * formats it the first time (ext4), mounts it at <state>/envs/<envId> and makes the workspace and home directories
  * the container bind-mounts (the docker provider's volumeRoot), then prints that root. `write-env` and `read-env`
  * keep the environment's definition on the volume itself (no secrets), so a replacement server (after a park, a
@@ -72,7 +72,7 @@ def main(args):
         with open(os.path.join(ENVS, args[1], ".hangar", "env.json")) as f:
             sys.stdout.write(f.read())
     else:
-        raise SystemExit("usage: hangar-disk attach <volume> <envId> | write-env <envId> | read-env <envId>")
+        raise SystemExit("usage: islet-disk attach <volume> <envId> | write-env <envId> | read-env <envId>")
 
 main(sys.argv[1:])
 `;

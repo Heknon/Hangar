@@ -422,7 +422,7 @@ export function awsApi(client: AwsClient) {
       const answer = await client.query("sts", "GetCallerIdentity");
       return { account: text(answer, "GetCallerIdentityResult.Account") ?? "", arn: text(answer, "GetCallerIdentityResult.Arn") ?? "" };
     },
-    /** iam:SimulatePrincipalPolicy for each action on `resource` (default `*`), with `context` (the hangar-managed tag). */
+    /** iam:SimulatePrincipalPolicy for each action on `resource` (default `*`), with `context` (the islet-managed tag). */
     async simulate(principalArn: string, actions: readonly string[], context: Record<string, string>, resource?: string): Promise<Map<string, string>> {
       const decisions = new Map<string, string>();
       for (let i = 0; i < actions.length; i += 100) {

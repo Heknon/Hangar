@@ -62,7 +62,7 @@ export const ProviderPermission = z.object({
   why: z.string(),
   /**
    * `namespace`: granted by a Role in the provider's namespace; `cluster`: by a ClusterRole (reads only).
-   * Clouds: `tagged`, granted only on resources tagged `hangar-managed=true` (an IAM condition); `account`, on the
+   * Clouds: `tagged`, granted only on resources tagged `islet-managed=true` (an IAM condition); `account`, on the
    * whole account, for actions IAM cannot scope by tag (Describe, Pricing, Cost Explorer).
    */
   scope: z.enum(["namespace", "cluster", "tagged", "account"]),

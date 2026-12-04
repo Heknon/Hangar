@@ -18,7 +18,7 @@ export interface Logger {
 }
 
 export interface LoggerOptions {
-  /** `hangar-broker`, `hangar-gateway`, `hangar-provider-<name>`, `hangar-bundle`. */
+  /** `islet-broker`, `islet-gateway`, `islet-provider-<name>`, `islet-bundle`. */
   service: string;
   version?: string;
   /** Defaults to ISLET_LOG_LEVEL, else `info`. */

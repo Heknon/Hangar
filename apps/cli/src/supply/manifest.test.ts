@@ -24,7 +24,7 @@ describe("release manifest", () => {
   });
 
   it("accepts the example release manifest", () => {
-    const text = readFileSync(join(import.meta.dirname, "..", "..", "..", "..", "examples", "release", "hangar-release.yaml"), "utf8");
+    const text = readFileSync(join(import.meta.dirname, "..", "..", "..", "..", "examples", "release", "islet-release.yaml"), "utf8");
     expect(parseManifest(text).artifacts.map((a) => [a.name, a.kind])).toEqual([
       ["gh_2.105.0_linux_amd64.tar.gz", "file"],
       ["glab_1.133.0_linux_amd64.tar.gz", "file"],

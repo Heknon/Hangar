@@ -6,10 +6,10 @@ import { AWS_PERMISSIONS, INSTANCE_POLICY, MANAGED_TAG, rolePolicy, UNSCOPED_NOT
 
 /**
  * The setup artifacts for an AWS account (next.md section 9, "AWS"), generated from AWS_PERMISSIONS: the Terraform
- * module `hangar-aws` and a CloudFormation template of the same resources, in deploy/. Both make:
+ * module `islet-aws` and a CloudFormation template of the same resources, in deploy/. Both make:
  *
- * - the role Hangar assumes, with exactly the listed actions, every change scoped to resources tagged
- *   hangar-managed=true. Keyless (recommended): it trusts the broker's workload identity issuer as an IAM OIDC
+ * - the role Islet assumes, with exactly the listed actions, every change scoped to resources tagged
+ *   islet-managed=true. Keyless (recommended): it trusts the broker's workload identity issuer as an IAM OIDC
  *   provider (made here unless the account has one for that URL), pinning the audience and the subject
  *   `provider:<ExternalId>`. Otherwise it trusts one principal and requires the ExternalId;
  * - the instance role and profile (SSM's managed policy only), so an instance's agent registers;
@@ -23,8 +23,8 @@ const SOURCE = "providers/aws/src/permissions.ts";
 const NOTICE = `Generated from ${SOURCE} by \`bun run generate\`. Do not edit: change the permission list instead.`;
 /** The ports the broker dials on an instance: the container engine publishes each runtime on one in this range. */
 export const PUBLISHED_PORTS = { from: 32768, to: 60999 } as const;
-export const ROLE_NAME = "hangar";
-export const INSTANCE_PROFILE = "hangar-instance";
+export const ROLE_NAME = "islet";
+export const INSTANCE_PROFILE = "islet-instance";
 
 /** Where each template puts its list of the subnets' and security groups' ARNs it was given. */
 const LAUNCH_INTO = "${launch_into}";
@@ -81,7 +81,7 @@ terraform {
   files["variables.tf"] = `# ${NOTICE}
 
 variable "oidc_issuer" {
-  description = "Keyless sign-in (recommended): Hangar's identity issuer URL (https, public). The role trusts it as an IAM OIDC provider, pinning the audience and the subject provider:<external_id>. Empty: trusted_principal_arn with the ExternalId instead."
+  description = "Keyless sign-in (recommended): Islet's identity issuer URL (https, public). The role trusts it as an IAM OIDC provider, pinning the audience and the subject provider:<external_id>. Empty: trusted_principal_arn with the ExternalId instead."
   type        = string
   default     = ""
   validation {
@@ -97,37 +97,37 @@ variable "create_oidc_provider" {
 }
 
 variable "trusted_principal_arn" {
-  description = "Without oidc_issuer: the IAM user or role whose keys the Hangar broker holds, the only principal that may assume the role."
+  description = "Without oidc_issuer: the IAM user or role whose keys the Islet broker holds, the only principal that may assume the role."
   type        = string
   default     = ""
 }
 
 variable "external_id" {
-  description = "The External ID Hangar showed you. Keyless, the token's subject is provider:<external_id>; with a key, AssumeRole must carry it."
+  description = "The External ID Islet showed you. Keyless, the token's subject is provider:<external_id>; with a key, AssumeRole must carry it."
   type        = string
   validation {
     condition     = length(var.external_id) >= 16
-    error_message = "Use the ExternalId Hangar gave you."
+    error_message = "Use the ExternalId Islet gave you."
   }
 }
 
 variable "role_name" {
-  description = "The role Hangar assumes. Its permission to check itself is limited to roles named hangar*."
+  description = "The role Islet assumes. Its permission to check itself is limited to roles named islet*."
   type        = string
   default     = "${ROLE_NAME}"
   validation {
-    condition     = startswith(var.role_name, "hangar")
-    error_message = "The role's name must start with hangar."
+    condition     = startswith(var.role_name, "islet")
+    error_message = "The role's name must start with islet."
   }
 }
 
 variable "instance_profile_name" {
-  description = "The instance role and profile environments' instances get. The role may pass only roles named hangar-instance*."
+  description = "The instance role and profile environments' instances get. The role may pass only roles named islet-instance*."
   type        = string
   default     = "${INSTANCE_PROFILE}"
   validation {
-    condition     = startswith(var.instance_profile_name, "hangar-instance")
-    error_message = "The name must start with hangar-instance."
+    condition     = startswith(var.instance_profile_name, "islet-instance")
+    error_message = "The name must start with islet-instance."
   }
 }
 
@@ -162,13 +162,13 @@ variable "zones" {
 }
 
 variable "subnet_ids" {
-  description = "Your own subnets Hangar may launch into (the provider's subnetIds). The ones create_network makes, and any tagged ${MANAGED_TAG}=true, need not be listed."
+  description = "Your own subnets Islet may launch into (the provider's subnetIds). The ones create_network makes, and any tagged ${MANAGED_TAG}=true, need not be listed."
   type        = list(string)
   default     = []
 }
 
 variable "security_group_ids" {
-  description = "Your own security groups Hangar may launch with (the provider's securityGroupIds). The one create_network makes, and any tagged ${MANAGED_TAG}=true, need not be listed."
+  description = "Your own security groups Islet may launch with (the provider's securityGroupIds). The one create_network makes, and any tagged ${MANAGED_TAG}=true, need not be listed."
   type        = list(string)
   default     = []
 }
@@ -193,7 +193,7 @@ locals {
   keyless   = var.oidc_issuer != ""
   oidc_host = trimprefix(var.oidc_issuer, "https://")
   # The OIDC provider made here, or the account's own for that URL.
-  oidc_provider_arn = try(aws_iam_openid_connect_provider.hangar[0].arn, "arn:\${local.partition}:iam::\${local.account}:oidc-provider/\${local.oidc_host}")
+  oidc_provider_arn = try(aws_iam_openid_connect_provider.islet[0].arn, "arn:\${local.partition}:iam::\${local.account}:oidc-provider/\${local.oidc_host}")
   # The subnets and security groups listed, as ARNs; the last matches none, so the list is never empty.
   launch_into = concat(
     [for id in var.subnet_ids : "${listedArn("subnet")}\${id}"],
@@ -204,16 +204,16 @@ locals {
 
 # ---- Keyless sign-in: the broker's identity issuer as an IAM OIDC provider ----
 
-resource "aws_iam_openid_connect_provider" "hangar" {
+resource "aws_iam_openid_connect_provider" "islet" {
   count          = local.keyless && var.create_oidc_provider ? 1 : 0
   url            = var.oidc_issuer
   client_id_list = ["${WEB_IDENTITY_AUDIENCE}"]
   tags           = { "${MANAGED_TAG}" = "true" }
 }
 
-# ---- The role Hangar assumes ----
+# ---- The role Islet assumes ----
 
-resource "aws_iam_role" "hangar" {
+resource "aws_iam_role" "islet" {
   name = var.role_name
   assume_role_policy = local.keyless ? jsonencode(${hcl(webIdentityTrust({ federated: "${local.oidc_provider_arn}", host: "${local.oidc_host}", externalId: "${var.external_id}" }), "    ")}) : jsonencode({
     Version = "2012-10-17"
@@ -233,16 +233,16 @@ resource "aws_iam_role" "hangar" {
   }
 }
 
-resource "aws_iam_role_policy" "hangar" {
-  name = "hangar"
-  role = aws_iam_role.hangar.id
+resource "aws_iam_role_policy" "islet" {
+  name = "islet"
+  role = aws_iam_role.islet.id
   policy = jsonencode(${hcl(tf.role).replace(`"${LAUNCH_INTO}"`, "local.launch_into")})
 }
 
 resource "aws_iam_role_policy" "snapshot_bucket" {
   count = var.snapshot_bucket == "" ? 0 : 1
-  name  = "hangar-snapshot-bucket"
-  role  = aws_iam_role.hangar.id
+  name  = "islet-snapshot-bucket"
+  role  = aws_iam_role.islet.id
   policy = jsonencode(${hcl(tf.bucket)})
 }
 
@@ -259,7 +259,7 @@ resource "aws_iam_role" "instance" {
 
 # Not AmazonSSMManagedInstanceCore: only what the SSM agent needs (no Parameter Store, no S3).
 resource "aws_iam_role_policy" "instance" {
-  name   = "hangar-instance"
+  name   = "islet-instance"
   role   = aws_iam_role.instance.id
   policy = jsonencode(${hcl(INSTANCE_POLICY)})
 }
@@ -310,7 +310,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "snapshots" {
   count  = length(aws_s3_bucket.snapshots)
   bucket = aws_s3_bucket.snapshots[0].id
   rule {
-    id     = "hangar-cleanup"
+    id     = "islet-cleanup"
     status = "Enabled"
     filter {}
     abort_incomplete_multipart_upload {
@@ -331,49 +331,49 @@ resource "aws_iam_service_linked_role" "spot" {
 
 # ---- An optional network ----
 
-resource "aws_vpc" "hangar" {
+resource "aws_vpc" "islet" {
   count                = var.create_network ? 1 : 0
   cidr_block           = "10.42.0.0/16"
   enable_dns_hostnames = true
-  tags                 = { Name = "hangar", "${MANAGED_TAG}" = "true" }
+  tags                 = { Name = "islet", "${MANAGED_TAG}" = "true" }
 }
 
-resource "aws_internet_gateway" "hangar" {
-  count  = length(aws_vpc.hangar)
-  vpc_id = aws_vpc.hangar[0].id
-  tags   = { Name = "hangar", "${MANAGED_TAG}" = "true" }
+resource "aws_internet_gateway" "islet" {
+  count  = length(aws_vpc.islet)
+  vpc_id = aws_vpc.islet[0].id
+  tags   = { Name = "islet", "${MANAGED_TAG}" = "true" }
 }
 
-resource "aws_subnet" "hangar" {
+resource "aws_subnet" "islet" {
   count                   = var.create_network ? length(var.zones) : 0
-  vpc_id                  = aws_vpc.hangar[0].id
+  vpc_id                  = aws_vpc.islet[0].id
   availability_zone       = var.zones[count.index]
   cidr_block              = cidrsubnet("10.42.0.0/16", 4, count.index)
   map_public_ip_on_launch = true
-  tags                    = { Name = "hangar-\${var.zones[count.index]}", "${MANAGED_TAG}" = "true" }
+  tags                    = { Name = "islet-\${var.zones[count.index]}", "${MANAGED_TAG}" = "true" }
 }
 
-resource "aws_route_table" "hangar" {
-  count  = length(aws_vpc.hangar)
-  vpc_id = aws_vpc.hangar[0].id
+resource "aws_route_table" "islet" {
+  count  = length(aws_vpc.islet)
+  vpc_id = aws_vpc.islet[0].id
   route {
     cidr_block = "0.0.0.0/0"
-    gateway_id = aws_internet_gateway.hangar[0].id
+    gateway_id = aws_internet_gateway.islet[0].id
   }
-  tags = { Name = "hangar", "${MANAGED_TAG}" = "true" }
+  tags = { Name = "islet", "${MANAGED_TAG}" = "true" }
 }
 
-resource "aws_route_table_association" "hangar" {
-  count          = length(aws_subnet.hangar)
-  subnet_id      = aws_subnet.hangar[count.index].id
-  route_table_id = aws_route_table.hangar[0].id
+resource "aws_route_table_association" "islet" {
+  count          = length(aws_subnet.islet)
+  subnet_id      = aws_subnet.islet[count.index].id
+  route_table_id = aws_route_table.islet[0].id
 }
 
-resource "aws_security_group" "hangar" {
-  count       = length(aws_vpc.hangar)
-  name        = "hangar"
-  description = "Hangar environments: the broker dials their published ports"
-  vpc_id      = aws_vpc.hangar[0].id
+resource "aws_security_group" "islet" {
+  count       = length(aws_vpc.islet)
+  name        = "islet"
+  description = "Islet environments: the broker dials their published ports"
+  vpc_id      = aws_vpc.islet[0].id
   ingress {
     description = "published runtime ports, from the broker"
     from_port   = ${PUBLISHED_PORTS.from}
@@ -394,14 +394,14 @@ resource "aws_security_group" "hangar" {
     protocol    = "-1"
     cidr_blocks = ["0.0.0.0/0"]
   }
-  tags = { Name = "hangar", "${MANAGED_TAG}" = "true" }
+  tags = { Name = "islet", "${MANAGED_TAG}" = "true" }
 }
 `;
   files["outputs.tf"] = `# ${NOTICE}
 
 output "role_arn" {
-  description = "The role Hangar assumes (roleArn)."
-  value       = aws_iam_role.hangar.arn
+  description = "The role Islet assumes (roleArn)."
+  value       = aws_iam_role.islet.arn
 }
 
 output "external_id" {
@@ -421,12 +421,12 @@ output "instance_profile" {
 
 output "subnet_ids" {
   description = "With create_network: the subnets (subnetIds)."
-  value       = aws_subnet.hangar[*].id
+  value       = aws_subnet.islet[*].id
 }
 
 output "security_group_ids" {
   description = "With create_network: the security group (securityGroupIds)."
-  value       = aws_security_group.hangar[*].id
+  value       = aws_security_group.islet[*].id
 }
 
 output "snapshot_bucket" {
@@ -434,7 +434,7 @@ output "snapshot_bucket" {
   value       = var.snapshot_bucket
 }
 `;
-  return Object.fromEntries(Object.entries(files).map(([name, text]) => [`deploy/terraform/hangar-aws/${name}`, text]));
+  return Object.fromEntries(Object.entries(files).map(([name, text]) => [`deploy/terraform/islet-aws/${name}`, text]));
 }
 
 // ---- CloudFormation ----
@@ -467,21 +467,21 @@ export function cloudFormationTemplate(): Record<string, unknown> {
   const zones = [0, 1, 2];
   return {
     AWSTemplateFormatVersion: "2010-09-09",
-    Description: `Hangar on AWS: the role Hangar assumes, the instance profile, and optionally the snapshot bucket and a network. ${NOTICE}`,
+    Description: `Islet on AWS: the role Islet assumes, the instance profile, and optionally the snapshot bucket and a network. ${NOTICE}`,
     Metadata: { Note: UNSCOPED_NOTE },
     Parameters: {
-      OidcIssuer: { Type: "String", Default: "", AllowedPattern: "^(https://[^/]+(/[^/]+)*)?$", Description: "Keyless sign-in (recommended): Hangar's identity issuer URL (public https). The role trusts it as an IAM OIDC provider, pinning the audience and the subject provider:<ExternalId>. Empty: TrustedPrincipalArn with the ExternalId." },
+      OidcIssuer: { Type: "String", Default: "", AllowedPattern: "^(https://[^/]+(/[^/]+)*)?$", Description: "Keyless sign-in (recommended): Islet's identity issuer URL (public https). The role trusts it as an IAM OIDC provider, pinning the audience and the subject provider:<ExternalId>. Empty: TrustedPrincipalArn with the ExternalId." },
       CreateOidcProvider: { Type: "String", Default: "true", AllowedValues: ["true", "false"], Description: `With OidcIssuer: make the account's IAM OIDC provider for it; false when the account has one for that URL (it must list the audience ${WEB_IDENTITY_AUDIENCE}).` },
-      TrustedPrincipalArn: { Type: "String", Default: "", Description: "Without OidcIssuer: the IAM user or role whose keys the Hangar broker holds, the only principal that may assume the role." },
-      ExternalId: { Type: "String", MinLength: 16, Description: "The External ID Hangar showed you. Keyless, the token's subject is provider:<ExternalId>; with a key, AssumeRole must carry it." },
-      RoleName: { Type: "String", Default: ROLE_NAME, AllowedPattern: "hangar[A-Za-z0-9+=,.@_-]*", Description: "The role Hangar assumes (must start with hangar)." },
-      InstanceProfileName: { Type: "String", Default: INSTANCE_PROFILE, AllowedPattern: "hangar-instance[A-Za-z0-9+=,.@_-]*", Description: "The instances' role and profile (must start with hangar-instance)." },
+      TrustedPrincipalArn: { Type: "String", Default: "", Description: "Without OidcIssuer: the IAM user or role whose keys the Islet broker holds, the only principal that may assume the role." },
+      ExternalId: { Type: "String", MinLength: 16, Description: "The External ID Islet showed you. Keyless, the token's subject is provider:<ExternalId>; with a key, AssumeRole must carry it." },
+      RoleName: { Type: "String", Default: ROLE_NAME, AllowedPattern: "islet[A-Za-z0-9+=,.@_-]*", Description: "The role Islet assumes (must start with islet)." },
+      InstanceProfileName: { Type: "String", Default: INSTANCE_PROFILE, AllowedPattern: "islet-instance[A-Za-z0-9+=,.@_-]*", Description: "The instances' role and profile (must start with islet-instance)." },
       SnapshotBucket: { Type: "String", Default: "", Description: "A bucket for snapshots: empty for none." },
       CreateBucket: { Type: "String", Default: "false", AllowedValues: ["true", "false"], Description: "Make SnapshotBucket here (public access blocked, encrypted, TLS only)." },
       CreateNetwork: { Type: "String", Default: "false", AllowedValues: ["true", "false"], Description: "Make a VPC, public subnets in Zones and a security group." },
       CreateSpotRole: { Type: "String", Default: "false", AllowedValues: ["true", "false"], Description: "Make EC2 Spot's service-linked role (AWSServiceRoleForEC2Spot), which spot launches need. Leave false when the account has it." },
-      SubnetIds: { Type: "CommaDelimitedList", Default: "", Description: `Your own subnets Hangar may launch into (subnetIds). The ones CreateNetwork makes, and any tagged ${MANAGED_TAG}=true, need not be listed.` },
-      SecurityGroupIds: { Type: "CommaDelimitedList", Default: "", Description: `Your own security groups Hangar may launch with (securityGroupIds). The one CreateNetwork makes, and any tagged ${MANAGED_TAG}=true, need not be listed.` },
+      SubnetIds: { Type: "CommaDelimitedList", Default: "", Description: `Your own subnets Islet may launch into (subnetIds). The ones CreateNetwork makes, and any tagged ${MANAGED_TAG}=true, need not be listed.` },
+      SecurityGroupIds: { Type: "CommaDelimitedList", Default: "", Description: `Your own security groups Islet may launch with (securityGroupIds). The one CreateNetwork makes, and any tagged ${MANAGED_TAG}=true, need not be listed.` },
       Zones: { Type: "CommaDelimitedList", Default: "", Description: "With CreateNetwork: up to three availability zones." },
       BrokerCidr: { Type: "String", Default: "0.0.0.0/32", Description: `With CreateNetwork: where the broker dials from (ports ${PUBLISHED_PORTS.from}-${PUBLISHED_PORTS.to}).` },
     },
@@ -495,7 +495,7 @@ export function cloudFormationTemplate(): Record<string, unknown> {
       ...Object.fromEntries(zones.map((i) => [`MakeSubnet${i}`, { "Fn::And": [{ Condition: "MakeNetwork" }, { "Fn::Not": [{ "Fn::Equals": [{ "Fn::Select": [i, { "Fn::Split": [",", { "Fn::Join": [",", [{ "Fn::Join": [",", { Ref: "Zones" }] }, ",,"]] }] }] }, ""] }] }] }])),
     },
     Resources: {
-      HangarRole: {
+      IsletRole: {
         Type: "AWS::IAM::Role",
         Properties: {
           RoleName: { Ref: "RoleName" },
@@ -516,19 +516,19 @@ export function cloudFormationTemplate(): Record<string, unknown> {
               { Version: "2012-10-17", Statement: [{ Effect: "Allow", Principal: { AWS: { Ref: "TrustedPrincipalArn" } }, Action: "sts:AssumeRole", Condition: { StringEquals: { "sts:ExternalId": { Ref: "ExternalId" } } } }] },
             ],
           },
-          Policies: [{ PolicyName: "hangar", PolicyDocument: sub({ ...cf.role, Statement: cf.role.Statement.map((s) => (s.Resource === LAUNCH_INTO ? { ...s, Resource: cloudFormationLaunchInto } : s)) }) }],
+          Policies: [{ PolicyName: "islet", PolicyDocument: sub({ ...cf.role, Statement: cf.role.Statement.map((s) => (s.Resource === LAUNCH_INTO ? { ...s, Resource: cloudFormationLaunchInto } : s)) }) }],
           Tags: managedTags(),
         },
       },
       OidcProvider: { Type: "AWS::IAM::OIDCProvider", Condition: "MakeOidcProvider", Properties: { Url: { Ref: "OidcIssuer" }, ClientIdList: [WEB_IDENTITY_AUDIENCE], Tags: managedTags() } },
-      SnapshotBucketAccess: { Type: "AWS::IAM::RolePolicy", Condition: "HasBucket", Properties: { RoleName: { Ref: "HangarRole" }, PolicyName: "hangar-snapshot-bucket", PolicyDocument: sub(cf.bucket) } },
+      SnapshotBucketAccess: { Type: "AWS::IAM::RolePolicy", Condition: "HasBucket", Properties: { RoleName: { Ref: "IsletRole" }, PolicyName: "islet-snapshot-bucket", PolicyDocument: sub(cf.bucket) } },
       InstanceRole: {
         Type: "AWS::IAM::Role",
         Properties: {
           RoleName: { Ref: "InstanceProfileName" },
           AssumeRolePolicyDocument: { Version: "2012-10-17", Statement: [{ Effect: "Allow", Principal: { Service: "ec2.amazonaws.com" }, Action: "sts:AssumeRole" }] },
           // Not AmazonSSMManagedInstanceCore: only what the SSM agent needs (no Parameter Store, no S3).
-          Policies: [{ PolicyName: "hangar-instance", PolicyDocument: INSTANCE_POLICY }],
+          Policies: [{ PolicyName: "islet-instance", PolicyDocument: INSTANCE_POLICY }],
           Tags: managedTags(),
         },
       },
@@ -542,20 +542,20 @@ export function cloudFormationTemplate(): Record<string, unknown> {
           BucketName: { Ref: "SnapshotBucket" },
           PublicAccessBlockConfiguration: { BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: true, RestrictPublicBuckets: true },
           BucketEncryption: { ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: "AES256" }, BucketKeyEnabled: true }] },
-          LifecycleConfiguration: { Rules: [{ Id: "hangar-cleanup", Status: "Enabled", AbortIncompleteMultipartUpload: { DaysAfterInitiation: BUCKET_LIFECYCLE_DAYS.abortMultipart }, NoncurrentVersionExpiration: { NoncurrentDays: BUCKET_LIFECYCLE_DAYS.noncurrent } }] },
+          LifecycleConfiguration: { Rules: [{ Id: "islet-cleanup", Status: "Enabled", AbortIncompleteMultipartUpload: { DaysAfterInitiation: BUCKET_LIFECYCLE_DAYS.abortMultipart }, NoncurrentVersionExpiration: { NoncurrentDays: BUCKET_LIFECYCLE_DAYS.noncurrent } }] },
           Tags: managedTags(),
         },
       },
       SnapshotsPolicy: { Type: "AWS::S3::BucketPolicy", Condition: "MakeBucket", Properties: { Bucket: { Ref: "Snapshots" }, PolicyDocument: sub(bucketPolicy("arn:${AWS::Partition}:s3:::${Snapshots}")) } },
-      SpotRole: { Type: "AWS::IAM::ServiceLinkedRole", Condition: "MakeSpotRole", Properties: { AWSServiceName: "spot.amazonaws.com", Description: "EC2 Spot, for Hangar's spot launches" } },
-      Vpc: { Type: "AWS::EC2::VPC", Condition: "MakeNetwork", Properties: { CidrBlock: "10.42.0.0/16", EnableDnsHostnames: true, EnableDnsSupport: true, Tags: managedTags("hangar") } },
-      Gateway: { Type: "AWS::EC2::InternetGateway", Condition: "MakeNetwork", Properties: { Tags: managedTags("hangar") } },
+      SpotRole: { Type: "AWS::IAM::ServiceLinkedRole", Condition: "MakeSpotRole", Properties: { AWSServiceName: "spot.amazonaws.com", Description: "EC2 Spot, for Islet's spot launches" } },
+      Vpc: { Type: "AWS::EC2::VPC", Condition: "MakeNetwork", Properties: { CidrBlock: "10.42.0.0/16", EnableDnsHostnames: true, EnableDnsSupport: true, Tags: managedTags("islet") } },
+      Gateway: { Type: "AWS::EC2::InternetGateway", Condition: "MakeNetwork", Properties: { Tags: managedTags("islet") } },
       GatewayAttachment: { Type: "AWS::EC2::VPCGatewayAttachment", Condition: "MakeNetwork", Properties: { VpcId: { Ref: "Vpc" }, InternetGatewayId: { Ref: "Gateway" } } },
-      Routes: { Type: "AWS::EC2::RouteTable", Condition: "MakeNetwork", Properties: { VpcId: { Ref: "Vpc" }, Tags: managedTags("hangar") } },
+      Routes: { Type: "AWS::EC2::RouteTable", Condition: "MakeNetwork", Properties: { VpcId: { Ref: "Vpc" }, Tags: managedTags("islet") } },
       DefaultRoute: { Type: "AWS::EC2::Route", Condition: "MakeNetwork", DependsOn: "GatewayAttachment", Properties: { RouteTableId: { Ref: "Routes" }, DestinationCidrBlock: "0.0.0.0/0", GatewayId: { Ref: "Gateway" } } },
       ...Object.fromEntries(
         zones.flatMap((i) => [
-          [`Subnet${i}`, { Type: "AWS::EC2::Subnet", Condition: `MakeSubnet${i}`, Properties: { VpcId: { Ref: "Vpc" }, AvailabilityZone: { "Fn::Select": [i, { Ref: "Zones" }] }, CidrBlock: { "Fn::Select": [i, { "Fn::Cidr": ["10.42.0.0/16", 3, 12] }] }, MapPublicIpOnLaunch: true, Tags: managedTags("hangar") } }],
+          [`Subnet${i}`, { Type: "AWS::EC2::Subnet", Condition: `MakeSubnet${i}`, Properties: { VpcId: { Ref: "Vpc" }, AvailabilityZone: { "Fn::Select": [i, { Ref: "Zones" }] }, CidrBlock: { "Fn::Select": [i, { "Fn::Cidr": ["10.42.0.0/16", 3, 12] }] }, MapPublicIpOnLaunch: true, Tags: managedTags("islet") } }],
           [`Subnet${i}Routes`, { Type: "AWS::EC2::SubnetRouteTableAssociation", Condition: `MakeSubnet${i}`, Properties: { SubnetId: { Ref: `Subnet${i}` }, RouteTableId: { Ref: "Routes" } } }],
         ]),
       ),
@@ -563,16 +563,16 @@ export function cloudFormationTemplate(): Record<string, unknown> {
         Type: "AWS::EC2::SecurityGroup",
         Condition: "MakeNetwork",
         Properties: {
-          GroupDescription: "Hangar environments: the broker dials their published ports",
+          GroupDescription: "Islet environments: the broker dials their published ports",
           VpcId: { Ref: "Vpc" },
           SecurityGroupIngress: [{ IpProtocol: "tcp", FromPort: PUBLISHED_PORTS.from, ToPort: PUBLISHED_PORTS.to, CidrIp: { Ref: "BrokerCidr" }, Description: "published runtime ports, from the broker" }],
-          Tags: managedTags("hangar"),
+          Tags: managedTags("islet"),
         },
       },
       SecurityGroupSelf: { Type: "AWS::EC2::SecurityGroupIngress", Condition: "MakeNetwork", Properties: { GroupId: { Ref: "SecurityGroup" }, IpProtocol: "-1", SourceSecurityGroupId: { Ref: "SecurityGroup" }, Description: "environments on the same network dial each other" } },
     },
     Outputs: {
-      RoleArn: { Description: "The role Hangar assumes (roleArn).", Value: { "Fn::GetAtt": ["HangarRole", "Arn"] } },
+      RoleArn: { Description: "The role Islet assumes (roleArn).", Value: { "Fn::GetAtt": ["IsletRole", "Arn"] } },
       ExternalId: { Description: "The External ID the role is bound to (externalId).", Value: { Ref: "ExternalId" } },
       OidcProvider: { Condition: "MakeOidcProvider", Description: "Keyless: the IAM OIDC provider made for the issuer.", Value: { Ref: "OidcProvider" } },
       InstanceProfile: { Description: "The instance profile (instanceProfile).", Value: { Ref: "InstanceProfile" } },
@@ -583,7 +583,7 @@ export function cloudFormationTemplate(): Record<string, unknown> {
   };
 }
 
-export const CLOUDFORMATION_PATH = "deploy/cloudformation/hangar-aws/template.json";
+export const CLOUDFORMATION_PATH = "deploy/cloudformation/islet-aws/template.json";
 
 /**
  * A CloudFormation Quick-Create link: the console opens the stack with the role's trust filled in. CloudFormation
@@ -593,7 +593,7 @@ export const CLOUDFORMATION_PATH = "deploy/cloudformation/hangar-aws/template.js
 export function quickCreateLink(options: { region: string; templateUrl: string; externalId: string; trustedPrincipalArn?: string; oidcIssuer?: string; stackName?: string }): string {
   const params = new URLSearchParams({
     templateURL: options.templateUrl,
-    stackName: options.stackName ?? "hangar",
+    stackName: options.stackName ?? "islet",
     param_ExternalId: options.externalId,
     ...(options.oidcIssuer ? { param_OidcIssuer: options.oidcIssuer } : {}),
     ...(options.trustedPrincipalArn ? { param_TrustedPrincipalArn: options.trustedPrincipalArn } : {}),
@@ -615,7 +615,7 @@ export function permissionsDoc(): string {
     "",
     `<!-- ${NOTICE} -->`,
     "",
-    "What the role Hangar assumes may do. The Terraform module and the CloudFormation template grant exactly this,",
+    "What the role Islet assumes may do. The Terraform module and the CloudFormation template grant exactly this,",
     "and the connection test asks IAM's policy simulator about every action. See [aws.md](aws.md).",
     "",
     "| Permission | Need | Actions | Scope | Why |",
@@ -634,7 +634,7 @@ export function setupFiles(): Record<string, string> {
 
 export const REPO_ROOT = join(import.meta.dirname, "..", "..", "..");
 /** The directories setupFiles generates whole: every file in them is generated. */
-export const SETUP_DIRS = ["deploy/terraform/hangar-aws", "deploy/cloudformation/hangar-aws"];
+export const SETUP_DIRS = ["deploy/terraform/islet-aws", "deploy/cloudformation/islet-aws"];
 
 /** Files under SETUP_DIRS that setupFiles does not render (a hand-added one would grant what the list does not). */
 export function extraSetupFiles(root = REPO_ROOT): string[] {

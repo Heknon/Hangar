@@ -166,7 +166,7 @@ async function tryForReal(ctx: DiskContext, sc: StorageClass, want: { clone: boo
   if (!sc.unreadable && sc.binding !== "Immediate") return { clone: untried, snapshot: untried };
   const ns = ctx.config.namespace;
   // The time orders them for a reader; the random part keeps two probes started in the same millisecond apart.
-  const id = `hangar-probe-${ctx.now().toString(36)}-${randomBytes(3).toString("hex")}`;
+  const id = `islet-probe-${ctx.now().toString(36)}-${randomBytes(3).toString("hex")}`;
   const labels = { [LABEL.managed]: "true", [LABEL.role]: PROBE_ROLE };
   const claim = (name: string, dataSource?: Record<string, string>): KubeObject => ({
     apiVersion: "v1",

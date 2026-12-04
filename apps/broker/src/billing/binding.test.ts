@@ -107,7 +107,7 @@ describe("which org a subscription is for (B1, B2, S2)", () => {
   });
 
   it("S2: a recorded subscription whose custom data later names another org stays with its own, a conflict, answered 200", async () => {
-    const logger = capturingLogger("hangar-broker");
+    const logger = capturingLogger("islet-broker");
     const t = await setup({ logger });
     await acme(t);
     expect((await t.dave("POST", "/v1/orgs", { slug: "other", name: "Other" })).status).toBe(201);

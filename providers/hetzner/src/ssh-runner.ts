@@ -10,7 +10,7 @@ import { proofMatches } from "./keys.ts";
 /**
  * Commands on a server over SSH, with the ssh provider's own argv (sshArgv: batch mode, strict host key checking
  * against one file, connection sharing). The provider's key logs in as root, where only the forced command
- * (hangar-ssh-exec) runs: hangar-docker, hangar-disk and hangar-enroll.
+ * (islet-ssh-exec) runs: islet-docker, islet-disk and islet-enroll.
  *
  * The server's host key is pinned per server: learned once by `enroll`, which accepts it only with the server's
  * proof (keys.ts), and from then on every connection checks it (StrictHostKeyChecking=yes). Only ed25519 host
@@ -83,10 +83,10 @@ export function sshRunners(options: SshRunnerOptions) {
     return file;
   };
 
-  /** A docker Runner on the server: `hangar-docker <argv…>`, or `hangar-disk …` as it is. */
+  /** A docker Runner on the server: `islet-docker <argv…>`, or `islet-disk …` as it is. */
   const runner = (target: ServerTarget): Runner => async (argv, opts = {}) => {
     const file = pin(target);
-    const remote = argv[0] === "hangar-disk" ? argv : ["hangar-docker", ...argv];
+    const remote = argv[0] === "islet-disk" ? argv : ["islet-docker", ...argv];
     const r = await exec(withAlgorithms(sshArgv(host(target), config(file, controlDirOf(target)), remote)), { ...opts, timeoutMs: Math.min(opts.timeoutMs ?? options.timeoutMs, options.timeoutMs) });
     if (failed(target, r)) throw unreachable(target, r);
     return r;
@@ -101,7 +101,7 @@ export function sshRunners(options: SshRunnerOptions) {
     const file = join(options.stateDir, `${target.name}.enroll`);
     rmSync(file, { force: true });
     try {
-      const argv = sshArgv(host(target), config(file, undefined), ["hangar-enroll"]).map((arg) => (arg === "StrictHostKeyChecking=yes" ? "StrictHostKeyChecking=accept-new" : arg));
+      const argv = sshArgv(host(target), config(file, undefined), ["islet-enroll"]).map((arg) => (arg === "StrictHostKeyChecking=yes" ? "StrictHostKeyChecking=accept-new" : arg));
       const at = argv.indexOf("--");
       const r = await exec([...argv.slice(0, at), "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "HashKnownHosts=no", ...argv.slice(at)], { timeoutMs: 60_000 });
       if (r.code !== 0) return undefined;

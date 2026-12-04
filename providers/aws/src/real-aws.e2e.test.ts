@@ -5,15 +5,15 @@ import { awsProvider, TAG } from "./index.ts";
 
 /**
  * Against a real AWS account: opt in with ISLET_AWS_E2E=1 and the variables below, from the account the setup
- * template (deploy/terraform/hangar-aws, or the CloudFormation template) prepared. It launches real instances and
- * costs money (a few cents a run); everything it makes is tagged hangar-managed=true and hangar-provider=<prefix>,
+ * template (deploy/terraform/islet-aws, or the CloudFormation template) prepared. It launches real instances and
+ * costs money (a few cents a run); everything it makes is tagged islet-managed=true and islet-provider=<prefix>,
  * and deleted at the end. Never part of `bun run check`: without the variables it is skipped.
  *
  *   ISLET_AWS_E2E=1
  *   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY (AWS_SESSION_TOKEN)   the base credentials
  *   ISLET_AWS_E2E_REGION, ISLET_AWS_E2E_ROLE_ARN, ISLET_AWS_E2E_EXTERNAL_ID
  *   ISLET_AWS_E2E_BUNDLE_IMAGE                                     a bundle image the instances can pull
- *   ISLET_AWS_E2E_INSTANCE_PROFILE (default hangar-instance), ISLET_AWS_E2E_SUBNETS, ISLET_AWS_E2E_SECURITY_GROUPS
+ *   ISLET_AWS_E2E_INSTANCE_PROFILE (default islet-instance), ISLET_AWS_E2E_SUBNETS, ISLET_AWS_E2E_SECURITY_GROUPS
  */
 const env = process.env;
 const needed = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "ISLET_AWS_E2E_REGION", "ISLET_AWS_E2E_ROLE_ARN", "ISLET_AWS_E2E_EXTERNAL_ID", "ISLET_AWS_E2E_BUNDLE_IMAGE"];
@@ -28,7 +28,7 @@ describe.skipIf(missing.length > 0)("aws provider on a real AWS account", () => 
         region: env.ISLET_AWS_E2E_REGION!,
         roleArn: env.ISLET_AWS_E2E_ROLE_ARN!,
         externalId: env.ISLET_AWS_E2E_EXTERNAL_ID!,
-        instanceProfile: env.ISLET_AWS_E2E_INSTANCE_PROFILE ?? "hangar-instance",
+        instanceProfile: env.ISLET_AWS_E2E_INSTANCE_PROFILE ?? "islet-instance",
         subnetIds: (env.ISLET_AWS_E2E_SUBNETS ?? "").split(",").filter(Boolean),
         securityGroupIds: (env.ISLET_AWS_E2E_SECURITY_GROUPS ?? "").split(",").filter(Boolean),
         bundleImage: env.ISLET_AWS_E2E_BUNDLE_IMAGE!,

@@ -128,8 +128,8 @@ export type AwsAuth = z.infer<typeof AwsAuth>;
 
 /** The settings of the `aws` kind: the role to assume, where environments run, and how they are reached. */
 export const AwsProviderSettings = z.object({
-  /** arn:aws:iam::123456789012:role/hangar, made by the hangar-aws Terraform module or CloudFormation stack. */
-  roleArn: z.string().regex(/^arn:aws[a-z-]*:iam::\d{12}:role\/[\w+=,.@/-]{1,512}$/, "a role ARN, like arn:aws:iam::123456789012:role/hangar"),
+  /** arn:aws:iam::123456789012:role/islet, made by the islet-aws Terraform module or CloudFormation stack. */
+  roleArn: z.string().regex(/^arn:aws[a-z-]*:iam::\d{12}:role\/[\w+=,.@/-]{1,512}$/, "a role ARN, like arn:aws:iam::123456789012:role/islet"),
   /** The ExternalId the role's trust policy requires: minted by the broker for this user, never chosen. */
   externalId: z.string().regex(/^[A-Za-z0-9+=,.@:/-]{16,128}$/, "the ExternalId the broker gave"),
   /** An AWS region, like eu-central-1. */

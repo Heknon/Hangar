@@ -16,7 +16,7 @@ it("escapes filter values per RFC 4515", () => {
 });
 
 const IMAGE = "mirror.gcr.io/bitnamilegacy/openldap:2.6.10";
-const NAME = `hangar-test-broker-ldap-${process.pid}`;
+const NAME = `islet-test-broker-ldap-${process.pid}`;
 const BASE = "dc=hangar,dc=test";
 const docker = (...args: string[]) => spawnSync("docker", args, { encoding: "utf8" });
 const dockerOk = docker("info").status === 0;
@@ -63,12 +63,12 @@ async function seed(): Promise<void> {
   await person("eve");
   await person("dup");
   await person("dup", "contractors");
-  await admin.add(`cn=hangar-users,ou=groups,${BASE}`, {
+  await admin.add(`cn=islet-users,ou=groups,${BASE}`, {
     objectClass: "groupOfNames",
-    cn: "hangar-users",
+    cn: "islet-users",
     member: [`uid=alice,ou=people,${BASE}`, `uid=bob,ou=people,${BASE}`, `uid=dup,ou=people,${BASE}`],
   });
-  await admin.add(`cn=hangar-admins,ou=groups,${BASE}`, { objectClass: "groupOfNames", cn: "hangar-admins", member: [`uid=alice,ou=people,${BASE}`] });
+  await admin.add(`cn=islet-admins,ou=groups,${BASE}`, { objectClass: "groupOfNames", cn: "islet-admins", member: [`uid=alice,ou=people,${BASE}`] });
   await admin.unbind();
 }
 
@@ -78,7 +78,7 @@ const ldapConfig = (extra: Record<string, unknown> = {}) =>
     bindDN: `cn=admin,${BASE}`,
     bindPasswordEnv: "TEST_LDAP_BIND_PASSWORD",
     userSearchBase: BASE,
-    requiredGroup: `cn=hangar-users,ou=groups,${BASE}`,
+    requiredGroup: `cn=islet-users,ou=groups,${BASE}`,
     adminGroup: `CN=Hangar-Admins, ou=groups,${BASE}`,
     ...extra,
   });
@@ -132,7 +132,7 @@ describe.skipIf(!dockerOk)("LDAP against a real OpenLDAP server", () => {
 
   it("signs in through the broker with an LDAP provider alongside static tokens", async () => {
     process.env.TEST_LDAP_BIND_PASSWORD = "adminpass";
-    const ldap = { kind: "ldap", id: "corp", url, bindDN: `cn=admin,${BASE}`, bindPasswordEnv: "TEST_LDAP_BIND_PASSWORD", userSearchBase: `ou=people,${BASE}`, adminGroup: `cn=hangar-admins,ou=groups,${BASE}` };
+    const ldap = { kind: "ldap", id: "corp", url, bindDN: `cn=admin,${BASE}`, bindPasswordEnv: "TEST_LDAP_BIND_PASSWORD", userSearchBase: `ou=people,${BASE}`, adminGroup: `cn=islet-admins,ou=groups,${BASE}` };
     const t = await testBroker({ config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [ldap] } }, env: process.env });
     try {
       const login = await t.as(undefined)<LoginResponse>("POST", "/v1/auth/login", { username: "alice", password: "alice-pw" });

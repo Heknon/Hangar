@@ -42,7 +42,7 @@ export * from "./ssm-runner.ts";
  * The AWS provider (next.md section 9, "AWS (EC2 + EBS)"): one EC2 instance per environment, running the bundle in
  * rootless Podman, driven by the docker provider over SSM (ssm-runner.ts), with the environment's disk on its own
  * encrypted gp3 volume that outlives the instance. Every instance, volume, network interface and snapshot is tagged
- * when it is made (hangar-managed, hangar-env, hangar-owner, hangar-template), so Cost Explorer splits the bill and
+ * when it is made (islet-managed, islet-env, islet-owner, islet-template), so Cost Explorer splits the bill and
  * the role's permissions stop at Hangar's own resources.
  *
  * What survives where: the environment's definition (owner, labels, its volume, where it runs) is a SecureString in
@@ -52,23 +52,23 @@ export * from "./ssm-runner.ts";
  */
 
 export const TAG = {
-  managed: "hangar-managed",
-  env: "hangar-env",
-  owner: "hangar-owner",
-  template: "hangar-template",
+  managed: "islet-managed",
+  env: "islet-env",
+  owner: "islet-owner",
+  template: "islet-template",
   /** The provider's name prefix, so two providers in one account leave each other's resources alone. */
-  provider: "hangar-provider",
+  provider: "islet-provider",
   /** A snapshot made for a fork, deleted once the fork's volume exists. */
-  temp: "hangar-temp",
+  temp: "islet-temp",
   /** The broker's snapshot id, on a disk snapshot. */
-  snapshot: "hangar-snapshot",
+  snapshot: "islet-snapshot",
   /** The request a fork's snapshot was made for (CreateSnapshot takes no idempotency token). */
-  request: "hangar-request",
+  request: "islet-request",
   /**
    * A hash of the create request an instance or volume was made for: one made for an earlier request of the same
    * envId (a create a delete stopped, in a process that died) is not this environment's, however it is tagged.
    */
-  made: "hangar-made-for",
+  made: "islet-made-for",
 } as const;
 
 export const AWS_PAUSE: PauseDescriptor[] = [
@@ -133,7 +133,7 @@ export interface EnvMeta {
   /** What the spec asked for (or the provider's default): spot-with-fallback launches spot first each time. */
   capacity: Capacity;
   arch: "amd64" | "arm64";
-  /** The hangar-template tag's value (an opaque id for a user's template). */
+  /** The islet-template tag's value (an opaque id for a user's template). */
   template: string;
   instanceType: string;
   az: string;
@@ -223,7 +223,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
   if (!options.tagKey || !options.tagKey.length) throw new HangarError("invalid_spec", "the AWS provider needs a tag key (ISLET_AWS_TAG_KEY) to key its owner tags", { path: "tagKey" });
   const tagKey = options.tagKey;
   const name = options.name ?? "aws";
-  const logger = options.logger ?? createLogger({ service: `hangar-provider-${name}` });
+  const logger = options.logger ?? createLogger({ service: `islet-provider-${name}` });
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const clientOptions = { ...(options.transport ? { transport: options.transport } : {}), endpoints: config.endpoints };
@@ -352,7 +352,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
   const dockerOn = (instanceId: string, meta: Pick<EnvMeta, "arch" | "placement">, volumeRoot?: string) =>
     dockerProvider(
       {
-        bin: "hangar-docker",
+        bin: "islet-docker",
         namePrefix: config.namePrefix,
         ...(config.bundleImage ? { bundleImage: config.bundleImage } : { bundleDir: config.bundleDir }),
         publishHost: "0.0.0.0",
@@ -534,7 +534,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       cancelled,
     );
     phase("disk");
-    const mounted = await runner(["hangar-disk", "attach", meta.volumeId!, meta.envId], { timeoutMs: 5 * 60_000 });
+    const mounted = await runner(["islet-disk", "attach", meta.volumeId!, meta.envId], { timeoutMs: 5 * 60_000 });
     if (mounted.code !== 0) throw fault("disk_unavailable", "the data volume could not be mounted on the instance", { retryable: true });
     return mounted.stdout.trim();
   };
@@ -713,11 +713,11 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     if (meta.volumeId && empty.includes(meta.volumeId)) delete meta.volumeId;
   };
   const writeEnvFile = async (instanceId: string, file: EnvFile) => {
-    const r = await runnerFor(instanceId)(["hangar-disk", "write-env", file.envId], { stdin: JSON.stringify(file), timeoutMs: 60_000 });
+    const r = await runnerFor(instanceId)(["islet-disk", "write-env", file.envId], { stdin: JSON.stringify(file), timeoutMs: 60_000 });
     if (r.code !== 0) throw fault("disk_unavailable", "the environment's definition could not be written to its volume", { retryable: true });
   };
   const readEnvFile = async (instanceId: string, envId: string): Promise<EnvFile> => {
-    const r = await runnerFor(instanceId)(["hangar-disk", "read-env", envId], { timeoutMs: 60_000 });
+    const r = await runnerFor(instanceId)(["islet-disk", "read-env", envId], { timeoutMs: 60_000 });
     if (r.code !== 0) throw fault("disk_unavailable", "the environment's definition is not on its volume", { retryable: false });
     return JSON.parse(r.stdout) as EnvFile;
   };

@@ -22,7 +22,7 @@ import { assertFreshBundle, assertFreshBundleImage } from "../../../packages/bun
  *   ISLET_K8S_REAL_ADMIN_KUBECONFIG=/etc/rancher/k3s/k3s.yaml ISLET_E2E_DOCKER_NETWORK=bridge \
  *   ISLET_E2E_DOCKER_HOST_IP=192.0.2.2 ISLET_K8S_REAL_CA="$(cat ca.pem)" bun test apps/broker/src/cross-provider.e2e.test.ts
  * The environment runs packages/bundle/dist (build it first); ISLET_TEST_BUNDLE_IMAGE names the kubernetes
- * provider's bundle image instead of hangar-bundle:dev.
+ * provider's bundle image instead of islet-bundle:dev.
  */
 const admin = process.env.ISLET_K8S_REAL_ADMIN_KUBECONFIG;
 /**
@@ -32,9 +32,9 @@ const network = process.env.ISLET_E2E_DOCKER_NETWORK;
 const nodeIp = process.env.ISLET_E2E_DOCKER_HOST_IP;
 const exec = promisify(execFile);
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
-const bundleImage = process.env.ISLET_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev";
+const bundleImage = process.env.ISLET_TEST_BUNDLE_IMAGE ?? "islet-bundle:dev";
 const PORT = 18766;
-const prefix = `hangar-xp-${randomBytes(3).toString("hex")}`;
+const prefix = `islet-xp-${randomBytes(3).toString("hex")}`;
 
 describe.skipIf(!admin || !nodeIp || !dockerOk)("a Docker environment with a Kubernetes zone", () => {
   let broker: RunningBroker | undefined;
@@ -59,9 +59,9 @@ describe.skipIf(!admin || !nodeIp || !dockerOk)("a Docker environment with a Kub
     const k8s = kubernetesProvider({
       config: {
         kubeconfig: admin,
-        namespace: "hangar-test",
+        namespace: "islet-test",
         bundleImage,
-        gateway: { podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
+        gateway: { podSelector: { "app.kubernetes.io/name": "islet-gateway" } },
         // The environment is outside the cluster: it reaches zones at the API server's address on the node.
         zones: { dynamic: "namespace", namespacePrefix: "hz-", apiServer: `https://${nodeIp}:6443`, apiServerCa: process.env.ISLET_K8S_REAL_CA! },
       },
@@ -97,12 +97,12 @@ describe.skipIf(!admin || !nodeIp || !dockerOk)("a Docker environment with a Kub
     // kubectl is the agent's own tool; the test brings it, as an image would.
     execFileSync("docker", ["cp", "-L", "/usr/local/bin/kubectl", `${container}:/usr/local/bin/kubectl`]);
 
-    const kinds = JSON.parse(await sh("/opt/hangar/bin/hangar zone kinds")) as { kind: string; provider: string }[];
+    const kinds = JSON.parse(await sh("/opt/islet/bin/hangar zone kinds")) as { kind: string; provider: string }[];
     expect(kinds.map((k) => [k.kind, k.provider])).toEqual([["namespace", "k8s"]]);
-    const zone = JSON.parse(await sh("/opt/hangar/bin/hangar zone request --kind namespace --cpus 1 --memory 512mb --reason 'integration tests against a real cluster'")) as Zone;
+    const zone = JSON.parse(await sh("/opt/islet/bin/hangar zone request --kind namespace --cpus 1 --memory 512mb --reason 'integration tests against a real cluster'")) as Zone;
     expect(zone).toMatchObject({ state: "ready", kind: "namespace", provider: "k8s", handle: expect.stringMatching(/^hz-/) });
     // No egress policy was made for a pod that does not exist in the cluster.
-    expect((await kube.request("GET", `/apis/networking.k8s.io/v1/namespaces/hangar-test/networkpolicies?labelSelector=hangar.dev%2Fzone%3D${zone.zoneId}`)).items ?? []).toEqual([]);
+    expect((await kube.request("GET", `/apis/networking.k8s.io/v1/namespaces/islet-test/networkpolicies?labelSelector=hangar.dev%2Fzone%3D${zone.zoneId}`)).items ?? []).toEqual([]);
 
     const manifest = `apiVersion: apps/v1
 kind: Deployment
@@ -119,11 +119,11 @@ kind: Service
 metadata: { name: web }
 spec: { selector: { app: web }, ports: [{ port: 8080 }] }
 `;
-    await sh(`cat <<'EOF' | /opt/hangar/bin/hangar zone deploy ${zone.zoneId} site --file -\n${manifest}EOF`);
-    await until("the app ready", async () => ((JSON.parse(await sh(`/opt/hangar/bin/hangar zone apps ${zone.zoneId}`)) as { state: string }[])[0]?.state === "ready" ? true : undefined));
+    await sh(`cat <<'EOF' | /opt/islet/bin/hangar zone deploy ${zone.zoneId} site --file -\n${manifest}EOF`);
+    await until("the app ready", async () => ((JSON.parse(await sh(`/opt/islet/bin/hangar zone apps ${zone.zoneId}`)) as { state: string }[])[0]?.state === "ready" ? true : undefined));
 
     // Reached from the container through the API server: connect writes the kubeconfig, port-forward gets to the service.
-    const connected = JSON.parse(await sh(`/opt/hangar/bin/hangar zone connect ${zone.zoneId}`)) as { env: { KUBECONFIG: string } };
+    const connected = JSON.parse(await sh(`/opt/islet/bin/hangar zone connect ${zone.zoneId}`)) as { env: { KUBECONFIG: string } };
     const k = `kubectl --kubeconfig ${connected.env.KUBECONFIG}`;
     expect(await sh(`${k} get pods -l hangar.dev/app=site -o jsonpath='{.items[0].status.phase}'`)).toBe("Running");
     // A GET with bash alone: the image has no HTTP client, and the bundle carries no runtime to script one.

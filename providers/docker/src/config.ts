@@ -9,9 +9,9 @@ export const DockerConfig = z.strictObject({
   namePrefix: z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/).default("hangar"),
   /** `docker` or `podman`; both take the same flags. */
   bin: z.string().default("docker"),
-  /** A bundle directory on the docker host, bind-mounted read-only at /opt/hangar. */
+  /** A bundle directory on the docker host, bind-mounted read-only at /opt/islet. */
   bundleDir: z.string().optional(),
-  /** An image containing the bundle at /opt/hangar, copied once into a shared volume. */
+  /** An image containing the bundle at /opt/islet, copied once into a shared volume. */
   bundleImage: z.string().optional(),
   /** Host interface runtime ports are published on. */
   publishHost: z.string().default("127.0.0.1"),
@@ -119,6 +119,6 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
 
 /** In a source checkout, default to the bundle built by `bun packages/bundle/src/build.ts`. */
 function localBundle(): string | undefined {
-  const dir = resolve(import.meta.dirname, "../../../packages/bundle/dist/opt/hangar");
+  const dir = resolve(import.meta.dirname, "../../../packages/bundle/dist/opt/islet");
   return existsSync(resolve(dir, "bin/hangar")) ? dir : undefined;
 }

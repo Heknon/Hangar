@@ -21,7 +21,7 @@ let key: CryptoKey;
 let jwk: JWK;
 let server: ControlServer;
 let url: string;
-const dir = mkdtempSync(join(tmpdir(), "hangar-control-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-control-"));
 const activityFile = join(dir, "activity-control");
 
 const token = (claims: Record<string, unknown> = {}, sub = "alice", audience = ENV_ID) =>

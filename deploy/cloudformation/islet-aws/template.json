@@ -1,15 +1,15 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "Hangar on AWS: the role Hangar assumes, the instance profile, and optionally the snapshot bucket and a network. Generated from providers/aws/src/permissions.ts by `bun run generate`. Do not edit: change the permission list instead.",
+  "Description": "Islet on AWS: the role Islet assumes, the instance profile, and optionally the snapshot bucket and a network. Generated from providers/aws/src/permissions.ts by `bun run generate`. Do not edit: change the permission list instead.",
   "Metadata": {
-    "Note": "Describe, Pricing and Cost Explorer actions cannot be scoped by tag: the role can read every EC2 resource's description and every price in the account. Everything it changes is limited to resources tagged hangar-managed=true."
+    "Note": "Describe, Pricing and Cost Explorer actions cannot be scoped by tag: the role can read every EC2 resource's description and every price in the account. Everything it changes is limited to resources tagged islet-managed=true."
   },
   "Parameters": {
     "OidcIssuer": {
       "Type": "String",
       "Default": "",
       "AllowedPattern": "^(https://[^/]+(/[^/]+)*)?$",
-      "Description": "Keyless sign-in (recommended): Hangar's identity issuer URL (public https). The role trusts it as an IAM OIDC provider, pinning the audience and the subject provider:<ExternalId>. Empty: TrustedPrincipalArn with the ExternalId."
+      "Description": "Keyless sign-in (recommended): Islet's identity issuer URL (public https). The role trusts it as an IAM OIDC provider, pinning the audience and the subject provider:<ExternalId>. Empty: TrustedPrincipalArn with the ExternalId."
     },
     "CreateOidcProvider": {
       "Type": "String",
@@ -23,24 +23,24 @@
     "TrustedPrincipalArn": {
       "Type": "String",
       "Default": "",
-      "Description": "Without OidcIssuer: the IAM user or role whose keys the Hangar broker holds, the only principal that may assume the role."
+      "Description": "Without OidcIssuer: the IAM user or role whose keys the Islet broker holds, the only principal that may assume the role."
     },
     "ExternalId": {
       "Type": "String",
       "MinLength": 16,
-      "Description": "The External ID Hangar showed you. Keyless, the token's subject is provider:<ExternalId>; with a key, AssumeRole must carry it."
+      "Description": "The External ID Islet showed you. Keyless, the token's subject is provider:<ExternalId>; with a key, AssumeRole must carry it."
     },
     "RoleName": {
       "Type": "String",
-      "Default": "hangar",
-      "AllowedPattern": "hangar[A-Za-z0-9+=,.@_-]*",
-      "Description": "The role Hangar assumes (must start with hangar)."
+      "Default": "islet",
+      "AllowedPattern": "islet[A-Za-z0-9+=,.@_-]*",
+      "Description": "The role Islet assumes (must start with islet)."
     },
     "InstanceProfileName": {
       "Type": "String",
-      "Default": "hangar-instance",
-      "AllowedPattern": "hangar-instance[A-Za-z0-9+=,.@_-]*",
-      "Description": "The instances' role and profile (must start with hangar-instance)."
+      "Default": "islet-instance",
+      "AllowedPattern": "islet-instance[A-Za-z0-9+=,.@_-]*",
+      "Description": "The instances' role and profile (must start with islet-instance)."
     },
     "SnapshotBucket": {
       "Type": "String",
@@ -77,12 +77,12 @@
     "SubnetIds": {
       "Type": "CommaDelimitedList",
       "Default": "",
-      "Description": "Your own subnets Hangar may launch into (subnetIds). The ones CreateNetwork makes, and any tagged hangar-managed=true, need not be listed."
+      "Description": "Your own subnets Islet may launch into (subnetIds). The ones CreateNetwork makes, and any tagged islet-managed=true, need not be listed."
     },
     "SecurityGroupIds": {
       "Type": "CommaDelimitedList",
       "Default": "",
-      "Description": "Your own security groups Hangar may launch with (securityGroupIds). The one CreateNetwork makes, and any tagged hangar-managed=true, need not be listed."
+      "Description": "Your own security groups Islet may launch with (securityGroupIds). The one CreateNetwork makes, and any tagged islet-managed=true, need not be listed."
     },
     "Zones": {
       "Type": "CommaDelimitedList",
@@ -294,7 +294,7 @@
     }
   },
   "Resources": {
-    "HangarRole": {
+    "IsletRole": {
       "Type": "AWS::IAM::Role",
       "Properties": {
         "RoleName": {
@@ -376,7 +376,7 @@
         },
         "Policies": [
           {
-            "PolicyName": "hangar",
+            "PolicyName": "islet",
             "PolicyDocument": {
               "Version": "2012-10-17",
               "Statement": [
@@ -404,7 +404,7 @@
                   ],
                   "Condition": {
                     "StringEquals": {
-                      "aws:RequestTag/hangar-managed": "true"
+                      "aws:RequestTag/islet-managed": "true"
                     }
                   }
                 },
@@ -426,7 +426,7 @@
                   "Resource": "*",
                   "Condition": {
                     "StringEquals": {
-                      "aws:ResourceTag/hangar-managed": "true"
+                      "aws:ResourceTag/islet-managed": "true"
                     }
                   }
                 },
@@ -459,7 +459,7 @@
                   },
                   "Condition": {
                     "StringEquals": {
-                      "aws:ResourceTag/hangar-managed": "true"
+                      "aws:ResourceTag/islet-managed": "true"
                     }
                   }
                 },
@@ -479,7 +479,7 @@
                   ],
                   "Condition": {
                     "StringEquals": {
-                      "aws:ResourceTag/hangar-managed": "true"
+                      "aws:ResourceTag/islet-managed": "true"
                     }
                   }
                 },
@@ -563,7 +563,7 @@
                   },
                   "Condition": {
                     "StringEquals": {
-                      "ssm:resourceTag/hangar-managed": "true"
+                      "ssm:resourceTag/islet-managed": "true"
                     }
                   }
                 },
@@ -596,7 +596,7 @@
                     "ssm:DeleteParameter"
                   ],
                   "Resource": {
-                    "Fn::Sub": "arn:${AWS::Partition}:ssm:*:${AWS::AccountId}:parameter/hangar/*"
+                    "Fn::Sub": "arn:${AWS::Partition}:ssm:*:${AWS::AccountId}:parameter/islet/*"
                   }
                 },
                 {
@@ -616,7 +616,7 @@
                     "iam:PassRole"
                   ],
                   "Resource": {
-                    "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/hangar-instance*"
+                    "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/islet-instance*"
                   },
                   "Condition": {
                     "StringEquals": {
@@ -642,7 +642,7 @@
                     "iam:SimulatePrincipalPolicy"
                   ],
                   "Resource": {
-                    "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/hangar*"
+                    "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/islet*"
                   }
                 },
                 {
@@ -661,7 +661,7 @@
         ],
         "Tags": [
           {
-            "Key": "hangar-managed",
+            "Key": "islet-managed",
             "Value": "true"
           }
         ]
@@ -679,7 +679,7 @@
         ],
         "Tags": [
           {
-            "Key": "hangar-managed",
+            "Key": "islet-managed",
             "Value": "true"
           }
         ]
@@ -690,9 +690,9 @@
       "Condition": "HasBucket",
       "Properties": {
         "RoleName": {
-          "Ref": "HangarRole"
+          "Ref": "IsletRole"
         },
-        "PolicyName": "hangar-snapshot-bucket",
+        "PolicyName": "islet-snapshot-bucket",
         "PolicyDocument": {
           "Version": "2012-10-17",
           "Statement": [
@@ -749,7 +749,7 @@
         },
         "Policies": [
           {
-            "PolicyName": "hangar-instance",
+            "PolicyName": "islet-instance",
             "PolicyDocument": {
               "Version": "2012-10-17",
               "Statement": [
@@ -791,7 +791,7 @@
         ],
         "Tags": [
           {
-            "Key": "hangar-managed",
+            "Key": "islet-managed",
             "Value": "true"
           }
         ]
@@ -838,7 +838,7 @@
         "LifecycleConfiguration": {
           "Rules": [
             {
-              "Id": "hangar-cleanup",
+              "Id": "islet-cleanup",
               "Status": "Enabled",
               "AbortIncompleteMultipartUpload": {
                 "DaysAfterInitiation": 1
@@ -851,7 +851,7 @@
         },
         "Tags": [
           {
-            "Key": "hangar-managed",
+            "Key": "islet-managed",
             "Value": "true"
           }
         ]
@@ -895,7 +895,7 @@
       "Condition": "MakeSpotRole",
       "Properties": {
         "AWSServiceName": "spot.amazonaws.com",
-        "Description": "EC2 Spot, for Hangar's spot launches"
+        "Description": "EC2 Spot, for Islet's spot launches"
       }
     },
     "Vpc": {
@@ -908,10 +908,10 @@
         "Tags": [
           {
             "Key": "Name",
-            "Value": "hangar"
+            "Value": "islet"
           },
           {
-            "Key": "hangar-managed",
+            "Key": "islet-managed",
             "Value": "true"
           }
         ]
@@ -924,10 +924,10 @@
         "Tags": [
           {
             "Key": "Name",
-            "Value": "hangar"
+            "Value": "islet"
           },
           {
-            "Key": "hangar-managed",
+            "Key": "islet-managed",
             "Value": "true"
           }
         ]
@@ -955,10 +955,10 @@
         "Tags": [
           {
             "Key": "Name",
-            "Value": "hangar"
+            "Value": "islet"
           },
           {
-            "Key": "hangar-managed",
+            "Key": "islet-managed",
             "Value": "true"
           }
         ]
@@ -1009,10 +1009,10 @@
         "Tags": [
           {
             "Key": "Name",
-            "Value": "hangar"
+            "Value": "islet"
           },
           {
-            "Key": "hangar-managed",
+            "Key": "islet-managed",
             "Value": "true"
           }
         ]
@@ -1061,10 +1061,10 @@
         "Tags": [
           {
             "Key": "Name",
-            "Value": "hangar"
+            "Value": "islet"
           },
           {
-            "Key": "hangar-managed",
+            "Key": "islet-managed",
             "Value": "true"
           }
         ]
@@ -1113,10 +1113,10 @@
         "Tags": [
           {
             "Key": "Name",
-            "Value": "hangar"
+            "Value": "islet"
           },
           {
-            "Key": "hangar-managed",
+            "Key": "islet-managed",
             "Value": "true"
           }
         ]
@@ -1138,7 +1138,7 @@
       "Type": "AWS::EC2::SecurityGroup",
       "Condition": "MakeNetwork",
       "Properties": {
-        "GroupDescription": "Hangar environments: the broker dials their published ports",
+        "GroupDescription": "Islet environments: the broker dials their published ports",
         "VpcId": {
           "Ref": "Vpc"
         },
@@ -1156,10 +1156,10 @@
         "Tags": [
           {
             "Key": "Name",
-            "Value": "hangar"
+            "Value": "islet"
           },
           {
-            "Key": "hangar-managed",
+            "Key": "islet-managed",
             "Value": "true"
           }
         ]
@@ -1182,10 +1182,10 @@
   },
   "Outputs": {
     "RoleArn": {
-      "Description": "The role Hangar assumes (roleArn).",
+      "Description": "The role Islet assumes (roleArn).",
       "Value": {
         "Fn::GetAtt": [
-          "HangarRole",
+          "IsletRole",
           "Arn"
         ]
       }

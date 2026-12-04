@@ -44,7 +44,7 @@ const hooks = { slowProbe: false, failCreate: false, failStatus: false, failRest
 
 async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-snapshot")[]; snapshots?: boolean }; named?: { max: number; maxBytes: string }; snapshots?: boolean; keep?: number } = {}) {
   Object.assign(hooks, { slowProbe: false, failCreate: false, failStatus: false, failRestore: false, failResume: false, diskSize: undefined, diskPending: false, diskStatus: undefined });
-  const dir = mkdtempSync(join(tmpdir(), "hangar-fork-"));
+  const dir = mkdtempSync(join(tmpdir(), "islet-fork-"));
   const memory = memoryProvider({ readyAfterMs: 0, ...(options.disk ? { disk: options.disk } : {}) });
   const controls = new Map<string, { server: ControlServer; stop: () => void }>();
   /** Each environment's credential, from its create, and the archives it uploaded. */
@@ -799,16 +799,16 @@ describe("fork", () => {
     const stored = await t.broker.probes.get({ providerScope: "shared", providerOwner: "", provider: "local" });
     expect(stored?.results["fork.volume-clone"]).toEqual({ available: true });
     // Then RBAC is revoked: the stored result is stale.
-    t.memory.revoke("fork.volume-clone", "RBAC: cannot create persistentvolumeclaims with a dataSource in hangar-alice");
-    t.memory.revoke("fork.volume-snapshot", "RBAC: cannot create volumesnapshots in hangar-alice");
+    t.memory.revoke("fork.volume-clone", "RBAC: cannot create persistentvolumeclaims with a dataSource in islet-alice");
+    t.memory.revoke("fork.volume-snapshot", "RBAC: cannot create volumesnapshots in islet-alice");
     t.advance(1000);
     const forked = await t.alice<ForkResponse>("POST", "/v1/environments/app:fork", { name: "copy" });
     expect(forked.status).toBe(202);
     expect(forked.body).toMatchObject({
       method: "light",
       skipped: [
-        { method: "volume-clone", reason: "RBAC: cannot create persistentvolumeclaims with a dataSource in hangar-alice" },
-        { method: "volume-snapshot", reason: "RBAC: cannot create volumesnapshots in hangar-alice" },
+        { method: "volume-clone", reason: "RBAC: cannot create persistentvolumeclaims with a dataSource in islet-alice" },
+        { method: "volume-snapshot", reason: "RBAC: cannot create volumesnapshots in islet-alice" },
       ],
     });
     expect(forked.body.environment?.name).toBe("copy");
@@ -819,7 +819,7 @@ describe("fork", () => {
     const again = await t.broker.probes.get({ providerScope: "shared", providerOwner: "", provider: "local" });
     expect(again?.stale).toBe(false);
     expect(Date.parse(again!.checkedAt)).toBeGreaterThanOrEqual(Date.parse(stored!.checkedAt));
-    expect(again?.results["fork.volume-snapshot"]).toEqual({ available: false, reason: "RBAC: cannot create volumesnapshots in hangar-alice" });
+    expect(again?.results["fork.volume-snapshot"]).toEqual({ available: false, reason: "RBAC: cannot create volumesnapshots in islet-alice" });
     // The next fork goes straight to light.
     const before = t.creates().length;
     expect((await t.alice<ForkResponse>("POST", "/v1/environments/app:fork", { name: "copy-two" })).body.method).toBe("light");

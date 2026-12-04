@@ -273,7 +273,7 @@ export interface BrokerOptions {
   /** Provider kinds users may add beyond the built-in ones (tests; an embedder's own). */
   providerKinds?: readonly ProviderKindDefinition[];
   fetch?: typeof fetch;
-  /** Defaults to JSON lines on stderr as `hangar-broker`. */
+  /** Defaults to JSON lines on stderr as `islet-broker`. */
   logger?: Logger;
   /** Overrides broker.yaml's `snapshots.store` (tests). */
   snapshotStore?: SnapshotStore;
@@ -460,7 +460,7 @@ const READY_WAIT_MAX_MS = 60 * 60 * 1000;
 /** How often the gauges that count rows in Postgres are refreshed. */
 const GAUGE_REFRESH_MS = 30_000;
 
-const GIT_SECRET = "hangar-git";
+const GIT_SECRET = "islet-git";
 
 /** The broker's own pause level, offered on every provider when snapshots are on. */
 export const ARCHIVE: PauseDescriptor = {
@@ -587,7 +587,7 @@ export class Broker {
     this.signer = signer;
     this.policy = options.policy ?? (config.policy ? loadPolicy(config.policy) : permissivePolicy());
     this.#repoReader = options.repoReader ?? gitRepoReader();
-    this.logger = options.logger ?? createLogger({ service: "hangar-broker" });
+    this.logger = options.logger ?? createLogger({ service: "islet-broker" });
     this.#now = options.now ?? Date.now;
     const driven = options.now;
     this.#leaseAt = driven ? () => new Date(driven()).toISOString() : undefined;

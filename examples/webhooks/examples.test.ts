@@ -21,7 +21,7 @@ import type { WebhookCreated, WebhookDelivery } from "../../packages/protocol/sr
 
 const go = [process.env.GO, "go", "/usr/local/go/bin/go"].find((bin) => bin && spawnSync(bin, ["version"], { stdio: "ignore" }).status === 0);
 const python = ["python3", "/usr/local/bin/python3"].find((bin) => spawnSync(bin, ["-c", "import sys; assert sys.version_info >= (3, 10)"]).status === 0);
-const work = mkdtempSync(join(tmpdir(), "hangar-webhook-examples-"));
+const work = mkdtempSync(join(tmpdir(), "islet-webhook-examples-"));
 const goEnv = { GOCACHE: join(work, "cache"), GOTMPDIR: work, GOPATH: join(work, "path"), GOTOOLCHAIN: "local", GOFLAGS: "-mod=mod", GO111MODULE: "auto" };
 const goBinary = join(work, "verify-go");
 

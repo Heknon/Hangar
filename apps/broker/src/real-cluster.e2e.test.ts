@@ -12,13 +12,13 @@ import { assertFreshBundleImage } from "../../../packages/bundle/src/source.ts";
  * environment with hangar zone; cost from the operator's rate card, its ledger following the states. Needs a cluster whose pods reach this machine at ISLET_E2E_NODE_IP:
  *   ISLET_K8S_REAL_KUBECONFIG=… ISLET_E2E_NODE_IP=192.0.2.2 ISLET_K8S_REAL_FIXED_NAMESPACE=team-perf \
  *   ISLET_K8S_REAL_CA="$(cat ca.pem)" bun test apps/broker/src/real-cluster.e2e.test.ts
- * ISLET_TEST_BUNDLE_IMAGE names another bundle image than hangar-bundle:dev, so a branch can test its own.
+ * ISLET_TEST_BUNDLE_IMAGE names another bundle image than islet-bundle:dev, so a branch can test its own.
  */
 const kubeconfig = process.env.ISLET_K8S_REAL_KUBECONFIG;
 const nodeIp = process.env.ISLET_E2E_NODE_IP;
 const fixed = process.env.ISLET_K8S_REAL_FIXED_NAMESPACE ?? "team-perf";
-const namespace = process.env.ISLET_K8S_REAL_NAMESPACE ?? "hangar-test";
-const bundleImage = process.env.ISLET_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev";
+const namespace = process.env.ISLET_K8S_REAL_NAMESPACE ?? "islet-test";
+const bundleImage = process.env.ISLET_TEST_BUNDLE_IMAGE ?? "islet-bundle:dev";
 const PORT = 18765;
 
 describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", () => {
@@ -50,7 +50,7 @@ describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", ()
         bundleImage,
         networkProfiles: { open: { egress: ["0.0.0.0/0"] } },
         defaultNetworkProfile: "open",
-        gateway: { podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
+        gateway: { podSelector: { "app.kubernetes.io/name": "islet-gateway" } },
         brokerEgress: [{ cidr: `${nodeIp}/32`, ports: [PORT] }],
         zones: { fixedNamespaces: [fixed], apiServer: "https://kubernetes.default.svc", apiServerCa: process.env.ISLET_K8S_REAL_CA!, apiServerEgress: [{ cidr: "10.0.0.0/8", ports: [443, 6443] }, { cidr: `${nodeIp}/32`, ports: [6443] }] },
       },
@@ -94,7 +94,7 @@ describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", ()
     expect(priced.cost!.hourly).toBeCloseTo(0.5 * 0.03 + 0.512 * 0.004 + 0.1 / 730, 4);
 
     // The agent, from inside the environment: a zone, an app deployed through Hangar, reached from the environment.
-    const zone = JSON.parse((await sh(env.envId, "/opt/hangar/bin/hangar zone request --cpus 1 --memory 512mb --namespace " + fixed + " --reason 'e2e load test'")).stdout) as Zone;
+    const zone = JSON.parse((await sh(env.envId, "/opt/islet/bin/hangar zone request --cpus 1 --memory 512mb --namespace " + fixed + " --reason 'e2e load test'")).stdout) as Zone;
     expect(zone).toMatchObject({ state: "ready", kind: "namespace", handle: fixed });
     const manifest = `apiVersion: apps/v1
 kind: Deployment
@@ -111,10 +111,10 @@ kind: Service
 metadata: { name: web }
 spec: { selector: { app: web }, ports: [{ port: 8080 }] }
 `;
-    const deployed = await sh(env.envId, `cat <<'EOF' | /opt/hangar/bin/hangar zone deploy ${zone.zoneId} site --file -\n${manifest}EOF`);
+    const deployed = await sh(env.envId, `cat <<'EOF' | /opt/islet/bin/hangar zone deploy ${zone.zoneId} site --file -\n${manifest}EOF`);
     expect(deployed.exitCode).toBe(0);
     await until("the app ready", async () => {
-      const apps = JSON.parse((await sh(env.envId, `/opt/hangar/bin/hangar zone apps ${zone.zoneId}`)).stdout) as { state: string }[];
+      const apps = JSON.parse((await sh(env.envId, `/opt/islet/bin/hangar zone apps ${zone.zoneId}`)).stdout) as { state: string }[];
       return apps[0]?.state === "ready" ? true : undefined;
     });
     const reached = await until("the environment reaching the zone's service", async () => {
@@ -150,7 +150,7 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
     expect(resumed.envId).not.toBe(env.envId);
     await until("the resumed environment ready", async () => ((await alice<Environment>("GET", `/v1/environments/${resumed.envId}`)).body.state === "ready" ? true : undefined));
     expect((await sh(resumed.envId, "cat ~/notes/todo.txt")).stdout.trim()).toBe("remember the cache key");
-    const restoreLog = (await sh(resumed.envId, "cat /run/hangar/logs/restore.log")).stdout;
+    const restoreLog = (await sh(resumed.envId, "cat /run/islet/logs/restore.log")).stdout;
     expect(restoreLog).toContain("restored ~/notes");
     await alice("DELETE", `/v1/environments/${resumed.envId}`);
   }, 900_000);

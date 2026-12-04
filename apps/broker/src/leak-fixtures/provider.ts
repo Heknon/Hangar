@@ -25,7 +25,7 @@ import { LEAK_PERSONAL, LEAK_SECRETS } from "@islet/telemetry/testing";
 const { secretValue: _, awsSecretAccessKey: __, bearer: ___, ...shaped } = LEAK_SECRETS;
 const { displayName: _d, username: _u, environmentName: _e, userAgent: _a, surname: _s, ...shapedPersonal } = LEAK_PERSONAL;
 const noise = [...Object.values(shaped), ...Object.values(shapedPersonal)].join(" | ");
-const logger = createLogger({ service: "hangar-provider-leaky", level: "debug", write: (line) => appendFileSync(process.env.LEAK_LOG!, `${line}\n`) });
+const logger = createLogger({ service: "islet-provider-leaky", level: "debug", write: (line) => appendFileSync(process.env.LEAK_LOG!, `${line}\n`) });
 const { name: _name, ...inner } = memoryProvider({ readyAfterMs: 0, stateFile: process.env.ISLET_MEMORY_STATE!, disk: { methods: ["volume-clone"], snapshots: true }, pricing: { cloud: "aws", region: "us-east-1" } });
 const on = (variable: string) => !!process.env[variable] && existsSync(process.env[variable]!);
 const names = (): Record<string, string> => {

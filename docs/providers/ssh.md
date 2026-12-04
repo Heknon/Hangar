@@ -26,7 +26,7 @@ hosts:
   - { name: b1, address: build-1.internal, user: hangar, publishHost: 10.0.4.11, maxEnvs: 8 }
   - { name: b2, address: build-2.internal, user: hangar, publishHost: 10.0.4.12, bin: docker }
 knownHostsFile: /etc/islet/ssh_known_hosts
-bundleImage: registry.internal/hangar-bundle:0.1.0
+bundleImage: registry.internal/islet-bundle:0.1.0
 region: eu-de
 ```
 

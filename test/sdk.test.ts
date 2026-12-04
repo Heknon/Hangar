@@ -27,7 +27,7 @@ const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0
 const python = ["python3", "/usr/local/bin/python3"].find((bin) => spawnSync(bin, ["-c", "import sys; assert sys.version_info >= (3, 11)"]).status === 0);
 const prefix = `w6-5-sdk-${randomBytes(3).toString("hex")}`;
 const IMAGE = "mirror.gcr.io/library/debian:bookworm-slim";
-const dir = mkdtempSync(join(tmpdir(), "hangar-sdk-e2e-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-sdk-e2e-"));
 let broker: RunningBroker;
 let gateway: RunningGateway;
 let receiver: Server;

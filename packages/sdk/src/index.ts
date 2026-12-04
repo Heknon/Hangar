@@ -106,7 +106,7 @@ export class Hangar {
     this.#fetch = options.fetch ?? fetch;
     this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.#retries = options.retries ?? DEFAULT_RETRIES;
-    this.#headers = { "user-agent": "hangar-sdk-ts/0.1", ...(options.token ? { authorization: `Bearer ${options.token}` } : {}), ...options.headers };
+    this.#headers = { "user-agent": "islet-sdk-ts/0.1", ...(options.token ? { authorization: `Bearer ${options.token}` } : {}), ...options.headers };
   }
 
   /** The URL an operation is called at. */

@@ -11,13 +11,13 @@ variable "create_namespace" {
 }
 
 variable "service_account" {
-  description = "The identity Hangar signs in as. The Role and its binding take this name too."
+  description = "The identity Islet signs in as. The Role and its binding take this name too."
   type        = string
-  default     = "hangar"
+  default     = "islet"
 }
 
 variable "diagnostics" {
-  description = "events and pods/log: lets Hangar explain why an environment failed to start."
+  description = "events and pods/log: lets Islet explain why an environment failed to start."
   type        = bool
   default     = true
 }
@@ -35,7 +35,7 @@ variable "reads" {
 }
 
 variable "create_token" {
-  description = "A long-lived token Secret for the service account, to give Hangar."
+  description = "A long-lived token Secret for the service account, to give Islet."
   type        = bool
   default     = true
 }

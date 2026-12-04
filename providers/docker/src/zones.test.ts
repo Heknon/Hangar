@@ -7,7 +7,7 @@ import { dockerProvider } from "./index.ts";
 import { prepareCompose } from "./zones.ts";
 import { silentLogger } from "@islet/telemetry";
 
-const zone = { zoneId: "z-abc", envId: "env-1", network: "hangar-z-abc", cpus: 2, memory: "1gb" };
+const zone = { zoneId: "z-abc", envId: "env-1", network: "islet-z-abc", cpus: 2, memory: "1gb" };
 
 describe("compose files in a zone", () => {
   it("joins the zone's network, labels services and caps them at the zone's size", () => {
@@ -19,7 +19,7 @@ describe("compose files in a zone", () => {
       networks: ["zone"],
       labels: { "dev.hangar.zone": "z-abc", "dev.hangar.zone-env": "env-1", "dev.hangar.app": "web" },
     });
-    expect(out.networks).toEqual({ zone: { name: "hangar-z-abc", external: true } });
+    expect(out.networks).toEqual({ zone: { name: "islet-z-abc", external: true } });
     expect(out.volumes.data.labels).toEqual({ "dev.hangar.zone": "z-abc", "dev.hangar.app": "web" });
   });
 
@@ -53,7 +53,7 @@ const hasDocker = (() => {
 describe.skipIf(!hasDocker)("compose zones on a real Docker daemon", () => {
   // Names of this run's own: another worktree may run this test against the same daemon at the same time.
   const run = randomBytes(3).toString("hex");
-  const PREFIX = `hangar-zt${run}`;
+  const PREFIX = `islet-zt${run}`;
   const ZONE = `z-dock${run}`;
   const client = inProcessClient(dockerProvider({ namePrefix: PREFIX, bundleDir: "/nonexistent" }, { logger: silentLogger }));
   const app = `

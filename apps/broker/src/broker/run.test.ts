@@ -22,7 +22,7 @@ import type { Db } from "./db.ts";
  */
 
 const decoder = new TextDecoder();
-const dir = mkdtempSync(join(tmpdir(), "hangar-run-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-run-"));
 const controls = new Map<string, ControlServer>();
 let broker: RunningBroker;
 let gateway: RunningGateway;

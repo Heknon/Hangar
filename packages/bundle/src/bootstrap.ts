@@ -217,7 +217,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
         options.onStep?.(name, (performance.now() - started) / 1000, "failed");
         log(`hangar: ${full}`);
         reporter.fail(name, full, tailLines(logPath, 200));
-        logger.error("Bootstrap step failed; its log is in /run/hangar/logs", { step: name, error: error.message });
+        logger.error("Bootstrap step failed; its log is in /run/islet/logs", { step: name, error: error.message });
         throw new StepFailed(error.message);
       }
     });

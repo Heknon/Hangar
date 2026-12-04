@@ -77,7 +77,7 @@ export function observe(anchor: KubeObject, pod: KubeObject | undefined, warm: b
   return { state: "bootstrapping", phase: "init", readBootstrap: true };
 }
 
-/** Refine a running container's state with /run/hangar/bootstrap.json (undefined: not written yet). */
+/** Refine a running container's state with /run/islet/bootstrap.json (undefined: not written yet). */
 export function withBootstrap(observed: Observed, report: BootstrapReport | undefined, warm: boolean): Observed {
   const probedReady = observed.state === "ready";
   if (!report) return probedReady ? { state: "ready" } : { state: "bootstrapping", phase: "inputs" };

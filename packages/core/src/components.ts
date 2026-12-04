@@ -37,7 +37,7 @@ export function neededComponents(hangar: Pick<HangarCustomizations, "agents">, r
 }
 
 /**
- * components.sh: POSIX sh, run as `sh -c "$script" hangar-components <command> …` in Kubernetes init
+ * components.sh: POSIX sh, run as `sh -c "$script" islet-components <command> …` in Kubernetes init
  * containers and from the bundle as lib/components.sh (bootstrap), so every place decides alike.
  */
 let script: string | undefined;

@@ -5,8 +5,8 @@ metadata:
   name: {{ .Values.volumeSnapshotClass.name }}
   labels:
     app.kubernetes.io/managed-by: {{ .Release.Service }}
-    app.kubernetes.io/name: hangar-kubernetes
-    hangar-managed: "true"
+    app.kubernetes.io/name: islet-kubernetes
+    islet-managed: "true"
 driver: {{ required "volumeSnapshotClass.driver names the CSI driver" .Values.volumeSnapshotClass.driver }}
 deletionPolicy: {{ .Values.volumeSnapshotClass.deletionPolicy }}
 {{- end }}

@@ -17,7 +17,7 @@ const FETCH_TIMEOUT_MS = 15_000;
  */
 export const GIT_CREDENTIAL_HELPER = `#!/bin/sh
 [ "$1" = get ] || { cat >/dev/null; exit 0; }
-file="\${ISLET_FORGE_CREDENTIALS:-/run/hangar/forge/git-credentials}"
+file="\${ISLET_FORGE_CREDENTIALS:-/run/islet/forge/git-credentials}"
 protocol= host=
 while IFS= read -r line && [ -n "$line" ]; do
   case "$line" in

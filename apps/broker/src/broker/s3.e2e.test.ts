@@ -14,7 +14,7 @@ it.skipIf(!endpoint)("round-trips through an S3 server that verifies SigV4, and 
       endpoint: endpoint!,
       region: process.env.ISLET_S3_E2E_REGION ?? "us-east-1",
       bucket: process.env.ISLET_S3_E2E_BUCKET ?? "snaps",
-      prefix: "hangar-e2e/",
+      prefix: "islet-e2e/",
       forcePathStyle: process.env.ISLET_S3_E2E_PATH_STYLE !== "false",
       credentials: () => ({ accessKeyId: process.env.ISLET_S3_E2E_KEY!, secretAccessKey: secret }),
     });

@@ -22,7 +22,7 @@ export interface RepoReader {
 export function gitRepoReader(): RepoReader {
   return {
     async read({ url, ref }, credential) {
-      const dir = await mkdtemp(join(tmpdir(), "hangar-repo-"));
+      const dir = await mkdtemp(join(tmpdir(), "islet-repo-"));
       const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
       if (credential) {
         const basic = Buffer.from(`oauth2:${credential}`).toString("base64");

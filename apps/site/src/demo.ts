@@ -96,7 +96,7 @@ function seedWorkspace(workspace: string): void {
 }
 
 export async function recordDemo(): Promise<Demo> {
-  const dir = mkdtempSync(join(tmpdir(), "hangar-demo-"));
+  const dir = mkdtempSync(join(tmpdir(), "islet-demo-"));
   const scratch = join(dir, "scratch");
   const controls: ControlServer[] = [];
   const gatewayPort = await freePort();

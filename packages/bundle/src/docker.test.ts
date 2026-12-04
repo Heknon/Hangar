@@ -22,11 +22,11 @@ const packageRoot = join(import.meta.dirname, "..");
 /** ISLET_TEST_CODE_SERVER=1 builds the test bundle with code-server and runs its test. */
 const withCodeServer = process.env.ISLET_TEST_CODE_SERVER === "1";
 // Built apart from packages/bundle/dist, which a developer's own environments may be using.
-const bundleOut = mkdtempSync(join(tmpdir(), "hangar-test-bundle-"));
+const bundleOut = mkdtempSync(join(tmpdir(), "islet-test-bundle-"));
 const bundleRoot = join(bundleOut, "opt", "hangar");
 /** The fake servers (TypeScript) run in containers on the Bun running these tests: the bundle carries no runtime for them. */
 const FIXTURE_RUNTIME = ["-v", `${realpathSync(process.execPath)}:/opt/fixture-bun:ro`, "--entrypoint", "/opt/fixture-bun"];
-const prefix = `hangar-test-bundle-${process.pid}`;
+const prefix = `islet-test-bundle-${process.pid}`;
 const containers: string[] = [];
 const networks: string[] = [];
 
@@ -37,11 +37,11 @@ function runContainer(name: string, extra: string[] = [], image = IMAGE): string
   containers.push(name);
   docker([
     "run", "-d", "--name", name, "-p", "127.0.0.1::8080",
-    "-v", `${bundleRoot}:/opt/hangar:ro`,
-    "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`,
-    "--tmpfs", "/run/hangar",
+    "-v", `${bundleRoot}:/opt/islet:ro`,
+    "-v", `${join(packageRoot, "test-fixtures")}:/opt/islet-fixtures:ro`,
+    "--tmpfs", "/run/islet",
     ...extra,
-    "--entrypoint", "/opt/hangar/bin/hangar",
+    "--entrypoint", "/opt/islet/bin/hangar",
     image,
     "environment",
     "boot",
@@ -51,7 +51,7 @@ function runContainer(name: string, extra: string[] = [], image = IMAGE): string
 
 /** A CA and a server certificate for the fake forge's hosts. */
 function certificates(hosts = ["github.test", "gitlab.test"]): string {
-  const dir = mkdtempSync(join(tmpdir(), "hangar-test-certs-"));
+  const dir = mkdtempSync(join(tmpdir(), "islet-test-certs-"));
   const ssl = (...args: string[]) => execFileSync("openssl", args, { cwd: dir, stdio: "ignore" });
   ssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=hangar test CA", "-keyout", "ca.key", "-out", "ca.pem");
   ssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=forge", "-keyout", "server.key", "-out", "server.csr");
@@ -64,7 +64,7 @@ function certificates(hosts = ["github.test", "gitlab.test"]): string {
 /** A throwaway signing key that signs the fake's Debian Release files into `dir`/<repo>.InRelease; apt refuses unsigned repositories. */
 function signDebianRepos(dir: string, repos: string[]): string | undefined {
   if (spawnSync("gpg", ["--version"], { stdio: "ignore" }).status !== 0) return undefined;
-  const home = mkdtempSync(join(tmpdir(), "hangar-test-gpg-"));
+  const home = mkdtempSync(join(tmpdir(), "islet-test-gpg-"));
   const gpg = (args: string[], input?: string) => execFileSync("gpg", ["--batch", "--homedir", home, "--pinentry-mode", "loopback", "--passphrase", "", ...args], { input, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"] }).toString();
   try {
     gpg(["--quick-gen-key", "Hangar test repository <repo@hangar.invalid>", "ed25519", "sign", "never"]);
@@ -79,12 +79,12 @@ function signDebianRepos(dir: string, repos: string[]): string | undefined {
 }
 
 const writeInputs = (name: string, inputs: unknown) =>
-  docker(["exec", "-i", name, "sh", "-c", "umask 077; cat > /run/hangar/inputs.json"], JSON.stringify(inputs));
+  docker(["exec", "-i", name, "sh", "-c", "umask 077; cat > /run/islet/inputs.json"], JSON.stringify(inputs));
 
 async function waitForReport(name: string, timeoutMs = 30_000): Promise<BootstrapReport> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const result = spawnSync("docker", ["exec", name, "cat", "/run/hangar/bootstrap.json"]);
+    const result = spawnSync("docker", ["exec", name, "cat", "/run/islet/bootstrap.json"]);
     if (result.status === 0) {
       const report = JSON.parse(result.stdout.toString()) as BootstrapReport;
       if (report.state !== "running") return report;
@@ -113,10 +113,10 @@ function echo(url: string, message: string): Promise<string> {
 }
 
 /** Debian bookworm with pip, uv, npm and sudo, for the Artifactory test; built once from images already pulled. */
-const PKG_IMAGE = "hangar-test-pkg:dev";
+const PKG_IMAGE = "islet-test-pkg:dev";
 function pkgImage(): boolean {
   if (spawnSync("docker", ["image", "inspect", PKG_IMAGE], { stdio: "ignore" }).status === 0) return true;
-  const context = mkdtempSync(join(tmpdir(), "hangar-test-pkg-image-"));
+  const context = mkdtempSync(join(tmpdir(), "islet-test-pkg-image-"));
   const uv = ["/root/.local/bin/uv", "/usr/local/bin/uv", "/usr/bin/uv"].find((path) => existsSync(path));
   if (uv) copyFileSync(uv, join(context, "uv"));
   writeFileSync(
@@ -157,7 +157,7 @@ const inputs = {
           tools: { type: "stdio", command: "/opt/mcp/tools", env: { KEY: "${secret:llm-key}" } },
           docs: { type: "http", url: "https://mcp.example.com/mcp" },
         },
-        skills: ["file:///opt/hangar-fixtures/skills/hello"],
+        skills: ["file:///opt/islet-fixtures/skills/hello"],
       },
     },
   },
@@ -184,7 +184,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(report.state, JSON.stringify(report)).toBe("ready");
     expect(docker(["exec", name, "cat", "/home/dev/image-env"])).toBe("--preload /nonexistent/preload.ts|1|--max-old-space-size=300|none");
 
-    const alpine = spawnSync("docker", ["run", "--rm", "-v", `${bundleRoot}:/opt/hangar:ro`, "mirror.gcr.io/library/alpine:3.20", "/opt/hangar/bin/hangar", "zone", "--help"], { encoding: "utf8" });
+    const alpine = spawnSync("docker", ["run", "--rm", "-v", `${bundleRoot}:/opt/islet:ro`, "mirror.gcr.io/library/alpine:3.20", "/opt/islet/bin/hangar", "zone", "--help"], { encoding: "utf8" });
     expect([alpine.status, alpine.stderr]).toEqual([126, expect.stringMatching(/this image has no glibc \(\/lib(64)?\/ld-linux/)]);
   }, 120_000);
 
@@ -196,7 +196,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
 
     const address = docker(["port", name, "8080/tcp"]).split("\n")[0]!;
     expect(await echo(`ws://${address}/`, "hello hangar")).toBe("hello hangar");
-    const identity = (await (await fetch(`http://${address}/hangar-env`)).json()) as { env: Record<string, string> };
+    const identity = (await (await fetch(`http://${address}/islet-env`)).json()) as { env: Record<string, string> };
     expect(identity.env).toEqual({
       ISLET_ENV_ID: "env-e2e",
       ISLET_OWNER: "alice",
@@ -204,16 +204,16 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
       ISLET_ASSERTION_JWKS_URL: "https://hangar.test/.well-known/jwks.json",
     });
 
-    const materialized = JSON.parse(docker(["exec", name, "cat", "/run/hangar/materialized.json"])) as MaterializedReport;
+    const materialized = JSON.parse(docker(["exec", name, "cat", "/run/islet/materialized.json"])) as MaterializedReport;
     expect(materialized.agents).toEqual(["claude-code", "codex", "opencode"]);
     expect(materialized.mcp.map((server) => server.name)).toEqual(["tools", "docs"]);
     expect(materialized.skills).toMatchObject([{ name: "hello", digest: expect.stringMatching(/^sha256:/) }]);
     expect(docker(["exec", name, "stat", "-c", "%a %U", "/home/dev/.claude.json", "/home/dev/.codex/config.toml"])).toBe("600 dev\n600 dev");
     expect(JSON.parse(docker(["exec", name, "cat", "/home/dev/.claude.json"])).mcpServers.tools.env.KEY).toBe("sk-e2e-secret");
-    expect(docker(["exec", name, "stat", "-c", "%a %U", "/run/hangar/secrets/llm-key"])).toBe("400 dev");
-    expect(docker(["exec", name, "cat", "/run/hangar/inputs.json"])).not.toContain("sk-e2e-secret");
+    expect(docker(["exec", name, "stat", "-c", "%a %U", "/run/islet/secrets/llm-key"])).toBe("400 dev");
+    expect(docker(["exec", name, "cat", "/run/islet/inputs.json"])).not.toContain("sk-e2e-secret");
     // The agent's zone client starts though the image has no Node or Bun: the bundle's program is compiled.
-    const zone = spawnSync("docker", ["exec", name, "/opt/hangar/bin/hangar", "zone", "--help"], { encoding: "utf8" });
+    const zone = spawnSync("docker", ["exec", name, "/opt/islet/bin/hangar", "zone", "--help"], { encoding: "utf8" });
     expect([zone.status, zone.stdout]).toEqual([0, expect.stringContaining("usage: hangar zone <verb>")]);
 
     const started = Date.now();
@@ -245,7 +245,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
       const deadline = Date.now() + 15_000;
       while (!collector.spans.some((span) => span.name === "bootstrap") && Date.now() < deadline) await sleep(200);
       const root = collector.spans.find((span) => span.name === "bootstrap");
-      expect(root, JSON.stringify(collector.spans)).toMatchObject({ service: "hangar-bundle", traceId, parentSpanId: parent, attributes: { "hangar.env_id": "env-e2e" } });
+      expect(root, JSON.stringify(collector.spans)).toMatchObject({ service: "islet-bundle", traceId, parentSpanId: parent, attributes: { "hangar.env_id": "env-e2e" } });
       const steps = collector.spans.filter((span) => span.parentSpanId === root!.spanId).map((span) => span.name);
       expect(steps).toEqual(expect.arrayContaining(["bootstrap inputs", "bootstrap secrets", "bootstrap clone", "bootstrap materialize", "bootstrap runtimes"]));
       expect(collector.spans.every((span) => span.traceId === traceId)).toBe(true);
@@ -316,10 +316,10 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     docker([
       "run", "-d", "--name", forge, "--network", network,
       "--network-alias", "github.test", "--network-alias", "gitlab.test", "--network-alias", "hangar.test",
-      "-v", `${bundleRoot}:/opt/hangar:ro`,
-      "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`,
+      "-v", `${bundleRoot}:/opt/islet:ro`,
+      "-v", `${join(packageRoot, "test-fixtures")}:/opt/islet-fixtures:ro`,
       "-v", `${certs}:/certs:ro`,
-      ...FIXTURE_RUNTIME, SCM, "/opt/hangar-fixtures/forge/fake-forge.ts",
+      ...FIXTURE_RUNTIME, SCM, "/opt/islet-fixtures/forge/fake-forge.ts",
     ]);
     for (let i = 0; !docker(["logs", forge]).includes("fake forge ready"); i++) {
       if (i > 100) throw new Error(`the fake forge did not start:\n${docker(["logs", forge])}`);
@@ -337,7 +337,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     const report = await waitForReport(name, 60_000);
     expect(report, JSON.stringify(report)).toMatchObject({ state: "ready", forge: { hosts: ["github.test", "gitlab.test"], lastRefreshAt: expect.any(String) } });
     expect(report.forge?.error).toBeUndefined();
-    expect(docker(["exec", name, "cat", "/run/hangar/logs/clone.log"])).toContain("cloning with the forge credential for gitlab.test");
+    expect(docker(["exec", name, "cat", "/run/islet/logs/clone.log"])).toContain("cloning with the forge credential for gitlab.test");
 
     const asDev = (script: string) => spawnSync("docker", ["exec", "-u", "dev", "-e", "HOME=/home/dev", "-w", "/workspaces/demo", name, "sh", "-lc", script], { encoding: "utf8" });
     const push = asDev("git -c user.name=t -c user.email=t@t commit -q --allow-empty -m from-hangar && git push -q origin HEAD:main 2>&1 && git ls-remote https://github.test/demo.git HEAD");
@@ -351,8 +351,8 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(glab.status, glab.stdout).toBe(0);
     expect(glab.stdout).toMatch(/Logged in to gitlab\.test as alice-gl/);
 
-    expect(asDev('printf "%s %s" "$GH_CONFIG_DIR" "$GLAB_CONFIG_DIR"; env | grep -c -E "^(GH|GITHUB|GITLAB)_TOKEN=" || true').stdout).toBe("/run/hangar/forge/gh /run/hangar/forge/glab0\n");
-    expect(docker(["exec", name, "stat", "-c", "%a %U", "/run/hangar/forge", "/run/hangar/forge/git-credentials", "/run/hangar/forge/gh/hosts.yml", "/run/hangar/forge/glab/config.yml"])).toBe("700 dev\n600 dev\n600 dev\n600 dev");
+    expect(asDev('printf "%s %s" "$GH_CONFIG_DIR" "$GLAB_CONFIG_DIR"; env | grep -c -E "^(GH|GITHUB|GITLAB)_TOKEN=" || true').stdout).toBe("/run/islet/forge/gh /run/islet/forge/glab0\n");
+    expect(docker(["exec", name, "stat", "-c", "%a %U", "/run/islet/forge", "/run/islet/forge/git-credentials", "/run/islet/forge/gh/hosts.yml", "/run/islet/forge/glab/config.yml"])).toBe("700 dev\n600 dev\n600 dev\n600 dev");
     expect(spawnSync("docker", ["exec", name, "grep", "-rlE", "gho-forge-test|glo-forge-test", "/home/dev", "/workspaces", "/etc"]).stdout.toString()).toBe("");
   }, 180_000);
 
@@ -367,8 +367,8 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     containers.push(server);
     docker([
       "run", "-d", "--name", server, "--network", network, "--network-alias", "artifactory.test", "--network-alias", "hangar.test",
-      "-v", `${bundleRoot}:/opt/hangar:ro`, "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`, "-v", `${certs}:/certs:ro`,
-      ...FIXTURE_RUNTIME, IMAGE, "/opt/hangar-fixtures/artifactory/fake-artifactory.ts",
+      "-v", `${bundleRoot}:/opt/islet:ro`, "-v", `${join(packageRoot, "test-fixtures")}:/opt/islet-fixtures:ro`, "-v", `${certs}:/certs:ro`,
+      ...FIXTURE_RUNTIME, IMAGE, "/opt/islet-fixtures/artifactory/fake-artifactory.ts",
     ]);
     for (let i = 0; !docker(["logs", server]).includes("fake artifactory ready"); i++) {
       if (i > 100) throw new Error(`the fake Artifactory did not start:\n${docker(["logs", server])}`);
@@ -410,19 +410,19 @@ artifactory:
       expect(result.status, `${script}\n${result.stdout}${result.stderr}`).toBe(0);
       return result.stdout.trim();
     };
-    const toolLog = docker(["exec", allow, "cat", "/run/hangar/logs/tool-configs.log"]);
+    const toolLog = docker(["exec", allow, "cat", "/run/islet/logs/tool-configs.log"]);
     expect(toolLog).toContain("pypi: pip and uv use pypi-official");
     expect(toolLog).toContain("apt: apt uses debian-bookworm (configured for debian-12)");
 
     // pip and uv through the written config, the netrc credential and the operator's CA.
-    ok(allow, "pip download -q --no-deps -d /tmp/dl hangar-demo==1.0.0 && ls /tmp/dl | grep -q hangar_demo-1.0.0");
-    ok(allow, "uv venv -q /tmp/venv && VIRTUAL_ENV=/tmp/venv uv pip install -q hangar-demo==1.0.0");
+    ok(allow, "pip download -q --no-deps -d /tmp/dl islet-demo==1.0.0 && ls /tmp/dl | grep -q hangar_demo-1.0.0");
+    ok(allow, "uv venv -q /tmp/venv && VIRTUAL_ENV=/tmp/venv uv pip install -q islet-demo==1.0.0");
     expect(ok(allow, "/tmp/venv/bin/python -c 'import hangar_demo; print(hangar_demo.VERSION)'")).toBe("1.0.0");
 
     // Not in the default repository: find reports where it is, and its command works.
-    const found = JSON.parse(ok(allow, "hangar package find pypi hangar-ml 0.4.0 --json")) as { found: { repo: string; commands: string[] }[]; summary: string };
-    expect(found.summary).toBe("hangar-ml 0.4.0 is not in the default repository pypi-official; found in pypi-ml");
-    expect(found.found[0]!.commands[0]).toBe("uv pip install --index-url https://artifactory.test/artifactory/api/pypi/pypi-ml/simple hangar-ml==0.4.0");
+    const found = JSON.parse(ok(allow, "hangar package find pypi islet-ml 0.4.0 --json")) as { found: { repo: string; commands: string[] }[]; summary: string };
+    expect(found.summary).toBe("islet-ml 0.4.0 is not in the default repository pypi-official; found in pypi-ml");
+    expect(found.found[0]!.commands[0]).toBe("uv pip install --index-url https://artifactory.test/artifactory/api/pypi/pypi-ml/simple islet-ml==0.4.0");
     ok(allow, `VIRTUAL_ENV=/tmp/venv ${found.found[0]!.commands[0]} -q`);
     expect(ok(allow, "/tmp/venv/bin/python -c 'import hangar_ml; print(hangar_ml.VERSION)'")).toBe("0.4.0");
 
@@ -449,9 +449,9 @@ artifactory:
       expect(docker(["exec", allow, "dpkg-query", "-W", "-f", "${Version}", "ripgrep"])).toBe("13.0.0-4");
       expect(docker(["logs", server])).toContain("request GET /artifactory/debian-team/pool/main/r/ripgrep/ripgrep_13.0.0-4_all.deb alice");
     }
-    expect(docker(["exec", allow, "sh", "-c", "ls /etc/apt/sources.list.d /etc/apt/preferences.d /etc/apt/auth.conf.d /etc/apt/apt.conf.d"])).not.toContain("hangar-extra");
+    expect(docker(["exec", allow, "sh", "-c", "ls /etc/apt/sources.list.d /etc/apt/preferences.d /etc/apt/auth.conf.d /etc/apt/apt.conf.d"])).not.toContain("islet-extra");
 
-    expect(spawnSync("docker", ["exec", deny, "test", "-e", "/etc/sudoers.d/hangar"]).status).not.toBe(0);
+    expect(spawnSync("docker", ["exec", deny, "test", "-e", "/etc/sudoers.d/islet"]).status).not.toBe(0);
     expect(asDev(deny, "sudo -n apt-get update").status).not.toBe(0);
 
     // Every agent reads the operator's block, with real values, then the template's.
@@ -463,7 +463,7 @@ artifactory:
       expect(text).toContain("## From the template\n\nRun `make test` before you commit.");
     }
     expect(docker(["exec", deny, "cat", "/home/dev/.claude/CLAUDE.md"])).toContain("OS packages: not allowed by policy here");
-    expect(JSON.parse(docker(["exec", allow, "cat", "/home/dev/.claude.json"])).mcpServers.artifactory).toMatchObject({ command: "/opt/hangar/bin/hangar", args: ["package", "mcp"] });
+    expect(JSON.parse(docker(["exec", allow, "cat", "/home/dev/.claude.json"])).mcpServers.artifactory).toMatchObject({ command: "/opt/islet/bin/hangar", args: ["package", "mcp"] });
     expect(spawnSync("docker", ["exec", allow, "grep", "-rl", "alice-token", "/home/dev", "/workspaces"]).stdout.toString()).toBe("");
   }, 300_000);
 
@@ -475,8 +475,8 @@ artifactory:
     containers.push(server);
     docker([
       "run", "-d", "--name", server, "--network", network, "--network-alias", "artifactory.test",
-      "-v", `${bundleRoot}:/opt/hangar:ro`, "-v", `${join(packageRoot, "test-fixtures")}:/opt/hangar-fixtures:ro`, "-v", `${certificates(["artifactory.test"])}:/certs:ro`,
-      ...FIXTURE_RUNTIME, IMAGE, "/opt/hangar-fixtures/artifactory/fake-artifactory.ts",
+      "-v", `${bundleRoot}:/opt/islet:ro`, "-v", `${join(packageRoot, "test-fixtures")}:/opt/islet-fixtures:ro`, "-v", `${certificates(["artifactory.test"])}:/certs:ro`,
+      ...FIXTURE_RUNTIME, IMAGE, "/opt/islet-fixtures/artifactory/fake-artifactory.ts",
     ]);
     for (let i = 0; !docker(["logs", server]).includes("fake artifactory ready"); i++) {
       if (i > 100) throw new Error(`the fake Artifactory did not start:\n${docker(["logs", server])}`);
@@ -484,12 +484,12 @@ artifactory:
     }
     const rocky = `${prefix}-rpm-rocky`;
     containers.push(rocky);
-    docker(["run", "-d", "--name", rocky, "--network", network, "-v", `${bundleRoot}:/opt/hangar:ro`, "--tmpfs", "/run/hangar", "--entrypoint", "sleep", "mirror.gcr.io/library/rockylinux:9", "infinity"]);
+    docker(["run", "-d", "--name", rocky, "--network", network, "-v", `${bundleRoot}:/opt/islet:ro`, "--tmpfs", "/run/islet", "--entrypoint", "sleep", "mirror.gcr.io/library/rockylinux:9", "infinity"]);
     const url = "http://artifactory.test/artifactory";
     const config = { url, ecosystems: { rpm: { default: { "rocky-9": "rhel9-baseos" } } }, ca: false, osPackages: { state: "allowed", reason: "allowed: you are root", sudo: "" }, user: { name: "root", uid: 0, gid: 0, home: "/root" } };
-    docker(["exec", "-i", rocky, "sh", "-c", "mkdir -p /run/hangar/pkg && cat > /run/hangar/pkg/config.json"], JSON.stringify(config));
-    docker(["exec", "-i", rocky, "sh", "-c", "umask 077; cat > /run/hangar/pkg/credentials.json"], JSON.stringify({ url, username: "alice", token: "alice-token" }));
-    const sh = (script: string) => spawnSync("docker", ["exec", rocky, "sh", "-c", `PATH=/opt/hangar/bin:$PATH; ${script}`], { encoding: "utf8" });
+    docker(["exec", "-i", rocky, "sh", "-c", "mkdir -p /run/islet/pkg && cat > /run/islet/pkg/config.json"], JSON.stringify(config));
+    docker(["exec", "-i", rocky, "sh", "-c", "umask 077; cat > /run/islet/pkg/credentials.json"], JSON.stringify({ url, username: "alice", token: "alice-token" }));
+    const sh = (script: string) => spawnSync("docker", ["exec", rocky, "sh", "-c", `PATH=/opt/islet/bin:$PATH; ${script}`], { encoding: "utf8" });
 
     expect(sh("hangar package setup rpm").stdout).toContain("dnf/yum use rhel9-baseos (configured for rocky-9)");
     const found = JSON.parse(sh("hangar package find rpm ripgrep --json").stdout) as { found: { repo: string; commands: string[] }[] };
@@ -527,11 +527,11 @@ artifactory:
       skipped: [{ name: "sshd", reason: "it needs root, and this environment's entrypoint runs as uid 1000" }],
       message: "runtime sshd skipped: it needs root, and this environment's entrypoint runs as uid 1000",
     });
-    expect(docker(["exec", sshd, "cat", "/run/hangar/logs/runtimes.log"])).toContain("runtime sshd skipped: it needs root");
+    expect(docker(["exec", sshd, "cat", "/run/islet/logs/runtimes.log"])).toContain("runtime sshd skipped: it needs root");
   }, 60_000);
 
   it("runs control as the environment's user, and sshd as root, when the entrypoint is root", async () => {
-    const image = "hangar-test-bundle-sshd:dev";
+    const image = "islet-test-bundle-sshd:dev";
     const built = spawnSync("docker", ["build", "-q", "-t", image, "-"], {
       input: `FROM ${IMAGE}\nRUN apt-get update && apt-get install -y --no-install-recommends openssh-server && rm -rf /var/lib/apt/lists/*\n`,
       encoding: "utf8",
@@ -577,12 +577,12 @@ artifactory:
     expect(await waitForReport(refused)).toMatchObject({ state: "failed", step: "inputs", message: expect.stringContaining("runtime agents is not in this bundle") });
 
     // A bundle that has the manifest but no CLI (an image expected to bring them, and it does not): agents fails, not "healthy".
-    const withManifest = mkdtempSync(join(tmpdir(), "hangar-test-agents-"));
+    const withManifest = mkdtempSync(join(tmpdir(), "islet-test-agents-"));
     execFileSync("cp", ["-a", `${bundleRoot}/.`, withManifest]);
     execFileSync("cp", ["-a", join(packageRoot, "runtimes", "agents"), join(withManifest, "runtimes", "agents")]);
     try {
       containers.push(`${prefix}-agents-missing`);
-      docker(["run", "-d", "--name", `${prefix}-agents-missing`, "-v", `${withManifest}:/opt/hangar:ro`, "--tmpfs", "/run/hangar", "--entrypoint", "/opt/hangar/bin/hangar", IMAGE, "environment", "boot"]);
+      docker(["run", "-d", "--name", `${prefix}-agents-missing`, "-v", `${withManifest}:/opt/islet:ro`, "--tmpfs", "/run/islet", "--entrypoint", "/opt/islet/bin/hangar", IMAGE, "environment", "boot"]);
       writeInputs(`${prefix}-agents-missing`, { ...inputs, runtimes: [{ name: "agents" }] });
       expect(await waitForReport(`${prefix}-agents-missing`)).toMatchObject({
         state: "failed",
@@ -613,12 +613,12 @@ artifactory:
     const name = `${prefix}-p-${envId}`;
     const ready = await waitForState(client, envId, ["ready"], { timeoutMs: 60_000 });
     expect(ready.phase).toBeUndefined();
-    expect(docker(["exec", name, "stat", "-c", "%U", "/run/hangar/activity"])).toBe("root");
+    expect(docker(["exec", name, "stat", "-c", "%U", "/run/islet/activity"])).toBe("root");
     const endpoint = (await client.call("connect", { envId })).endpoints.find((e) => e.runtime === "echo")!;
     if (endpoint.kind !== "ws") throw new Error("expected a ws endpoint");
 
     await sleep(1100);
-    await fetch(`${endpoint.url}/hangar-busy`);
+    await fetch(`${endpoint.url}/islet-busy`);
     const busyAt = Date.now();
     let status = await client.call("status", { envId });
     for (const deadline = Date.now() + 10_000; Date.parse(status.lastActiveAt) < busyAt - 1000 && Date.now() < deadline; ) {
@@ -626,11 +626,11 @@ artifactory:
       status = await client.call("status", { envId });
     }
     expect(Date.parse(status.lastActiveAt)).toBeGreaterThan(Date.parse(ready.lastActiveAt));
-    const report = JSON.parse(docker(["exec", name, "cat", "/run/hangar/bootstrap.json"])) as BootstrapReport;
+    const report = JSON.parse(docker(["exec", name, "cat", "/run/islet/bootstrap.json"])) as BootstrapReport;
     expect(report.activeAt).toBe(status.lastActiveAt);
-    expect(docker(["exec", name, "ls", "/run/hangar/activity"])).toBe("echo");
+    expect(docker(["exec", name, "ls", "/run/islet/activity"])).toBe("echo");
 
-    await fetch(`${endpoint.url}/hangar-crash`);
+    await fetch(`${endpoint.url}/islet-crash`);
     for (const deadline = Date.now() + 15_000; status.phase !== "degraded" && Date.now() < deadline; ) {
       await sleep(200);
       status = await client.call("status", { envId });

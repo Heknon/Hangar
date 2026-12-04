@@ -14,8 +14,8 @@ describe("setup artifacts (the Terraform module and Helm chart in deploy/)", () 
 
   it("grant every permission in the list, each once, in both the chart and the module", () => {
     const files = setupFiles();
-    const chart = `${files["deploy/helm/hangar-kubernetes/templates/role.yaml"]}${files["deploy/helm/hangar-kubernetes/templates/clusterrole.yaml"]}`;
-    const module = files["deploy/terraform/hangar-kubernetes/main.tf"]!;
+    const chart = `${files["deploy/helm/islet-kubernetes/templates/role.yaml"]}${files["deploy/helm/islet-kubernetes/templates/clusterrole.yaml"]}`;
+    const module = files["deploy/terraform/islet-kubernetes/main.tf"]!;
     for (const p of PERMISSIONS) {
       const resource = `["${rbacResource(p)}"]`;
       const verbs = `[${p.verbs.map((v) => `"${v}"`).join(", ")}]`;
@@ -25,8 +25,8 @@ describe("setup artifacts (the Terraform module and Helm chart in deploy/)", () 
   });
 
   it("finds a hand edit: a generated file that no longer matches is stale", () => {
-    const path = "deploy/helm/hangar-kubernetes/templates/role.yaml";
-    const copy = mkdtempSync(join(tmpdir(), "hangar-setup-"));
+    const path = "deploy/helm/islet-kubernetes/templates/role.yaml";
+    const copy = mkdtempSync(join(tmpdir(), "islet-setup-"));
     for (const [name, text] of Object.entries(setupFiles())) {
       mkdirSync(dirname(join(copy, name)), { recursive: true });
       // One rule granted a verb more than the provider uses.
@@ -36,16 +36,16 @@ describe("setup artifacts (the Terraform module and Helm chart in deploy/)", () 
   });
 
   it("finds a file added by hand next to the generated ones (review 6a S10)", () => {
-    const copy = mkdtempSync(join(tmpdir(), "hangar-setup-"));
+    const copy = mkdtempSync(join(tmpdir(), "islet-setup-"));
     for (const [name, text] of Object.entries(setupFiles())) {
       mkdirSync(dirname(join(copy, name)), { recursive: true });
       writeFileSync(join(copy, name), text);
     }
     expect(staleSetupFiles(copy)).toEqual([]);
     // A template granting cluster-admin, and a Terraform file beside the module's: neither is generated.
-    writeFileSync(join(copy, "deploy/helm/hangar-kubernetes/templates/admin.yaml"), "kind: ClusterRoleBinding\nroleRef: { kind: ClusterRole, name: cluster-admin }\n");
-    mkdirSync(join(copy, "deploy/terraform/hangar-kubernetes/extra"), { recursive: true });
-    writeFileSync(join(copy, "deploy/terraform/hangar-kubernetes/extra/admin.tf"), "# more\n");
-    expect(staleSetupFiles(copy)).toEqual(["deploy/helm/hangar-kubernetes/templates/admin.yaml", "deploy/terraform/hangar-kubernetes/extra/admin.tf"]);
+    writeFileSync(join(copy, "deploy/helm/islet-kubernetes/templates/admin.yaml"), "kind: ClusterRoleBinding\nroleRef: { kind: ClusterRole, name: cluster-admin }\n");
+    mkdirSync(join(copy, "deploy/terraform/islet-kubernetes/extra"), { recursive: true });
+    writeFileSync(join(copy, "deploy/terraform/islet-kubernetes/extra/admin.tf"), "# more\n");
+    expect(staleSetupFiles(copy)).toEqual(["deploy/helm/islet-kubernetes/templates/admin.yaml", "deploy/terraform/islet-kubernetes/extra/admin.tf"]);
   });
 });

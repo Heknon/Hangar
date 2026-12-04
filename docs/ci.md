@@ -67,7 +67,7 @@ jobs:
         run: hangar delete "$ENV_NAME" --yes
 ```
 
-Hangar does not publish release binaries yet, so `ISLET_CLI_URL` points at a copy of the `hangar-linux-x64` binary you built and host yourself, such as on an internal artifact server.
+Hangar does not publish release binaries yet, so `ISLET_CLI_URL` points at a copy of the `islet-linux-x64` binary you built and host yourself, such as on an internal artifact server.
 
 ## GitLab CI
 

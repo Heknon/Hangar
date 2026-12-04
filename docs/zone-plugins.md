@@ -125,9 +125,9 @@ Add it to `broker.yaml` as a CLI or an HTTP service:
 # broker.yaml
 zoneProviders:
   sahara:
-    cli: [node, /opt/hangar-zone-sahara/bin.js]     # its bin calls runCli(plugin) from @islet/provider-kit
+    cli: [node, /opt/islet-zone-sahara/bin.js]     # its bin calls runCli(plugin) from @islet/provider-kit
     env: { SAHARA_URL: https://sahara.internal, SAHARA_TOKEN_FILE: /etc/islet/sahara-token }
-  # or: sahara: { http: https://hangar-sahara.internal, token: ... }   # serveProvider(plugin, port)
+  # or: sahara: { http: https://islet-sahara.internal, token: ... }   # serveProvider(plugin, port)
 ```
 
 The plugin's own credential to the backend lives here, with the broker; agents never see it.

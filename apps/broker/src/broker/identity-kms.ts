@@ -62,7 +62,7 @@ export function awsCredentialChain(options: CredentialChainOptions): () => Promi
           token: async () => readFileSync(env.AWS_WEB_IDENTITY_TOKEN_FILE!, "utf8").trim(),
           region: options.region,
           roleArn: env.AWS_ROLE_ARN,
-          sessionName: env.AWS_ROLE_SESSION_NAME || "hangar-broker",
+          sessionName: env.AWS_ROLE_SESSION_NAME || "islet-broker",
           client: { transport: options.transport, ...(options.endpoints ? { endpoints: options.endpoints } : {}) },
           now,
         })

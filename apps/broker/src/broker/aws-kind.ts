@@ -76,7 +76,7 @@ export function awsKind(options: AwsKindOptions = {}): ProviderKindDefinition {
     `h${createHmac("sha256", ctx.secret("aws-provider-prefix")).update(`${row.owner ?? ""}\0${row.name ?? ""}`).digest("hex").slice(0, 12)}`;
 
   const view = (ctx: KindContext | undefined, externalId: string | undefined): ProviderKindView => {
-    const principal = (ctx && config(ctx).principalArn) || "arn:aws:iam::<your account>:user/hangar-broker";
+    const principal = (ctx && config(ctx).principalArn) || "arn:aws:iam::<your account>:user/islet-broker";
     const templateUrl = ctx && config(ctx).templateUrl;
     const issuer = ctx?.identity.issuer ?? "https://<your Hangar>";
     const unreachable = ctx && notPublic(issuer);
@@ -84,7 +84,7 @@ export function awsKind(options: AwsKindOptions = {}): ProviderKindDefinition {
       kind: "aws",
       label: "AWS",
       description:
-        "EC2 in your own AWS account: one instance per environment, with an encrypted data volume that survives pauses. Spot capacity, hibernation, disk snapshots and forks. Hangar assumes a role you create, limited to resources tagged hangar-managed=true.",
+        "EC2 in your own AWS account: one instance per environment, with an encrypted data volume that survives pauses. Spot capacity, hibernation, disk snapshots and forks. Hangar assumes a role you create, limited to resources tagged islet-managed=true.",
       fields: [
         {
           key: "auth.method",
@@ -105,9 +105,9 @@ export function awsKind(options: AwsKindOptions = {}): ProviderKindDefinition {
           type: "text",
           required: true,
           code: true,
-          pattern: { regex: "^arn:aws[a-z-]*:iam::\\d{12}:role/[\\w+=,.@/-]{1,512}$", message: "A role ARN, like arn:aws:iam::123456789012:role/hangar" },
+          pattern: { regex: "^arn:aws[a-z-]*:iam::\\d{12}:role/[\\w+=,.@/-]{1,512}$", message: "A role ARN, like arn:aws:iam::123456789012:role/islet" },
           hint: "The setup's role_arn (RoleArn) output",
-          placeholder: "arn:aws:iam::123456789012:role/hangar",
+          placeholder: "arn:aws:iam::123456789012:role/islet",
         },
         { key: "externalId", label: "External ID", type: "text", required: true, code: true, ...(externalId ? { default: externalId } : {}), hint: "Hangar's, for you: keyless, the role pins the subject provider:<this>; with a key, it requires it. Filled in; leave it as it is." },
         { key: "region", label: "Region", type: "text", required: true, code: true, pattern: { regex: "^[a-z]{2}(-gov|-iso[a-z]?)?-[a-z]+-\\d$", message: "An AWS region, like eu-central-1" }, placeholder: "eu-central-1" },
@@ -122,9 +122,9 @@ export function awsKind(options: AwsKindOptions = {}): ProviderKindDefinition {
             { value: "spot-with-fallback", label: "Spot, else on demand" },
           ],
         },
-        { key: "snapshotBucket", label: "Snapshot bucket", type: "text", code: true, pattern: { regex: BUCKET_NAME.source, message: "An S3 bucket name: lowercase letters, digits and dashes" }, hint: "Optional: snapshots of this provider's environments stay in your account", placeholder: "my-hangar-snapshots" },
-        { key: "createBucket", label: "Make the bucket", type: "boolean", hint: "The connection test makes it: public access blocked, encrypted, TLS only. A bucket you already own is changed only if tagged hangar-managed=true" },
-        { key: "instanceProfile", label: "Instance profile", type: "text", code: true, advanced: true, default: "hangar-instance", hint: "The setup's instance_profile output" },
+        { key: "snapshotBucket", label: "Snapshot bucket", type: "text", code: true, pattern: { regex: BUCKET_NAME.source, message: "An S3 bucket name: lowercase letters, digits and dashes" }, hint: "Optional: snapshots of this provider's environments stay in your account", placeholder: "my-islet-snapshots" },
+        { key: "createBucket", label: "Make the bucket", type: "boolean", hint: "The connection test makes it: public access blocked, encrypted, TLS only. A bucket you already own is changed only if tagged islet-managed=true" },
+        { key: "instanceProfile", label: "Instance profile", type: "text", code: true, advanced: true, default: "islet-instance", hint: "The setup's instance_profile output" },
         { key: "subnetIds", label: "Subnets", type: "list", code: true, advanced: true, hint: "Empty: the region's default VPC", placeholder: "subnet-0abc…, subnet-0def…" },
         { key: "securityGroupIds", label: "Security groups", type: "list", code: true, advanced: true, hint: "Empty: the VPC's default group. The broker must reach the instances' published ports." },
         {
@@ -145,19 +145,19 @@ export function awsKind(options: AwsKindOptions = {}): ProviderKindDefinition {
         defaults: { region: "eu-central-1", ...(externalId ? { externalId } : {}) },
         steps: [
           {
-            text: `Hangar works in your account through a role it assumes, never your own sign-in. Recommended, keyless: the role trusts Hangar's identity issuer, ${issuer}, as an IAM OIDC provider, and only its tokens for you (subject provider:{{externalId}}). No AWS key exists to leak or rotate, and each token lasts minutes. Everything the role may change is limited to resources tagged hangar-managed=true.`,
+            text: `Hangar works in your account through a role it assumes, never your own sign-in. Recommended, keyless: the role trusts Hangar's identity issuer, ${issuer}, as an IAM OIDC provider, and only its tokens for you (subject provider:{{externalId}}). No AWS key exists to leak or rotate, and each token lasts minutes. Everything the role may change is limited to resources tagged islet-managed=true.`,
           },
           templateUrl && externalId
             ? { text: "Quickest: open CloudFormation in {{region}} with everything filled in, and create the stack.", code: quickCreateLink({ region: "{{region}}", templateUrl, externalId, oidcIssuer: issuer }), copy: "Copy link" }
-            : { text: `With CloudFormation: create a stack from Hangar's template (deploy/cloudformation/hangar-aws/template.json), with OidcIssuer ${issuer} and ExternalId {{externalId}}.` },
+            : { text: `With CloudFormation: create a stack from Hangar's template (deploy/cloudformation/islet-aws/template.json), with OidcIssuer ${issuer} and ExternalId {{externalId}}.` },
           {
-            text: "Or with Terraform: the hangar-aws module makes the same role and OIDC provider, the instances' profile and, optionally, the snapshot bucket and a network. If the account already has an OIDC provider for this issuer, set create_oidc_provider = false.",
-            code: `module "hangar_aws" {\n  source          = "github.com/heknon/hangar//deploy/terraform/hangar-aws"\n  oidc_issuer     = "${issuer}"\n  external_id     = "{{externalId}}"\n  # snapshot_bucket = "my-hangar-snapshots"\n  # create_bucket   = true\n}`,
+            text: "Or with Terraform: the islet-aws module makes the same role and OIDC provider, the instances' profile and, optionally, the snapshot bucket and a network. If the account already has an OIDC provider for this issuer, set create_oidc_provider = false.",
+            code: `module "hangar_aws" {\n  source          = "github.com/heknon/hangar//deploy/terraform/islet-aws"\n  oidc_issuer     = "${issuer}"\n  external_id     = "{{externalId}}"\n  # snapshot_bucket = "my-islet-snapshots"\n  # create_bucket   = true\n}`,
             copy: "Copy Terraform",
           },
           {
             text: `Signing in with an access key or this broker's AWS identity instead: leave OidcIssuer (oidc_issuer) empty and set TrustedPrincipalArn (trusted_principal_arn) to that principal${ctx && config(ctx).principalArn ? `, for this broker ${principal}` : ""}; the role then requires your ExternalId, {{externalId}}. For an access key, make an IAM user whose only permission is to assume the role:`,
-            code: `aws iam create-user --user-name hangar-broker\naws iam put-user-policy --user-name hangar-broker --policy-name assume-hangar --policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole","Resource":"arn:aws:iam::*:role/hangar"}]}'\naws iam create-access-key --user-name hangar-broker`,
+            code: `aws iam create-user --user-name islet-broker\naws iam put-user-policy --user-name islet-broker --policy-name assume-hangar --policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole","Resource":"arn:aws:iam::*:role/islet"}]}'\naws iam create-access-key --user-name islet-broker`,
             copy: "Copy commands",
           },
           { text: "Paste the role ARN here, choose the region environments run in, and test the connection: it assumes the role and checks every permission with IAM's policy simulator." },
@@ -172,7 +172,7 @@ export function awsKind(options: AwsKindOptions = {}): ProviderKindDefinition {
     view: view(undefined, undefined),
     viewFor: (owner, ctx) => view(ctx, externalIdFor(owner, ctx)),
     define(input, given, ctx, owner) {
-      const s = parseOrThrow(AwsProviderSettings, { instanceProfile: "hangar-instance", ...input }, "provider");
+      const s = parseOrThrow(AwsProviderSettings, { instanceProfile: "islet-instance", ...input }, "provider");
       if (!given) throw new HangarError("invalid_spec", "a provider needs credentials (auth)", { path: "auth" });
       const auth = parseOrThrow(AwsAuth, given, "auth");
       const partition = unsupportedPartition(s.region);
@@ -235,8 +235,8 @@ export function awsKind(options: AwsKindOptions = {}): ProviderKindDefinition {
       const how = signIn(row.auth, ctx, s.externalId);
       const source =
         "webIdentity" in how
-          ? webIdentityCredentials({ token: how.webIdentity, region: s.region, roleArn: s.roleArn, sessionName: "hangar-snapshots", client: client(ctx), now: ctx.now })
-          : roleCredentials({ base: how.credentials, region: s.region, roleArn: s.roleArn, externalId: s.externalId, sessionName: "hangar-snapshots", client: client(ctx), now: ctx.now });
+          ? webIdentityCredentials({ token: how.webIdentity, region: s.region, roleArn: s.roleArn, sessionName: "islet-snapshots", client: client(ctx), now: ctx.now })
+          : roleCredentials({ base: how.credentials, region: s.region, roleArn: s.roleArn, externalId: s.externalId, sessionName: "islet-snapshots", client: client(ctx), now: ctx.now });
       const credentials = await source();
       const s3 = endpoints(ctx).s3;
       return { endpoint: s3 ?? `https://s3.${s.region}.amazonaws.com`, region: s.region, bucket: s.snapshotBucket, prefix: "hangar/snapshots/", forcePathStyle: !!s3, credentials: () => credentials };

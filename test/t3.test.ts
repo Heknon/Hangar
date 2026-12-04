@@ -16,15 +16,15 @@ import { assertFreshBundle } from "../packages/bundle/src/source.ts";
  *
  *   ISLET_E2E_T3_ARCHIVE=/path/t3-<v>-linux-x64.tar.gz bun test test/t3.test.ts
  *
- * or with a bundle already built with it (`ISLET_E2E_T3_BUNDLE=packages/bundle/dist/opt/hangar`).
+ * or with a bundle already built with it (`ISLET_E2E_T3_BUNDLE=packages/bundle/dist/opt/islet`).
  */
 
 const ROOT = resolve(import.meta.dirname, "..");
 const ARCHIVE = process.env.ISLET_E2E_T3_ARCHIVE;
 const PREBUILT = process.env.ISLET_E2E_T3_BUNDLE && resolve(process.env.ISLET_E2E_T3_BUNDLE);
 const IMAGE = "mirror.gcr.io/library/debian:bookworm-slim";
-const PREFIX = `hangar-test-t3-${process.pid}`;
-const POSTGRES = `hangar-test-t3-pg-${process.pid}`;
+const PREFIX = `islet-test-t3-${process.pid}`;
+const POSTGRES = `islet-test-t3-pg-${process.pid}`;
 const TOKEN = "t3-e2e-token-0123456789abcdef";
 const PROJECT = "github.com/acme/app";
 
@@ -88,7 +88,7 @@ describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
   let bundle = "";
 
   beforeAll(async () => {
-    dir = mkdtempSync(join(tmpdir(), "hangar-t3-e2e-"));
+    dir = mkdtempSync(join(tmpdir(), "islet-t3-e2e-"));
     if (PREBUILT) await assertFreshBundle(PREBUILT, { runtimes: ["t3-server"] });
     bundle = PREBUILT ?? (await buildBundle({ t3: { archive: resolve(ARCHIVE!) }, outDir: join(dir, "bundle") })).root;
     const databaseUrl = await startPostgresContainer(POSTGRES);
@@ -214,11 +214,11 @@ describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
 
     // The busy signal: T3 Code gets the activity file (its environ is readable only by its own user), and a touch moves bootstrap.json's activeAt.
     const t3Env = dockerExec(container, ["sh", "-c", 'for p in /proc/[0-9]*; do [ "$p" = "/proc/$$" ] && continue; if grep -q "components/t3/t3" "$p/cmdline" 2>/dev/null; then tr "\\0" "\\n" < "$p/environ"; exit 0; fi; done; exit 1'], "dev");
-    expect(t3Env.stdout).toContain("ISLET_ACTIVITY_FILE=/run/hangar/activity/t3-server");
+    expect(t3Env.stdout).toContain("ISLET_ACTIVITY_FILE=/run/islet/activity/t3-server");
     const touchedAt = Date.now();
-    expect(dockerExec(container, ["sh", "-c", "date -u +%FT%TZ > /run/hangar/activity/t3-server"], "dev").status).toBe(0);
+    expect(dockerExec(container, ["sh", "-c", "date -u +%FT%TZ > /run/islet/activity/t3-server"], "dev").status).toBe(0);
     const activeAt = await waitFor("activeAt to advance", async () => {
-      const report = JSON.parse(dockerExec(container, ["cat", "/run/hangar/bootstrap.json"]).stdout) as { activeAt?: string };
+      const report = JSON.parse(dockerExec(container, ["cat", "/run/islet/bootstrap.json"]).stdout) as { activeAt?: string };
       return report.activeAt && Date.parse(report.activeAt) >= touchedAt - 1000 ? report.activeAt : undefined;
     }, 90_000);
     expect(Date.parse(activeAt)).toBeGreaterThanOrEqual(touchedAt - 1000);

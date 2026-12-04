@@ -43,7 +43,7 @@ export function testDb(): Db {
 export const principal = (id: string, extra: Partial<Principal> = {}): Principal => ({ id, admin: false, via: "static-token", ...extra });
 
 export function tempDir(): string {
-  return mkdtempSync(join(tmpdir(), "hangar-broker-test-"));
+  return mkdtempSync(join(tmpdir(), "islet-broker-test-"));
 }
 
 export function testConfig(dataDir: string, extra: Record<string, unknown> = {}): BrokerConfig {

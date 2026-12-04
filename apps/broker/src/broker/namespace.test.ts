@@ -9,7 +9,7 @@ import { testBroker, TOKENS } from "../testkit.ts";
  * One namespace for user ids and org slugs (`slug/name` must mean one thing), and ids the operator named in
  * broker.yaml (static tokens' users, `auth.admins`) that no new identity can claim first.
  */
-const CLIENT = { id: "hangar-console", secret: "console-secret-0123456789", cli: "hangar-cli" };
+const CLIENT = { id: "islet-console", secret: "console-secret-0123456789", cli: "islet-cli" };
 const CI = "ci-static-token-0123456789";
 const ACME = "acme-static-token-01234567";
 const closers: (() => Promise<void>)[] = [];

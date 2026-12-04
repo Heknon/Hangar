@@ -9,10 +9,10 @@ import { kubeClient, parseKubeconfig, type KubeObject } from "./kube.ts";
 import { DISK, MAIN, diskClaim, diskName, inputsSecretName, networkPolicy, paths, pod, podSpec, poolName, service, warmPod } from "./manifests.ts";
 import { observe, withBootstrap } from "./status.ts";
 
-const NS = "hangar-envs";
+const NS = "islet-envs";
 const baseConfig = {
   namespace: NS,
-  bundleImage: "registry.internal/hangar-bundle:0.1.0",
+  bundleImage: "registry.internal/islet-bundle:0.1.0",
   storageClass: "fast",
   networkProfiles: { restricted: { egress: ["10.20.0.0/16:443", { host: "github.com", cidrs: ["140.82.112.0/20"], ports: [22, 443] }] } },
   warmPools: { python: { replicas: 2 } },
@@ -36,8 +36,8 @@ type PodSpec = Record<string, unknown> & { containers: (Record<string, unknown> 
 
 describe("manifests", () => {
   it("builds an environment's pod per the bundle contract, its disk a PersistentVolumeClaim", () => {
-    const object = pod("hangar-env-abc", { "hangar.dev/env-id": "env-abc" }, spec(), config, { inputsSecret: "hangar-env-abc-inputs", disk: { claimName: "hangar-env-abc-disk" } });
-    expect(object).toMatchObject({ apiVersion: "v1", kind: "Pod", metadata: { name: "hangar-env-abc", namespace: NS, labels: { "hangar.dev/env-id": "env-abc" } } });
+    const object = pod("islet-env-abc", { "hangar.dev/env-id": "env-abc" }, spec(), config, { inputsSecret: "islet-env-abc-inputs", disk: { claimName: "islet-env-abc-disk" } });
+    expect(object).toMatchObject({ apiVersion: "v1", kind: "Pod", metadata: { name: "islet-env-abc", namespace: NS, labels: { "hangar.dev/env-id": "env-abc" } } });
     expect(object.spec).toEqual({
       automountServiceAccountToken: false,
       enableServiceLinks: false,
@@ -47,28 +47,28 @@ describe("manifests", () => {
       initContainers: [
         // The image probe runs in the environment image, so the copy skips what the image already has.
         {
-          name: "hangar-probe",
+          name: "islet-probe",
           image: "registry.internal/python:3.12",
           imagePullPolicy: "IfNotPresent",
-          command: ["/bin/sh", "-c", componentsScript(), "hangar-components", "detect", "/mnt/hangar/.image", "node=node", "t3=t3", "claude-code=claude", "codex=codex", "opencode=opencode", "python=python3", "uv=uv"],
+          command: ["/bin/sh", "-c", componentsScript(), "islet-components", "detect", "/mnt/islet/.image", "node=node", "t3=t3", "claude-code=claude", "codex=codex", "opencode=opencode", "python=python3", "uv=uv"],
           env: [
             { name: "LANG", value: "C.UTF-8" },
-            { name: "ISLET_HOME", value: "/opt/hangar" },
+            { name: "ISLET_HOME", value: "/opt/islet" },
           ],
           securityContext: {
             runAsUser: 0,
             allowPrivilegeEscalation: false,
             capabilities: { drop: ["ALL"], add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"] },
           },
-          volumeMounts: [{ name: "hangar-bundle", mountPath: "/mnt/hangar" }],
+          volumeMounts: [{ name: "islet-bundle", mountPath: "/mnt/islet" }],
         },
         {
-          name: "hangar-bundle",
-          image: "registry.internal/hangar-bundle:0.1.0",
+          name: "islet-bundle",
+          image: "registry.internal/islet-bundle:0.1.0",
           imagePullPolicy: "IfNotPresent",
-          command: ["/bin/sh", "-c", componentsScript(), "hangar-components", "copy", "/opt/hangar", "/mnt/hangar", "node", "t3", "claude-code", "codex", "opencode", "python", "uv"],
+          command: ["/bin/sh", "-c", componentsScript(), "islet-components", "copy", "/opt/islet", "/mnt/islet", "node", "t3", "claude-code", "codex", "opencode", "python", "uv"],
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } },
-          volumeMounts: [{ name: "hangar-bundle", mountPath: "/mnt/hangar" }],
+          volumeMounts: [{ name: "islet-bundle", mountPath: "/mnt/islet" }],
         },
       ],
       containers: [
@@ -76,11 +76,11 @@ describe("manifests", () => {
           name: MAIN,
           image: "registry.internal/python:3.12",
           imagePullPolicy: "IfNotPresent",
-          command: ["/opt/hangar/bin/hangar", "environment", "boot"],
+          command: ["/opt/islet/bin/hangar", "environment", "boot"],
           env: [
             { name: "LANG", value: "C.UTF-8" },
-            { name: "ISLET_HOME", value: "/opt/hangar" },
-            { name: "ISLET_INPUTS", value: "/run/hangar/inputs/inputs.json" },
+            { name: "ISLET_HOME", value: "/opt/islet" },
+            { name: "ISLET_INPUTS", value: "/run/islet/inputs/inputs.json" },
           ],
           resources: { requests: { cpu: "2", memory: "4000M" }, limits: { cpu: "2", memory: "4000M" } },
           securityContext: {
@@ -89,30 +89,30 @@ describe("manifests", () => {
             capabilities: { drop: ["ALL"], add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"] },
           },
           readinessProbe: {
-            exec: { command: ["/bin/sh", "-c", `grep -q '"state": *"ready"' /run/hangar/bootstrap.json`] },
+            exec: { command: ["/bin/sh", "-c", `grep -q '"state": *"ready"' /run/islet/bootstrap.json`] },
             periodSeconds: 2,
             failureThreshold: 1,
           },
           volumeMounts: [
-            { name: "hangar-bundle", mountPath: "/opt/hangar", readOnly: true },
-            { name: "hangar-run", mountPath: "/run/hangar" },
-            { name: "hangar-inputs", mountPath: "/run/hangar/inputs", readOnly: true },
+            { name: "islet-bundle", mountPath: "/opt/islet", readOnly: true },
+            { name: "islet-run", mountPath: "/run/islet" },
+            { name: "islet-inputs", mountPath: "/run/islet/inputs", readOnly: true },
             { name: DISK, mountPath: "/workspace", subPath: "workspace" },
             { name: DISK, mountPath: "/home/dev", subPath: "home" },
           ],
         },
       ],
       volumes: [
-        { name: "hangar-bundle", emptyDir: {} },
-        { name: "hangar-run", emptyDir: { medium: "Memory" } },
-        { name: "hangar-inputs", secret: { secretName: "hangar-env-abc-inputs", defaultMode: 0o400 } },
-        { name: DISK, persistentVolumeClaim: { claimName: "hangar-env-abc-disk" } },
+        { name: "islet-bundle", emptyDir: {} },
+        { name: "islet-run", emptyDir: { medium: "Memory" } },
+        { name: "islet-inputs", secret: { secretName: "islet-env-abc-inputs", defaultMode: 0o400 } },
+        { name: DISK, persistentVolumeClaim: { claimName: "islet-env-abc-disk" } },
       ],
     });
-    expect(diskClaim("hangar-env-abc-disk", spec(), config, { "hangar.dev/env-id": "env-abc" })).toEqual({
+    expect(diskClaim("islet-env-abc-disk", spec(), config, { "hangar.dev/env-id": "env-abc" })).toEqual({
       apiVersion: "v1",
       kind: "PersistentVolumeClaim",
-      metadata: { name: "hangar-env-abc-disk", namespace: NS, labels: { "hangar.dev/env-id": "env-abc", "hangar.dev/role": "disk" } },
+      metadata: { name: "islet-env-abc-disk", namespace: NS, labels: { "hangar.dev/env-id": "env-abc", "hangar.dev/role": "disk" } },
       spec: { accessModes: ["ReadWriteOnce"], storageClassName: "fast", resources: { requests: { storage: "20000M" } } },
     });
   });
@@ -128,7 +128,7 @@ describe("manifests", () => {
       capabilities: { drop: ["ALL"] },
       seccompProfile: { type: "RuntimeDefault" },
     });
-    expect(p.containers[0]!.env as unknown[]).toContainEqual({ name: "HOME", value: "/home/hangar" });
+    expect(p.containers[0]!.env as unknown[]).toContainEqual({ name: "HOME", value: "/home/islet" });
     expect(p.volumes).toContainEqual({ name: DISK, emptyDir: {} });
   });
 
@@ -151,7 +151,7 @@ describe("manifests", () => {
       ingress: [
         {
           from: [
-            { namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "hangar" } }, podSelector: { matchLabels: { "app.kubernetes.io/name": "hangar-gateway" } } },
+            { namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "hangar" } }, podSelector: { matchLabels: { "app.kubernetes.io/name": "islet-gateway" } } },
           ],
         },
       ],
@@ -179,9 +179,9 @@ describe("manifests", () => {
     const name = `${poolName("python", "123")}-a1b2c3`;
     const warm = warmPod(name, poolName("python", "123"), "123", "python", spec(), config, true);
     const p = warm.spec as unknown as PodSpec;
-    expect(warm.metadata.labels).toEqual({ "hangar.dev/managed": "true", "hangar.dev/pool": "hangar-pool-python-123", "hangar.dev/shape": "123", "hangar.dev/role": "pool" });
+    expect(warm.metadata.labels).toEqual({ "hangar.dev/managed": "true", "hangar.dev/pool": "islet-pool-python-123", "hangar.dev/shape": "123", "hangar.dev/role": "pool" });
     expect(p.volumes).toContainEqual({ name: DISK, persistentVolumeClaim: { claimName: diskName(name) } });
-    expect(p.volumes.map((v) => v.name)).not.toContain("hangar-inputs");
+    expect(p.volumes.map((v) => v.name)).not.toContain("islet-inputs");
     expect(p.containers[0]!.env.map((e) => e.name)).not.toContain("ISLET_INPUTS");
     expect(p.containers[0]!.readinessProbe.exec.command[2]).toMatch(/^test ! -e \/run\/hangar\/\.inputs-delivered \|\| grep/);
     expect((warmPod(name, "p", "123", "python", spec(), config, false).spec as unknown as PodSpec).volumes).toContainEqual({ name: DISK, emptyDir: {} });
@@ -213,7 +213,7 @@ const runningPod = (extra: object = {}) =>
     status: {
       phase: "Running",
       conditions: [cond("PodScheduled", "True")],
-      initContainerStatuses: [{ name: "hangar-bundle", state: { terminated: { exitCode: 0 } } }],
+      initContainerStatuses: [{ name: "islet-bundle", state: { terminated: { exitCode: 0 } } }],
       containerStatuses: [{ name: MAIN, state: { running: {} }, ready: false }],
       ...extra,
     },
@@ -233,7 +233,7 @@ describe("status mapping", () => {
       message: "0/3 nodes have enough cpu",
     });
     expect(
-      observe(anchor(), obj("p", { status: { phase: "Pending", conditions: [cond("PodScheduled", "True")], initContainerStatuses: [{ name: "hangar-bundle", state: { waiting: { reason: "ImagePullBackOff" } } }] } }), false),
+      observe(anchor(), obj("p", { status: { phase: "Pending", conditions: [cond("PodScheduled", "True")], initContainerStatuses: [{ name: "islet-bundle", state: { waiting: { reason: "ImagePullBackOff" } } }] } }), false),
     ).toEqual({ state: "provisioning", phase: "bundle", message: "ImagePullBackOff" });
     expect(observe(anchor(), runningPod({ containerStatuses: [{ name: MAIN, state: { waiting: { reason: "InvalidImageName", message: "bad ref" } } }] }), false)).toEqual({
       state: "failed",
@@ -325,7 +325,7 @@ function simulateCluster(fake: FakeKubeApi, options: { deleteLagMs?: number } = 
       let sim = pods.get(name);
       if (!sim || sim.uid !== p.metadata.uid) {
         const volumes = (p.spec as { volumes: { name: string }[] }).volumes;
-        sim = { uid: p.metadata.uid!, ticks: 0, delivered: undefined, cold: volumes.some((v) => v.name === "hangar-inputs"), generation: ++generations };
+        sim = { uid: p.metadata.uid!, ticks: 0, delivered: undefined, cold: volumes.some((v) => v.name === "islet-inputs"), generation: ++generations };
         pods.set(name, sim);
       }
       sim.ticks++;
@@ -334,7 +334,7 @@ function simulateCluster(fake: FakeKubeApi, options: { deleteLagMs?: number } = 
       const status = {
         phase: "Running",
         conditions: [cond("PodScheduled", "True"), cond("Ready", ready ? "True" : "False")],
-        initContainerStatuses: [{ name: "hangar-bundle", state: { terminated: { exitCode: 0 } } }],
+        initContainerStatuses: [{ name: "islet-bundle", state: { terminated: { exitCode: 0 } } }],
         containerStatuses: [{ name: MAIN, state: { running: {} }, ready }],
       };
       // Like the kubelet: write status (and bump resourceVersion) only when it changed.
@@ -381,7 +381,7 @@ describe("provider against a fake API server", () => {
     expect(fake.requests).toContain(`POST ${paths.pvcs(NS)}`);
     expect(fake.requests).toContain(`POST ${paths.networkPolicies(NS)}`);
     expect(fake.requests.some((r) => r.startsWith("EXEC") && r.includes("bootstrap.json"))).toBe(true);
-    expect([...fake.objects.keys()].filter((k) => k.includes("hangar-env-"))).toEqual([]);
+    expect([...fake.objects.keys()].filter((k) => k.includes("islet-env-"))).toEqual([]);
   });
 
   it("passes conformance on the warm path: claims a ready warm pod and its disk, delivers inputs through exec, tops the pool up", async () => {
@@ -394,8 +394,8 @@ describe("provider against a fake API server", () => {
 
     const results = await runConformance(client, { spec: warmSpec, runtimes: [{ name: "t3-server" }], timeoutMs: 10_000 });
     expect(results.filter((r) => !r.ok)).toEqual([]);
-    expect(fake.requests.some((r) => r.startsWith(`PATCH ${paths.pods(NS)}/hangar-pool-python-`))).toBe(true);
-    expect(fake.requests.some((r) => r.startsWith(`PATCH ${paths.pvcs(NS)}/hangar-pool-python-`))).toBe(true);
+    expect(fake.requests.some((r) => r.startsWith(`PATCH ${paths.pods(NS)}/islet-pool-python-`))).toBe(true);
+    expect(fake.requests.some((r) => r.startsWith(`PATCH ${paths.pvcs(NS)}/islet-pool-python-`))).toBe(true);
     const delivered = [...pods.values()].map((p) => p.delivered).filter(Boolean);
     expect(delivered.length).toBeGreaterThan(0);
     expect(JSON.parse(delivered[0]!)).toMatchObject({ owner: "conformance", spec: { image: "registry.internal/python:3.12" } });
@@ -426,7 +426,7 @@ describe("provider against a fake API server", () => {
     const { envId } = await client.call("create", { requestId: "warm-keep", owner: "bob", spec: warmSpec, specHash: "h", runtimes: [{ name: "t3-server" }] });
     const anchor = () => fake.objects.get(`${paths.secrets(NS)}/${inputsSecretName(envId)}`)!.metadata.annotations!;
     const claimed = anchor()["hangar.dev/pod"]!;
-    expect(claimed).toMatch(/^hangar-pool-python-/);
+    expect(claimed).toMatch(/^islet-pool-python-/);
     expect(anchor()["hangar.dev/disk"]).toBe(diskName(claimed));
     await untilReady(client, envId);
     await client.call("pause", { envId });
@@ -449,7 +449,7 @@ describe("provider against a fake API server", () => {
     const [a, b] = await Promise.all(["race-a", "race-b"].map((requestId) => client.call("create", { requestId, owner: "carol", spec: warmSpec, specHash: "h" })));
     const podOf = (envId: string) => fake.objects.get(`${paths.secrets(NS)}/${inputsSecretName(envId)}`)!.metadata.annotations!["hangar.dev/pod"];
     expect(podOf(a!.envId)).not.toBe(podOf(b!.envId));
-    expect([podOf(a!.envId), podOf(b!.envId)].filter((name) => name?.startsWith("hangar-pool-"))).toHaveLength(1);
+    expect([podOf(a!.envId), podOf(b!.envId)].filter((name) => name?.startsWith("islet-pool-"))).toHaveLength(1);
     for (const { envId } of [seed, a!, b!]) await client.call("delete", { envId });
   });
 
@@ -593,7 +593,7 @@ describe("restart with graceful pod shutdown", () => {
     expect((await client.call("capabilities", {})).envIds).toEqual({ hosted: true, maxLength: 48 });
     const request = { requestId: "moved-ssh", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" }, envId: "env-h0-abc1" };
     expect((await client.call("create", request)).envId).toBe("env-h0-abc1");
-    expect(fake.objects.has(`${paths.pods(NS)}/hangar-env-h0-abc1`)).toBe(true);
+    expect(fake.objects.has(`${paths.pods(NS)}/islet-env-h0-abc1`)).toBe(true);
     await untilReady(client, "env-h0-abc1");
     await client.call("delete", { envId: "env-h0-abc1" });
     const long = `env-${"h".repeat(20)}-${"a".repeat(23)}`;
@@ -675,7 +675,7 @@ describe("storage volumes", () => {
     });
     await c.call("pause", { envId: first.envId });
     const second = await c.call("create", { requestId: "home-3", owner: "alice", spec: home, specHash: "h" });
-    expect(claimOf(second.envId)).toMatch(/^hangar-vol-user-home-[0-9a-f]{10}$/);
+    expect(claimOf(second.envId)).toMatch(/^islet-vol-user-home-[0-9a-f]{10}$/);
     await expect(c.call("resume", { envId: first.envId })).rejects.toMatchObject({ code: "conflict" });
     await c.call("delete", { envId: second.envId });
     await c.call("resume", { envId: first.envId });
@@ -726,23 +726,23 @@ describe("zones", () => {
   it("a dynamic zone: its own namespace (Pod Security baseline), a read-and-debug Role, a quota, policies, and a kubeconfig", async () => {
     const c = client();
     const created = await c.call("zoneCreate", { zoneId: "z-dyn001", envId: "env-abc", owner: "alice", kind: "namespace", target: { mode: "dynamic" }, size });
-    expect(created).toEqual({ zoneId: "z-dyn001", handle: "hangar-z-dyn001", state: "ready", warnings: [] });
-    const zns = "hangar-z-dyn001";
+    expect(created).toEqual({ zoneId: "z-dyn001", handle: "islet-z-dyn001", state: "ready", warnings: [] });
+    const zns = "islet-z-dyn001";
     expect(fake.objects.get(`/api/v1/namespaces/${zns}`)!.metadata.labels).toMatchObject({
       "app.kubernetes.io/part-of": "zone-z-dyn001",
       "hangar.dev/zone": "z-dyn001",
       "hangar.dev/zone-env": "env-abc",
       "pod-security.kubernetes.io/enforce": "baseline",
     });
-    const role = fake.objects.get(`/apis/rbac.authorization.k8s.io/v1/namespaces/${zns}/roles/hangar-zone-z-dyn001`) as KubeObject & { rules: { verbs: string[]; resources: string[] }[] };
+    const role = fake.objects.get(`/apis/rbac.authorization.k8s.io/v1/namespaces/${zns}/roles/islet-zone-z-dyn001`) as KubeObject & { rules: { verbs: string[]; resources: string[] }[] };
     // Read, logs, exec and port-forward; no create, update, patch or delete on anything else: deploys go through Hangar.
     for (const rule of role.rules) {
       const writes = rule.verbs.filter((v) => ["create", "update", "patch", "delete", "deletecollection"].includes(v));
       if (writes.length) expect(rule.resources.every((r) => r === "pods/exec" || r === "pods/portforward")).toBe(true);
     }
-    expect(fake.objects.get(`/apis/rbac.authorization.k8s.io/v1/namespaces/${zns}/rolebindings/hangar-zone-z-dyn001`)).toMatchObject({ roleRef: { kind: "Role", name: "hangar-zone-z-dyn001" } });
-    expect(fake.objects.get(`/api/v1/namespaces/${zns}/resourcequotas/hangar-zone-z-dyn001`)!.spec).toEqual({ hard: { "requests.cpu": "4", "limits.cpu": "4", "requests.memory": "8000M", "limits.memory": "8000M" } });
-    const envPolicy = fake.objects.get(`${paths.networkPolicies(NS)}/hangar-env-abc-z-dyn001`)!;
+    expect(fake.objects.get(`/apis/rbac.authorization.k8s.io/v1/namespaces/${zns}/rolebindings/islet-zone-z-dyn001`)).toMatchObject({ roleRef: { kind: "Role", name: "islet-zone-z-dyn001" } });
+    expect(fake.objects.get(`/api/v1/namespaces/${zns}/resourcequotas/islet-zone-z-dyn001`)!.spec).toEqual({ hard: { "requests.cpu": "4", "limits.cpu": "4", "requests.memory": "8000M", "limits.memory": "8000M" } });
+    const envPolicy = fake.objects.get(`${paths.networkPolicies(NS)}/islet-env-abc-z-dyn001`)!;
     expect(envPolicy.spec).toEqual({
       podSelector: { matchLabels: { "hangar.dev/env-id": "env-abc" } },
       policyTypes: ["Egress"],
@@ -757,10 +757,10 @@ describe("zones", () => {
     expect(credentials.kubeconfig).toContain(`certificate-authority-data: ${Buffer.from(CA).toString("base64")}`);
 
     await c.call("zoneResize", { zoneId: "z-dyn001", size: { cpus: 6, memory: "12gb", pods: 20 } });
-    expect((fake.objects.get(`/api/v1/namespaces/${zns}/resourcequotas/hangar-zone-z-dyn001`)!.spec as { hard: Record<string, string> }).hard).toMatchObject({ "limits.cpu": "6", pods: "20" });
+    expect((fake.objects.get(`/api/v1/namespaces/${zns}/resourcequotas/islet-zone-z-dyn001`)!.spec as { hard: Record<string, string> }).hard).toMatchObject({ "limits.cpu": "6", pods: "20" });
     await c.call("zoneDelete", { zoneId: "z-dyn001" });
     expect(fake.objects.has(`/api/v1/namespaces/${zns}`)).toBe(false);
-    expect(fake.objects.has(`${paths.networkPolicies(NS)}/hangar-env-abc-z-dyn001`)).toBe(false);
+    expect(fake.objects.has(`${paths.networkPolicies(NS)}/islet-env-abc-z-dyn001`)).toBe(false);
   });
 
   const app = `
@@ -788,7 +788,7 @@ data: { level: debug }
   it("apps: Hangar applies them, labels every object and pod template, keeps their inventory, prunes and removes exactly it", async () => {
     const c = client();
     await c.call("zoneCreate", { zoneId: "z-app001", envId: "env-abc", owner: "alice", kind: "namespace", target: { mode: "dynamic" }, size });
-    const zns = "hangar-z-app001";
+    const zns = "islet-z-app001";
     const deployed = await c.call("zoneDeploy", { zoneId: "z-app001", app: "api", manifest: app });
     expect(deployed).toMatchObject({ name: "api", state: "deploying", objects: [{ kind: "Deployment", name: "api", ready: false, status: "0/2 ready" }, { kind: "Service", name: "api", ready: true }, { kind: "ConfigMap", name: "api-config" }] });
     const deployment = fake.objects.get(`/apis/apps/v1/namespaces/${zns}/deployments/api`)! as KubeObject & { spec: { template: { metadata: { labels: Record<string, string> } }; replicas: number } };
@@ -806,7 +806,7 @@ data: { level: debug }
     const tiny = fake.objects.get(`/apis/apps/v1/namespaces/${zns}/deployments/tiny`) as unknown as { spec: { template: { spec: { containers: { resources: object }[] } } } };
     expect(tiny.spec.template.spec.containers[0]!.resources).toEqual({ requests: { cpu: "100m", memory: "64Mi" }, limits: { cpu: "100m", memory: "64Mi" } });
     await c.call("zoneRemoveApp", { zoneId: "z-app001", app: "tiny" });
-    const inventory = fake.objects.get(`/api/v1/namespaces/${zns}/configmaps/hangar-app-z-app001-api`) as KubeObject & { data: { objects: string } };
+    const inventory = fake.objects.get(`/api/v1/namespaces/${zns}/configmaps/islet-app-z-app001-api`) as KubeObject & { data: { objects: string } };
     expect(JSON.parse(inventory.data.objects).map((o: { kind: string; name: string }) => `${o.kind}/${o.name}`)).toEqual(["Deployment/api", "Service/api", "ConfigMap/api-config"]);
 
     // A redeploy without the ConfigMap prunes it.
@@ -838,7 +838,7 @@ data: { level: debug }
     const c = client();
     const created = await c.call("zoneCreate", { zoneId: "z-fix001", envId: "env-abc", owner: "alice", kind: "namespace", target: { mode: "fixed", namespace: "team-perf" }, size });
     expect(created.warnings).toEqual([]);
-    expect(fake.objects.has("/api/v1/namespaces/team-perf/limitranges/hangar-zone-z-fix001")).toBe(false);
+    expect(fake.objects.has("/api/v1/namespaces/team-perf/limitranges/islet-zone-z-fix001")).toBe(false);
     await c.call("zoneDeploy", { zoneId: "z-fix001", app: "load", manifest: app });
     const deployments = "/apis/apps/v1/namespaces/team-perf/deployments";
     fake.put(`${deployments}/teams-own`, { metadata: { name: "teams-own", labels: { app: "theirs" } } });
@@ -846,8 +846,8 @@ data: { level: debug }
     expect(fake.objects.has(`${deployments}/api`)).toBe(false);
     expect(fake.objects.has("/api/v1/namespaces/team-perf/configmaps/api-config")).toBe(false);
     expect(fake.objects.has(`${deployments}/teams-own`)).toBe(true);
-    expect(fake.objects.has("/api/v1/namespaces/team-perf/serviceaccounts/hangar-zone-z-fix001")).toBe(false);
-    expect(fake.objects.has("/apis/rbac.authorization.k8s.io/v1/namespaces/team-perf/roles/hangar-zone-z-fix001")).toBe(false);
+    expect(fake.objects.has("/api/v1/namespaces/team-perf/serviceaccounts/islet-zone-z-fix001")).toBe(false);
+    expect(fake.objects.has("/apis/rbac.authorization.k8s.io/v1/namespaces/team-perf/roles/islet-zone-z-fix001")).toBe(false);
     expect(await c.call("zoneStatus", { zoneId: "z-fix001" })).toMatchObject({ state: "deleted" });
     await expect(c.call("zoneCreate", { zoneId: "z-fix002", envId: "env-abc", owner: "alice", kind: "namespace", target: { mode: "fixed", namespace: "prod" }, size })).rejects.toMatchObject({ code: "policy_denied" });
   });

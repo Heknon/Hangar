@@ -20,7 +20,7 @@ export async function main(argv: string[]): Promise<void> {
     const token = process.env.ISLET_PROVIDER_TOKEN;
     if (!token) throw new Error("--serve needs ISLET_PROVIDER_TOKEN");
     const server = await serveProvider(provider, Number(values.port), { token }, values.host);
-    createLogger({ service: "hangar-provider-kubernetes" }).info("Listening", { address: server.address() });
+    createLogger({ service: "islet-provider-kubernetes" }).info("Listening", { address: server.address() });
   } else {
     await runCli(provider, positionals);
   }

@@ -157,7 +157,7 @@ describe("gateways people run", () => {
     expect(await get(operators, await sign(created.id))).toEqual([401, "token-rejected"]);
     expect(await get(operators, await sign())).toEqual([200, null]);
     // A check token is for checks only: no gateway opens an environment with it.
-    const check = await t.broker.signer.sign({ envId: "hangar-gateway-check", user: "alice", upstream: app.url, runtime: "code", gw: created.id, nonce: "n" }, expires);
+    const check = await t.broker.signer.sign({ envId: "islet-gateway-check", user: "alice", upstream: app.url, runtime: "code", gw: created.id, nonce: "n" }, expires);
     expect(await get(mine, check)).toEqual([401, "token-rejected"]);
   });
 

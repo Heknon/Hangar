@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { ASKPASS, cloneCommands, cloneRepo } from "./clone.ts";
 
-const temp = () => mkdtempSync(join(tmpdir(), "hangar-clone-"));
+const temp = () => mkdtempSync(join(tmpdir(), "islet-clone-"));
 
 describe("clone", () => {
   it("uses --branch for names and a detached checkout for commit SHAs, never a credential in the URL", () => {
@@ -17,8 +17,8 @@ describe("clone", () => {
       ["git", "-c", "credential.helper=", "clone", "--", "https://x/y.git", "/w"],
       ["git", "-C", "/w", "checkout", "--detach", sha],
     ]);
-    expect(cloneCommands("https://x/y.git", undefined, "/w", "/opt/hangar/bin/git-credential-hangar")).toEqual([
-      ["git", "-c", "credential.helper=", "-c", "credential.helper=/opt/hangar/bin/git-credential-hangar", "clone", "--", "https://x/y.git", "/w"],
+    expect(cloneCommands("https://x/y.git", undefined, "/w", "/opt/islet/bin/git-credential-hangar")).toEqual([
+      ["git", "-c", "credential.helper=", "-c", "credential.helper=/opt/islet/bin/git-credential-hangar", "clone", "--", "https://x/y.git", "/w"],
     ]);
   });
 

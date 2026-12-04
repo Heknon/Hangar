@@ -108,7 +108,7 @@ describe("the aws provider kind", () => {
   });
 
   it("opens CloudFormation's Quick-Create in the region the form names", async () => {
-    const t = await setup({}, { config: { userProviders: { enabled: true, aws: { templateUrl: "https://example.com/hangar-aws.json" } } } });
+    const t = await setup({}, { config: { userProviders: { enabled: true, aws: { templateUrl: "https://example.com/islet-aws.json" } } } });
     const setupView = (await t.view(t.alice)).setup!;
     const quick = setupView.steps.find((s) => s.text.startsWith("Quickest"))!;
     expect(fillSetup(quick.code!, {}, setupView.defaults)).toStartWith("https://eu-central-1.console.aws.amazon.com/cloudformation/home?region=eu-central-1#");

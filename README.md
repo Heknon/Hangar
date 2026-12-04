@@ -48,7 +48,7 @@ No request leaves your network at runtime. Nothing pulls `latest` or checks for 
 
 | Requirement | How Hangar handles it |
 | --- | --- |
-| **Moving across the air gap** | One release manifest ([`hangar-release.yaml`](examples/release/hangar-release.yaml)) pins every image, OCI artifact, npm package and file by SHA-256 digest. `hangar airgap mirror` fetches and verifies them on the connected side into one tar; `hangar airgap import` verifies every digest again inside (optionally against a copy of the manifest carried separately) and only then pushes to your internal registries. |
+| **Moving across the air gap** | One release manifest ([`islet-release.yaml`](examples/release/islet-release.yaml)) pins every image, OCI artifact, npm package and file by SHA-256 digest. `hangar airgap mirror` fetches and verifies them on the connected side into one tar; `hangar airgap import` verifies every digest again inside (optionally against a copy of the manifest carried separately) and only then pushes to your internal registries. |
 | **Restricted Kubernetes and OpenShift** | The Kubernetes provider creates plain namespaced objects (Pod, Secret, PVC, NetworkPolicy, Service). No CRDs, no operator, no cluster-admin. It supports OpenShift's `restricted` SCC and Pod Security `restricted` (non-root), a sandboxed `RuntimeClass` such as gVisor, and a default-deny NetworkPolicy per environment. |
 | **Enterprise sign-in** | LDAP password sign-in, OIDC, and personal API tokens (`hgr_…`). Stored credentials, cluster kubeconfigs and the gateway's ES256 signing key are encrypted with AES-256-GCM in Postgres. |
 | **Self-hosted forges** | Users connect GitLab and GitHub accounts once (OAuth with PKCE, or a personal access token). Environments clone as the user and get refreshed, host-scoped tokens on tmpfs, across several forge hosts. |
@@ -63,7 +63,7 @@ No request leaves your network at runtime. Nothing pulls `latest` or checks for 
 ## Cloud coding environments
 
 - **Runtimes you choose.** Every environment has Hangar's control channel (for `hangar shell` and `hangar run`, as a regular user, on every provider). By default it also gets the agent CLIs; T3 Code, VS Code in the browser (`code-server`) and an SSH server (`sshd`, where the environment may run as root) are opt-in, per template or at create, and ship only when chosen.
-- **Bring any image.** Use your team's images or a bare `debian:bookworm-slim`. Hangar mounts a read-only bundle at `/opt/hangar` that brings its own compiled program (no Node or Bun needed in the image), T3 Code's server, the agent CLIs (`claude-code`, `codex`, `opencode`) with the Node they run on, Python and uv. An environment uses its image's own copy of each when it is compatible, and on Kubernetes only what the image lacks is copied. Your image needs only a POSIX shell and glibc 2.17 or later (`libc`, `libpthread`, `libdl`, `libm` and the loader); Alpine and other musl images are not supported yet.
+- **Bring any image.** Use your team's images or a bare `debian:bookworm-slim`. Hangar mounts a read-only bundle at `/opt/islet` that brings its own compiled program (no Node or Bun needed in the image), T3 Code's server, the agent CLIs (`claude-code`, `codex`, `opencode`) with the Node they run on, Python and uv. An environment uses its image's own copy of each when it is compatible, and on Kubernetes only what the image lacks is copied. Your image needs only a POSIX shell and glibc 2.17 or later (`libc`, `libpthread`, `libdl`, `libm` and the loader); Alpine and other musl images are not supported yet.
 - **Configure agents once.** Declare HTTP and stdio MCP servers and OCI or Git skills under `customizations.hangar` in `devcontainer.json`. Hangar writes the native config for Claude Code, Codex and OpenCode, so switching agents changes nothing.
 - **Background work that stops when it is done.** Runtimes signal while an agent is working, so the idle reaper stops environments nobody is using without cutting a running turn short.
 - **Snapshots and resume.** With `snapshots.enabled`, Hangar snapshots what a fresh disk cannot rebuild, periodically and on every pause: T3 Code's thread database, agent CLI sessions, `state` paths the spec lists, and uncommitted work as a git bundle. Snapshots go to the broker's disk or S3 (MinIO, Ceph RGW, AWS), or to a bucket a person or org adds of their own; the Storage page and `hangar storage` show what each environment's snapshots take. A deleted environment comes back with `POST /v1/environments/{id}:resume`, uncommitted changes included.
@@ -124,7 +124,7 @@ flowchart TB
     P["<b>Environment providers</b><br/>kubernetes · docker/podman · ssh · devpod"]
     ZP["<b>Zone providers</b><br/>kubernetes namespaces · compose networks · zone plugins"]
 
-    E["<b>Environment</b><br/>any image + /opt/hangar bundle<br/>T3 Code · Claude Code / Codex / OpenCode · MCP · skills · hangar zone"]
+    E["<b>Environment</b><br/>any image + /opt/islet bundle<br/>T3 Code · Claude Code / Codex / OpenCode · MCP · skills · hangar zone"]
     Z["<b>Zones</b><br/>namespaces · compose stacks · plugin capacity"]
 
     H -- "hangar/1" --> Broker
@@ -144,7 +144,7 @@ Hangar is a few small protocols and replaceable pieces:
 2. **The provider protocol** is eight JSON verbs (`capabilities`, `create`, `resume`, `pause`, `delete`, `status`, `connect`, `list`) over a CLI's stdin and stdout, or HTTP. If you can write a shell script, you can write a provider.
 3. **Zone verbs** extend it. A zone plugin implements four (`zoneCreate`, `zoneStatus`, `zoneCredentials`, `zoneDelete`), plus app verbs if its zones hold apps. Hangar does the quotas, budgets, approvals, checkpoints and cleanup; the plugin builds and gives back.
 4. **The resolver** merges operator defaults, a template, the repo's `devcontainer.json` and per-user overrides, enforces locked fields and `policy.yaml`, and hashes the result.
-5. **The bundle** (`/opt/hangar`) is mounted read-only into any image. It writes secrets to tmpfs, clones the repo as the user, runs lifecycle hooks, writes agent, MCP and skill config, supervises runtimes, and takes snapshots.
+5. **The bundle** (`/opt/islet`) is mounted read-only into any image. It writes secrets to tmpfs, clones the repo as the user, runs lifecycle hooks, writes agent, MCP and skill config, supervises runtimes, and takes snapshots.
 6. **The gateway** checks short-lived ES256 tokens against the broker's keys and proxies WebSocket and HTTP traffic to environments, passing the user's identity upstream without exposing pod addresses.
 
 Single-user setups can skip the broker and gateway and call a CLI provider directly.
@@ -253,7 +253,7 @@ See [`examples/local`](examples/local) for a complete broker config, policy and 
 ## Security
 
 - **Default deny.** Images, egress, MCP servers, skills, forge hosts, Artifactory repositories, OS package installs and zones must be allowed in `policy.yaml`.
-- **No secrets on disk.** Runtime secrets, forge and Artifactory tokens and package manager auth live on tmpfs (`/run/hangar`), private to the environment's user, and never appear in status, diagnostics or the resolved spec.
+- **No secrets on disk.** Runtime secrets, forge and Artifactory tokens and package manager auth live on tmpfs (`/run/islet`), private to the environment's user, and never appear in status, diagnostics or the resolved spec.
 - **Short-lived credentials.** Environment credentials (`hgv_…`) rotate on every start, OAuth tokens refresh under a lease so replicas never race, gateway tokens are 15-minute ES256 JWTs, the SSH provider signs short-lived user certificates, and Kubernetes zones hand out expiring `TokenRequest` kubeconfigs.
 - **Encrypted state and an audit log.** Stored credentials, kubeconfigs and the signing key are encrypted at rest (AES-256-GCM); every API call, approval and lifecycle event is audited.
 - **Tight privilege boundaries.** No cluster-admin on Kubernetes, OpenShift restricted SCC supported, and zone manifests cannot escalate privileges, mount host paths, or touch RBAC or network policy.
@@ -276,13 +276,13 @@ The bundle carries Hangar's program compiled for linux x64 and arm64, T3 Code's 
 - `--t3 <npm range>`, `--t3-archive <t3-<v>-linux-x64.tar.gz>` (a prebuilt archive, such as from an internal mirror), `--t3-from <t3code checkout>` (built from source), or `--no-t3`
 - `--agents claude-code,codex` to narrow the agents, `--no-agents` to drop them (and Node with them), `--no-python` to drop Python and uv
 - `--code-server` to add VS Code in the browser (code-server's pinned release, about 740 MB) and its runtime
-- `--image` to build the bundle image for Kubernetes and `bundleImage`, tagged `hangar-bundle:dev` unless `--tag` names another. It is linux/amd64 and linux/arm64 under one tag when Docker has buildx and the containerd image store; otherwise it is built for Docker's own platform, and the build says why. `--platform linux/amd64` (or `linux/arm64`) builds that one with plain `docker build`
+- `--image` to build the bundle image for Kubernetes and `bundleImage`, tagged `islet-bundle:dev` unless `--tag` names another. It is linux/amd64 and linux/arm64 under one tag when Docker has buildx and the containerd image store; otherwise it is built for Docker's own platform, and the build says why. `--platform linux/amd64` (or `linux/arm64`) builds that one with plain `docker build`
 
 ### 2. Build the CLI and run Hangar on this machine
 
 ```bash
 bun run build:binaries                       # apps/cli/dist/hangar-<os>-<arch>, one executable each
-alias hangar="$PWD/apps/cli/dist/hangar-linux-x64"
+alias hangar="$PWD/apps/cli/dist/islet-linux-x64"
 # or from source, reading nothing from the directory you run it in:
 # alias hangar="bun --no-env-file --config=/dev/null $PWD/apps/cli/src/bin.ts"
 
@@ -309,7 +309,7 @@ the broker or a provider cannot be reached.
 ### 3. Run it for a team
 
 ```bash
-docker run -d --name hangar-postgres -p 127.0.0.1:5432:5432 \
+docker run -d --name islet-postgres -p 127.0.0.1:5432:5432 \
   -e POSTGRES_USER=hangar -e POSTGRES_PASSWORD=hangar \
   mirror.gcr.io/library/postgres:16
 
@@ -341,10 +341,10 @@ hangar provider test --image mirror.gcr.io/library/debian:bookworm-slim --runtim
 
 ```bash
 # Connected side: fetch and verify every digest-pinned artifact into one tar
-hangar airgap mirror examples/release/hangar-release.yaml --out hangar-0.1.0.tar
+hangar airgap mirror examples/release/islet-release.yaml --out islet-0.1.0.tar
 
 # Inside: verify every digest (against a manifest you carried separately), then publish
-hangar airgap import hangar-0.1.0.tar --registry registry.internal/hangar --manifest hangar-release.yaml
+hangar airgap import islet-0.1.0.tar --registry registry.internal/hangar --manifest islet-release.yaml
 ```
 
 ---

@@ -7,7 +7,7 @@ import { applySnapshot, downloadSnapshot, statePaths, takeSnapshot, unpackForIns
 
 const dirs: string[] = [];
 const temp = (name: string) => {
-  const dir = mkdtempSync(join(tmpdir(), `hangar-snapshot-${name}-`));
+  const dir = mkdtempSync(join(tmpdir(), `islet-snapshot-${name}-`));
   dirs.push(dir);
   return dir;
 };

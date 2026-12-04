@@ -9,7 +9,7 @@ import { hetznerProvider, LABEL } from "./index.ts";
 /**
  * Against a real Hetzner Cloud project: opt in with ISLET_HETZNER_E2E=1 and the variables below. Use a project of
  * its own: the token reaches the whole project. It creates real servers and Volumes and costs money (a few cents a
- * run, billed by the hour); everything it makes is labelled hangar-managed=true and hangar-provider=<prefix>, and
+ * run, billed by the hour); everything it makes is labelled islet-managed=true and islet-provider=<prefix>, and
  * deleted at the end. Never part of `bun run check`: without the variables it is skipped.
  *
  *   ISLET_HETZNER_E2E=1
@@ -35,7 +35,7 @@ describe.skipIf(missing.length > 0)("hetzner provider on a real Hetzner Cloud pr
           address: (env.ISLET_HETZNER_E2E_ADDRESS ?? "ipv4") as "ipv4" | "ipv6" | "private",
           bundleImage: env.ISLET_HETZNER_E2E_BUNDLE_IMAGE!,
           namePrefix: prefix,
-          stateDir: mkdtempSync(join(tmpdir(), "hangar-hetzner-e2e-")),
+          stateDir: mkdtempSync(join(tmpdir(), "islet-hetzner-e2e-")),
           pollMs: 3000,
         },
         // The labels' key: any value of 16 characters or more, the same for every process of one deployment.

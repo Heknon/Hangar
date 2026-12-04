@@ -10,7 +10,7 @@ const linux = { platform: "linux" as const };
 
 /** A directory as someone's repository might be: a .env, and a bunfig.toml whose preload runs code. */
 function hostile(): string {
-  const dir = mkdtempSync(join(tmpdir(), "hangar-hostile-"));
+  const dir = mkdtempSync(join(tmpdir(), "islet-hostile-"));
   writeFileSync(join(dir, ".env"), "ISLET_PROVIDER_TOKEN=from-the-dotenv\n");
   writeFileSync(join(dir, "preload.ts"), "(globalThis as { preloaded?: boolean }).preloaded = true;\n");
   writeFileSync(join(dir, "bunfig.toml"), 'preload = ["./preload.ts"]\n');
@@ -22,7 +22,7 @@ const PROVIDER = `process.stdout.write(JSON.stringify({ error: { code: "internal
 
 /** An executable file with this `#!` line and body, as a provider's bin.ts is (mode 755 unless given). */
 function script(line: string, body = PROVIDER, mode = 0o755, name = "bin.ts"): string {
-  const path = join(mkdtempSync(join(tmpdir(), "hangar-provider-")), name);
+  const path = join(mkdtempSync(join(tmpdir(), "islet-provider-")), name);
   writeFileSync(path, `${line}\n${body}\n`);
   chmodSync(path, mode);
   return path;
@@ -49,7 +49,7 @@ describe("bun by name", () => {
 
   it("is bun, bun.exe or bun-<version> in any case, and nothing else", () => {
     for (const name of ["/opt/bun-1.4.4", "C:\\Bun\\BUN.EXE", "Bun", "bun-1.5.0-canary.1"]) expect(isolatedCommand([name, "p.ts"], linux)).toEqual([name, ...ISOLATION, "p.ts"]);
-    for (const command of [["/opt/bun-1-wrapper.sh", "p.ts"], ["/usr/bin/bunyan"], ["bunx", "@acme/provider"], ["bun", "x", "@acme/provider"], ["/opt/hangar-zone-sahara/bin", "--flag"]]) {
+    for (const command of [["/opt/bun-1-wrapper.sh", "p.ts"], ["/usr/bin/bunyan"], ["bunx", "@acme/provider"], ["bun", "x", "@acme/provider"], ["/opt/islet-zone-sahara/bin", "--flag"]]) {
       expect(isolatedCommand(command, linux)).toEqual(command);
     }
   });
@@ -57,7 +57,7 @@ describe("bun by name", () => {
 
 describe("a script whose #! line runs bun", () => {
   it("runs on that bun with the options, keeping the line's own", () => {
-    const bun = join(mkdtempSync(join(tmpdir(), "hangar-bun-")), "bun");
+    const bun = join(mkdtempSync(join(tmpdir(), "islet-bun-")), "bun");
     writeFileSync(bun, "");
     chmodSync(bun, 0o755);
     const env = { PATH: `/nonexistent:${dirname(bun)}` };
@@ -81,7 +81,7 @@ describe("a script whose #! line runs bun", () => {
     expect(isolatedCommand([tmpdir()], linux)).toEqual([tmpdir()]);
     expect(isolatedCommand([join(tmpdir(), "no-such-provider")], linux)).toEqual([join(tmpdir(), "no-such-provider")]);
     // A bare name is looked up on PATH only, never in the working directory.
-    const dir = mkdtempSync(join(tmpdir(), "hangar-cwd-"));
+    const dir = mkdtempSync(join(tmpdir(), "islet-cwd-"));
     writeFileSync(join(dir, "nonpath.ts"), "#!/usr/bin/env bun\n");
     const cwd = process.cwd();
     process.chdir(dir);
@@ -102,7 +102,7 @@ describe("from a directory with a .env and a bunfig.toml preload", () => {
     expect(callFrom(dir, [process.execPath, "-e", PROVIDER])).toBe("env=undefined preload=undefined");
     expect(callFrom(dir, [process.execPath, "--no-env-file", "-e", PROVIDER])).toBe("env=undefined preload=undefined");
     // A #! line names bun by name; this one names the Bun running the tests.
-    const runtime = join(mkdtempSync(join(tmpdir(), "hangar-runtime-")), "bun");
+    const runtime = join(mkdtempSync(join(tmpdir(), "islet-runtime-")), "bun");
     symlinkSync(process.execPath, runtime);
     expect(callFrom(dir, [script(`#!${runtime}`)])).toBe("env=undefined preload=undefined");
   });

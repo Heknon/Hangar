@@ -37,7 +37,7 @@ With an S3 snapshot store, the bucket is the backup: turn on versioning or repli
 1. Restore the database into an empty Postgres:
 
    ```sh
-   pg_restore --dbname="$ISLET_DATABASE_URL" --no-owner hangar-2026-11-28.dump
+   pg_restore --dbname="$ISLET_DATABASE_URL" --no-owner islet-2026-11-28.dump
    ```
 
 2. Set the same `ISLET_ENCRYPTION_KEY` the database was written with. A broker with another key refuses to start, rather than failing later at the first secret it reads.

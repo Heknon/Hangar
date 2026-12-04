@@ -58,8 +58,8 @@ async function lifecycle(provider?: ProviderClient) {
   expect(t.repoReader.credentials).toEqual(["git-token"]);
 
   const createCall = t.provider.calls.find((c) => c.verb === "create")!.request as VerbRequest<"create">;
-  expect(createCall.secrets).toEqual({ "gitlab-token": "glpat-secret", "hangar-git": "git-token" });
-  expect(createCall.git).toEqual({ username: "oauth2", secret: "hangar-git" });
+  expect(createCall.secrets).toEqual({ "gitlab-token": "glpat-secret", "islet-git": "git-token" });
+  expect(createCall.git).toEqual({ username: "oauth2", secret: "islet-git" });
   expect(createCall.assertion).toEqual({ issuer: t.broker.issuer, jwksUrl: t.broker.jwksUrl, keys: t.broker.signer.jwks.keys });
   // Every environment gets the control runtime, first; its record keeps what was asked for.
   expect(createCall.runtimes?.[0]).toEqual({ name: "control" });
@@ -91,7 +91,7 @@ async function lifecycle(provider?: ProviderClient) {
   await readEvents(`${t.url}/v1/environments/${env.envId}/events`, TOKENS.alice, (e) => e.state === "paused");
   expect((await t.alice<Environment>("POST", `/v1/environments/${env.envId}:resume`)).status).toBe(202);
   const startCall = t.provider.calls.find((c) => c.verb === "resume")!.request as VerbRequest<"resume">;
-  expect(startCall.secrets).toEqual({ "gitlab-token": "glpat-secret", "hangar-git": "git-token" });
+  expect(startCall.secrets).toEqual({ "gitlab-token": "glpat-secret", "islet-git": "git-token" });
   await readEvents(`${t.url}/v1/environments/${env.envId}/events`, TOKENS.alice, (e) => e.state === "ready");
 
   const deleted = await t.alice<Environment>("DELETE", `/v1/environments/${env.envId}`);

@@ -125,11 +125,11 @@ const Selector = z.strictObject({ namespaceSelector: z.record(z.string(), z.stri
 const UserProviders = z.strictObject({
   enabled: z.boolean().default(false),
   /** Bundle image for user providers that do not name one. */
-  bundleImage: z.string().default("ghcr.io/heknon/hangar-bundle:0.1.0"),
+  bundleImage: z.string().default("ghcr.io/heknon/islet-bundle:0.1.0"),
   /** Who may reach environments on user clusters (the gateway's pods there). */
   gateway: Selector.default({
     namespaceSelector: { "kubernetes.io/metadata.name": "hangar" },
-    podSelector: { "app.kubernetes.io/name": "hangar-gateway" },
+    podSelector: { "app.kubernetes.io/name": "islet-gateway" },
   }),
   /** Let users skip TLS verification and use plain-http API servers. Development only. */
   allowInsecureTls: z.boolean().default(false),
@@ -149,7 +149,7 @@ const UserProviders = z.strictObject({
       sessionTokenEnv: z.string().default("ISLET_AWS_SESSION_TOKEN"),
       /** That identity's ARN, shown in the setup steps as the principal the role trusts. */
       principalArn: z.string().optional(),
-      /** The CloudFormation template (deploy/cloudformation/hangar-aws) published to S3, for the setup's Quick-Create link. */
+      /** The CloudFormation template (deploy/cloudformation/islet-aws) published to S3, for the setup's Quick-Create link. */
       templateUrl: z.url().optional(),
       /** Non-public addresses AWS calls may reach (VPC endpoints), as CIDRs; every other private address is refused. */
       allowPrivate: z.array(z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8")).default([]),
@@ -523,8 +523,8 @@ export const BrokerConfig = z.strictObject({
     .default({ allowPrivate: [], timeoutSeconds: 10, maxPerOwner: 25, testsPerMinute: 6, rotationOverlapHours: 24, disableAfterFailedEvents: 3 }),
   userProviders: UserProviders.default({
     enabled: false,
-    bundleImage: "ghcr.io/heknon/hangar-bundle:0.1.0",
-    gateway: { namespaceSelector: { "kubernetes.io/metadata.name": "hangar" }, podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
+    bundleImage: "ghcr.io/heknon/islet-bundle:0.1.0",
+    gateway: { namespaceSelector: { "kubernetes.io/metadata.name": "hangar" }, podSelector: { "app.kubernetes.io/name": "islet-gateway" } },
     allowInsecureTls: false,
     networkProfiles: {},
     brokerEgress: [],

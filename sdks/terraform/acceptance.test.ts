@@ -31,7 +31,7 @@ const acceptance = !!process.env.ISLET_TF_ACC && !!go && !!terraform;
 const dir = import.meta.dir;
 /** ISLET_TF_ACC_RUN: only the Go tests matching this (go test -run). */
 const only = process.env.ISLET_TF_ACC_RUN;
-const scratch = mkdtempSync(join(tmpdir(), "hangar-tf-"));
+const scratch = mkdtempSync(join(tmpdir(), "islet-tf-"));
 
 let broker: Awaited<ReturnType<typeof testBroker>>;
 let fake: FakeKubeApi;

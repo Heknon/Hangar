@@ -24,22 +24,22 @@ describe("the sealed SSM channel", () => {
   let dir: string;
   let pem: string;
   const exec = (...args: string[]) => {
-    const done = spawnSync("python3", [join(dir, "bin", "hangar-ssm-exec"), ...args], { env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, ISLET_STATE: join(dir, "state") }, encoding: "utf8" });
+    const done = spawnSync("python3", [join(dir, "bin", "islet-ssm-exec"), ...args], { env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, ISLET_STATE: join(dir, "state") }, encoding: "utf8" });
     return done.stdout.trim();
   };
   beforeAll(() => {
-    dir = mkdtempSync(join(tmpdir(), "hangar-aws-seal-"));
+    dir = mkdtempSync(join(tmpdir(), "islet-aws-seal-"));
     mkdirSync(join(dir, "bin"));
     const done = spawnSync("sh", ["-c", helpersScript()], { env: { ...process.env, ISLET_BIN: join(dir, "bin"), ISLET_STATE: join(dir, "state") }, encoding: "utf8" });
     expect(done.status).toBe(0);
-    // hangar-disk stands in for a helper that echoes its input.
-    writeFileSync(join(dir, "bin", "hangar-disk"), "#!/bin/sh\necho \"args:$*\"\ncat\n", { mode: 0o755 });
+    // islet-disk stands in for a helper that echoes its input.
+    writeFileSync(join(dir, "bin", "islet-disk"), "#!/bin/sh\necho \"args:$*\"\ncat\n", { mode: 0o755 });
     pem = Buffer.from(exec("--pubkey").replace(/^HANGAR1 KEY /, ""), "base64").toString();
   });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   it("a request sealed here opens on the instance, and only its answer opens here", () => {
-    const sealed = sealRequest(pem, { id: "req-1", argv: ["hangar-disk", "write-env", "env-1"], stdin: "secret stdin" });
+    const sealed = sealRequest(pem, { id: "req-1", argv: ["islet-disk", "write-env", "env-1"], stdin: "secret stdin" });
     expect(Buffer.from(sealed.blob, "base64").toString("latin1")).not.toContain("secret stdin");
     const line = exec(sealed.blob);
     expect(line).toMatch(/^HANGAR1 1 /);
@@ -47,32 +47,32 @@ describe("the sealed SSM channel", () => {
     const answer = openAnswer(sealed.reply, Buffer.from(line.split(" ")[2]!, "base64"));
     expect(answer).toEqual({ code: 0, stdout: "args:write-env env-1\nsecret stdin", stderr: "" });
     // Another request's key cannot open it.
-    const other = sealRequest(pem, { id: "req-2", argv: ["hangar-disk"] });
+    const other = sealRequest(pem, { id: "req-2", argv: ["islet-disk"] });
     expect(() => openAnswer(other.reply, Buffer.from(line.split(" ")[2]!, "base64"))).toThrow("not sealed with this request's key");
   });
 
   it("the instance refuses a tampered request, one sealed to another key, and any program but its helpers", () => {
-    const sealed = Buffer.from(sealRequest(pem, { id: "req-3", argv: ["hangar-disk"] }).blob, "base64");
+    const sealed = Buffer.from(sealRequest(pem, { id: "req-3", argv: ["islet-disk"] }).blob, "base64");
     sealed[sealed.length - 40]! ^= 1;
     expect(exec(sealed.toString("base64"))).toBe("HANGAR1 ERR ValueError");
     const { publicKey } = generateKeyPairSync("x25519");
-    expect(exec(sealRequest(publicKey.export({ type: "spki", format: "pem" }).toString(), { id: "req-4", argv: ["hangar-disk"] }).blob)).toBe("HANGAR1 ERR ValueError");
+    expect(exec(sealRequest(publicKey.export({ type: "spki", format: "pem" }).toString(), { id: "req-4", argv: ["islet-disk"] }).blob)).toBe("HANGAR1 ERR ValueError");
     expect(exec(sealRequest(pem, { id: "req-5", argv: ["sh", "-c", "id"] }).blob)).toBe("HANGAR1 ERR refused");
   });
 
   it("runs each request once: a replayed request (a repeated SendCommand, a copied blob) and a stale one are refused", () => {
-    const sealed = sealRequest(pem, { id: "req-replay", argv: ["hangar-disk", "write-env", "env-1"], stdin: "once" });
+    const sealed = sealRequest(pem, { id: "req-replay", argv: ["islet-disk", "write-env", "env-1"], stdin: "once" });
     expect(exec(sealed.blob)).toMatch(/^HANGAR1 1 /);
     expect(exec(sealed.blob)).toBe("HANGAR1 ERR replayed");
     // The same id sealed again is the same request: refused too.
-    expect(exec(sealRequest(pem, { id: "req-replay", argv: ["hangar-disk"] }).blob)).toBe("HANGAR1 ERR replayed");
-    expect(exec(sealRequest(pem, { id: "req-stale", argv: ["hangar-disk"], at: Date.now() - 20 * 60_000 }).blob)).toBe("HANGAR1 ERR stale");
-    expect(exec(sealRequest(pem, { id: "req-future", argv: ["hangar-disk"], at: Date.now() + 20 * 60_000 }).blob)).toBe("HANGAR1 ERR stale");
+    expect(exec(sealRequest(pem, { id: "req-replay", argv: ["islet-disk"] }).blob)).toBe("HANGAR1 ERR replayed");
+    expect(exec(sealRequest(pem, { id: "req-stale", argv: ["islet-disk"], at: Date.now() - 20 * 60_000 }).blob)).toBe("HANGAR1 ERR stale");
+    expect(exec(sealRequest(pem, { id: "req-future", argv: ["islet-disk"], at: Date.now() + 20 * 60_000 }).blob)).toBe("HANGAR1 ERR stale");
   });
 
   it("a large request is staged in parts and a large answer is read in chunks", () => {
     const big = "x".repeat(70_000);
-    const sealed = sealRequest(pem, { id: "req-6", argv: ["hangar-disk"], stdin: big });
+    const sealed = sealRequest(pem, { id: "req-6", argv: ["islet-disk"], stdin: big });
     const parts = sealed.blob.match(/.{1,12000}/g)!;
     parts.forEach((part, i) => expect(exec("--stage", "req-6", String(i), part)).toBe("HANGAR1 STAGED"));
     const [, count, first] = exec("--run", "req-6").split(" ");
@@ -113,7 +113,7 @@ describe("the permission list", () => {
   });
 
   it("the policy grants each listed action, and every change is conditioned on the managed tag", () => {
-    const policy = rolePolicy({ partition: "aws", account: "123456789012", bucket: "hangar-snapshots" });
+    const policy = rolePolicy({ partition: "aws", account: "123456789012", bucket: "islet-snapshots" });
     const granted = new Set(policy.Statement.flatMap((s) => s.Action));
     expect(allActions().filter((a) => !granted.has(a))).toEqual([]);
     const changes = /^ec2:(Run|Start|Stop|Terminate|Create|Delete|Attach|Detach)/;
@@ -228,8 +228,8 @@ describe("the snapshot bucket", () => {
   const options = (bucket: string) => ({ client: awsClient({ region: fake.region, credentials: () => fake.credentials, endpoints: fake.endpoints }), region: fake.region, bucket, pathStyle: true });
 
   it("makes one with public access blocked, encryption, a TLS-only policy and a rule that never expires a current object", async () => {
-    expect(await createBucket(options("hangar-snaps"))).toEqual({ ok: true });
-    const made = fake.buckets.get("hangar-snaps")!;
+    expect(await createBucket(options("islet-snaps"))).toEqual({ ok: true });
+    const made = fake.buckets.get("islet-snaps")!;
     expect(made.config.publicAccessBlock).toContain("<RestrictPublicBuckets>true</RestrictPublicBuckets>");
     expect(made.config.encryption).toContain("<SSEAlgorithm>AES256</SSEAlgorithm>");
     expect(JSON.parse(made.config.policy!)).toMatchObject({ Statement: [{ Effect: "Deny", Condition: { Bool: { "aws:SecureTransport": "false" } } }] });
@@ -237,27 +237,27 @@ describe("the snapshot bucket", () => {
     // The check's test object is gone.
     expect(made.objects.size).toBe(0);
     // Made again (a second provider on the same bucket): configured the same, no error.
-    expect(await createBucket(options("hangar-snaps"))).toEqual({ ok: true });
+    expect(await createBucket(options("islet-snaps"))).toEqual({ ok: true });
   });
 
-  it("tags what it makes, and leaves a bucket the account owns alone unless it is tagged hangar-managed (S7)", async () => {
-    expect(fake.buckets.get("hangar-snaps")!.config.tagging).toContain("<Key>hangar-managed</Key><Value>true</Value>");
+  it("tags what it makes, and leaves a bucket the account owns alone unless it is tagged islet-managed (S7)", async () => {
+    expect(fake.buckets.get("islet-snaps")!.config.tagging).toContain("<Key>islet-managed</Key><Value>true</Value>");
     // The user's own bucket, with objects and a policy: refused, nothing changed.
     fake.buckets.set("their-data", { objects: new Map([["report.csv", Buffer.from("a,b")]]), config: { policy: "theirs" } });
     const theirs = await createBucket(options("their-data"));
-    expect(theirs).toMatchObject({ ok: false, step: "create", reason: expect.stringContaining("with objects in it and not tagged hangar-managed=true") });
+    expect(theirs).toMatchObject({ ok: false, step: "create", reason: expect.stringContaining("with objects in it and not tagged islet-managed=true") });
     expect(fake.buckets.get("their-data")!.config).toEqual({ policy: "theirs" });
     // An empty one: refused, saying how to hand it over; tagged, it is configured.
     fake.buckets.set("their-empty", { objects: new Map(), config: {} });
-    expect(await createBucket(options("their-empty"))).toMatchObject({ ok: false, reason: expect.stringContaining("tag it hangar-managed=true and test again") });
+    expect(await createBucket(options("their-empty"))).toMatchObject({ ok: false, reason: expect.stringContaining("tag it islet-managed=true and test again") });
     expect(fake.buckets.get("their-empty")!.config).toEqual({});
-    fake.buckets.get("their-empty")!.config.tagging = "<Tagging><TagSet><Tag><Key>hangar-managed</Key><Value>true</Value></Tag></TagSet></Tagging>";
+    fake.buckets.get("their-empty")!.config.tagging = "<Tagging><TagSet><Tag><Key>islet-managed</Key><Value>true</Value></Tag></TagSet></Tagging>";
     expect(await createBucket(options("their-empty"))).toEqual({ ok: true });
     expect(fake.buckets.get("their-empty")!.config.encryption).toContain("AES256");
   });
 
   it("checks an existing one by writing, reading and deleting, and says which step failed", async () => {
-    expect(await checkBucket(options("hangar-snaps"))).toEqual({ ok: true });
+    expect(await checkBucket(options("islet-snaps"))).toEqual({ ok: true });
     expect(await checkBucket(options("not-there"))).toEqual({ ok: false, step: "write", reason: "S3 answered NoSuchBucket" });
   });
 });
@@ -272,7 +272,7 @@ describe("the connection test", () => {
     testConnection({ region: fake.region, roleArn: fake.roleArn, externalId: fake.externalId, credentials: () => fake.credentials, client: { endpoints: fake.endpoints }, ...extra });
 
   it("signs in, assumes the role, finds every permission and checks the bucket", async () => {
-    const checks = await run({ snapshotBucket: "hangar-test-snaps", createBucket: true });
+    const checks = await run({ snapshotBucket: "islet-test-snaps", createBucket: true });
     expect(checks.filter((c) => !c.ok)).toEqual([]);
     expect(checks.map((c) => c.name)).toEqual(["signs in", "assumes the role", "permissions", "what cannot be scoped", "network", "snapshot bucket"]);
     expect(checks.find((c) => c.name === "what cannot be scoped")!.message).toContain("Describe, Pricing and Cost Explorer");
@@ -303,8 +303,8 @@ describe("the connection test", () => {
       expect(refused.message).toContain("subnet-0fake000000000000");
       expect(refused.message).toContain("the default VPC's");
       expect(refused.message).toContain("SubnetIds");
-      // Tagged hangar-managed=true: not asked of the simulator at all.
-      for (const id of ["subnet-0fake000000000000", "subnet-0fake000000000001", "subnet-0fake000000000002"]) fake.networkTags.set(id, { "hangar-managed": "true" });
+      // Tagged islet-managed=true: not asked of the simulator at all.
+      for (const id of ["subnet-0fake000000000000", "subnet-0fake000000000001", "subnet-0fake000000000002"]) fake.networkTags.set(id, { "islet-managed": "true" });
       expect(await network()).toMatchObject({ ok: true });
       // Named ones that are not refused, and a group that is.
       fake.deniedResources.clear();
@@ -349,9 +349,9 @@ describe("the connection test", () => {
   });
 
   it("asks the simulator about every listed action, each on a resource shaped like the provider's", () => {
-    const plan = simulationPlan({ partition: "aws", account: "123456789012", region: "eu-central-1", roleArn: "arn:aws:iam::123456789012:role/hangar", bucket: "b", createBucket: true });
+    const plan = simulationPlan({ partition: "aws", account: "123456789012", region: "eu-central-1", roleArn: "arn:aws:iam::123456789012:role/islet", bucket: "b", createBucket: true });
     expect([...new Set(plan.flatMap((q) => q.actions))].sort()).toEqual(allActions());
-    expect(plan.find((q) => q.actions.includes("iam:PassRole"))!.resource).toBe("arn:aws:iam::123456789012:role/hangar-instance");
+    expect(plan.find((q) => q.actions.includes("iam:PassRole"))!.resource).toBe("arn:aws:iam::123456789012:role/islet-instance");
     expect(simulationPlan({ partition: "aws", account: "1", region: "eu-central-1", roleArn: "r" }).some((q) => q.actions.some((a) => a.startsWith("s3:")))).toBe(false);
   });
 });
@@ -390,7 +390,7 @@ describe("keyless sign-in (AssumeRoleWithWebIdentity) on the fake AWS", () => {
   it("assumes the role with the user's token, and STS rejects a wrong audience, another user's subject, an expired token and a foreign issuer", async () => {
     expect(await signIn(() => issuer.token(mine()))).toBe("ok");
     expect(await signIn(() => issuer.token({ ...mine(), aud: "hangar" }))).toBe("InvalidIdentityToken");
-    expect(await signIn(() => issuer.token({ ...mine(), sub: webIdentitySubject("hangar-another-users-external") }))).toBe("AccessDenied");
+    expect(await signIn(() => issuer.token({ ...mine(), sub: webIdentitySubject("islet-another-users-external") }))).toBe("AccessDenied");
     expect(await signIn(() => issuer.token({ ...mine(), sub: `env:user-1/env-1` }))).toBe("AccessDenied");
     expect(await signIn(() => issuer.token({ ...mine(), expiresInSeconds: -120 }))).toBe("ExpiredTokenException");
     // An issuer the account has no OIDC provider for, and one claiming to be ours but signed with its own key.
@@ -405,7 +405,7 @@ describe("keyless sign-in (AssumeRoleWithWebIdentity) on the fake AWS", () => {
     expect(checks.filter((c) => !c.ok && !c.warning)).toEqual([]);
     expect(checks.map((c) => c.name).slice(0, 3)).toEqual(["identity issuer", "signs in", "assumes the role"]);
     expect(checks[0]).toMatchObject({ warning: true, message: expect.stringContaining("must be public https; it is served over http") });
-    const refused = await run(() => issuer.token({ ...mine(), sub: webIdentitySubject("hangar-another-users-external") }));
+    const refused = await run(() => issuer.token({ ...mine(), sub: webIdentitySubject("islet-another-users-external") }));
     expect(refused.at(-1)).toMatchObject({ name: "assumes the role", ok: false, message: expect.stringContaining(`the subject ${webIdentitySubject(fake.externalId)}`) });
     const unsigned = await run(() => Promise.reject(new Error("no key")));
     expect(unsigned.at(-1)).toEqual({ name: "signs in", ok: false, message: "Hangar's identity issuer could not sign a token" });
@@ -423,8 +423,8 @@ describe("keyless sign-in (AssumeRoleWithWebIdentity) on the fake AWS", () => {
 
 describe("hangar provider serve aws", () => {
   it("reads its options from flags, then ISLET_AWS_* variables, and its credentials only from the environment", async () => {
-    const { config, positionals, serve } = configFromArgs(["--region", "eu-west-1", "--subnets", "subnet-a, subnet-b", "--serve", "9000", "status"], { ISLET_AWS_ROLE_ARN: "arn:aws:iam::1:role/hangar", ISLET_AWS_BUNDLE_IMAGE: "ghcr.io/x/bundle:1", ISLET_AWS_TOKEN: "t" });
-    expect(config).toMatchObject({ region: "eu-west-1", roleArn: "arn:aws:iam::1:role/hangar", subnetIds: ["subnet-a", "subnet-b"], bundleImage: "ghcr.io/x/bundle:1", instanceProfile: "hangar-instance" });
+    const { config, positionals, serve } = configFromArgs(["--region", "eu-west-1", "--subnets", "subnet-a, subnet-b", "--serve", "9000", "status"], { ISLET_AWS_ROLE_ARN: "arn:aws:iam::1:role/islet", ISLET_AWS_BUNDLE_IMAGE: "ghcr.io/x/bundle:1", ISLET_AWS_TOKEN: "t" });
+    expect(config).toMatchObject({ region: "eu-west-1", roleArn: "arn:aws:iam::1:role/islet", subnetIds: ["subnet-a", "subnet-b"], bundleImage: "ghcr.io/x/bundle:1", instanceProfile: "islet-instance" });
     expect(positionals).toEqual(["status"]);
     expect(serve).toEqual({ port: 9000, host: "127.0.0.1", token: "t" });
     await expect(main(["--region", "eu-west-1", "--bundle-image", "b", "capabilities"], { env: {} })).rejects.toThrow("set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY");
@@ -452,7 +452,7 @@ describe("hangar provider serve aws", () => {
   });
 
   it("answers a lasting verb from a detached worker as soon as it answers, and leaves the worker running", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "hangar-aws-worker-"));
+    const dir = mkdtempSync(join(tmpdir(), "islet-aws-worker-"));
     try {
       const marker = join(dir, "finished");
       // A worker that reads its request, answers, then keeps working (as a create's provisioning does).
@@ -473,7 +473,7 @@ describe("hangar provider serve aws", () => {
   it("logs its workers in the user's own state directory, never through a planted link", () => {
     expect(workerLogPath({ HOME: "/home/someone" })).toBe("/home/someone/.local/state/islet/provider-aws.log");
     expect(workerLogPath({ XDG_STATE_HOME: "/var/state/me", HOME: "/home/someone" })).toBe("/var/state/me/hangar/provider-aws.log");
-    const dir = mkdtempSync(join(tmpdir(), "hangar-aws-log-"));
+    const dir = mkdtempSync(join(tmpdir(), "islet-aws-log-"));
     try {
       const path = join(dir, "hangar", "provider-aws.log");
       closeSync(openWorkerLog(path));

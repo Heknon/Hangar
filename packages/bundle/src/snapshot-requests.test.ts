@@ -6,7 +6,7 @@ import { requestSnapshot, serveSnapshotRequests } from "./snapshot-requests.ts";
 
 describe("snapshot requests", () => {
   it("serves requests one at a time, in turn", async () => {
-    const dir = join(mkdtempSync(join(tmpdir(), "hangar-snapreq-")), "snapshots");
+    const dir = join(mkdtempSync(join(tmpdir(), "islet-snapreq-")), "snapshots");
     let running = 0;
     let most = 0;
     let n = 0;
@@ -27,7 +27,7 @@ describe("snapshot requests", () => {
   });
 
   it("gives up when nothing takes the request, and withdraws it", async () => {
-    const dir = join(mkdtempSync(join(tmpdir(), "hangar-snapreq-")), "snapshots");
+    const dir = join(mkdtempSync(join(tmpdir(), "islet-snapreq-")), "snapshots");
     const answer = await requestSnapshot(dir, { timeoutMs: 100, pollMs: 10 });
     expect(answer).toEqual({ error: "the environment did not take the snapshot within 1 s" });
     expect(readdirSync(dir)).toEqual([]);

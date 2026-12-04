@@ -54,8 +54,8 @@ export async function testHetznerConnection(options: HetznerConnectionOptions): 
 
   // A write that costs nothing: an SSH key, labelled, deleted at once.
   try {
-    const probe = ed25519FromSeed(randomBytes(32), "hangar-connection-test");
-    const key = await api.createSshKey({ name: `${options.namePrefix}-test-${randomBytes(4).toString("hex")}`, public_key: probe.publicKey, labels: { "hangar-managed": "true", "hangar-provider": options.namePrefix, "hangar-role": "test" } });
+    const probe = ed25519FromSeed(randomBytes(32), "islet-connection-test");
+    const key = await api.createSshKey({ name: `${options.namePrefix}-test-${randomBytes(4).toString("hex")}`, public_key: probe.publicKey, labels: { "islet-managed": "true", "islet-provider": options.namePrefix, "islet-role": "test" } });
     await api.deleteSshKey(key.id);
     checks.push({ name: "writes", ok: true, message: "The token may make and delete resources (it made and deleted a test SSH key)" });
   } catch (error) {
@@ -85,7 +85,7 @@ export async function testHetznerConnection(options: HetznerConnectionOptions): 
 
   try {
     const [volumes, ips] = await Promise.all([api.volumes({}), api.primaryIps()]);
-    const foreign = servers.filter((s) => s.labels["hangar-provider"] !== options.namePrefix).length + volumes.filter((v) => v.labels["hangar-provider"] !== options.namePrefix).length;
+    const foreign = servers.filter((s) => s.labels["islet-provider"] !== options.namePrefix).length + volumes.filter((v) => v.labels["islet-provider"] !== options.namePrefix).length;
     checks.push({
       name: "project",
       ok: true,

@@ -39,7 +39,7 @@ const base = (ours: string, ...theirs: string[]) => readText(ours) ?? theirs.map
 function writeSystem(ctx: SetupContext, path: string, content: string, mode: number): string {
   const full = sys(ctx, path);
   mkdirSync(dirname(full), { recursive: true });
-  const tmp = `${full}.hangar-tmp`;
+  const tmp = `${full}.islet-tmp`;
   writeFileSync(tmp, content, { mode });
   renameSync(tmp, full);
   return full;

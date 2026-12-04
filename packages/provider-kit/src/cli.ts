@@ -28,7 +28,7 @@ export async function runCli(provider: Provider, argv = process.argv.slice(2)): 
     process.stdout.write(`${JSON.stringify({ error: new HangarError("invalid_spec", `request is not JSON: ${String(error)}`).toBody() })}\n`);
     return;
   }
-  const tracing = await initTracing({ service: `hangar-provider-${provider.name}`, exportTimeoutMs: CLI_FLUSH_MS, rootSampled: false });
+  const tracing = await initTracing({ service: `islet-provider-${provider.name}`, exportTimeoutMs: CLI_FLUSH_MS, rootSampled: false });
   const response = await context.with(contextFromCarrier(carrierFromEnv()), () => dispatch(provider, verb, body));
   await new Promise<void>((resolve) => process.stdout.write(`${JSON.stringify(response)}\n`, () => resolve()));
   await tracing.shutdown(CLI_FLUSH_MS);

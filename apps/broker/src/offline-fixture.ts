@@ -54,7 +54,7 @@ const { buildSite } = await import("../../site/src/build.ts");
 const { mkdtempSync, writeFileSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
-const uiDir = mkdtempSync(join(tmpdir(), "hangar-offline-ui-"));
+const uiDir = mkdtempSync(join(tmpdir(), "islet-offline-ui-"));
 writeFileSync(join(uiDir, "index.html"), "<!doctype html><title>console</title>");
 await buildSite(uiDir);
 const running = await testBroker({

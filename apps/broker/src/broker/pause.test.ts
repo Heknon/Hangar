@@ -277,7 +277,7 @@ describe("pause levels", () => {
   });
 
   it("drops a pause step for an environment that failed instead of re-arming it, and says so", async () => {
-    const logger = capturingLogger("hangar-broker");
+    const logger = capturingLogger("islet-broker");
     const t = await setup({ logger });
     const env = await t.create({ spec: { customizations: { hangar: { lifecycle: { pause: [{ idle: "1h" }, { after: "1h", level: "archive" }] } } } } });
     await t.alice("POST", `/v1/environments/${env.envId}:pause`, {});
@@ -367,7 +367,7 @@ describe("pause levels", () => {
   });
 
   it("keeps the disk when the provider keeps failing the archive's delete, and lets a resume through", async () => {
-    const logger = capturingLogger("hangar-broker");
+    const logger = capturingLogger("islet-broker");
     const t = await setup({ fail: { verb: "delete", times: 1000, before: true }, logger });
     const env = await t.create();
     await t.alice("POST", `/v1/environments/${env.envId}:pause`, { level: "archive" });

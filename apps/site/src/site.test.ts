@@ -25,7 +25,7 @@ let out: string;
 let built: BuildResult;
 
 beforeAll(async () => {
-  out = mkdtempSync(join(tmpdir(), "hangar-site-"));
+  out = mkdtempSync(join(tmpdir(), "islet-site-"));
   built = await buildSite(out);
 }, 60_000);
 afterAll(() => rmSync(out, { recursive: true, force: true }));
@@ -217,7 +217,7 @@ describe("the built site", () => {
   it("shows the committed console screenshots, and refuses to build without them", () => {
     for (const name of CONSOLE_SHOTS) expect(statSync(join(out, "_site", name)).size).toBeGreaterThan(10_000);
     expect(readFileSync(join(out, "site", "index.html"), "utf8")).toContain('src="/_site/console-light.png"');
-    const empty = mkdtempSync(join(tmpdir(), "hangar-no-shots-"));
+    const empty = mkdtempSync(join(tmpdir(), "islet-no-shots-"));
     try {
       expect(() => consoleShots(empty)).toThrow("console-light.png and console-dark.png missing from");
     } finally {

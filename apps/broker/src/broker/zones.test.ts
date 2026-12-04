@@ -79,7 +79,7 @@ describe("zones", () => {
       target: { mode: "dynamic" },
       state: "ready",
       rule: "payments",
-      handle: expect.stringMatching(/^hangar-z-/),
+      handle: expect.stringMatching(/^islet-z-/),
       expiresAt: new Date(t.now() + 24 * HOUR).toISOString(),
       labels: { "app.kubernetes.io/part-of": `zone-${granted.body.zoneId}`, "hangar.dev/zone": granted.body.zoneId, "hangar.dev/zone-env": envId },
       pending: [],
@@ -203,7 +203,7 @@ describe("zones", () => {
   it("hangar zone, the agent's CLI, drives the same API with the environment's credential", async () => {
     const t = await setup();
     const { access } = await t.perfEnv();
-    const dir = mkdtempSync(join(tmpdir(), "hangar-zone-cli-"));
+    const dir = mkdtempSync(join(tmpdir(), "islet-zone-cli-"));
     writeFileSync(join(dir, "access.json"), JSON.stringify({ ...access, url: t.url }));
     process.env.ISLET_ACCESS_FILE = join(dir, "access.json");
     const run = async (...argv: string[]) => {

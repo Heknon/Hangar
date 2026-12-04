@@ -280,7 +280,7 @@ function kubeFields(cli: "kubectl" | "oc"): ProviderKindView["fields"] {
       hint: `${cli} cluster-info shows it`,
       placeholder: "https://api.cluster.example:6443",
     },
-    { key: "namespace", label: "Namespace", type: "text", required: true, code: true, pattern: NAMESPACE, hint: "Environments, their secrets and disks live here", placeholder: "hangar-envs" },
+    { key: "namespace", label: "Namespace", type: "text", required: true, code: true, pattern: NAMESPACE, hint: "Environments, their secrets and disks live here", placeholder: "islet-envs" },
     { key: "caCertificate", label: "CA certificate", type: "multiline", code: true, file: true, hint: "For clusters with a private CA. Leave empty to use the system trust store (and the kubeconfig's CA, if any).", placeholder: "-----BEGIN CERTIFICATE-----" },
     {
       key: "insecureSkipTlsVerify",
@@ -319,16 +319,16 @@ function kubeSetup(cli: "kubectl" | "oc"): NonNullable<ProviderKindView["setup"]
   const clusterBinding = `---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: ${reads}\nsubjects:\n  - kind: ServiceAccount\n    name: hangar\n    namespace: {{namespace}}\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: ${reads}\n`;
   return {
     title: "Create a service account",
-    defaults: { namespace: "hangar-envs" },
+    defaults: { namespace: "islet-envs" },
     steps: [
       {
-        text: "Hangar needs an identity of its own in one namespace, not yours. Save this as hangar-rbac.yaml: a service account, and a Role with exactly what Hangar uses there (pods, their disks, secrets, services and network policies, and exec into pods).",
+        text: "Hangar needs an identity of its own in one namespace, not yours. Save this as islet-rbac.yaml: a service account, and a Role with exactly what Hangar uses there (pods, their disks, secrets, services and network policies, and exec into pods).",
         code: `${account}${roleYaml("{{namespace}}", "hangar")}${binding}`,
         copy: "Copy YAML",
       },
       {
         text: "Then create the namespace, apply it, and mint a token to paste here:",
-        code: `${cli === "oc" ? "oc new-project {{namespace}}" : "kubectl create namespace {{namespace}}"}\n${cli} apply -f hangar-rbac.yaml\n${cli} create token hangar -n {{namespace}} --duration=8760h`,
+        code: `${cli === "oc" ? "oc new-project {{namespace}}" : "kubectl create namespace {{namespace}}"}\n${cli} apply -f islet-rbac.yaml\n${cli} create token hangar -n {{namespace}} --duration=8760h`,
         copy: "Copy commands",
       },
       {
@@ -339,8 +339,8 @@ function kubeSetup(cli: "kubectl" | "oc"): NonNullable<ProviderKindView["setup"]
     ],
     note:
       cli === "oc"
-        ? "Nothing needs installing on the cluster. On OpenShift the default restricted-v2 SCC is enough. The Helm chart and Terraform module hangar-kubernetes create the same objects."
-        : "Nothing needs installing on the cluster and no cluster admin is needed for the Role. The Helm chart and Terraform module hangar-kubernetes create the same objects.",
+        ? "Nothing needs installing on the cluster. On OpenShift the default restricted-v2 SCC is enough. The Helm chart and Terraform module islet-kubernetes create the same objects."
+        : "Nothing needs installing on the cluster and no cluster admin is needed for the Role. The Helm chart and Terraform module islet-kubernetes create the same objects.",
   };
 }
 

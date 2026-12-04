@@ -27,7 +27,7 @@ export interface SshProviderOptions {
   runnerFor?: (host: SshHost) => Runner;
   /** Runs ssh-keygen locally. */
   keygen?: Runner;
-  /** Defaults to JSON lines on stderr as `hangar-provider-ssh`. */
+  /** Defaults to JSON lines on stderr as `islet-provider-ssh`. */
   logger?: Logger;
 }
 
@@ -45,7 +45,7 @@ const parseJson = (text: string | undefined): unknown => {
  */
 export function sshProvider(configInput: SshConfigInput, options: SshProviderOptions = {}): Provider {
   const config = parseConfig(configInput);
-  const logger = options.logger ?? createLogger({ service: "hangar-provider-ssh" });
+  const logger = options.logger ?? createLogger({ service: "islet-provider-ssh" });
   const pool = config.hosts.map((host) => {
     const runner = options.runnerFor?.(host) ?? sshRunner(host, config);
     const docker = dockerProvider(
@@ -105,7 +105,7 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
 
   /** The env's sshd port (from its runtime manifest) and host key, read in one exec. */
   const sshdFacts = async (member: Member, name: string) => {
-    const script = 'cat /opt/hangar/runtimes/sshd/runtime.json 2>/dev/null; echo; echo "--- hostkey"; cat /etc/ssh/ssh_host_ed25519_key.pub';
+    const script = 'cat /opt/islet/runtimes/sshd/runtime.json 2>/dev/null; echo; echo "--- hostkey"; cat /etc/ssh/ssh_host_ed25519_key.pub';
     const r = await member.runner(["exec", name, "sh", "-c", script], { timeoutMs: 15_000 });
     const [manifestText, keyText = ""] = r.stdout.split("--- hostkey\n");
     const manifest = RuntimeManifest.safeParse(parseJson(manifestText?.trim() || undefined));

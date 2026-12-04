@@ -17,10 +17,10 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const PAGE = readFileSync(join(ROOT, "docs/getting-started.md"), "utf8");
-const BUNDLE = [process.env.ISLET_SMOKE_BUNDLE, join(ROOT, "packages/bundle/dist/opt/hangar")].find((dir) => dir && existsSync(join(dir, "bin/hangar")));
+const BUNDLE = [process.env.ISLET_SMOKE_BUNDLE, join(ROOT, "packages/bundle/dist/opt/islet")].find((dir) => dir && existsSync(join(dir, "bin/hangar")));
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 const bridge = dockerOk ? spawnSync("docker", ["network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"], { encoding: "utf8" }).stdout.trim() : "";
-const PREFIX = `hangar-test-gs-${process.pid}`;
+const PREFIX = `islet-test-gs-${process.pid}`;
 const DOCS_REPO = /https:\/\/github\.com\/\S+/;
 
 /** The `hangar` commands of the page's sh blocks between two headings, in order. */
@@ -64,7 +64,7 @@ describe.skipIf(!dockerOk || !BUNDLE || !bridge)("getting started, as the page s
   let repoUrl = "";
 
   beforeAll(async () => {
-    dir = mkdtempSync(join(tmpdir(), "hangar-gs-"));
+    dir = mkdtempSync(join(tmpdir(), "islet-gs-"));
     // A repository like the page's, with four commits.
     const git = (cwd: string, ...args: string[]) => expect(spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, stdio: "ignore" }).status).toBe(0);
     mkdirSync(join(dir, "src"));

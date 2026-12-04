@@ -8,7 +8,7 @@ import { COMMAND_CHUNK } from "./scripts.ts";
 /** Statuses after which a command's invocation changes no more. */
 const DONE = new Set(["Success", "Failed", "Cancelled", "TimedOut", "Undeliverable", "Terminated", "DeliveryTimedOut", "ExecutionTimedOut"]);
 
-/** hangar-ssm-exec's refusal, if it is the one word it writes; otherwise "unreadable". */
+/** islet-ssm-exec's refusal, if it is the one word it writes; otherwise "unreadable". */
 export const helperWord = (text: string): string => (/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(text) ? text : "unreadable");
 
 export interface SsmRunnerOptions {
@@ -24,7 +24,7 @@ export interface SsmRunnerOptions {
 
 /**
  * A docker CLI on an EC2 instance, over SSM Run Command (AWS-RunShellScript): each call is a sealed request to
- * hangar-ssm-exec (seal.ts, scripts.ts), so the command history holds neither the arguments (labels, the spec)
+ * islet-ssm-exec (seal.ts, scripts.ts), so the command history holds neither the arguments (labels, the spec)
  * nor what goes on stdin (inputs.json, with the secrets), nor the answer.
  */
 export function ssmRunner(options: SsmRunnerOptions): Runner & { publicKey(): Promise<string> } {
@@ -55,7 +55,7 @@ export function ssmRunner(options: SsmRunnerOptions): Runner & { publicKey(): Pr
   const publicKey = async (): Promise<string> => {
     const held = keys.get(instanceId);
     if (held) return held;
-    const out = await command("hangar-ssm-exec --pubkey", 60_000);
+    const out = await command("islet-ssm-exec --pubkey", 60_000);
     const pem = Buffer.from(out.slice("HANGAR1 KEY ".length).trim(), "base64").toString("utf8");
     if (!pem.includes("PUBLIC KEY")) throw new HangarError("backend_unavailable", "the instance has no sealing key yet", { retryable: true });
     keys.set(instanceId, pem);
@@ -65,18 +65,18 @@ export function ssmRunner(options: SsmRunnerOptions): Runner & { publicKey(): Pr
   const runner = (async (argv, opts = {}) => {
     const id = randomUUID();
     const timeoutMs = Math.min(opts.timeoutMs ?? options.timeoutMs, options.timeoutMs);
-    const sealed = sealRequest(await publicKey(), { id, argv: argv[0] === "hangar-disk" ? argv : ["hangar-docker", ...argv], stdin: opts.stdin, timeoutSec: Math.ceil(timeoutMs / 1000) });
+    const sealed = sealRequest(await publicKey(), { id, argv: argv[0] === "islet-disk" ? argv : ["islet-docker", ...argv], stdin: opts.stdin, timeoutSec: Math.ceil(timeoutMs / 1000) });
     let first: string;
     if (sealed.blob.length <= COMMAND_CHUNK) {
-      first = await command(`hangar-ssm-exec ${sealed.blob}`, timeoutMs);
+      first = await command(`islet-ssm-exec ${sealed.blob}`, timeoutMs);
     } else {
-      for (let i = 0; i * COMMAND_CHUNK < sealed.blob.length; i++) await command(`hangar-ssm-exec --stage ${id} ${i} ${sealed.blob.slice(i * COMMAND_CHUNK, (i + 1) * COMMAND_CHUNK)}`, 60_000);
-      first = await command(`hangar-ssm-exec --run ${id}`, timeoutMs);
+      for (let i = 0; i * COMMAND_CHUNK < sealed.blob.length; i++) await command(`islet-ssm-exec --stage ${id} ${i} ${sealed.blob.slice(i * COMMAND_CHUNK, (i + 1) * COMMAND_CHUNK)}`, 60_000);
+      first = await command(`islet-ssm-exec --run ${id}`, timeoutMs);
     }
     const match = /^HANGAR1 (\d+) (\S*)/.exec(first);
     if (!match) throw new HangarError("backend_unavailable", "the instance answered in a form this provider does not read", { retryable: true });
     let text = match[2]!;
-    for (let part = 1; part < Number(match[1]); part++) text += (await command(`hangar-ssm-exec --chunk ${id} ${part}`, 60_000)).slice("HANGAR1 PART ".length).trim();
+    for (let part = 1; part < Number(match[1]); part++) text += (await command(`islet-ssm-exec --chunk ${id} ${part}`, 60_000)).slice("HANGAR1 PART ".length).trim();
     try {
       return openAnswer(sealed.reply, Buffer.from(text, "base64"));
     } catch {

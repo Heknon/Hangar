@@ -16,7 +16,7 @@ describe("telemetry keys", () => {
     // Forgetting the key is a test helper only: the package itself offers no way to drop a configured key.
     expect(Object.keys(await import("@islet/telemetry"))).not.toContain("forgetTelemetryKey");
     expect(telemetryKeyConfigured()).toBe(false);
-    const logger = capturingLogger("hangar-gateway");
+    const logger = capturingLogger("islet-gateway");
     const gateway = await startGateway(gatewayConfig(), { logger });
     await gateway.close();
     expect(logger.text()).toContain("could not get the deployment's telemetry key from the broker");

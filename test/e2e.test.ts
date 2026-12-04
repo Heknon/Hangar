@@ -25,14 +25,14 @@ import { assertFreshBundle } from "../packages/bundle/src/source.ts";
  */
 
 const ROOT = resolve(import.meta.dirname, "..");
-const REAL_BUNDLE = join(ROOT, "packages/bundle/dist/opt/hangar");
+const REAL_BUNDLE = join(ROOT, "packages/bundle/dist/opt/islet");
 const FIXTURE_BUNDLE = join(ROOT, "providers/docker/test/fixture-bundle");
 const useRealBundle = process.env.ISLET_E2E_BUNDLE !== "fixture" && existsSync(join(REAL_BUNDLE, "bin/hangar"));
 const BUNDLE = useRealBundle ? REAL_BUNDLE : FIXTURE_BUNDLE;
 const IMAGE = useRealBundle ? "mirror.gcr.io/library/debian:bookworm-slim" : "mirror.gcr.io/library/busybox:1.36";
-const PREFIX = `hangar-test-e2e-${process.pid}`;
+const PREFIX = `islet-test-e2e-${process.pid}`;
 const TOKEN = "e2e-token-0123456789abcdef";
-const POSTGRES = `hangar-test-broker-e2e-pg-${process.pid}`;
+const POSTGRES = `islet-test-broker-e2e-pg-${process.pid}`;
 const BROKERS = Number(process.env.ISLET_E2E_BROKERS ?? 1);
 const EXTERNAL_TICKS = process.env.ISLET_E2E_BACKGROUND === "external";
 const CRON_SECRET = "e2e-cron-secret-0123456789abcdef";
@@ -97,7 +97,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     // A dist built from another tree fails later in a container, obscurely: refuse it here, saying what to do.
     // The default create runs agents, so the bundle must carry them (t3-server and code-server parts say when it does not).
     if (useRealBundle) await assertFreshBundle(REAL_BUNDLE, { runtimes: ["control", "agents", "echo"] });
-    dir = mkdtempSync(join(tmpdir(), "hangar-e2e-"));
+    dir = mkdtempSync(join(tmpdir(), "islet-e2e-"));
     const databaseUrl = await startPostgresContainer(POSTGRES);
     // The URLs clients and environments use; with several brokers, the proxies' ports.
     const [brokerPort, gatewayPort] = [await freePort(), await freePort()];
@@ -181,8 +181,8 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     if (useRealBundle && bridgeGateway) {
       const container = `${PREFIX}-${env.envId}`;
       const read = (path: string) => spawnSync("docker", ["exec", container, "cat", path], { encoding: "utf8" }).stdout;
-      expect(JSON.parse(read("/run/hangar/bootstrap.json")).forge).toMatchObject({ hosts: ["github.test"], lastRefreshAt: expect.any(String) });
-      expect(read("/run/hangar/forge/gh/hosts.yml")).toContain('oauth_token: "pat-e2e"');
+      expect(JSON.parse(read("/run/islet/bootstrap.json")).forge).toMatchObject({ hosts: ["github.test"], lastRefreshAt: expect.any(String) });
+      expect(read("/run/islet/forge/gh/hosts.yml")).toContain('oauth_token: "pat-e2e"');
     }
 
     const connect = async () => {
@@ -213,7 +213,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     expect(hangarJson<{ state: string }>("resume", "e2e-app").state).toBe("ready");
     if (useRealBundle && bridgeGateway) {
       // The restart rotated the environment's credential; the new one works.
-      const report = JSON.parse(spawnSync("docker", ["exec", `${PREFIX}-${env.envId}`, "cat", "/run/hangar/bootstrap.json"], { encoding: "utf8" }).stdout);
+      const report = JSON.parse(spawnSync("docker", ["exec", `${PREFIX}-${env.envId}`, "cat", "/run/islet/bootstrap.json"], { encoding: "utf8" }).stdout);
       expect(report.forge).toEqual({ hosts: ["github.test"], lastRefreshAt: expect.any(String) });
     }
     echo = await connect();
@@ -228,7 +228,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
 
   type Created = { envId: string; name: string; state: string; runtimes: { name: string }[]; running?: { name: string; kind: string; healthy: boolean }[] };
   type Report = { components?: { name: string; source: string }[] };
-  const report = (envId: string): Report => JSON.parse(spawnSync("docker", ["exec", `${PREFIX}-${envId}`, "cat", "/run/hangar/bootstrap.json"], { encoding: "utf8" }).stdout) as Report;
+  const report = (envId: string): Report => JSON.parse(spawnSync("docker", ["exec", `${PREFIX}-${envId}`, "cat", "/run/islet/bootstrap.json"], { encoding: "utf8" }).stdout) as Report;
   /** What connect lists to a client that names no runtime (the console, hangar open). */
   const endpoints = async (envId: string) => {
     const response = await fetch(`${brokerUrl}/v1/environments/${envId}:connect`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}` } });
@@ -259,7 +259,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
     expect(names(plain.runtimes)).toEqual(["control", "agents"]);
     expect(names(report(plain.envId).components)).toEqual(["node", "claude-code", "codex", "opencode", "python", "uv"]);
     // What no chosen runtime needs is hidden from the container: T3 Code's and code-server's directories are empty.
-    const listed = spawnSync("docker", ["exec", `${PREFIX}-${plain.envId}`, "sh", "-c", "ls -A /opt/hangar/components/t3 /opt/hangar/components/code-server 2>/dev/null | grep -v : | grep -c . || true"], { encoding: "utf8" }).stdout.trim();
+    const listed = spawnSync("docker", ["exec", `${PREFIX}-${plain.envId}`, "sh", "-c", "ls -A /opt/islet/components/t3 /opt/islet/components/code-server 2>/dev/null | grep -v : | grep -c . || true"], { encoding: "utf8" }).stdout.trim();
     expect(listed).toBe("0");
     expect(await endpoints(plain.envId)).toEqual([]);
     expectOk(hangar("delete", "e2e-plain", "--yes"));

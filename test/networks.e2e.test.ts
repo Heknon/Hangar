@@ -29,7 +29,7 @@ import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTempl
  * Docker and Kubernetes (restricted) together, on a real cluster with a bundle image and a user image of this
  * branch imported:
  *   ISLET_K8S_REAL_KUBECONFIG=/etc/rancher/k3s/k3s.yaml ISLET_K8S_REAL_NAMESPACE=<ns> \
- *   ISLET_TEST_BUNDLE_IMAGE=hangar-bundle:<tag> ISLET_TEST_USER_IMAGE=<user image> \
+ *   ISLET_TEST_BUNDLE_IMAGE=islet-bundle:<tag> ISLET_TEST_USER_IMAGE=<user image> \
  *   bun test --timeout 1200000 test/networks.e2e.test.ts
  * A Docker and a Kubernetes environment in one network reach each other by name (the pod through ISLET_PEERS:
  * a restricted pod cannot write /etc/hosts), then the Docker one moves to Kubernetes and keeps its envId, its
@@ -38,15 +38,15 @@ import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTempl
 
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 const kubeconfig = process.env.ISLET_K8S_REAL_KUBECONFIG;
-const namespace = process.env.ISLET_K8S_REAL_NAMESPACE ?? "hangar-test";
+const namespace = process.env.ISLET_K8S_REAL_NAMESPACE ?? "islet-test";
 const hostIp = process.env.ISLET_E2E_HOST_IP ?? "192.0.2.2";
 const prefix = `w6-4b-${randomBytes(3).toString("hex")}`;
 /** debian with a user dev, uid 1000 (kubernetes: import it into the cluster and name it here). */
-const IMAGE = process.env.ISLET_TEST_USER_IMAGE ?? "hangar-w6-4b-user:dev";
+const IMAGE = process.env.ISLET_TEST_USER_IMAGE ?? "islet-w6-4b-user:dev";
 const SPEC = { image: IMAGE, remoteUser: "dev", hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" }, customizations: { hangar: { state: ["~/notes"] } } };
 const PORT = 9000;
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
-const dir = mkdtempSync(join(tmpdir(), "hangar-networks-e2e-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-networks-e2e-"));
 let bundleDir = "";
 
 /**
@@ -75,7 +75,7 @@ if (mode === "serve") {
   const t = setInterval(() => { if (fs.existsSync("/tmp/go")) { clearInterval(t); s.write("two\\n"); } }, 200);
 }
 `;
-const BUN = 'BUN_BE_BUN=1 /opt/hangar/platform/linux-$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64)/hangar /tmp/net-e2e.js';
+const BUN = 'BUN_BE_BUN=1 /opt/islet/platform/linux-$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64)/hangar /tmp/net-e2e.js';
 
 beforeAll(async () => {
   if (!dockerOk) return;
@@ -273,11 +273,11 @@ describe.skipIf(!dockerOk)("environment networks on docker", () => {
 
     // Workload identity: the control runtime keeps one (audience hangar) in a file; one for AWS comes from the
     // broker with the environment's credential, and a fake AWS STS takes it.
-    const kept = (await sh.web("/opt/hangar/bin/hangar identity token")).out.trim();
+    const kept = (await sh.web("/opt/islet/bin/hangar identity token")).out.trim();
     // (Kept since boot, before web joined app: its `networks` catch up at the next refresh, within 5 minutes.)
     const claims = (jwt: string) => JSON.parse(Buffer.from(jwt.split(".")[1]!, "base64url").toString()) as Record<string, unknown>;
     expect(claims(kept)).toMatchObject({ aud: "hangar", sub: `env:alice/${web.envId}`, env_id: web.envId, env_name: "web", owner: "alice" });
-    const token = (await sh.web("/opt/hangar/bin/hangar identity token --audience sts.amazonaws.com")).out.trim();
+    const token = (await sh.web("/opt/islet/bin/hangar identity token --audience sts.amazonaws.com")).out.trim();
     expect(claims(token)).toMatchObject({ aud: "sts.amazonaws.com", sub: `env:alice/${web.envId}`, networks: ["app"] });
     expect(claims(token)).not.toHaveProperty("provider");
     const issuer = "hangar.test";
@@ -309,7 +309,7 @@ describe.skipIf(!dockerOk)("environment networks on docker", () => {
       expect(xml).toContain(`<SubjectFromWebIdentityToken>env:alice/${web.envId}</SubjectFromWebIdentityToken>`);
       expect(xml).toContain("arn:aws:sts::123456789012:assumed-role/deploy/web");
       // Another environment's token is refused by the same role.
-      const other = (await sh.api("/opt/hangar/bin/hangar identity token --audience sts.amazonaws.com")).out.trim();
+      const other = (await sh.api("/opt/islet/bin/hangar identity token --audience sts.amazonaws.com")).out.trim();
       const refused = await fetch(sts.url, { method: "POST", body: new URLSearchParams({ ...Object.fromEntries(body), WebIdentityToken: other }) });
       expect([refused.status, await refused.text()]).toEqual([403, expect.stringContaining("AccessDenied")]);
     } finally {
@@ -359,12 +359,12 @@ function kubernetesClient(): ProviderClient {
       config: {
         kubeconfig,
         namespace,
-        bundleImage: process.env.ISLET_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev",
+        bundleImage: process.env.ISLET_TEST_BUNDLE_IMAGE ?? "islet-bundle:dev",
         bundleImagePullPolicy: "IfNotPresent",
         imagePullPolicy: "IfNotPresent",
         networkProfiles: { e2e: { egress: ["0.0.0.0/0"] } },
         defaultNetworkProfile: "e2e",
-        gateway: { podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
+        gateway: { podSelector: { "app.kubernetes.io/name": "islet-gateway" } },
         dns: { namespaceSelector: { "kubernetes.io/metadata.name": "kube-system" }, podSelector: { "k8s-app": "kube-dns" }, ports: [53] },
         restricted: true,
         runAsUser: 1000,
@@ -431,7 +431,7 @@ describe.skipIf(!dockerOk || !kubeconfig)("environment networks across docker an
     await serve(dbSh);
 
     // The docker environment by /etc/hosts; the restricted pod cannot write it, so by ISLET_PEERS (hangar network hosts).
-    const lookup = (sh: Shell, name: string) => until(`${name}'s address`, async () => (await sh(`/opt/hangar/bin/hangar network hosts | awk '$2 == "${name}" { print $1 }'`)).out.trim() || undefined, 90_000);
+    const lookup = (sh: Shell, name: string) => until(`${name}'s address`, async () => (await sh(`/opt/islet/bin/hangar network hosts | awk '$2 == "${name}" { print $1 }'`)).out.trim() || undefined, 90_000);
     expect(await until("db's name in web", async () => (await webSh("getent hosts db.mix.hangar")).out.trim() || undefined, 90_000)).toMatch(/^127\.77\./);
     expect((await dbSh("id -u")).out.trim()).toBe("1000");
     const webAddress = await lookup(dbSh, "web.mix.hangar");

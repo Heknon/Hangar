@@ -43,7 +43,7 @@ export * from "./ssh-runner.ts";
  * The Hetzner Cloud provider (next.md section 9, "Hetzner"): one server per environment, running the bundle in
  * rootless Podman, driven by the docker provider over SSH (ssh-runner.ts), with the environment's disk on its own
  * Hetzner Volume that outlives the server. Every server, Volume and SSH key it makes is labelled when it is made
- * (hangar-managed, hangar-env, hangar-owner as a keyed hash, hangar-template, hangar-provider), and carries its
+ * (islet-managed, islet-env, islet-owner as a keyed hash, islet-template, islet-provider), and carries its
  * own name prefix, so two providers in one project leave each other alone.
  *
  * Where the definition lives: Hetzner has no parameter store, so each environment's definition (owner, labels,
@@ -54,21 +54,21 @@ export * from "./ssh-runner.ts";
  */
 
 export const LABEL = {
-  managed: "hangar-managed",
-  env: "hangar-env",
-  owner: "hangar-owner",
-  template: "hangar-template",
+  managed: "islet-managed",
+  env: "islet-env",
+  owner: "islet-owner",
+  template: "islet-template",
   /** The provider's name prefix, so two providers in one project leave each other's resources alone. */
-  provider: "hangar-provider",
+  provider: "islet-provider",
   /**
    * A hash of the create request a resource was made for: one made for an earlier request of the same envId (a
    * create a delete stopped, in a process that died) is not this environment's, however it is labelled.
    */
-  made: "hangar-made-for",
+  made: "islet-made-for",
   /** What a resource is to the provider: `definition`, `env`, `nat`, `nat-key`, `firewall`, `network`. */
-  role: "hangar-role",
+  role: "islet-role",
   /** On the NAT server: since when no environment needed it. */
-  idle: "hangar-idle-since",
+  idle: "islet-idle-since",
 } as const;
 
 export const HETZNER_PAUSE: PauseDescriptor[] = [
@@ -119,7 +119,7 @@ export interface EnvMeta {
   createdAt: string;
   placement: Placement;
   arch: "amd64" | "arm64";
-  /** The hangar-template label's value (an opaque id for a user's template). */
+  /** The islet-template label's value (an opaque id for a user's template). */
   template: string;
   serverType: string;
   location: string;
@@ -194,7 +194,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
   const secret = options.key;
   const name = options.name ?? "hetzner";
   const prefix = config.namePrefix;
-  const logger = options.logger ?? createLogger({ service: `hangar-provider-${name}` });
+  const logger = options.logger ?? createLogger({ service: `islet-provider-${name}` });
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const api = hcloudApi(hcloudClient({ token: options.token, endpoint: config.endpoint, now, sleep, ...(options.transport ? { transport: options.transport } : {}) }));
@@ -413,7 +413,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
   const dockerOn = (meta: EnvMeta, server: HcloudServer, volumeRoot?: string) =>
     dockerProvider(
       {
-        bin: "hangar-docker",
+        bin: "islet-docker",
         namePrefix: prefix,
         ...(config.bundleImage ? { bundleImage: config.bundleImage } : { bundleDir: config.bundleDir }),
         publishHost: config.address === "ipv6" ? "::" : "0.0.0.0",
@@ -723,7 +723,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       await save(meta);
     }
     phase("disk");
-    const mounted = await ssh.runner(target(meta, server))(["hangar-disk", "attach", String(meta.volumeId), meta.envId], { timeoutMs: 5 * 60_000 });
+    const mounted = await ssh.runner(target(meta, server))(["islet-disk", "attach", String(meta.volumeId), meta.envId], { timeoutMs: 5 * 60_000 });
     if (mounted.code !== 0) throw fault("disk_unavailable", "the data Volume could not be mounted on the server", { retryable: true });
     return mounted.stdout.trim();
   };
@@ -882,11 +882,11 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
     delete meta.server;
   };
   const writeEnvFile = async (meta: EnvMeta, server: HcloudServer, file: EnvFile) => {
-    const r = await ssh.runner(target(meta, server))(["hangar-disk", "write-env", file.envId], { stdin: JSON.stringify(file), timeoutMs: 60_000 });
+    const r = await ssh.runner(target(meta, server))(["islet-disk", "write-env", file.envId], { stdin: JSON.stringify(file), timeoutMs: 60_000 });
     if (r.code !== 0) throw fault("disk_unavailable", "the environment's definition could not be written to its Volume", { retryable: true });
   };
   const readEnvFile = async (meta: EnvMeta, server: HcloudServer): Promise<EnvFile> => {
-    const r = await ssh.runner(target(meta, server))(["hangar-disk", "read-env", meta.envId], { timeoutMs: 60_000 });
+    const r = await ssh.runner(target(meta, server))(["islet-disk", "read-env", meta.envId], { timeoutMs: 60_000 });
     if (r.code !== 0) throw fault("disk_unavailable", "the environment's definition is not on its Volume", { retryable: false });
     return JSON.parse(r.stdout) as EnvFile;
   };

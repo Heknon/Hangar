@@ -1,8 +1,8 @@
 # Generated from providers/aws/src/permissions.ts by `bun run generate`. Do not edit: change the permission list instead.
 
 output "role_arn" {
-  description = "The role Hangar assumes (roleArn)."
-  value       = aws_iam_role.hangar.arn
+  description = "The role Islet assumes (roleArn)."
+  value       = aws_iam_role.islet.arn
 }
 
 output "external_id" {
@@ -22,12 +22,12 @@ output "instance_profile" {
 
 output "subnet_ids" {
   description = "With create_network: the subnets (subnetIds)."
-  value       = aws_subnet.hangar[*].id
+  value       = aws_subnet.islet[*].id
 }
 
 output "security_group_ids" {
   description = "With create_network: the security group (securityGroupIds)."
-  value       = aws_security_group.hangar[*].id
+  value       = aws_security_group.islet[*].id
 }
 
 output "snapshot_bucket" {

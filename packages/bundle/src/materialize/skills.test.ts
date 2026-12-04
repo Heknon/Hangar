@@ -10,7 +10,7 @@ import { defaultSkillName, discoverSkills, parseSkillSource, treeDigest } from "
 import { extractTar } from "./tar.ts";
 
 const fixture = join(import.meta.dirname, "..", "..", "test-fixtures", "skills", "hello");
-const temp = () => mkdtempSync(join(tmpdir(), "hangar-skill-"));
+const temp = () => mkdtempSync(join(tmpdir(), "islet-skill-"));
 
 describe("parseSkillSource", () => {
   it("parses OCI tags and digests", () => {
@@ -40,7 +40,7 @@ describe("parseSkillSource", () => {
   });
 
   it("resolves relative file paths against the bundle", () => {
-    expect(parseSkillSource("file://skills/hello", "/opt/hangar")).toEqual({ kind: "file", path: "/opt/hangar/skills/hello" });
+    expect(parseSkillSource("file://skills/hello", "/opt/islet")).toEqual({ kind: "file", path: "/opt/islet/skills/hello" });
     expect(parseSkillSource("file:///srv/skills/hello")).toEqual({ kind: "file", path: "/srv/skills/hello" });
     expect(() => parseSkillSource("https://example.com/skill")).toThrow(/must be/);
   });

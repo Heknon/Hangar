@@ -3,7 +3,7 @@
 Environments on Hetzner Cloud servers in a project of your own. Each environment is one server with a Hetzner
 Volume of its own for `$HOME` and the workspace. The Volume outlives pauses and server replacement, and is
 deleted with the environment. Hangar works in the project with an API token and changes only what it labelled
-`hangar-managed=true` under its own prefix.
+`islet-managed=true` under its own prefix.
 
 The code is in [`providers/hetzner`](../../providers/hetzner). The design is next.md section 9, "Hetzner Cloud",
 and "Common shape for VM clouds". Robot (dedicated servers), Kubernetes on Hetzner and zone verbs are not part
@@ -25,7 +25,7 @@ Make a project for Hangar alone in the Hetzner Cloud console, so the token can t
 connection test says how many servers, Volumes and primary IPs the project already holds, and warns when it is not
 empty.
 
-Hangar never touches a resource without its `hangar-managed=true` and `hangar-provider=<prefix>` labels, and
+Hangar never touches a resource without its `islet-managed=true` and `islet-provider=<prefix>` labels, and
 each provider has a prefix of its own (from the broker's key for a provider you add, from `ISLET_HETZNER_KEY` for a shared
 one), so two providers in one project never reap each other's servers. The project is still the boundary that
 holds: a label is not a permission.
@@ -88,10 +88,10 @@ providers:
       ISLET_HETZNER_KEY: ...              # a random secret, 16 characters or more, kept for this provider
       ISLET_HETZNER_ALLOW_FROM: 203.0.113.10/32,203.0.113.11/32
       ISLET_HETZNER_ZONE: eu-central
-      ISLET_HETZNER_BUNDLE_IMAGE: ghcr.io/heknon/hangar-bundle:0.1.0
+      ISLET_HETZNER_BUNDLE_IMAGE: ghcr.io/heknon/islet-bundle:0.1.0
 ```
 
-`ISLET_HETZNER_KEY` keys the owner labels (`hangar-owner` is a keyed hash, never a name), seals each
+`ISLET_HETZNER_KEY` keys the owner labels (`islet-owner` is a keyed hash, never a name), seals each
 environment's definition and, unless `--name-prefix` is set, names the provider's prefix; the provider refuses
 to start without it. Keep it the same for the provider's life: a new key is a new provider, which does not see
 the environments the old one made. The API token can be rotated at any time (make a new one, update the
@@ -140,7 +140,7 @@ reports stay in dollars.
 ## How it works
 
 - **Commands over SSH.** The broker reaches each server over SSH with a key of that environment's own, which
-  `authorized_keys` forces to one command (`hangar-ssh-exec`, which runs Hangar's helpers and nothing else,
+  `authorized_keys` forces to one command (`islet-ssh-exec`, which runs Hangar's helpers and nothing else,
   never a shell). sshd takes keys only, no passwords.
 - **The host key is pinned at create.** The server proves itself at first contact with a nonce the broker put
   in its user data (and the server scrubs), then its ed25519 host key is pinned; a changed key is refused.
@@ -160,8 +160,8 @@ reports stay in dollars.
   then reach each other only through the gateway.
 - **One Volume per environment**, in the server's location, attached without Hetzner's automount and mounted
   by Hangar's disk helper for the container's home and workspace.
-- **Labels:** `hangar-managed`, `hangar-provider` (the prefix), `hangar-env`, `hangar-owner` (a keyed hash),
-  `hangar-template` (an opaque id). An environment's definition is kept in its SSH key's labels, with no secrets.
+- **Labels:** `islet-managed`, `islet-provider` (the prefix), `islet-env`, `islet-owner` (a keyed hash),
+  `islet-template` (an opaque id). An environment's definition is kept in its SSH key's labels, with no secrets.
 - **Deletes are final across processes.** A delete renames the definition key (a tombstone) before anything
   else, and every writer checks for it, so a create running in another process stops and removes what it made.
   A create that fails removes what it made. The reaper removes resources whose environment is gone, and never

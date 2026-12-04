@@ -3,7 +3,7 @@
 Environments on EC2 in your own AWS account. Each environment is one instance with an encrypted gp3 data
 volume of its own. The volume outlives pauses, spot interruptions and instance replacement, and is
 deleted with the environment. Hangar works in the account through a role it assumes, and that role may
-only change resources tagged `hangar-managed=true`.
+only change resources tagged `islet-managed=true`.
 
 The code is in [`providers/aws`](../../providers/aws). The design is next.md section 9, "AWS (EC2 + EBS)".
 
@@ -36,20 +36,20 @@ is bound to it in one of two ways, depending on how the broker signs in (next se
 
 Make the role with either generated artifact. Both come from the same permission list:
 
-- **CloudFormation**: [`deploy/cloudformation/hangar-aws/template.json`](../../deploy/cloudformation/hangar-aws/template.json).
+- **CloudFormation**: [`deploy/cloudformation/islet-aws/template.json`](../../deploy/cloudformation/islet-aws/template.json).
   Set `OidcIssuer` for keyless, or `TrustedPrincipalArn` otherwise. When the operator publishes the template
   to S3 and sets `userProviders.aws.templateUrl`, the setup steps give a Quick-Create link with the issuer and
   your External ID already filled in.
-- **Terraform**: the module [`deploy/terraform/hangar-aws`](../../deploy/terraform/hangar-aws):
+- **Terraform**: the module [`deploy/terraform/islet-aws`](../../deploy/terraform/islet-aws):
 
   ```hcl
   module "hangar_aws" {
-    source      = "github.com/heknon/hangar//deploy/terraform/hangar-aws"
+    source      = "github.com/heknon/hangar//deploy/terraform/islet-aws"
     oidc_issuer = "https://hangar.example.com"   # keyless: the issuer the setup steps show
     external_id = "hangar-..."                    # the one the form shows
-    # trusted_principal_arn = "arn:aws:iam::111122223333:user/hangar-broker"   # instead of oidc_issuer, with a key
+    # trusted_principal_arn = "arn:aws:iam::111122223333:user/islet-broker"   # instead of oidc_issuer, with a key
     # create_oidc_provider  = false   # the account already has an OIDC provider for this issuer
-    # snapshot_bucket       = "my-hangar-snapshots"
+    # snapshot_bucket       = "my-islet-snapshots"
     # create_bucket         = true
     # create_network        = true
   }
@@ -63,7 +63,7 @@ Both make:
 
 - the role;
 - keyless, the IAM OIDC provider for the issuer;
-- the `hangar-instance` instance profile. Its only policy lets the instance's SSM agent register and take
+- the `islet-instance` instance profile. Its only policy lets the instance's SSM agent register and take
   commands (`ssm:UpdateInstanceInformation`, `ec2messages:*` and `ssmmessages:*`, listed in
   `permissions.ts`, `INSTANCE_POLICY`). It is not AWS's AmazonSSMManagedInstanceCore, which can also read any
   Parameter Store parameter;
@@ -74,7 +74,7 @@ Both make:
   published ports (32768 to 60999).
 
 The role launches only from public images Amazon or Canonical own (`ec2:Owner`), or your own images tagged
-`hangar-managed=true`, and only into subnets and security groups tagged `hangar-managed=true` (the ones the
+`islet-managed=true`, and only into subnets and security groups tagged `islet-managed=true` (the ones the
 setup's network has) or listed in the setup: `subnet_ids` and `security_group_ids` in Terraform, `SubnetIds`
 and `SecurityGroupIds` in CloudFormation. To use your own subnets, list them there or tag them; this includes
 the default VPC's subnet and security group when the provider's Subnets and Security groups are empty.
@@ -160,7 +160,7 @@ The test runs these steps in order and stops at the first one that fails:
 5. **what cannot be scoped**: a note that Describe, Pricing and Cost Explorer calls cannot be limited by tag,
    so the role can read every instance's and volume's description in the region.
 6. **network**: the subnets and security groups a launch uses, or with none set the region's default
-   subnets and their VPC's default group, are described. Each one not tagged `hangar-managed=true` is asked of
+   subnets and their VPC's default group, are described. Each one not tagged `islet-managed=true` is asked of
    the policy simulator on its own ARN; when the role may not launch into it (not listed in the setup), the
    test fails, since every launch would. A region without a default VPC fails the same way until Subnets
    and Security groups are set.
@@ -173,7 +173,7 @@ The test runs these steps in order and stops at the first one that fails:
    it a second time fails, so leave the setting off when it exists. A spec can ask for spot on an on-demand
    provider; the test does not check then.
 8. **snapshot bucket**, when the provider names one: put, get and delete a test object through the role. With
-   "Make the bucket" checked, the test creates the bucket first and tags it `hangar-managed=true`. When the
+   "Make the bucket" checked, the test creates the bucket first and tags it `islet-managed=true`. When the
    account already owns a bucket by that name, the test configures it only if it carries that tag (the
    setup's bucket does). Otherwise it changes nothing and fails: configuring replaces the bucket's policy,
    encryption and lifecycle. For an empty bucket you want Hangar to take over, tagging it is the
@@ -189,10 +189,10 @@ The test runs these steps in order and stops at the first one that fails:
 | Region | Where environments run. One provider is one region, in AWS's commercial partition: China, GovCloud and the isolated regions are refused with the reason. The setup's Quick-Create link opens CloudFormation in this region |
 | Capacity | `on-demand`, `spot`, or `spot-with-fallback` (spot, then on demand when there is no spot capacity). This is the default; a spec can ask for its own |
 | Snapshot bucket, Make the bucket | Optional. Snapshots of this provider's environments stay in your account |
-| Instance profile (advanced) | Default `hangar-instance` |
-| Subnets, Security groups (advanced) | Empty means the region's default VPC and its default security group. Ones the setup did not make must be listed in it or tagged `hangar-managed=true` |
+| Instance profile (advanced) | Default `islet-instance` |
+| Subnets, Security groups (advanced) | Empty means the region's default VPC and its default security group. Ones the setup did not make must be listed in it or tagged `islet-managed=true` |
 | Address (advanced) | `public`, or `private` when the broker reaches the VPC (a VPN or peering) |
-| AMI (advanced) | Empty means the current Ubuntu 24.04, read from AWS's public SSM parameter. Your own AMI must be tagged `hangar-managed=true` |
+| AMI (advanced) | Empty means the current Ubuntu 24.04, read from AWS's public SSM parameter. Your own AMI must be tagged `islet-managed=true` |
 
 ## Permissions
 
@@ -202,7 +202,7 @@ The Terraform module, the CloudFormation template and the connection test's simu
 `bun run check` fails when a generated file differs from the list (`providers/aws/src/setup.test.ts`). The
 artifacts are checked structurally there: `terraform validate` and cfn-lint were not available offline.
 
-Every change is scoped to resources tagged `hangar-managed=true`. Creates require the tag in the request
+Every change is scoped to resources tagged `islet-managed=true`. Creates require the tag in the request
 (`aws:RequestTag`), and other changes require it on the resource (`aws:ResourceTag`). The exceptions are the
 actions AWS has no resource-level permissions for. Each one is listed with its reason.
 
@@ -223,15 +223,15 @@ actions AWS has no resource-level permissions for. Each one is listed with its r
   from a systemd unit at every boot) that rejects that user's packets to 169.254.169.254 and fd00:ec2::254. It
   matches hangar's uid and its whole subordinate uid range from /etc/subuid, since a container that runs as
   another user on the host's network (`--network host --user 1000`) connects as one of those. hangar's user
-  manager requires the unit (a `user@.service` drop-in), and `hangar-docker` refuses to run anything while the
+  manager requires the unit (a `user@.service` drop-in), and `islet-docker` refuses to run anything while the
   table is not loaded. The SSM agent runs as root and keeps the role. `instance.test.ts` checks this in a real Ubuntu 24.04 container:
-  the user and a rootless container started through `hangar-docker` reach the address without the table and
+  the user and a rootless container started through `islet-docker` reach the address without the table and
   not with it, root and other addresses still do. Containers on slirp4netns, pasta and the host's
   network, as root or as another user, are blocked too. That container has no IPv6, so the IPv6 rule is loaded
   there but not exercised.
 - **Tags.** The instance, its volumes, its network interface and its snapshots are tagged when they are made:
-  `hangar-managed`, `hangar-env` (the envId), `hangar-owner` (an HMAC of the owner's id, never a name or an
-  email), `hangar-template` (likewise opaque for a user's template) and `hangar-provider` (the provider's
+  `islet-managed`, `islet-env` (the envId), `islet-owner` (an HMAC of the owner's id, never a name or an
+  email), `islet-template` (likewise opaque for a user's template) and `islet-provider` (the provider's
   prefix). The broker's Cost Explorer import splits the bill by these tags.
 - **State.** Each environment's definition (owner id, labels, its volume and zone) is a SecureString
   parameter under `/hangar/<prefix>/env/<envId>`, so status survives a broker restart. The instance's
@@ -254,7 +254,7 @@ actions AWS has no resource-level permissions for. Each one is listed with its r
     the broker's `snapshots.retention` deletes automatic ones and spares named ones.
 - **Deletion never leaks.** Delete terminates the instance and deletes the volume and the parameter. Anything
   a failed or interrupted delete leaves behind is found by a reaper pass. The pass lists the provider's
-  resources by `hangar-managed` and `hangar-provider` and removes those whose environment no longer exists.
+  resources by `islet-managed` and `islet-provider` and removes those whose environment no longer exists.
   Each provider has its own prefix, so two providers in one account never reap each other's resources.
 - **A delete is final.** A delete first writes a tombstone, `/hangar/<prefix>/deleted/<envId>/<hash>`, then
   marks the definition deleted. Every write of a create, resume, pause or restore re-reads the definition
@@ -262,7 +262,7 @@ actions AWS has no resource-level permissions for. Each one is listed with its r
   definition back as deleted and stops, terminating the instances and deleting the volumes it made. This
   holds across processes (a delete from another broker replica or CLI call). The reaper treats a
   tombstoned definition as deleted and drops tombstones after six hours. Instances and volumes carry
-  `hangar-made-for`, a hash of the create request they were made for: one made for an earlier create of
+  `islet-made-for`, a hash of the create request they were made for: one made for an earlier create of
   the same envId (a process that died after launching it) is never taken for the environment's own, and
   the reaper removes it. A fork's temporary snapshot is left alone while the fork works, in any process
   (its heartbeat), and one nothing works on is removed after an hour.
@@ -294,8 +294,8 @@ actions AWS has no resource-level permissions for. Each one is listed with its r
 providers:
   aws-eu:
     cli: ["hangar", "provider", "serve", "aws", "--region", "eu-central-1",
-          "--role-arn", "arn:aws:iam::111122223333:role/hangar", "--external-id", "...",
-          "--bundle-image", "ghcr.io/heknon/hangar-bundle:..."]
+          "--role-arn", "arn:aws:iam::111122223333:role/islet", "--external-id", "...",
+          "--bundle-image", "ghcr.io/heknon/islet-bundle:..."]
 ```
 
 Each flag has a `ISLET_AWS_*` variable as well: `ISLET_AWS_REGION`, `ISLET_AWS_ROLE_ARN`,
@@ -303,8 +303,8 @@ Each flag has a `ISLET_AWS_*` variable as well: `ISLET_AWS_REGION`, `ISLET_AWS_R
 `ISLET_AWS_ADDRESS`, `ISLET_AWS_IMAGE_ID`, `ISLET_AWS_NAME_PREFIX`, `ISLET_AWS_BUNDLE_IMAGE`,
 `ISLET_AWS_DISK_GB` and `ISLET_AWS_TAG_KEY`.
 
-`ISLET_AWS_TAG_KEY` is required (16 characters or more): it keys the HMAC in the `hangar-owner` and
-`hangar-template` tags, and without it they would be an unkeyed hash anyone could match to a user id. Keep
+`ISLET_AWS_TAG_KEY` is required (16 characters or more): it keys the HMAC in the `islet-owner` and
+`islet-template` tags, and without it they would be an unkeyed hash anyone could match to a user id. Keep
 it stable; a new key changes the tags of environments made after it. The name prefix defaults to one
 derived from the region, the role and the External ID, so two providers in one account never share it.
 

@@ -22,7 +22,7 @@ export function sshArgs(endpoint: SshEndpoint, dir: string, extra: readonly stri
 
 /** The credential in a 0700 temp dir (files 0600); the caller removes it once ssh exits. */
 export function writeSshFiles(endpoint: SshEndpoint): string {
-  const dir = mkdtempSync(join(tmpdir(), "hangar-ssh-"));
+  const dir = mkdtempSync(join(tmpdir(), "islet-ssh-"));
   const withNewline = (text: string) => (text.endsWith("\n") ? text : `${text}\n`);
   const { credential } = endpoint;
   const privateKey = credential.type === "cert" ? credential.privateKey : credential.type === "key" ? credential.value : undefined;

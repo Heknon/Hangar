@@ -16,7 +16,7 @@ import { assertionVerifier, startControl, type ControlServer } from "./server.ts
  */
 
 const ISSUER = "https://hangar.test";
-const dir = mkdtempSync(join(tmpdir(), "hangar-network-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-network-"));
 let key: CryptoKey;
 let jwk: JWK;
 const A = "env-neta";

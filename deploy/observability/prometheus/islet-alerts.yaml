@@ -1,19 +1,19 @@
-# Prometheus alert rules for Hangar. Load with `rule_files:`; jobs are expected to be named
-# hangar-broker and hangar-gateway, scraping GET /metrics on each one's metrics listener
+# Prometheus alert rules for Islet. Load with `rule_files:`; jobs are expected to be named
+# islet-broker and islet-gateway, scraping GET /metrics on each one's metrics listener
 # (telemetry.metrics.listen, off by default). Thresholds are starting points.
 groups:
-  - name: hangar-availability
+  - name: islet-availability
     rules:
-      - alert: HangarBrokerDown
-        expr: up{job="hangar-broker"} == 0
+      - alert: IsletBrokerDown
+        expr: up{job="islet-broker"} == 0
         for: 2m
         labels:
           severity: critical
         annotations:
           summary: "Broker {{ $labels.instance }} is not answering /metrics"
           description: "Check the process and its /readyz: it names the failing check (Postgres, the encryption key or the snapshot store)."
-      - alert: HangarGatewayDown
-        expr: up{job="hangar-gateway"} == 0
+      - alert: IsletGatewayDown
+        expr: up{job="islet-gateway"} == 0
         for: 2m
         labels:
           severity: critical
@@ -21,31 +21,31 @@ groups:
           summary: "Gateway {{ $labels.instance }} is not answering /metrics"
           description: "Clients cannot reach their environments through it. Check the process and that it reaches the broker's JWKS."
 
-  - name: hangar-api
+  - name: islet-api
     rules:
-      - alert: HangarApiErrors
+      - alert: IsletApiErrors
         expr: |
-          sum by (job) (rate(hangar_http_request_duration_seconds_count{status_class="5xx"}[5m]))
-            / clamp_min(sum by (job) (rate(hangar_http_request_duration_seconds_count[5m])), 1e-9) > 0.05
+          sum by (job) (rate(islet_http_request_duration_seconds_count{status_class="5xx"}[5m]))
+            / clamp_min(sum by (job) (rate(islet_http_request_duration_seconds_count[5m])), 1e-9) > 0.05
         for: 10m
         labels:
           severity: warning
         annotations:
           summary: "More than 5% of API requests fail with a server error"
-          description: "The broker logs each failed request as \"Request failed\" with its code; hangar_http_request_duration_seconds_count by code shows which."
-      - alert: HangarApiSlow
+          description: "The broker logs each failed request as \"Request failed\" with its code; islet_http_request_duration_seconds_count by code shows which."
+      - alert: IsletApiSlow
         expr: |
-          histogram_quantile(0.95, sum by (le, job, route) (rate(hangar_http_request_duration_seconds_bucket{route!~".*/events"}[5m]))) > 2
+          histogram_quantile(0.95, sum by (le, job, route) (rate(islet_http_request_duration_seconds_bucket{route!~".*/events"}[5m]))) > 2
         for: 10m
         labels:
           severity: warning
         annotations:
           summary: "p95 latency of {{ $labels.route }} is over 2 s"
           description: "Look at the route's traces: a slow span is usually Postgres or a provider call."
-      - alert: HangarProviderErrors
+      - alert: IsletProviderErrors
         expr: |
-          sum by (job, provider) (rate(hangar_provider_request_duration_seconds_count{code=~"backend_unavailable|internal"}[5m]))
-            / clamp_min(sum by (job, provider) (rate(hangar_provider_request_duration_seconds_count[5m])), 1e-9) > 0.1
+          sum by (job, provider) (rate(islet_provider_request_duration_seconds_count{code=~"backend_unavailable|internal"}[5m]))
+            / clamp_min(sum by (job, provider) (rate(islet_provider_request_duration_seconds_count[5m])), 1e-9) > 0.1
         for: 10m
         labels:
           severity: warning
@@ -53,52 +53,52 @@ groups:
           summary: "Provider {{ $labels.provider }} fails more than 10% of calls"
           description: "Its backend (Docker daemon, cluster API, hosts) is likely unreachable. Environments on it show backend_unavailable."
 
-  - name: hangar-environments
+  - name: islet-environments
     rules:
-      - alert: HangarEnvironmentsFailed
-        expr: max by (provider) (hangar_environments{state="failed"}) > 0
+      - alert: IsletEnvironmentsFailed
+        expr: max by (provider) (islet_environments{state="failed"}) > 0
         for: 30m
         labels:
           severity: info
         annotations:
           summary: "{{ $value }} environments on {{ $labels.provider }} have been failed for 30 minutes"
           description: "Their problem codes say why; recovery gives up on deterministic problems such as bootstrap_failed."
-      - alert: HangarRecoveryGivingUp
-        expr: sum by (problem) (increase(hangar_recovery_attempts_total{result="gave_up"}[30m])) > 0
+      - alert: IsletRecoveryGivingUp
+        expr: sum by (problem) (increase(islet_recovery_attempts_total{result="gave_up"}[30m])) > 0
         labels:
           severity: warning
         annotations:
           summary: "Recovery gave up on environments with problem {{ $labels.problem }}"
           description: "The owners see the environment as failed with \"gave up\". Retryable problems point at the provider's backend."
-      - alert: HangarRecoveryFailing
-        expr: sum by (problem) (increase(hangar_recovery_attempts_total{result="failed"}[15m])) > 3
+      - alert: IsletRecoveryFailing
+        expr: sum by (problem) (increase(islet_recovery_attempts_total{result="failed"}[15m])) > 3
         labels:
           severity: warning
         annotations:
           summary: "Recovery restarts keep failing ({{ $labels.problem }})"
           description: "The broker logs each failed restart with the environment's id and the provider's error."
-      - alert: HangarSlowToReady
-        expr: histogram_quantile(0.9, sum by (le, provider) (rate(hangar_environment_ready_seconds_bucket[30m]))) > 600
+      - alert: IsletSlowToReady
+        expr: histogram_quantile(0.9, sum by (le, provider) (rate(islet_environment_ready_seconds_bucket[30m]))) > 600
         for: 30m
         labels:
           severity: info
         annotations:
           summary: "Environments on {{ $labels.provider }} take over 10 minutes to be ready (p90)"
-          description: "hangar_bootstrap_step_duration_seconds (when environments report over OTLP) shows which step is slow."
-      - alert: HangarBootstrapStepsFailing
-        expr: sum by (step) (increase(hangar_bootstrap_step_duration_seconds_count{result="failed"}[30m])) > 5
+          description: "islet_bootstrap_step_duration_seconds (when environments report over OTLP) shows which step is slow."
+      - alert: IsletBootstrapStepsFailing
+        expr: sum by (step) (increase(islet_bootstrap_step_duration_seconds_count{result="failed"}[30m])) > 5
         labels:
           severity: info
         annotations:
           summary: "Bootstrap step {{ $labels.step }} failed more than 5 times in 30 minutes"
           description: "Usually a template or repository problem (a hook, a clone); the failed environments' status carries the step's log."
 
-  - name: hangar-gateway
+  - name: islet-gateway
     rules:
-      - alert: HangarGatewayUpstreamUnavailable
+      - alert: IsletGatewayUpstreamUnavailable
         expr: |
-          sum by (job) (rate(hangar_gateway_request_duration_seconds_count{outcome="upstream-unavailable"}[5m]))
-            / clamp_min(sum by (job) (rate(hangar_gateway_request_duration_seconds_count[5m])), 1e-9) > 0.2
+          sum by (job) (rate(islet_gateway_request_duration_seconds_count{outcome="upstream-unavailable"}[5m]))
+            / clamp_min(sum by (job) (rate(islet_gateway_request_duration_seconds_count[5m])), 1e-9) > 0.2
         for: 10m
         labels:
           severity: warning
@@ -106,27 +106,27 @@ groups:
           summary: "More than 20% of gateway requests cannot reach the environment's runtime"
           description: "Stopped environments answer this way and clients restart them; a steady rate means the gateway cannot reach environment networks."
 
-  - name: hangar-snapshots-and-zones
+  - name: islet-snapshots-and-zones
     rules:
-      - alert: HangarSnapshotStoreFailing
-        expr: sum by (job) (increase(hangar_snapshot_store_duration_seconds_count{result!="ok"}[15m])) > 0
+      - alert: IsletSnapshotStoreFailing
+        expr: sum by (job) (increase(islet_snapshot_store_duration_seconds_count{result!="ok"}[15m])) > 0
         labels:
           severity: warning
         annotations:
           summary: "Snapshots are failing to store"
           description: "Environments stop without a snapshot to resume from. /readyz's snapshotStore check says why (credentials, bucket, disk)."
-      - alert: HangarZoneApprovalsExpiring
-        expr: sum(increase(hangar_zone_approval_wait_seconds_count{decision="expired"}[1h])) > 0
+      - alert: IsletZoneApprovalsExpiring
+        expr: sum(increase(islet_zone_approval_wait_seconds_count{decision="expired"}[1h])) > 0
         labels:
           severity: info
         annotations:
           summary: "Zone requests expired with no approver answering"
           description: "Check the policy's approvers for the rules involved; the agents asked and were told no by silence."
 
-  - name: hangar-audit
+  - name: islet-audit
     rules:
-      - alert: HangarAuditEntriesDropped
-        expr: sum by (job) (increase(hangar_audit_dropped_total[15m])) > 0
+      - alert: IsletAuditEntriesDropped
+        expr: sum by (job) (increase(islet_audit_dropped_total[15m])) > 0
         labels:
           severity: warning
         annotations:

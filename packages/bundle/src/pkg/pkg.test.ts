@@ -17,7 +17,7 @@ import { installCa, setup } from "./setup.ts";
 import { checkOsCommand, installSudo, osPackagesState } from "./sudo.ts";
 import { dockerConfig, mavenOverrides, netrc, npmrc, pipConf, setIni, uvToml } from "./writers.ts";
 
-const temp = (prefix = "hangar-package-") => mkdtempSync(join(tmpdir(), prefix));
+const temp = (prefix = "islet-package-") => mkdtempSync(join(tmpdir(), prefix));
 const alice: PkgCredentials = { url: "", username: "alice", token: "alice-token" };
 let fake: FakeArtifactory;
 
@@ -50,7 +50,7 @@ function configFor(home: string, extra: Partial<PkgConfig> = {}): PkgConfig {
 
 /** A fake root with os-release and the package managers present as empty files. */
 function sysRoot(osRelease: string, binaries: string[] = []): string {
-  const root = temp("hangar-root-");
+  const root = temp("islet-root-");
   mkdirSync(join(root, "etc", "apt", "sources.list.d"), { recursive: true });
   mkdirSync(join(root, "usr", "bin"), { recursive: true });
   writeFileSync(join(root, "etc", "os-release"), osRelease);
@@ -76,21 +76,21 @@ describe("find_package", () => {
   });
 
   it("searches every other repository of the type, reports where it is and the command for that repository, and skips unreadable ones", async () => {
-    const found = await findPackage(ctx(alice), "pypi", "hangar-ml", "0.4.0");
+    const found = await findPackage(ctx(alice), "pypi", "islet-ml", "0.4.0");
     expect(found.found).toEqual([
       {
         repo: "pypi-ml",
         type: "LOCAL",
         default: false,
         versions: ["0.3.0", "0.4.0"],
-        commands: [`uv pip install --index-url ${fake.url}/api/pypi/pypi-ml/simple hangar-ml==0.4.0`, `pip install --index-url ${fake.url}/api/pypi/pypi-ml/simple hangar-ml==0.4.0`],
+        commands: [`uv pip install --index-url ${fake.url}/api/pypi/pypi-ml/simple islet-ml==0.4.0`, `pip install --index-url ${fake.url}/api/pypi/pypi-ml/simple islet-ml==0.4.0`],
       },
     ]);
     expect(found.skipped).toEqual([{ repo: "pypi-secret", reason: "no read access (HTTP 403)" }]);
     expect(found.searched).toEqual(["pypi-official", "pypi-ml", "pypi-secret", "pypi-remote"]);
-    expect(found.summary).toBe("hangar-ml 0.4.0 is not in the default repository pypi-official; found in pypi-ml");
+    expect(found.summary).toBe("islet-ml 0.4.0 is not in the default repository pypi-official; found in pypi-ml");
 
-    const anonymous = await findPackage(ctx(undefined), "pypi", "hangar-ml");
+    const anonymous = await findPackage(ctx(undefined), "pypi", "islet-ml");
     expect(anonymous.found).toEqual([]);
     expect(anonymous.skipped.map((s) => `${s.repo}: ${s.reason}`)).toEqual(["pypi-ml: no read access (HTTP 401)", "pypi-secret: no read access (HTTP 401)"]);
   });
@@ -144,8 +144,8 @@ describe("find_package", () => {
     const team = await findPackage(ctx(alice), "maven", "com.acme:widgets", "1.0.0");
     expect(team.found[0]).toMatchObject({
       repo: "maven-team",
-      commands: [`mvn dependency:get -Dartifact=com.acme:widgets:1.0.0 -DremoteRepositories=hangar-extra::default::${fake.url}/maven-team`],
-      snippets: expect.arrayContaining([`<repository>\n  <id>hangar-extra</id>\n  <url>${fake.url}/maven-team</url>\n</repository>`]),
+      commands: [`mvn dependency:get -Dartifact=com.acme:widgets:1.0.0 -DremoteRepositories=islet-extra::default::${fake.url}/maven-team`],
+      snippets: expect.arrayContaining([`<repository>\n  <id>islet-extra</id>\n  <url>${fake.url}/maven-team</url>\n</repository>`]),
     });
     // Without a version: maven's release, never a snapshot.
     expect((await findPackage(ctx(alice), "maven", "com.acme:widgets")).found[0]!.commands[0]).toContain("-Dartifact=com.acme:widgets:1.1.0 ");
@@ -174,7 +174,7 @@ describe("find_package", () => {
   it("uses a template's default repository when it overrides the operator's", async () => {
     const config = configFor(temp());
     config.ecosystems.pypi = { default: "pypi-ml" };
-    expect((await findPackage(ctx(alice, config), "pypi", "hangar-ml")).found[0]).toMatchObject({ repo: "pypi-ml", default: true });
+    expect((await findPackage(ctx(alice, config), "pypi", "islet-ml")).found[0]).toMatchObject({ repo: "pypi-ml", default: true });
   });
 
   it("parses simple-index versions and measures edit distance", () => {
@@ -246,7 +246,7 @@ describe("tool configs", () => {
     config.ecosystems.rpm = { default: {} };
     const [rpm] = await setup("rpm", { config, paths, credentials: alice, sysRoot: root, isRoot: true });
     expect(rpm!.message).toBe("dnf/yum use rocky9-extra (no default for rocky-9.4; chose rocky9-extra, the rpm repository named after this release)");
-    expect(readFileSync(join(root, "etc/yum.repos.d/hangar.repo"), "utf8")).toContain(`[hangar-rocky9-extra]\nname=Artifactory rocky9-extra\nbaseurl=${fake.url}/rocky9-extra\nenabled=1\ngpgcheck=1\nusername=alice\npassword=alice-token\n`);
+    expect(readFileSync(join(root, "etc/yum.repos.d/hangar.repo"), "utf8")).toContain(`[islet-rocky9-extra]\nname=Artifactory rocky9-extra\nbaseurl=${fake.url}/rocky9-extra\nenabled=1\ngpgcheck=1\nusername=alice\npassword=alice-token\n`);
     expect(parseOsRelease(ROCKY)).toMatchObject({ id: "rocky", family: "rhel", keys: ["rocky-9.4", "rocky-9"] });
   });
 
@@ -266,8 +266,8 @@ describe("tool configs", () => {
     const config = configFor(home);
     await setup("maven", { config, paths, credentials: alice, isRoot: false });
     const settings = readFileSync(paths.maven, "utf8");
-    expect(settings).toContain("<mirrorOf>*,!hangar-extra</mirrorOf>");
-    expect(settings).toContain("<id>hangar-extra</id>\n      <username>alice</username>\n      <password>alice-token</password>");
+    expect(settings).toContain("<mirrorOf>*,!islet-extra</mirrorOf>");
+    expect(settings).toContain("<id>islet-extra</id>\n      <username>alice</username>\n      <password>alice-token</password>");
     const mavenRow = async () => (await doctorReport(config, paths)).ecosystems.find((row) => row.ecosystem === "maven");
     expect(await mavenRow()).toMatchObject({ state: "ok" });
 
@@ -308,7 +308,7 @@ describe("hangar package doctor's tools", () => {
   it("shows where bootstrap took each tool from, with or without Artifactory", async () => {
     const paths = pkgPaths(join(temp(), "pkg"));
     const report = join(temp(), "bootstrap.json");
-    writeFileSync(report, JSON.stringify({ state: "ready", updatedAt: "x", components: [{ name: "python", source: "image", version: "3.12.3", path: "/usr/local/bin/python3" }, { name: "uv", source: "bundle", version: "0.13.10", path: "/opt/hangar/components/uv/bin/uv" }] }));
+    writeFileSync(report, JSON.stringify({ state: "ready", updatedAt: "x", components: [{ name: "python", source: "image", version: "3.12.3", path: "/usr/local/bin/python3" }, { name: "uv", source: "bundle", version: "0.13.10", path: "/opt/islet/components/uv/bin/uv" }] }));
     const out: string[] = [];
     const io = { out: (t: string) => out.push(t), err: (t: string) => out.push(t), paths, report, isRoot: false };
     expect(await main(["doctor"], io)).toBe(0);
@@ -361,12 +361,12 @@ describe("hangar package install from another repository", () => {
     const result = await installFromRepo("apt", ["ripgrep=13.0.0-4", "-y", "--repo", "debian-team"], installCtx(root, run));
     expect(result).toEqual({ code: 0, message: "installed ripgrep=13.0.0-4 from debian-team" });
     expect(calls.map((c) => c.argv)).toEqual([
-      ["/usr/bin/apt-get", "-o", "Dir::Etc::sourcelist=/etc/apt/sources.list.d/hangar-extra-PID.sources", "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Get::List-Cleanup=0", "update"],
+      ["/usr/bin/apt-get", "-o", "Dir::Etc::sourcelist=/etc/apt/sources.list.d/islet-extra-PID.sources", "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Get::List-Cleanup=0", "update"],
       ["/usr/bin/apt-get", "-y", "install", "ripgrep=13.0.0-4"],
     ]);
-    expect(calls[0]!.files["etc/apt/sources.list.d/hangar-extra-PID.sources"]).toBe(`# Written by hangar package: debian-team for one hangar package install, then removed.\nTypes: deb\nURIs: ${fake.url}/debian-team\nSuites: bookworm\nComponents: main\n`);
-    expect(calls[0]!.files["etc/apt/auth.conf.d/hangar-extra-PID.conf"]).toBe(`machine ${new URL(fake.url).host} login alice password alice-token\n`);
-    expect(calls[1]!.files["etc/apt/preferences.d/hangar-extra-PID.pref"]).toBe(
+    expect(calls[0]!.files["etc/apt/sources.list.d/islet-extra-PID.sources"]).toBe(`# Written by hangar package: debian-team for one hangar package install, then removed.\nTypes: deb\nURIs: ${fake.url}/debian-team\nSuites: bookworm\nComponents: main\n`);
+    expect(calls[0]!.files["etc/apt/auth.conf.d/islet-extra-PID.conf"]).toBe(`machine ${new URL(fake.url).host} login alice password alice-token\n`);
+    expect(calls[1]!.files["etc/apt/preferences.d/islet-extra-PID.pref"]).toBe(
       "# Written by hangar package install for one install, then removed.\nPackage: ripgrep\nPin: release o=Artifactory,l=Artifactory,a=bookworm,n=bookworm\nPin-Priority: 990\n\nPackage: *\nPin: release o=Artifactory,l=Artifactory,a=bookworm,n=bookworm\nPin-Priority: -1\n",
     );
     expect(leftovers(root)).toEqual([]);
@@ -391,9 +391,9 @@ describe("hangar package install from another repository", () => {
       return 0;
     }));
     expect(result.code).toBe(0);
-    expect(argvs).toEqual([["/usr/bin/dnf", "-y", "install", "--enablerepo=hangar-extra-rocky9-extra", "ripgrep-13.0.0"]]);
+    expect(argvs).toEqual([["/usr/bin/dnf", "-y", "install", "--enablerepo=islet-extra-rocky9-extra", "ripgrep-13.0.0"]]);
     expect(repoFile).toBe(
-      `# Written by hangar package install for one install, then removed: only ripgrep-13.0.0 may come from rocky9-extra.\n[hangar-extra-rocky9-extra]\nname=Artifactory rocky9-extra (hangar package install)\nbaseurl=${fake.url}/rocky9-extra\nenabled=0\nincludepkgs=ripgrep-13.0.0\ngpgcheck=1\nusername=alice\npassword=alice-token\n`,
+      `# Written by hangar package install for one install, then removed: only ripgrep-13.0.0 may come from rocky9-extra.\n[islet-extra-rocky9-extra]\nname=Artifactory rocky9-extra (hangar package install)\nbaseurl=${fake.url}/rocky9-extra\nenabled=0\nincludepkgs=ripgrep-13.0.0\ngpgcheck=1\nusername=alice\npassword=alice-token\n`,
     );
     expect(leftovers(root)).toEqual([]);
   });
@@ -453,17 +453,17 @@ describe("environment setup", () => {
 
   it("writes the sudoers rule only when policy allows OS packages and init is root", () => {
     const root = sysRoot(BOOKWORM, ["usr/bin/apt-get", "usr/bin/sudo"]);
-    const opts = { user: "dev", sysRoot: root, bundleHome: "/opt/hangar" };
+    const opts = { user: "dev", sysRoot: root, bundleHome: "/opt/islet" };
     expect(installSudo({ ...opts, allowed: false, isRoot: true })).toEqual([]);
     expect(installSudo({ ...opts, allowed: true, isRoot: false })).toEqual([]);
-    expect(existsSync(join(root, "etc/sudoers.d/hangar"))).toBe(false);
-    expect(installSudo({ ...opts, allowed: true, isRoot: true })).toEqual([join(root, "etc/sudoers.d/hangar"), join(root, "usr/local/sbin/hangar"), join(root, "usr/local/sbin/apt-get")]);
-    expect(readFileSync(join(root, "etc/sudoers.d/hangar"), "utf8")).toBe(
+    expect(existsSync(join(root, "etc/sudoers.d/islet"))).toBe(false);
+    expect(installSudo({ ...opts, allowed: true, isRoot: true })).toEqual([join(root, "etc/sudoers.d/islet"), join(root, "usr/local/sbin/hangar"), join(root, "usr/local/sbin/apt-get")]);
+    expect(readFileSync(join(root, "etc/sudoers.d/islet"), "utf8")).toBe(
       '# Written by Hangar: policy allows OS packages, through Hangar\'s checked wrappers only.\nDefaults:dev secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"\ndev ALL=(root) NOPASSWD: /usr/local/sbin/apt-get, /usr/local/sbin/hangar package setup apt, /usr/local/sbin/hangar package install apt *\n',
     );
-    expect(readFileSync(join(root, "usr/local/sbin/apt-get"), "utf8")).toContain("exec /opt/hangar/bin/hangar package os apt-get");
+    expect(readFileSync(join(root, "usr/local/sbin/apt-get"), "utf8")).toContain("exec /opt/islet/bin/hangar package os apt-get");
     installSudo({ ...opts, allowed: false, isRoot: true });
-    expect(existsSync(join(root, "etc/sudoers.d/hangar"))).toBe(false);
+    expect(existsSync(join(root, "etc/sudoers.d/islet"))).toBe(false);
 
     expect(osPackagesState({ allowed: true, isRoot: true, user: "dev", sysRoot: root })).toMatchObject({ state: "allowed", sudo: "sudo " });
     expect(osPackagesState({ allowed: false, isRoot: true, user: "dev", sysRoot: root }).reason).toMatch(/^not allowed by policy here, so OS packages must come with the image or the template/);
@@ -487,7 +487,7 @@ describe("environment setup", () => {
     const paths = pkgPaths(join(temp(), "pkg"));
     const root = sysRoot(BOOKWORM, ["usr/bin/apt-get"]);
     const log: string[] = [];
-    const prepared = preparePackages({ operator: { artifactory: { url: fake.url, ecosystems: ecosystems() }, osPackages: "deny" }, user: { name: "dev", uid: 0, gid: 0, home, shell: "/bin/sh" }, isRoot: false, bundleHome: "/opt/hangar", paths, sysRoot: root, log: (l) => log.push(l) });
+    const prepared = preparePackages({ operator: { artifactory: { url: fake.url, ecosystems: ecosystems() }, osPackages: "deny" }, user: { name: "dev", uid: 0, gid: 0, home, shell: "/bin/sh" }, isRoot: false, bundleHome: "/opt/islet", paths, sysRoot: root, log: (l) => log.push(l) });
     expect(prepared.osPackages.state).toBe("denied");
     expect(prepared.env.PIP_CONFIG_FILE).toBe(paths.pipConf);
     expect(JSON.parse(readFileSync(paths.config, "utf8")).url).toBe(fake.url);
@@ -548,7 +548,7 @@ describe("hangar package mcp", () => {
     });
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })}\n`);
     expect(await next()).toMatchObject({ id: 1, result: { capabilities: { tools: {} } } });
-    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "find_package", arguments: { ecosystem: "pypi", name: "hangar-ml" } } })}\n`);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "find_package", arguments: { ecosystem: "pypi", name: "islet-ml" } } })}\n`);
     const reply = (await next()) as { result: { structuredContent: { found: { repo: string }[] } } };
     expect(reply.result.structuredContent.found.map((l) => l.repo)).toEqual(["pypi-ml"]);
     child.stdin.end();

@@ -23,10 +23,10 @@ The console and these docs are built into the binary, so they upgrade with it. A
 
 ## Upgrade the bundle
 
-Environments mount the bundle read-only at `/opt/hangar`. Build the new one and point the providers at it, as a directory (`ISLET_DOCKER_BUNDLE_DIR` and the like) or an image tag (`bundleImage`):
+Environments mount the bundle read-only at `/opt/islet`. Build the new one and point the providers at it, as a directory (`ISLET_DOCKER_BUNDLE_DIR` and the like) or an image tag (`bundleImage`):
 
 ```sh
-bun packages/bundle/src/build.ts --image --tag registry.internal/hangar-bundle:0.2.0
+bun packages/bundle/src/build.ts --image --tag registry.internal/islet-bundle:0.2.0
 ```
 
 Give the new bundle a new directory or tag instead of overwriting the old one, so nothing changes under a running environment. Environments created after the change get the new bundle; keep the old one until the environments that use it are gone.

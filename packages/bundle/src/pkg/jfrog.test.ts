@@ -38,7 +38,7 @@ describe.skipIf(!token)("against a real JFrog Container Registry", () => {
   const registry = new URL(BASE).host;
   const url = `${BASE}/artifactory`;
   const credentials: PkgCredentials = { url, username: USER, token: token ?? "" };
-  const home = mkdtempSync(join(tmpdir(), "hangar-jfrog-"));
+  const home = mkdtempSync(join(tmpdir(), "islet-jfrog-"));
   const config: PkgConfig = {
     url,
     ecosystems: { docker: { default: "docker-official", registry } },
@@ -64,7 +64,7 @@ describe.skipIf(!token)("against a real JFrog Container Registry", () => {
   });
 
   it("setup docker writes a config.json whose login the registry accepts", async () => {
-    const paths = pkgPaths(join(mkdtempSync(join(tmpdir(), "hangar-jfrog-")), "pkg"));
+    const paths = pkgPaths(join(mkdtempSync(join(tmpdir(), "islet-jfrog-")), "pkg"));
     const [result] = await setup("docker", { config, paths, credentials, client, isRoot: false });
     expect(result).toMatchObject({ ok: true, message: `docker and podman log in to ${registry}; pull images as ${registry}/docker-official/<image>` });
     const auth = (JSON.parse(readFileSync(paths.dockerConfig, "utf8")) as { auths: Record<string, { auth: string }> }).auths[registry]!.auth;
@@ -79,7 +79,7 @@ describe.skipIf(!token)("against a real JFrog Container Registry", () => {
       const pull = (dir: string) => spawnSync("docker", ["pull", "-q", `${registry}/docker-official/busybox:1.36`], { env: { ...process.env, DOCKER_CONFIG: dir }, encoding: "utf8" });
       const pulled = pull(paths.docker);
       expect(pulled.status, pulled.stderr).toBe(0);
-      expect(pull(mkdtempSync(join(tmpdir(), "hangar-jfrog-empty-"))).status).not.toBe(0);
+      expect(pull(mkdtempSync(join(tmpdir(), "islet-jfrog-empty-"))).status).not.toBe(0);
     }
   });
 });

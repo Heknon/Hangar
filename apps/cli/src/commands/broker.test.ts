@@ -271,7 +271,7 @@ describe("signing in", () => {
     const whoami = await cli(["whoami"], { env });
     expect(whoami.out).toBe(`user      Alice (alice)\ninstance  ${host} (${broker.url})\nrunning   1 of 4\ntotal     2 of 20\n`);
     expect(JSON.parse((await cli(["whoami", "--json"], { env })).out)).toEqual({ id: "alice", name: "Alice", admin: false, via: "static-token" });
-    expect(broker.requests.find((r) => r.path === "/v1/hello")?.body).toMatchObject({ protocols: ["hangar/1"], client: { name: "hangar-cli" } });
+    expect(broker.requests.find((r) => r.path === "/v1/hello")?.body).toMatchObject({ protocols: ["hangar/1"], client: { name: "islet-cli" } });
   });
 
   it("reads the token from stdin and refuses a bad one without saving", async () => {
@@ -810,7 +810,7 @@ async function fakeOidc(options: { refreshOk?: boolean } = {}) {
     }
     const form = req.body as Record<string, string>;
     if (req.path === "/device") {
-      expect(form.client_id).toBe("hangar-cli");
+      expect(form.client_id).toBe("islet-cli");
       return sendJson(res, 200, { device_code: "dc-1", user_code: "ABCD-EFGH", verification_uri: `${base}/activate`, verification_uri_complete: `${base}/activate?code=ABCD-EFGH`, expires_in: 60, interval: 0 });
     }
     if (req.path === "/token" && form.grant_type === "urn:ietf:params:oauth:grant-type:device_code") {
@@ -834,7 +834,7 @@ async function fakeOidc(options: { refreshOk?: boolean } = {}) {
 describe("OIDC", () => {
   it("signs in with the device authorization grant", async () => {
     const oidc = await fakeOidc();
-    const broker = await fakeBroker({ auth: { kind: "oidc", issuer: oidc.url, clientId: "hangar-cli" }, tokens: [] });
+    const broker = await fakeBroker({ auth: { kind: "oidc", issuer: oidc.url, clientId: "islet-cli" }, tokens: [] });
     const realAdd = broker.tokens.add.bind(broker.tokens);
     // the broker accepts whatever the issuer minted
     const originalPush = oidc.issued.push.bind(oidc.issued);
@@ -848,7 +848,7 @@ describe("OIDC", () => {
     expect(login.code).toBe(0);
     expect(oidc.polls()).toBe(3);
     const entry = Object.values(loadConfig(env.ISLET_CONFIG).instances)[0]!;
-    expect(entry).toMatchObject({ url: broker.url, token: oidc.issued[0], refreshToken: "rt-1", issuer: oidc.url, clientId: "hangar-cli" });
+    expect(entry).toMatchObject({ url: broker.url, token: oidc.issued[0], refreshToken: "rt-1", issuer: oidc.url, clientId: "islet-cli" });
     expect(Date.parse(entry.expiresAt!)).toBeGreaterThan(Date.now() + 3500_000);
   });
 
@@ -862,7 +862,7 @@ describe("OIDC", () => {
     const env = { ISLET_CONFIG: join(tempDir(), "config.json") };
     saveConfig(env.ISLET_CONFIG, {
       current: "b",
-      instances: { b: { url: broker.url, token: "stale", refreshToken: "rt-1", expiresAt: new Date(Date.now() - 1000).toISOString(), issuer: oidc.url, clientId: "hangar-cli" } },
+      instances: { b: { url: broker.url, token: "stale", refreshToken: "rt-1", expiresAt: new Date(Date.now() - 1000).toISOString(), issuer: oidc.url, clientId: "islet-cli" } },
     });
     expect((await cli(["whoami", "--json"], { env })).code).toBe(0);
     const refreshed = loadConfig(env.ISLET_CONFIG).instances.b!;
@@ -879,7 +879,7 @@ describe("OIDC", () => {
 
   it("reports a revoked refresh token", async () => {
     const oidc = await fakeOidc({ refreshOk: false });
-    const broker = await fakeBroker({ auth: { kind: "oidc", issuer: oidc.url, clientId: "hangar-cli" }, tokens: [] });
+    const broker = await fakeBroker({ auth: { kind: "oidc", issuer: oidc.url, clientId: "islet-cli" }, tokens: [] });
     const env = { ISLET_CONFIG: join(tempDir(), "config.json") };
     // no issuer stored: the CLI rediscovers it from the broker's well-known document
     saveConfig(env.ISLET_CONFIG, { current: "b", instances: { b: { url: broker.url, token: "stale", refreshToken: "rt-x", expiresAt: "2000-01-01T00:00:00Z" } } });

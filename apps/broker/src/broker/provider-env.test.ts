@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
 import { providerClients } from "./broker.ts";
 
-const dir = mkdtempSync(join(tmpdir(), "hangar-test-provider-env-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-test-provider-env-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 /** A CLI provider that writes down the variables it was started with, then answers with an error. */

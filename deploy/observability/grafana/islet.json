@@ -1,9 +1,9 @@
 {
-  "title": "Hangar",
-  "uid": "hangar-overview",
-  "description": "Hangar broker, gateway and environments. Metrics: docs/architecture.md, Observability.",
+  "title": "Islet",
+  "uid": "islet-overview",
+  "description": "Islet broker, gateway and environments. Metrics: docs/architecture.md, Observability.",
   "tags": [
-    "hangar"
+    "islet"
   ],
   "timezone": "browser",
   "schemaVersion": 39,
@@ -30,7 +30,7 @@
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "query": "label_values(hangar_http_request_duration_seconds_count, job)",
+        "query": "label_values(islet_http_request_duration_seconds_count, job)",
         "refresh": 2,
         "includeAll": true,
         "multi": true,
@@ -88,7 +88,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(max by (provider) (hangar_environments{job=~\"$job\",state=\"ready\"}))",
+          "expr": "sum(max by (provider) (islet_environments{job=~\"$job\",state=\"ready\"}))",
           "refId": "A"
         }
       ]
@@ -129,7 +129,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(max by (provider) (hangar_environments{job=~\"$job\",state=\"failed\"}))",
+          "expr": "sum(max by (provider) (islet_environments{job=~\"$job\",state=\"failed\"}))",
           "refId": "A"
         }
       ]
@@ -170,7 +170,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(hangar_http_request_duration_seconds_count{job=~\"$job\"}[5m]))",
+          "expr": "sum(rate(islet_http_request_duration_seconds_count{job=~\"$job\"}[5m]))",
           "refId": "A"
         }
       ]
@@ -211,7 +211,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(hangar_http_request_duration_seconds_count{job=~\"$job\",status_class=\"5xx\"}[5m])) / clamp_min(sum(rate(hangar_http_request_duration_seconds_count{job=~\"$job\"}[5m])), 1e-9)",
+          "expr": "sum(rate(islet_http_request_duration_seconds_count{job=~\"$job\",status_class=\"5xx\"}[5m])) / clamp_min(sum(rate(islet_http_request_duration_seconds_count{job=~\"$job\"}[5m])), 1e-9)",
           "refId": "A"
         }
       ]
@@ -275,7 +275,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (method, route) (rate(hangar_http_request_duration_seconds_count{job=~\"$job\"}[5m]))",
+          "expr": "sum by (method, route) (rate(islet_http_request_duration_seconds_count{job=~\"$job\"}[5m]))",
           "legendFormat": "{{method}} {{route}}",
           "refId": "A"
         }
@@ -327,7 +327,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (code) (rate(hangar_http_request_duration_seconds_count{job=~\"$job\",code!=\"ok\"}[5m]))",
+          "expr": "sum by (code) (rate(islet_http_request_duration_seconds_count{job=~\"$job\",code!=\"ok\"}[5m]))",
           "legendFormat": "{{code}}",
           "refId": "A"
         }
@@ -379,7 +379,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, method, route) (rate(hangar_http_request_duration_seconds_bucket{job=~\"$job\",route!~\".*/events\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, method, route) (rate(islet_http_request_duration_seconds_bucket{job=~\"$job\",route!~\".*/events\"}[5m])))",
           "legendFormat": "{{method}} {{route}}",
           "refId": "A"
         }
@@ -431,7 +431,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, provider, verb) (rate(hangar_provider_request_duration_seconds_bucket{job=~\"$job\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, provider, verb) (rate(islet_provider_request_duration_seconds_bucket{job=~\"$job\"}[5m])))",
           "legendFormat": "{{provider}} {{verb}}",
           "refId": "A"
         }
@@ -483,7 +483,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (provider, verb, code) (rate(hangar_provider_request_duration_seconds_count{job=~\"$job\",code!=\"ok\"}[5m]))",
+          "expr": "sum by (provider, verb, code) (rate(islet_provider_request_duration_seconds_count{job=~\"$job\",code!=\"ok\"}[5m]))",
           "legendFormat": "{{provider}} {{verb}} {{code}}",
           "refId": "A"
         }
@@ -548,7 +548,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (state) (sum by (state, instance) (hangar_environments{job=~\"$job\"}))",
+          "expr": "max by (state) (sum by (state, instance) (islet_environments{job=~\"$job\"}))",
           "legendFormat": "{{state}}",
           "refId": "A"
         }
@@ -600,7 +600,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (provider) (sum by (provider, instance) (hangar_environments{job=~\"$job\",state!=\"paused\"}))",
+          "expr": "max by (provider) (sum by (provider, instance) (islet_environments{job=~\"$job\",state!=\"paused\"}))",
           "legendFormat": "{{provider}}",
           "refId": "A"
         }
@@ -652,7 +652,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.5, sum by (le, start) (rate(hangar_environment_ready_seconds_bucket{job=~\"$job\"}[30m])))",
+          "expr": "histogram_quantile(0.5, sum by (le, start) (rate(islet_environment_ready_seconds_bucket{job=~\"$job\"}[30m])))",
           "legendFormat": "p50 {{start}}",
           "refId": "A"
         },
@@ -661,7 +661,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.9, sum by (le, start) (rate(hangar_environment_ready_seconds_bucket{job=~\"$job\"}[30m])))",
+          "expr": "histogram_quantile(0.9, sum by (le, start) (rate(islet_environment_ready_seconds_bucket{job=~\"$job\"}[30m])))",
           "legendFormat": "p90 {{start}}",
           "refId": "B"
         }
@@ -713,7 +713,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.9, sum by (le, step) (rate(hangar_bootstrap_step_duration_seconds_bucket[30m])))",
+          "expr": "histogram_quantile(0.9, sum by (le, step) (rate(islet_bootstrap_step_duration_seconds_bucket[30m])))",
           "legendFormat": "{{step}}",
           "refId": "A"
         }
@@ -765,7 +765,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (problem, result) (increase(hangar_recovery_attempts_total{job=~\"$job\"}[15m]))",
+          "expr": "sum by (problem, result) (increase(islet_recovery_attempts_total{job=~\"$job\"}[15m]))",
           "legendFormat": "{{problem}} {{result}}",
           "refId": "A"
         }
@@ -817,7 +817,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (action) (increase(hangar_reaper_actions_total{job=~\"$job\"}[15m]))",
+          "expr": "sum by (action) (increase(islet_reaper_actions_total{job=~\"$job\"}[15m]))",
           "legendFormat": "{{action}}",
           "refId": "A"
         }
@@ -882,7 +882,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (kind, outcome) (rate(hangar_gateway_request_duration_seconds_count[5m]))",
+          "expr": "sum by (kind, outcome) (rate(islet_gateway_request_duration_seconds_count[5m]))",
           "legendFormat": "{{kind}} {{outcome}}",
           "refId": "A"
         }
@@ -934,7 +934,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(hangar_gateway_request_duration_seconds_bucket{outcome=\"ok\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(islet_gateway_request_duration_seconds_bucket{outcome=\"ok\"}[5m])))",
           "legendFormat": "{{kind}}",
           "refId": "A"
         }
@@ -986,7 +986,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(hangar_gateway_websockets)",
+          "expr": "sum(islet_gateway_websockets)",
           "legendFormat": "tunnels",
           "refId": "A"
         }
@@ -1038,7 +1038,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (direction) (rate(hangar_gateway_proxied_bytes_total[5m]))",
+          "expr": "sum by (direction) (rate(islet_gateway_proxied_bytes_total[5m]))",
           "legendFormat": "{{direction}}",
           "refId": "A"
         }
@@ -1103,7 +1103,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(hangar_snapshot_size_bytes_bucket{job=~\"$job\"}[1h])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(islet_snapshot_size_bytes_bucket{job=~\"$job\"}[1h])))",
           "legendFormat": "p50",
           "refId": "A"
         },
@@ -1112,7 +1112,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(hangar_snapshot_size_bytes_bucket{job=~\"$job\"}[1h])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(islet_snapshot_size_bytes_bucket{job=~\"$job\"}[1h])))",
           "legendFormat": "p95",
           "refId": "B"
         }
@@ -1164,7 +1164,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, result) (rate(hangar_snapshot_store_duration_seconds_bucket{job=~\"$job\"}[30m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, result) (rate(islet_snapshot_store_duration_seconds_bucket{job=~\"$job\"}[30m])))",
           "legendFormat": "p95 {{result}}",
           "refId": "A"
         }
@@ -1216,7 +1216,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (state) (sum by (state, instance) (hangar_zones{job=~\"$job\"}))",
+          "expr": "max by (state) (sum by (state, instance) (islet_zones{job=~\"$job\"}))",
           "legendFormat": "{{state}}",
           "refId": "A"
         }
@@ -1268,7 +1268,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.9, sum by (le, decision) (rate(hangar_zone_approval_wait_seconds_bucket{job=~\"$job\"}[1h])))",
+          "expr": "histogram_quantile(0.9, sum by (le, decision) (rate(islet_zone_approval_wait_seconds_bucket{job=~\"$job\"}[1h])))",
           "legendFormat": "{{decision}}",
           "refId": "A"
         }

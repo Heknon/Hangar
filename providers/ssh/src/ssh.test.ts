@@ -147,7 +147,7 @@ describe("config", () => {
   });
 
   it("reads a YAML file and lets flags and env override it", () => {
-    const dir = mkdtempSync(join(tmpdir(), "hangar-test-ssh-cfg-"));
+    const dir = mkdtempSync(join(tmpdir(), "islet-test-ssh-cfg-"));
     try {
       const file = join(dir, "ssh.yaml");
       writeFileSync(file, "hosts:\n  - { name: a, address: 10.0.0.1, user: hangar, publishHost: 10.0.0.1, bin: docker, maxEnvs: 3 }\nbundleDir: /opt/b\nknownHostsFile: /kh\n");
@@ -271,7 +271,7 @@ describe("ssh provider over fake hosts", () => {
   });
 
   describe("with an ssh user CA", () => {
-    const dir = mkdtempSync(join(tmpdir(), "hangar-test-ssh-ca-"));
+    const dir = mkdtempSync(join(tmpdir(), "islet-test-ssh-ca-"));
     const caKey = join(dir, "ca");
     execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", caKey]);
     afterAll(() => rmSync(dir, { recursive: true, force: true }));

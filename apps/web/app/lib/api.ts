@@ -263,7 +263,7 @@ export function createClient(options: ClientOptions = {}) {
     me: () => call("GET", "/v1/me", { schema: Me }),
     hello: (runtimes: string[] = []) =>
       call("POST", "/v1/hello", {
-        body: { client: { name: "hangar-console", version: "0.1.0" }, protocols: ["hangar/1"], runtimes },
+        body: { client: { name: "islet-console", version: "0.1.0" }, protocols: ["hangar/1"], runtimes },
         schema: HelloResponse,
       }),
 

@@ -51,7 +51,7 @@ export class ZoneUsageError extends Error {
 }
 
 function access(): Access {
-  const file = process.env.ISLET_ACCESS_FILE ?? "/run/hangar/hangar-access.json";
+  const file = process.env.ISLET_ACCESS_FILE ?? "/run/islet/islet-access.json";
   try {
     return JSON.parse(readFileSync(file, "utf8")) as Access;
   } catch {

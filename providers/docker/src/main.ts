@@ -9,7 +9,7 @@ export async function main(argv: string[]): Promise<void> {
   if (serve) {
     if (!serve.token) throw new Error("--serve needs --token (or ISLET_DOCKER_TOKEN)");
     await serveProvider(provider, serve.port, { token: serve.token }, serve.host);
-    createLogger({ service: "hangar-provider-docker" }).info("Listening", { url: `http://${serve.host}:${serve.port}` });
+    createLogger({ service: "islet-provider-docker" }).info("Listening", { url: `http://${serve.host}:${serve.port}` });
   } else {
     await runCli(provider, positionals);
   }

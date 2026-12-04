@@ -67,7 +67,7 @@ export interface FakeHcloud {
   swapHostKey: boolean;
   /** Set: Hetzner's error messages repeat this (what the provider must never relay). */
   errorEcho?: string | undefined;
-  /** Set: every hangar-docker command on a server fails, printing this (the leak test's echo of a secret). */
+  /** Set: every islet-docker command on a server fails, printing this (the leak test's echo of a secret). */
   refuse(text: string | undefined): void;
   /** Where the fake docker keeps a server's inputs (tests read the secrets there). */
   inputsOf(serverId: number): string[];
@@ -197,8 +197,8 @@ export async function startFakeHcloud(options: FakeHcloudOptions = {}): Promise<
     writeFileSync(join(sshd, "ssh_host_ed25519_key.pub"), `${host.publicKey}\n`);
     writeFileSync(join(s.dir, "auth"), s.sshKeys.map((id) => `${sshKeys.get(id)?.public_key ?? ""}\n`).join(""), { mode: 0o600 });
     // The engine: this machine's docker, or the fake CLI; rootless Podman's wrapper is for real servers.
-    writeFileSync(join(bin, "hangar-docker"), realDocker ? `#!/bin/sh\nexec docker "$@"\n` : `#!/bin/sh\nexec "${process.execPath}" "${fakeDockerCli}" "$@"\n`);
-    chmodSync(join(bin, "hangar-docker"), 0o755);
+    writeFileSync(join(bin, "islet-docker"), realDocker ? `#!/bin/sh\nexec docker "$@"\n` : `#!/bin/sh\nexec "${process.execPath}" "${fakeDockerCli}" "$@"\n`);
+    chmodSync(join(bin, "islet-docker"), 0o755);
     const at = s.userData.indexOf(HELPERS_MARK);
     // A server with no helpers (the NAT server): nothing of Hangar's runs there.
     if (at < 0) {
@@ -214,9 +214,9 @@ export async function startFakeHcloud(options: FakeHcloudOptions = {}): Promise<
     s.booted = true;
   };
   const containersOf = (s: FakeServer, action: "stop" | "remove") => {
-    const env = s.server.labels["hangar-env"];
+    const env = s.server.labels["islet-env"];
     if (realDocker) {
-      const prefix = `${s.server.labels["hangar-provider"]}-`;
+      const prefix = `${s.server.labels["islet-provider"]}-`;
       const names = spawnSync("docker", ["ps", "-a", "--format", "{{.ID}} {{.Names}}"], { encoding: "utf8" })
         .stdout.split("\n")
         .map((line) => line.split(" "))

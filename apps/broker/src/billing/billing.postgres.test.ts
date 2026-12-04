@@ -11,7 +11,7 @@ import { acme, cleanup, DAY, raceDeleteAndPay, setup } from "./testing.ts";
  * subscription event nor moved on by a later failure.
  */
 
-const NAME = `hangar-test-billing-pg-${process.pid}`;
+const NAME = `islet-test-billing-pg-${process.pid}`;
 const dockerOk = spawnSync("docker", ["info"], { encoding: "utf8" }).status === 0;
 if (!dockerOk) console.warn("billing.postgres.test.ts: Docker is unavailable, skipping the concurrent webhook tests on a real Postgres");
 

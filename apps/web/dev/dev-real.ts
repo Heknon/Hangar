@@ -61,11 +61,11 @@ if (process.env.ISLET_DEV_KUBECONFIG) {
       kubernetesProvider({
         config: {
           kubeconfig: process.env.ISLET_DEV_KUBECONFIG,
-          namespace: process.env.ISLET_DEV_NAMESPACE ?? "hangar-test",
-          bundleImage: "hangar-bundle:dev",
+          namespace: process.env.ISLET_DEV_NAMESPACE ?? "islet-test",
+          bundleImage: "islet-bundle:dev",
           networkProfiles: { open: { egress: ["0.0.0.0/0"] } },
           defaultNetworkProfile: "open",
-          gateway: { podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
+          gateway: { podSelector: { "app.kubernetes.io/name": "islet-gateway" } },
         },
       }),
     ),
@@ -75,7 +75,7 @@ if (process.env.ISLET_DEV_KUBECONFIG) {
 
 // With ISLET_DEV_DOCKER=1, a real Docker provider too: real environments and real compose zones.
 if (process.env.ISLET_DEV_DOCKER) {
-  providers.docker = capture(inProcessClient(dockerProvider({ namePrefix: "hangar-dev", bundleImage: "hangar-bundle:dev", networks: { restricted: "bridge" } }, { logger: silentLogger })), false);
+  providers.docker = capture(inProcessClient(dockerProvider({ namePrefix: "islet-dev", bundleImage: "islet-bundle:dev", networks: { restricted: "bridge" } }, { logger: silentLogger })), false);
 }
 
 const policy = Policy.parse({
@@ -120,7 +120,7 @@ const config = testConfig(tempDir(), { ...(existsSync(bundleManifest) ? { bundle
 // With ISLET_DEV_USER_PROVIDERS=1, users can add their own clusters (Providers): a cluster's probe shows there.
 // With ISLET_DEV_BILLING=beta or =paddle, cloud mode: the free beta, or payments against the fake of Paddle's API.
 const paddle = await billingConfig(config, port);
-if (process.env.ISLET_DEV_USER_PROVIDERS) config.userProviders = { ...config.userProviders, enabled: true, bundleImage: "hangar-bundle:dev" };
+if (process.env.ISLET_DEV_USER_PROVIDERS) config.userProviders = { ...config.userProviders, enabled: true, bundleImage: "islet-bundle:dev" };
 // Webhooks go to a receiver on this machine (below): one path takes them, the other answers 503.
 config.webhooks = { ...config.webhooks, allowPrivate: ["127.0.0.1/32"] };
 // With ISLET_DEV_HOSTED=1, the hosted service's snapshot store: a quota of 500 kB, which the seeded snapshots pass 80% of.

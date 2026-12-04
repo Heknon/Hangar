@@ -14,7 +14,7 @@ export const DevpodConfig = z.strictObject({
   provider: z.string().min(1),
   providerOptions: z.record(z.string(), z.string()).default({}),
   /**
-   * The bundle as a Dev Container Feature: an OCI ref (registry.internal/hangar/features/hangar-agents:0.1)
+   * The bundle as a Dev Container Feature: an OCI ref (registry.internal/hangar/features/islet-agents:0.1)
    * or a local directory, copied next to the generated devcontainer.json.
    */
   bundleFeature: z.string().min(1),

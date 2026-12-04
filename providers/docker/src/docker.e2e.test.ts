@@ -14,7 +14,7 @@ if (!dockerAvailable) console.warn("skipping docker provider e2e tests: `docker 
 
 const IMAGE = "mirror.gcr.io/library/busybox";
 const bundleDir = join(import.meta.dirname, "..", "test", "fixture-bundle");
-const prefix = `hangar-test-docker-${randomBytes(3).toString("hex")}`;
+const prefix = `islet-test-docker-${randomBytes(3).toString("hex")}`;
 const { spec } = resolveSpec({ defaults: { image: IMAGE } });
 const runtimes = [{ name: "echo" }];
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
@@ -62,8 +62,8 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", () => {
     const name = `${prefix}-${envId}`;
     await waitForState(client, envId, ["ready"], { timeoutMs: 30_000 });
     expect(docker("inspect", name)).not.toContain("sk-e2e-never-in-labels");
-    expect(docker("exec", name, "cat", "/run/hangar/secrets/inputs")).toContain("sk-e2e-never-in-labels");
-    expect(docker("exec", name, "stat", "-c", "%a", "/run/hangar/secrets/inputs")).toBe("400");
+    expect(docker("exec", name, "cat", "/run/islet/secrets/inputs")).toContain("sk-e2e-never-in-labels");
+    expect(docker("exec", name, "stat", "-c", "%a", "/run/islet/secrets/inputs")).toBe("400");
 
     docker("exec", name, "sh", "-c", "echo persisted > /workspace/file.txt && echo home > /root/file.txt");
     await client.call("pause", { envId });
@@ -72,7 +72,7 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", () => {
     await client.call("resume", { envId, secrets: { "llm-key": "sk-e2e-never-in-labels" } });
     await waitForState(client, envId, ["ready"], { timeoutMs: 30_000 });
     expect(docker("exec", name, "cat", "/workspace/file.txt", "/root/file.txt")).toBe("persisted\nhome");
-    expect(docker("exec", name, "ls", "/run/hangar")).not.toContain("file.txt");
+    expect(docker("exec", name, "ls", "/run/islet")).not.toContain("file.txt");
 
     await client.call("delete", { envId, keepDisk: true });
     expect(docker("volume", "ls", "-q", "--filter", `name=${name}`)).toContain(`${name}-workspace`);
@@ -126,7 +126,7 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", () => {
 
   it("copies a bundle image into a shared volume once", async () => {
     const bundleImage = `${prefix}-bundle:1`;
-    execFileSync("docker", ["build", "-q", "-t", bundleImage, "-f", "-", bundleDir], { input: `FROM ${IMAGE}\nCOPY . /opt/hangar\n` });
+    execFileSync("docker", ["build", "-q", "-t", bundleImage, "-f", "-", bundleDir], { input: `FROM ${IMAGE}\nCOPY . /opt/islet\n` });
     const client = inProcessClient(dockerProvider({ bundleImage, namePrefix: prefix }, { logger }));
     const { envId } = await client.call("create", request());
     await waitForState(client, envId, ["ready"], { timeoutMs: 30_000 });

@@ -9,7 +9,7 @@ const ENTRY = "apps/cli/src/environment-bin.ts";
 
 /** A checkout whose program imports a core module, with a dist built from it. */
 async function tree() {
-  const root = mkdtempSync(join(tmpdir(), "hangar-source-"));
+  const root = mkdtempSync(join(tmpdir(), "islet-source-"));
   const write = (path: string, text: string) => (mkdirSync(join(root, path, ".."), { recursive: true }), writeFileSync(join(root, path), text));
   write(ENTRY, 'import { two } from "../../../packages/core/src/two.ts";\nconsole.log(two);\n');
   write("packages/core/src/two.ts", "export const two = 2;\n");
@@ -20,7 +20,7 @@ async function tree() {
   git("init", "-q");
   git("add", "-A");
   git("commit", "-qm", "sources");
-  const bundle = join(root, "dist/opt/hangar");
+  const bundle = join(root, "dist/opt/islet");
   mkdirSync(join(bundle, "runtimes", "echo"), { recursive: true });
   writeFileSync(join(bundle, "runtimes", "echo", "runtime.json"), "{}\n");
   writeFileSync(join(bundle, "source.txt"), `${await sourceDigest(root, ENTRY)}\n{"agents":[]}\n`);
@@ -44,7 +44,7 @@ describe("a stale bundle", () => {
     // Bun's metafile names inputs relative to the working directory; a checkout deep under /tmp (a worktree in a
     // scratch directory) made them resolve, against the tree, to files that do not exist, so no change counted.
     const { root, bundle, write } = await tree();
-    const deep = join(mkdtempSync(join(tmpdir(), "hangar-source-cwd-")), "a", "b", "c", "d", "e", "f");
+    const deep = join(mkdtempSync(join(tmpdir(), "islet-source-cwd-")), "a", "b", "c", "d", "e", "f");
     mkdirSync(deep, { recursive: true });
     const was = process.cwd();
     process.chdir(deep);
@@ -73,7 +73,7 @@ describe("a stale bundle", () => {
 
   it("is stale when it records no source at all (built before the check)", async () => {
     const { root } = await tree();
-    const old = join(root, "old/opt/hangar");
+    const old = join(root, "old/opt/islet");
     mkdirSync(old, { recursive: true });
     expect(await staleBundle(old, root, {}, ENTRY)).toMatch(/records no source digest .*rebuild the bundle/);
   });

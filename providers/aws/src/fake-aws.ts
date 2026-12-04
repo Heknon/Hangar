@@ -17,7 +17,7 @@ import { helpersScript } from "./scripts.ts";
  * Quotas in AWS's wire shapes, and checks every request's SigV4 signature as AWS does.
  *
  * Its instances are directories: a launch runs the real user data's helper part (scripts.ts) there, so SSM
- * commands run the real hangar-ssm-exec and hangar-disk, with openssl and python3, against the instance's own
+ * commands run the real islet-ssm-exec and islet-disk, with openssl and python3, against the instance's own
  * key. The container engine is the fake docker CLI (@islet/vm/testing) or, with `docker: "real"`, the machine's
  * Docker daemon. Volumes and snapshots are directories too, so a fork or a restore carries files.
  */
@@ -150,10 +150,10 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
   const region = options.region ?? "eu-central-1";
   const account = "123456789012";
   const credentials = { accessKeyId: options.accessKeyId ?? "AKIAFAKEBASE00000001", secretAccessKey: options.secretAccessKey ?? "fake-base-secret-key-0123456789abcdef" };
-  const roleArn = options.roleArn ?? `arn:aws:iam::${account}:role/hangar`;
+  const roleArn = options.roleArn ?? `arn:aws:iam::${account}:role/islet`;
   const externalId = options.externalId ?? "fake-external-id-0123456789";
   const stepMs = options.stepMs ?? 30;
-  const root = mkdtempSync(join(tmpdir(), "hangar-fake-aws-"));
+  const root = mkdtempSync(join(tmpdir(), "islet-fake-aws-"));
   mkdirSync(join(root, "volumes"));
   mkdirSync(join(root, "snapshots"));
   const secrets = new Map<string, string>([[credentials.accessKeyId, credentials.secretAccessKey]]);
@@ -194,15 +194,15 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
     const done = spawnSync("sh", ["-c", helpersScript()], { env: { ...process.env, ISLET_BIN: bin, ISLET_STATE: state }, encoding: "utf8" });
     if (done.status !== 0) throw new Error(`the fake instance's user data failed: ${done.stderr}`);
     // The engine: the machine's docker, or the fake CLI; rootless Podman's wrapper is for real instances.
-    writeFileSync(join(bin, "hangar-docker"), realDocker ? `#!/bin/sh\nexec docker "$@"\n` : `#!/bin/sh\nexec "${process.execPath}" "${fakeDockerCli}" "$@"\n`);
-    chmodSync(join(bin, "hangar-docker"), 0o755);
+    writeFileSync(join(bin, "islet-docker"), realDocker ? `#!/bin/sh\nexec docker "$@"\n` : `#!/bin/sh\nexec "${process.execPath}" "${fakeDockerCli}" "$@"\n`);
+    chmodSync(join(bin, "islet-docker"), 0o755);
   };
   const containersOf = (instance: FakeInstance, action: "stop" | "remove") => {
-    const env = instance.tags["hangar-env"];
+    const env = instance.tags["islet-env"];
     if (realDocker) {
       // Only this provider's containers (its name prefix): another provider on the same Docker host (a move's
       // target) may run a container for the same envId.
-      const prefix = `${instance.tags["hangar-provider"]}-`;
+      const prefix = `${instance.tags["islet-provider"]}-`;
       const names = spawnSync("docker", ["ps", "-a", "--format", "{{.ID}} {{.Names}}"], { encoding: "utf8" })
         .stdout.split("\n")
         .map((line) => line.split(" "))
@@ -271,7 +271,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
         if (!az) throw new AwsFault("InvalidSubnetID.NotFound");
         if (fake.noCapacityIn.has(az)) throw new AwsFault("InsufficientInstanceCapacity", 500);
         const tags = tagsFrom(p, "instance");
-        if (tags["hangar-managed"] !== "true") throw new AwsFault("UnauthorizedOperation", 403);
+        if (tags["islet-managed"] !== "true") throw new AwsFault("UnauthorizedOperation", 403);
         const instanceId = id("i");
         const instance: FakeInstance = {
           instanceId,
@@ -309,7 +309,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
         for (const instanceId of indexed(p, "InstanceId")) {
           const instance = instances.get(instanceId);
           if (!instance) throw new AwsFault("InvalidInstanceID.NotFound");
-          if (instance.tags["hangar-managed"] !== "true") throw new AwsFault("UnauthorizedOperation", 403);
+          if (instance.tags["islet-managed"] !== "true") throw new AwsFault("UnauthorizedOperation", 403);
           if (action === "TerminateInstances") {
             if (!["terminated", "shutting-down"].includes(instance.state)) end(instance, "Client.UserInitiatedShutdown");
           } else if (action === "StopInstances") {
@@ -335,7 +335,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
       }
       case "CreateVolume": {
         const tags = tagsFrom(p, "volume");
-        if (tags["hangar-managed"] !== "true") throw new AwsFault("UnauthorizedOperation", 403);
+        if (tags["islet-managed"] !== "true") throw new AwsFault("UnauthorizedOperation", 403);
         if (p.get("Encrypted") !== "true") throw new AwsFault("FakeRefusesUnencryptedVolume");
         const token = p.get("ClientToken");
         const prior = token ? tokens.get(token) : undefined;
@@ -379,7 +379,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
       case "DeleteVolume": {
         const volume = volumes.get(p.get("VolumeId")!);
         if (!volume) throw new AwsFault("InvalidVolume.NotFound");
-        if (volume.tags["hangar-managed"] !== "true") throw new AwsFault("UnauthorizedOperation", 403);
+        if (volume.tags["islet-managed"] !== "true") throw new AwsFault("UnauthorizedOperation", 403);
         if (volume.state !== "available") throw new AwsFault("VolumeInUse");
         volumes.delete(volume.volumeId);
         rmSync(join(root, "volumes", volume.volumeId), { recursive: true, force: true });
@@ -389,7 +389,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
         const volume = volumes.get(p.get("VolumeId")!);
         if (!volume) throw new AwsFault("InvalidVolume.NotFound");
         const tags = tagsFrom(p, "snapshot");
-        if (tags["hangar-managed"] !== "true") throw new AwsFault("UnauthorizedOperation", 403);
+        if (tags["islet-managed"] !== "true") throw new AwsFault("UnauthorizedOperation", 403);
         const snapshot: FakeSnapshot = { snapshotId: id("snap"), state: "pending", volumeId: volume.volumeId, size: volume.size, tags, startTime: new Date().toISOString() };
         snapshots.set(snapshot.snapshotId, snapshot);
         cpSync(join(root, "volumes", volume.volumeId), join(root, "snapshots", snapshot.snapshotId), { recursive: true });
@@ -456,7 +456,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
       const expires = new Date(Date.now() + 3600_000).toISOString();
       return `<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>${key}</AccessKeyId><SecretAccessKey>${secret}</SecretAccessKey><SessionToken>fake-session-${key}</SessionToken><Expiration>${expires}</Expiration></Credentials><AssumedRoleUser><Arn>${roleArn.replace(":role/", ":assumed-role/")}/hangar</Arn></AssumedRoleUser></AssumeRoleResult></AssumeRoleResponse>`;
     }
-    if (action === "GetCallerIdentity") return `<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:iam::${account}:user/hangar-broker</Arn><Account>${account}</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`;
+    if (action === "GetCallerIdentity") return `<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:iam::${account}:user/islet-broker</Arn><Account>${account}</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`;
     throw new AwsFault("InvalidAction");
   };
 
@@ -480,7 +480,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
     const invocation: Invocation = { status: "InProgress", stdout: "", stderr: "" };
     invocations.set(`${commandId} ${instance.instanceId}`, invocation);
     commands.push(line);
-    if (fake.instanceRefuses !== undefined && line.startsWith("hangar-ssm-exec ") && !line.includes("--pubkey")) {
+    if (fake.instanceRefuses !== undefined && line.startsWith("islet-ssm-exec ") && !line.includes("--pubkey")) {
       Object.assign(invocation, { status: "Failed", stdout: `HANGAR1 ERR ${fake.instanceRefuses}\n` });
       return commandId;
     }
@@ -506,7 +506,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
         const [instanceId] = body.InstanceIds as string[];
         const instance = instances.get(instanceId!);
         if (!instance || !instance.online) throw new AwsFault("InvalidInstanceId");
-        if (instance.tags["hangar-managed"] !== "true") throw new AwsFault("AccessDeniedException");
+        if (instance.tags["islet-managed"] !== "true") throw new AwsFault("AccessDeniedException");
         const line = ((body.Parameters as { commands: string[] }).commands ?? []).join("\n");
         if (line.length > 64_000) throw new AwsFault("FakeCommandTooLarge");
         return { Command: { CommandId: runCommand(instance, line), Status: "Pending" } };

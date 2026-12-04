@@ -174,7 +174,7 @@ describe("scrubText", () => {
 
   it("matches short names in their own case only, finds them after an encoded slash, and leaves a log line's fixed sentence alone", () => {
     const lines: string[] = [];
-    const logger = createLogger({ service: "hangar-test", write: (line) => lines.push(line) });
+    const logger = createLogger({ service: "islet-test", write: (line) => lines.push(line) });
     /** As the broker registers a name: as an environment name, and (four characters or more) as personal. */
     const register = (names: string[]) => (addEnvironmentNames(names), addPersonal(names));
     // A short name is matched in its own case only (lowercase): "API error" is not the environment api.
@@ -309,7 +309,7 @@ describe("scrubText", () => {
   });
 
   it("keeps ordinary diagnostics readable", () => {
-    for (const text of ["user providers are off", "the user has no token", "pulled alpine@sha256:abcdef", "installed typescript@5.4.2", "/opt/hangar/lib/init.mjs: exit 1"]) expect(scrubText(text), text).toBe(text);
+    for (const text of ["user providers are off", "the user has no token", "pulled alpine@sha256:abcdef", "installed typescript@5.4.2", "/opt/islet/lib/init.mjs: exit 1"]) expect(scrubText(text), text).toBe(text);
   });
 
   it("matches a call's names whatever separates their words", async () => {

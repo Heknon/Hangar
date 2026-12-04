@@ -1,20 +1,20 @@
 # @islet/provider-docker
 
 Runs Hangar environments as local Docker or rootless Podman containers, for laptop testing and CI.
-All state lives in Docker (container labels, named volumes and `/run/hangar/bootstrap.json`), so the
+All state lives in Docker (container labels, named volumes and `/run/islet/bootstrap.json`), so the
 provider process is stateless. Every docker invocation goes through an injectable `Runner`. The ssh
 provider reuses this backend with a runner that runs `ssh host docker ...`.
 
 ```sh
-ISLET_DOCKER_BUNDLE_DIR=/opt/hangar-bundle hangar provider serve docker status < request.json
-hangar provider serve docker --bundle-image ghcr.io/acme/hangar-bundle:1 --serve 7400 --token "$TOKEN"
+ISLET_DOCKER_BUNDLE_DIR=/opt/islet-bundle hangar provider serve docker status < request.json
+hangar provider serve docker --bundle-image ghcr.io/acme/islet-bundle:1 --serve 7400 --token "$TOKEN"
 ```
 
 | Flag | Env | Default | |
 | --- | --- | --- | --- |
 | `--bin` | `ISLET_DOCKER_BIN` | `docker` | or `podman` |
-| `--bundle-dir` | `ISLET_DOCKER_BUNDLE_DIR` | | directory on the docker host, bind-mounted read-only at `/opt/hangar` |
-| `--bundle-image` | `ISLET_DOCKER_BUNDLE_IMAGE` | | image with the bundle at `/opt/hangar` (needs `sh` and `cp`), copied once into a shared volume |
+| `--bundle-dir` | `ISLET_DOCKER_BUNDLE_DIR` | | directory on the docker host, bind-mounted read-only at `/opt/islet` |
+| `--bundle-image` | `ISLET_DOCKER_BUNDLE_IMAGE` | | image with the bundle at `/opt/islet` (needs `sh` and `cp`), copied once into a shared volume |
 | `--publish-host` | `ISLET_DOCKER_PUBLISH_HOST` | `127.0.0.1` | interface runtime ports are published on; also the host in `connect` URLs |
 | `--networks` | `ISLET_DOCKER_NETWORKS` | `{}` | JSON map: network profile → docker network (`none`, or a name created on demand). `host` is refused: it publishes no ports, and every environment runs the control runtime, which needs one |
 | `--pull-policy` | `ISLET_DOCKER_PULL_POLICY` | `missing` | `missing`, `always` or `never` |

@@ -7,7 +7,7 @@ import { createLogger } from "@islet/telemetry";
 import { guardProcess, startGateway } from "./server.ts";
 import { GATEWAY_SECRET, TOKENS, testBroker } from "./testkit.ts";
 
-const logger = createLogger({ service: "hangar-broker" });
+const logger = createLogger({ service: "islet-broker" });
 guardProcess(logger);
 if (process.argv[2] === "throw") {
   // An exception in an event handler and a rejection nobody handles: the process logs both and goes on.
@@ -27,6 +27,6 @@ const gateway = await startGateway(
     gateway: { brokerUrl: broker.url, listen: { host: "127.0.0.1", port: 0 }, hostSuffix: "gw.test", idleTimeoutMinutes: 60, activityIntervalSeconds: 30 },
     telemetry: { hashKey: "a-hash-key-of-sixteen", metrics: {} },
   },
-  { logger: createLogger({ service: "hangar-gateway" }) },
+  { logger: createLogger({ service: "islet-gateway" }) },
 );
 process.stdout.write(`BROKER ${broker.url}\nGATEWAY ${gateway.url}\n`);

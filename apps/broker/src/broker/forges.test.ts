@@ -364,11 +364,11 @@ describe("environment forge tokens", () => {
     const clone = async (requestId: string, url: string) => {
       await t.alice("POST", "/v1/environments", { requestId, repo: { url } });
       const request = t.provider.calls.filter((c) => c.verb === "create").at(-1)!.request as VerbRequest<"create">;
-      return { git: request.git, value: request.secrets?.["hangar-git"] };
+      return { git: request.git, value: request.secrets?.["islet-git"] };
     };
-    expect(await clone("c1", "https://gitlab.test/a/b.git")).toEqual({ git: { username: "oauth2", secret: "hangar-git" }, value: "gitlab-access-1" });
-    expect(await clone("c2", "https://github.test/a/b.git")).toEqual({ git: { username: "x-access-token", secret: "hangar-git" }, value: "pat-alice-gh" });
-    expect(await clone("c3", "https://other.test/a/b.git")).toEqual({ git: { username: "oauth2", secret: "hangar-git" }, value: "other-credential" });
+    expect(await clone("c1", "https://gitlab.test/a/b.git")).toEqual({ git: { username: "oauth2", secret: "islet-git" }, value: "gitlab-access-1" });
+    expect(await clone("c2", "https://github.test/a/b.git")).toEqual({ git: { username: "x-access-token", secret: "islet-git" }, value: "pat-alice-gh" });
+    expect(await clone("c3", "https://other.test/a/b.git")).toEqual({ git: { username: "oauth2", secret: "islet-git" }, value: "other-credential" });
     expect(t.repoReader.credentials).toEqual(["gitlab-access-1", "pat-alice-gh", "other-credential"]);
   });
 });

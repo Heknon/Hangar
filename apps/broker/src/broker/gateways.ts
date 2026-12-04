@@ -13,7 +13,7 @@ import { allowList, checkedGet, OutboundRefused } from "./outbound.ts";
 /** What a registered gateway's activity token starts with, so it is never taken for a user's API token. */
 export const GATEWAY_TOKEN_PREFIX = "hgw_";
 /** The audience of the broker's check token: never an envId, so it opens no environment. */
-export const CHECK_AUDIENCE = "hangar-gateway-check";
+export const CHECK_AUDIENCE = "islet-gateway-check";
 /** Where a gateway answers the broker's check. */
 export const CHECK_PATH = "/.hangar/check";
 

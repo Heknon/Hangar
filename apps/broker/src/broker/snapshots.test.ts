@@ -305,7 +305,7 @@ describe("snapshots", () => {
     const t = await setup();
     const env = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", runtimes: ["echo"] })).body;
     const access = { url: t.url, token: creates(t).at(-1)!.hangar!.token };
-    const home = mkdtempSync(join(tmpdir(), "hangar-e2e-home-"));
+    const home = mkdtempSync(join(tmpdir(), "islet-e2e-home-"));
     mkdirSync(join(home, ".t3"));
     writeFileSync(join(home, ".t3", "state.db"), "thread history");
     const { archive } = await takeSnapshot({ envId: env.envId, home, paths: ["~/.t3"], maxSize: "1mb", scratch: join(home, ".scratch") });
@@ -316,7 +316,7 @@ describe("snapshots", () => {
     const next = { url: t.url, token: creates(t).at(-1)!.hangar!.token };
     const downloaded = await downloadSnapshot(next);
     expect(downloaded).toEqual(archive);
-    const fresh = mkdtempSync(join(tmpdir(), "hangar-e2e-fresh-"));
+    const fresh = mkdtempSync(join(tmpdir(), "islet-e2e-fresh-"));
     expect(await applySnapshot(downloaded!, { home: fresh, paths: ["~/.t3"], scratch: join(fresh, ".scratch"), log: () => {} })).toEqual({ paths: ["~/.t3"], wip: false });
     expect(readFileSync(join(fresh, ".t3", "state.db"), "utf8")).toBe("thread history");
     expect(resumed.envId).not.toBe(env.envId);

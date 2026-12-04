@@ -23,7 +23,7 @@ function installContext(): void {
 installContext();
 
 export interface TracingOptions {
-  /** `service.name`: `hangar-broker`, `hangar-gateway`, `hangar-provider-<name>`, `hangar-bundle`. */
+  /** `service.name`: `islet-broker`, `islet-gateway`, `islet-provider-<name>`, `islet-bundle`. */
   service: string;
   version?: string;
   /** The OTLP/HTTP base URL (http or https); defaults to OTEL_EXPORTER_OTLP_ENDPOINT. Unset: tracing does nothing. */

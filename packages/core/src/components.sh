@@ -1,11 +1,11 @@
-# hangar-components: which bundle components the environment image already provides.
+# islet-components: which bundle components the environment image already provides.
 #   detect <out|-> <name>=<command>...  "<name> <version|-> <path|->" for each; the login shell's PATH counts, the bundle's dirs do not
 #   copy <bundle> <dst> <name>[=image|=bundle]...
 #                                       the bundle's core, then each named component the image lacks (per
 #                                       <dst>/.image). A bundle image is per platform, so its core carries
 #                                       one program: nothing here asks uname, which lies under emulation.
 set -f
-home=${ISLET_HOME:-/opt/hangar}
+home=${ISLET_HOME:-/opt/islet}
 
 vge() {
   a=${1%%[-+]*} b=${2%%[-+]*}
@@ -122,5 +122,5 @@ shift
 case $command in
   detect) detect "$@" ;;
   copy) copy "$@" ;;
-  *) echo "usage: hangar-components detect|copy ..." >&2; exit 2 ;;
+  *) echo "usage: islet-components detect|copy ..." >&2; exit 2 ;;
 esac

@@ -14,7 +14,7 @@ export const statusClass = (status: number) => `${Math.floor(status / 100)}xx`;
  * provider, state, code); never a user, an environment id, an address or a name.
  */
 export function brokerMetrics(options: { env?: NodeJS.ProcessEnv; db: Db }) {
-  const metrics = createMetrics({ service: "hangar-broker", ...(options.env ? { env: options.env } : {}) });
+  const metrics = createMetrics({ service: "islet-broker", ...(options.env ? { env: options.env } : {}) });
   const m = {
     metrics,
     httpDuration: metrics.histogram("hangar_http_request_duration_seconds", "API request latency by route template, method, status class and error code", { unit: "s", buckets: SECONDS_BUCKETS }),
@@ -68,7 +68,7 @@ export type BrokerMetrics = ReturnType<typeof brokerMetrics>;
 
 /** The gateway's metrics: proxied latency, open tunnels and bytes, by bounded labels only. */
 export function gatewayMetrics(env?: NodeJS.ProcessEnv) {
-  const metrics: Metrics = createMetrics({ service: "hangar-gateway", ...(env ? { env } : {}) });
+  const metrics: Metrics = createMetrics({ service: "islet-gateway", ...(env ? { env } : {}) });
   return {
     metrics,
     requestDuration: metrics.histogram("hangar_gateway_request_duration_seconds", "Gateway latency until the upstream answers (HTTP) or the tunnel is up (WebSocket), by kind and outcome", { unit: "s", buckets: SECONDS_BUCKETS }),

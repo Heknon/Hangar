@@ -87,20 +87,20 @@ async function serverStart(argv: string[], ctx: Ctx): Promise<number> {
   if (!values.config) throw new UsageError("missing --config <broker.yaml> (or --local, to run Hangar on this machine)", serverStartUsage);
   const { defaultUiDir, guardProcess, loadBrokerConfig, startBroker, startGateway } = await import("@islet/broker");
   const { createLogger, initTracing } = await import("@islet/telemetry");
-  guardProcess(createLogger({ service: "hangar-broker" }));
+  guardProcess(createLogger({ service: "islet-broker" }));
   const loaded = loadBrokerConfig(resolve(ctx.cwd, values.config));
   // The compiled binary carries the console: written out under dataDir, unless broker.yaml names one.
   const ui = loaded.ui.dir ?? defaultUiDir() ?? (await embeddedConsoleDir(loaded.dataDir));
   const config = { ...loaded, ...(ui ? { ui: { dir: ui } } : {}), providers: selfProviders(loaded.providers), zoneProviders: selfProviders(loaded.zoneProviders) };
   // Exports only when OTEL_EXPORTER_OTLP_ENDPOINT is set; otherwise tracing does nothing.
-  const tracing = await initTracing({ service: "hangar-broker" });
+  const tracing = await initTracing({ service: "islet-broker" });
   const broker = await startBroker(config);
   const running: Running[] = [broker];
-  createLogger({ service: "hangar-broker" }).info("Listening", { url: broker.url });
+  createLogger({ service: "islet-broker" }).info("Listening", { url: broker.url });
   if (config.gateway && !values["no-gateway"]) {
     const gateway = await startGateway({ ...config, gateway: config.gateway });
     running.push(gateway);
-    createLogger({ service: "hangar-gateway" }).info("Listening", { url: gateway.url });
+    createLogger({ service: "islet-gateway" }).info("Listening", { url: gateway.url });
   }
   return untilSignal(running, () => tracing.shutdown());
 }
@@ -112,7 +112,7 @@ function dockerBridge(): string | undefined {
 }
 
 /** The published bundle image, for a CLI that is not in a checkout and is given no --bundle. */
-const PUBLISHED_BUNDLE = "ghcr.io/heknon/hangar-bundle:0.1.0";
+const PUBLISHED_BUNDLE = "ghcr.io/heknon/islet-bundle:0.1.0";
 const BUILD_ONE = "build one with bun packages/bundle/src/build.ts (a directory), adding --image for an image";
 
 /**
@@ -139,7 +139,7 @@ function bundleSource(ctx: Ctx, given: string | undefined): { env: Record<string
     return image(given, "--bundle");
   }
   // The checkout this runs from (from source), or the one it is run in (the compiled binary, from the repository root).
-  for (const dir of [resolve(import.meta.dirname, "../../../../packages/bundle/dist/opt/hangar"), resolve(ctx.cwd, "packages/bundle/dist/opt/hangar")]) {
+  for (const dir of [resolve(import.meta.dirname, "../../../../packages/bundle/dist/opt/islet"), resolve(ctx.cwd, "packages/bundle/dist/opt/islet")]) {
     if (existsSync(join(dir, "bin", "hangar"))) return { env: { ISLET_DOCKER_BUNDLE_DIR: dir }, says: `${dir} (this checkout's)` };
   }
   return image(PUBLISHED_BUNDLE, "the published one");
@@ -295,7 +295,7 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
     const publicUrl = `http://127.0.0.1:${port}`;
     const { BrokerConfig, adaptPglite, defaultUiDir, guardProcess, startBroker, startGateway } = await import("@islet/broker");
     const { createLogger, initTracing } = await import("@islet/telemetry");
-    guardProcess(createLogger({ service: "hangar-broker" }));
+    guardProcess(createLogger({ service: "islet-broker" }));
     const { openLocalDb } = await import("./local-db.ts");
     const uiDir = defaultUiDir() ?? (await embeddedConsoleDir(dataDir));
     const config = BrokerConfig.parse({
@@ -313,7 +313,7 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
       providers: {
         docker: {
           cli: [...selfCommand(), "provider", "serve", "docker"],
-          env: { ...providerEnv(process.env), ...bundle.env, ISLET_DOCKER_NAME_PREFIX: ctx.env.ISLET_DOCKER_NAME_PREFIX || "hangar-local", ISLET_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }) },
+          env: { ...providerEnv(process.env), ...bundle.env, ISLET_DOCKER_NAME_PREFIX: ctx.env.ISLET_DOCKER_NAME_PREFIX || "islet-local", ISLET_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }) },
           inheritEnv: false,
         },
       },
@@ -322,7 +322,7 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
       gateway: { listen: { host: "127.0.0.1", port: port + 1 } },
       ...(uiDir ? { ui: { dir: uiDir } } : {}),
     });
-    const tracing = await initTracing({ service: "hangar-broker" });
+    const tracing = await initTracing({ service: "islet-broker" });
     running.push({ close: () => tracing.shutdown() });
     const db = adaptPglite(await openLocalDb(join(dataDir, "postgres")));
     const broker = await startBroker(config, { db, policy: localPolicy() });
@@ -330,8 +330,8 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
     const gateway = await startGateway({ ...config, gateway: config.gateway! });
     running.unshift(gateway);
     // The data directory is a path in the person's home: it goes to their terminal below, never into a log.
-    createLogger({ service: "hangar-broker" }).info("Listening", { url: broker.url });
-    createLogger({ service: "hangar-gateway" }).info("Listening", { url: gateway.url });
+    createLogger({ service: "islet-broker" }).info("Listening", { url: broker.url });
+    createLogger({ service: "islet-gateway" }).info("Listening", { url: gateway.url });
 
     // One instance entry per local server: `local` for the default port and data, `local-<port>` otherwise.
     const name = port === 7080 && dataDir === resolve(defaultData) ? "local" : `local-${port}`;
@@ -384,7 +384,7 @@ async function gatewayStart(argv: string[], ctx: Ctx): Promise<number> {
   if (!values.config === !values.broker) throw new UsageError("give either --config <gateway.yaml> or --broker <url>", gatewayStartUsage);
   const { guardProcess, loadGatewayConfig, startGateway, startRegisteredGateway } = await import("@islet/broker");
   const { createLogger, initTracing } = await import("@islet/telemetry");
-  guardProcess(createLogger({ service: "hangar-gateway" }));
+  guardProcess(createLogger({ service: "islet-gateway" }));
   let listenAt = { host: "0.0.0.0", port: 8081 };
   if (values.listen !== undefined) {
     const match = /^(.*):(\d+)$/.exec(values.listen);
@@ -393,11 +393,11 @@ async function gatewayStart(argv: string[], ctx: Ctx): Promise<number> {
   }
   const token = ctx.env.ISLET_GATEWAY_TOKEN;
   if (values.broker && !token) throw new UsageError("set ISLET_GATEWAY_TOKEN to the token shown when the gateway was registered", gatewayStartUsage);
-  const tracing = await initTracing({ service: "hangar-gateway" });
+  const tracing = await initTracing({ service: "islet-gateway" });
   const gateway = values.broker
     ? await startRegisteredGateway({ brokerUrl: values.broker, token: token!, listen: listenAt })
     : await startGateway(loadGatewayConfig(resolve(ctx.cwd, values.config!)));
-  createLogger({ service: "hangar-gateway" }).info("Listening", { url: gateway.url });
+  createLogger({ service: "islet-gateway" }).info("Listening", { url: gateway.url });
   return untilSignal([gateway], () => tracing.shutdown());
 }
 

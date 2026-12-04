@@ -30,14 +30,14 @@ describe("provider kinds as data", () => {
     expect(kube.fields.find((f) => f.key === "auth.token")).toMatchObject({ type: "secret", when: { key: "auth.method", in: ["token"] } });
     // Setup steps are filled with the form's values, or the kind's defaults while a field is empty.
     const yaml = kube.setup!.steps[0]!.code!;
-    expect(fillSetup(yaml, {}, kube.setup!.defaults)).toContain("namespace: hangar-envs");
+    expect(fillSetup(yaml, {}, kube.setup!.defaults)).toContain("namespace: islet-envs");
     expect(fillSetup(yaml, { namespace: "team-a" }, kube.setup!.defaults)).toContain("namespace: team-a");
     expect(fillSetup(yaml, { namespace: "team-a" }, kube.setup!.defaults)).not.toContain("{{");
     expect(items[1]!.setup!.steps[1]!.code).toContain("oc new-project {{namespace}}");
     // Step 3 gives the ClusterRole and the binding that grants it to the service account (review 6a).
     const reads = fillSetup(kube.setup!.steps[2]!.code!, { namespace: "team-a" });
-    expect(reads).toContain("kind: ClusterRole\nmetadata:\n  name: hangar-team-a-reads\n");
-    expect(reads).toContain("kind: ClusterRoleBinding\nmetadata:\n  name: hangar-team-a-reads\nsubjects:\n  - kind: ServiceAccount\n    name: hangar\n    namespace: team-a\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: hangar-team-a-reads\n");
+    expect(reads).toContain("kind: ClusterRole\nmetadata:\n  name: islet-team-a-reads\n");
+    expect(reads).toContain("kind: ClusterRoleBinding\nmetadata:\n  name: islet-team-a-reads\nsubjects:\n  - kind: ServiceAccount\n    name: hangar\n    namespace: team-a\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: islet-team-a-reads\n");
     expect(kube.fields.find((f) => f.key === "auth.context")?.choicesFrom).toEqual({ key: "auth.kubeconfig", read: "kubeconfigContexts" });
 
     const off = await setup({ enabled: false });

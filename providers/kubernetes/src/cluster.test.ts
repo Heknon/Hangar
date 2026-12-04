@@ -10,16 +10,16 @@ import { paths } from "./manifests.ts";
  *   ISLET_K8S_E2E_KUBECONFIG=… bun test providers/kubernetes/src/cluster.test.ts
  * By default this checks that the API server (schemas, admission) accepts every object the
  * provider writes. ISLET_K8S_E2E=full also runs conformance; build test/fake-bundle first and load
- * it into the cluster as hangar-test-k8s-bundle:dev.
+ * it into the cluster as islet-test-k8s-bundle:dev.
  */
 const kubeconfig = process.env.ISLET_K8S_E2E_KUBECONFIG;
 const full = process.env.ISLET_K8S_E2E === "full";
-const namespace = process.env.ISLET_K8S_E2E_NAMESPACE ?? "hangar-test-k8s";
+const namespace = process.env.ISLET_K8S_E2E_NAMESPACE ?? "islet-test-k8s";
 
 const config = {
   kubeconfig,
   namespace,
-  bundleImage: process.env.ISLET_K8S_E2E_BUNDLE ?? "hangar-test-k8s-bundle:dev",
+  bundleImage: process.env.ISLET_K8S_E2E_BUNDLE ?? "islet-test-k8s-bundle:dev",
   bundleImagePullPolicy: "IfNotPresent" as const,
   networkProfiles: { open: { egress: ["0.0.0.0/0"] } },
   defaultNetworkProfile: "open",

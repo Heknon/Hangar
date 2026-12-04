@@ -81,7 +81,7 @@ async function token(argv: string[], io: Io): Promise<number> {
       // Not written yet: ask the broker.
     }
   }
-  const accessFile = env.ISLET_ACCESS_FILE ?? "/run/hangar/hangar-access.json";
+  const accessFile = env.ISLET_ACCESS_FILE ?? "/run/islet/islet-access.json";
   let access: { url: string; token: string };
   try {
     access = JSON.parse(readFileSync(accessFile, "utf8")) as { url: string; token: string };

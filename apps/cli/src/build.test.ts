@@ -69,7 +69,7 @@ describe.skipIf(!linuxX64)("the compiled linux-x64 CLI", () => {
   it("runs devpod's detached worker as itself: conformance passes against hangar provider serve devpod", () => {
     const dir = tempDir();
     const config = join(dir, "devpod.json");
-    writeFileSync(config, JSON.stringify({ binary: [process.execPath, FAKE_DEVPOD], provider: "docker", providerOptions: { DOCKER_PATH: "docker" }, bundleFeature: "registry.internal/hangar/features/hangar-agents:0.1", stateDir: join(dir, "state") }));
+    writeFileSync(config, JSON.stringify({ binary: [process.execPath, FAKE_DEVPOD], provider: "docker", providerOptions: { DOCKER_PATH: "docker" }, bundleFeature: "registry.internal/hangar/features/islet-agents:0.1", stateDir: join(dir, "state") }));
     const env = { FAKE_DEVPOD_STATE: join(dir, "devpod.json.state"), FAKE_DEVPOD_LOG: join(dir, "argv.jsonl") };
     const tested = run(binary, ["provider", "test", "--image", "mirror.gcr.io/library/alpine:3.20", "--runtime", "t3-server", "--timeout", "30", "--", binary, "provider", "serve", "devpod", "--config", config], env);
     expect([tested.status, tested.stdout.trim().split("\n").at(-1)], tested.stdout + tested.stderr).toEqual([0, "16 of 16 passed"]);

@@ -14,11 +14,11 @@ providers:
   docker:
     cli: ["hangar", "provider", "serve", "docker"]
     env:
-      ISLET_DOCKER_BUNDLE_DIR: /opt/hangar-bundle
+      ISLET_DOCKER_BUNDLE_DIR: /opt/islet-bundle
       ISLET_DOCKER_NETWORKS: '{"open": "bridge"}'
 ```
 
-The bundle is what Hangar mounts read-only at `/opt/hangar` in every environment. Give it as a directory on the Docker host (`ISLET_DOCKER_BUNDLE_DIR`) or as an image (`ISLET_DOCKER_BUNDLE_IMAGE`), which the provider copies once into a shared volume. Build both with `bun packages/bundle/src/build.ts`, adding `--image` for the image.
+The bundle is what Hangar mounts read-only at `/opt/islet` in every environment. Give it as a directory on the Docker host (`ISLET_DOCKER_BUNDLE_DIR`) or as an image (`ISLET_DOCKER_BUNDLE_IMAGE`), which the provider copies once into a shared volume. Build both with `bun packages/bundle/src/build.ts`, adding `--image` for the image.
 
 ## Options
 
@@ -28,7 +28,7 @@ Each option is a flag of `hangar provider serve docker`, or the environment vari
 | --- | --- | --- | --- |
 | `--bin` | `ISLET_DOCKER_BIN` | `docker` | The CLI to run: `docker` or `podman`. |
 | `--bundle-dir` | `ISLET_DOCKER_BUNDLE_DIR` | | The bundle directory on the Docker host. |
-| `--bundle-image` | `ISLET_DOCKER_BUNDLE_IMAGE` | | An image with the bundle at `/opt/hangar`. |
+| `--bundle-image` | `ISLET_DOCKER_BUNDLE_IMAGE` | | An image with the bundle at `/opt/islet`. |
 | `--publish-host` | `ISLET_DOCKER_PUBLISH_HOST` | `127.0.0.1` | The interface runtime ports are published on. |
 | `--networks` | `ISLET_DOCKER_NETWORKS` | `{}` | A JSON map from network profile to Docker network. |
 | `--pull-policy` | `ISLET_DOCKER_PULL_POLICY` | `missing` | `missing`, `always` or `never`. |
@@ -41,7 +41,7 @@ Each option is a flag of `hangar provider serve docker`, or the environment vari
 To run the provider on another machine than the broker, serve it over HTTP with a bearer token, and point the broker at it:
 
 ```sh
-hangar provider serve docker --bundle-image registry.internal/hangar-bundle:0.1.0 --serve 7400 --token "$PROVIDER_TOKEN"
+hangar provider serve docker --bundle-image registry.internal/islet-bundle:0.1.0 --serve 7400 --token "$PROVIDER_TOKEN"
 ```
 
 ## Limits

@@ -34,7 +34,7 @@ async function programInputs(root: string, entry: string): Promise<string[]> {
 }
 
 /**
- * A digest of what a bundle is built from, as `source` in its manifest.json and /opt/hangar/source.txt: a test can
+ * A digest of what a bundle is built from, as `source` in its manifest.json and /opt/islet/source.txt: a test can
  * tell a packages/bundle/dist (or bundle image) built from another tree from one built from this one. Sources in
  * the repository count by content; a dependency counts by its resolved path, which names its version.
  */
@@ -82,13 +82,13 @@ export async function staleBundle(bundleRoot: string, root = REPO_ROOT, needs: B
 }
 
 /**
- * The same for a bundle image: its /opt/hangar/source.txt, read with Docker. An image Docker does not hold (imported
+ * The same for a bundle image: its /opt/islet/source.txt, read with Docker. An image Docker does not hold (imported
  * into a cluster alone) cannot be read here: `checked` is false then, and the caller should say nothing was checked.
  */
 export async function staleBundleImage(image: string, root = REPO_ROOT): Promise<{ checked: boolean; stale?: string }> {
   if (spawnSync("docker", ["image", "inspect", image], { stdio: "ignore" }).status !== 0) return { checked: false };
-  const read = spawnSync("docker", ["run", "--rm", "--entrypoint", "cat", image, "/opt/hangar/source.txt"], { encoding: "utf8" });
-  if (read.status !== 0) return { checked: true, stale: `bundle image ${image} has no /opt/hangar/source.txt, or Docker cannot run it (${(read.stderr || "").trim().split("\n").at(-1)}); ${rebuild}` };
+  const read = spawnSync("docker", ["run", "--rm", "--entrypoint", "cat", image, "/opt/islet/source.txt"], { encoding: "utf8" });
+  if (read.status !== 0) return { checked: true, stale: `bundle image ${image} has no /opt/islet/source.txt, or Docker cannot run it (${(read.stderr || "").trim().split("\n").at(-1)}); ${rebuild}` };
   const built = read.stdout.split("\n")[0]!.trim();
   return built === (await sourceDigest(root)) ? { checked: true } : { checked: true, stale: `bundle image ${image} was built from other sources than this tree's; ${rebuild}` };
 }

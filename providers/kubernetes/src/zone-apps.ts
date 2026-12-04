@@ -12,7 +12,7 @@ import type { KubeClient, KubeObject } from "./kube.ts";
  */
 
 const APPLY = { contentType: "application/apply-patch+yaml" };
-export const inventoryName = (zoneId: string, app: string) => `hangar-app-${zoneId}-${app}`;
+export const inventoryName = (zoneId: string, app: string) => `islet-app-${zoneId}-${app}`;
 
 /**
  * Kinds an app may not bring: the zone's own limits and access are Hangar's, and a DaemonSet's (or an

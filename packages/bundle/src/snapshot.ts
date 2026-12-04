@@ -11,7 +11,7 @@ import { extractTar } from "./materialize/tar.ts";
  * databases, sessions) and uncommitted work in the repo, as a git bundle. A deleted environment is
  * resumed by creating a new one and restoring its newest snapshot before anything else starts.
  *
- * Archive layout (tar.gz): `hangar-snapshot.json`, `home/<path under ~>`, `abs/<absolute path>`, and
+ * Archive layout (tar.gz): `islet-snapshot.json`, `home/<path under ~>`, `abs/<absolute path>`, and
  * `git/wip.bundle`.
  */
 
@@ -22,7 +22,7 @@ export const AGENT_STATE: Record<string, string[]> = {
   opencode: ["~/.local/share/opencode"],
 };
 
-export const SNAPSHOT_MANIFEST = "hangar-snapshot.json";
+export const SNAPSHOT_MANIFEST = "islet-snapshot.json";
 
 export interface SnapshotManifest {
   version: 1;

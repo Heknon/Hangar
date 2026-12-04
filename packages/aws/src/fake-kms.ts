@@ -101,7 +101,7 @@ export async function startFakeKms(options: FakeKmsOptions = {}): Promise<FakeKm
   const scalar = BigInt(`0x${Buffer.from(privateKey.export({ format: "jwk" }).d!, "base64url").toString("hex")}`);
   const calls: string[] = [];
 
-  const ours = (id: unknown) => id === keyId || id === keyArn || id === "alias/hangar-identity" || id === `arn:aws:kms:${region}:${account}:alias/hangar-identity`;
+  const ours = (id: unknown) => id === keyId || id === keyArn || id === "alias/islet-identity" || id === `arn:aws:kms:${region}:${account}:alias/islet-identity`;
   const act = (action: string, body: Record<string, unknown>): unknown => {
     if (fake.denied) throw new KmsFault("AccessDeniedException");
     if (!ours(body.KeyId)) throw new KmsFault("NotFoundException");

@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
  *
  * writes `<out>/hangar-<target>` (`.exe` on Windows), and a copy of this machine's as `<out>/hangar`, so one path
  * works on any platform; `<out>` defaults to apps/cli/dist. --environment builds
- * the slim program the environment bundle ships instead (`hangar-environment-<target>`); the bundle's own
+ * the slim program the environment bundle ships instead (`islet-environment-<target>`); the bundle's own
  * build compiles that one into platform/<target>/hangar.
  */
 export const TARGETS = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "windows-x64"] as const;

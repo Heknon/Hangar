@@ -456,7 +456,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       const env = await mustFind(envId);
       const disk = ownDisk(env);
       if (!disk) throw new HangarError("unsupported", `environment ${envId} has no disk of its own to snapshot (it is on a shared volume, or not persistent)`, { retryable: false });
-      const name = `hangar-disk-${sha256(snapshotId).slice(0, 20)}`;
+      const name = `islet-disk-${sha256(snapshotId).slice(0, 20)}`;
       const taken = await snapshotOf(disks, disk, name, { [LABEL.managed]: "true", [LABEL.role]: "disk-snapshot" });
       const ready = taken.ready ? { ready: true } : await snapshotReady(disks, name, diskWaitMs);
       if ("error" in ready && ready.error) {

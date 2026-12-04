@@ -1,14 +1,14 @@
 import { HangarError, type ResolvedSpec } from "@islet/protocol";
 import type { DevpodConfig } from "./config.ts";
 
-export const FEATURE_DIR = "hangar-agents";
+export const FEATURE_DIR = "islet-agents";
 const LIFECYCLE = ["onCreateCommand", "postCreateCommand", "postStartCommand", "updateContentCommand", "postAttachCommand", "initializeCommand"];
 const localFeature = (ref: string) => ref.startsWith("/") || ref.startsWith(".");
 
 /**
  * The devcontainer.json DevPod builds: the resolved spec minus what bootstrap owns (Hangar settings,
- * lifecycle hooks, the workspace folder), plus the bundle Feature and a tmpfs at /run/hangar.
- * The Feature installs /opt/hangar and declares an entrypoint that starts hangar environment boot as root.
+ * lifecycle hooks, the workspace folder), plus the bundle Feature and a tmpfs at /run/islet.
+ * The Feature installs /opt/islet and declares an entrypoint that starts hangar environment boot as root.
  */
 export function devcontainerFor(spec: ResolvedSpec, config: DevpodConfig): Record<string, unknown> {
   if (spec.build) throw new HangarError("unsupported_field", "the devpod provider has no build context for the repo's Dockerfile; set `image`", { path: "build" });
@@ -22,7 +22,7 @@ export function devcontainerFor(spec: ResolvedSpec, config: DevpodConfig): Recor
     ...rest,
     ...(Object.keys(env).length ? { containerEnv: env } : {}),
     features: { ...features, [feature]: config.bundleFeatureOptions },
-    mounts: [...(Array.isArray(mounts) ? mounts : []), "type=tmpfs,target=/run/hangar"],
+    mounts: [...(Array.isArray(mounts) ? mounts : []), "type=tmpfs,target=/run/islet"],
     ...(Object.keys(otherCustomizations).length ? { customizations: otherCustomizations } : {}),
   };
 }

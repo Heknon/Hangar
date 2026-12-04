@@ -28,7 +28,7 @@ describe("SigV4", () => {
 });
 
 describe("stores", () => {
-  const dir = mkdtempSync(join(tmpdir(), "hangar-snapshots-"));
+  const dir = mkdtempSync(join(tmpdir(), "islet-snapshots-"));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   it("filesystem: put, get, delete, and refuses keys that escape", async () => {

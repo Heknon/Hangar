@@ -45,13 +45,13 @@ async function capabilitiesOf(name: string): Promise<Capabilities> {
       // A host that does not answer leaves the architecture unknown; the rest does not depend on it.
       return (await dockerProvider({}, { logger: silent }).capabilities(REQUEST)) as Capabilities;
     case "ssh":
-      return (await sshProvider({ hosts: [{ name: "a", address: "a.example", user: "hangar", publishHost: "a.example" }], knownHostsFile: "/dev/null", bundleImage: "hangar-bundle" }, { logger: silent } as never).capabilities(REQUEST)) as Capabilities;
+      return (await sshProvider({ hosts: [{ name: "a", address: "a.example", user: "hangar", publishHost: "a.example" }], knownHostsFile: "/dev/null", bundleImage: "islet-bundle" }, { logger: silent } as never).capabilities(REQUEST)) as Capabilities;
     case "kubernetes":
-      return (await kubernetesProvider({ config: { kubeconfig: "/dev/null", namespace: "hangar", bundleImage: "hangar-bundle" } } as never).capabilities(REQUEST)) as Capabilities;
+      return (await kubernetesProvider({ config: { kubeconfig: "/dev/null", namespace: "hangar", bundleImage: "islet-bundle" } } as never).capabilities(REQUEST)) as Capabilities;
     case "aws":
-      return (await awsProvider({ region: "eu-central-1", instanceProfile: "hangar", bundleImage: "hangar-bundle" }, { tagKey: "the-site-build-only-reads-caps", logger: silent }).capabilities(REQUEST)) as Capabilities;
+      return (await awsProvider({ region: "eu-central-1", instanceProfile: "hangar", bundleImage: "islet-bundle" }, { tagKey: "the-site-build-only-reads-caps", logger: silent }).capabilities(REQUEST)) as Capabilities;
     case "hetzner":
-      return (await hetznerProvider({ allowFrom: ["192.0.2.1/32"], bundleImage: "hangar-bundle" }, { token: "site", key: "the-site-build-only-reads-caps", logger: silent }).capabilities(REQUEST)) as Capabilities;
+      return (await hetznerProvider({ allowFrom: ["192.0.2.1/32"], bundleImage: "islet-bundle" }, { token: "site", key: "the-site-build-only-reads-caps", logger: silent }).capabilities(REQUEST)) as Capabilities;
     default:
       throw new Error(`no provider ${name}`);
   }

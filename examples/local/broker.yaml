@@ -29,20 +29,20 @@ auth:
   #   bindPasswordEnv: ISLET_LDAP_PASSWORD
   #   userSearchBase: ou=people,dc=example,dc=com
   #   userFilter: "(uid={username})"
-  #   requiredGroup: cn=hangar-users,ou=groups,dc=example,dc=com
-  #   adminGroup: cn=hangar-admins,ou=groups,dc=example,dc=com
+  #   requiredGroup: cn=islet-users,ou=groups,dc=example,dc=com
+  #   adminGroup: cn=islet-admins,ou=groups,dc=example,dc=com
 providers:
   docker:
     # Run by Bun with --no-env-file and --config=/dev/null (the broker adds them): nothing from the working directory.
     # Hangar's own docker provider: "hangar" here is the binary running the broker.
     cli: ["hangar", "provider", "serve", "docker"]
     env:
-      ISLET_DOCKER_BUNDLE_DIR: ./packages/bundle/dist/opt/hangar
+      ISLET_DOCKER_BUNDLE_DIR: ./packages/bundle/dist/opt/islet
       ISLET_DOCKER_NETWORKS: '{"open": "bridge"}'
 # Zone plugins build zones (VMs, devices, clusters) for any environment; see docs/zone-plugins.md.
 # zoneProviders:
 #   sahara:
-#     cli: ["node", "/opt/hangar-zone-sahara/bin.js"]
+#     cli: ["node", "/opt/islet-zone-sahara/bin.js"]
 # Let users add their own Kubernetes/OpenShift clusters in the console.
 userProviders:
   enabled: true

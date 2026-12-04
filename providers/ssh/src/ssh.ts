@@ -69,7 +69,7 @@ export async function issueCert(
   input: { caKey: string; identity: string; principal: string },
   keygen: Runner = localRunner("ssh-keygen"),
 ): Promise<{ cert: string; privateKey: string; expiresAt: string }> {
-  const dir = await mkdtemp(join(tmpdir(), "hangar-ssh-cert-"));
+  const dir = await mkdtemp(join(tmpdir(), "islet-ssh-cert-"));
   try {
     const keyPath = join(dir, "id_ed25519");
     const must = async (argv: string[]) => {

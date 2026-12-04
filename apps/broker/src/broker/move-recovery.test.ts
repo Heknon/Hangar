@@ -19,7 +19,7 @@ import { postgresDb } from "./db.ts";
  */
 setDefaultTimeout(60_000);
 const KEY = randomBytes(32).toString("base64");
-const PG_NAME = `hangar-test-move-pg-${process.pid}`;
+const PG_NAME = `islet-test-move-pg-${process.pid}`;
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 const policy = () => Policy.parse({ ...testPolicy({ running: 50, total: 50 }), snapshots: { enabled: true } });
 

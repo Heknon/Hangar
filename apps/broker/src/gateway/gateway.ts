@@ -53,7 +53,7 @@ export interface GatewayOptions {
   idleTimeoutMs?: number;
   activityIntervalMs?: number;
   fetch?: typeof fetch;
-  /** Defaults to JSON lines on stderr as `hangar-gateway`. */
+  /** Defaults to JSON lines on stderr as `islet-gateway`. */
   logger?: Logger;
   /** Defaults to a fresh set, pushed over OTLP when OTEL_EXPORTER_OTLP_ENDPOINT is set. */
   metrics?: GatewayMetrics;
@@ -375,7 +375,7 @@ export function createGateway(options: GatewayOptions): Gateway {
   const fetchImpl = options.fetch ?? fetch;
   const active = new Set<string>();
   const tunnels = new Set<Duplex>();
-  const logger = options.logger ?? createLogger({ service: "hangar-gateway" });
+  const logger = options.logger ?? createLogger({ service: "islet-gateway" });
   const metrics = options.metrics ?? gatewayMetrics();
   const publicHost = options.publicUrl ? new URL(options.publicUrl).hostname.toLowerCase() : undefined;
   const linkCheckMs = options.linkCheckMs ?? 30_000;

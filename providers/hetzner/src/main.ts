@@ -89,7 +89,7 @@ export async function main(argv: string[], options: { self?: string[]; env?: Nod
   if (serve) {
     if (!serve.token) throw new Error("--serve needs --token (or ISLET_HETZNER_TOKEN)");
     await serveProvider(provider, serve.port, { token: serve.token }, serve.host);
-    createLogger({ service: "hangar-provider-hetzner" }).info("Listening", { url: `http://${serve.host}:${serve.port}` });
+    createLogger({ service: "islet-provider-hetzner" }).info("Listening", { url: `http://${serve.host}:${serve.port}` });
   } else {
     await runCli(provider, positionals);
     await provider.settled();

@@ -286,7 +286,7 @@ const absent = async <T>(call: Promise<T>): Promise<T | undefined> => {
   }
 };
 
-/** A label selector (`hangar-managed=true,hangar-env=env-1`). */
+/** A label selector (`islet-managed=true,islet-env=env-1`). */
 export const selector = (labels: Record<string, string | undefined>) =>
   Object.entries(labels)
     .map(([key, value]) => (value === undefined ? key : `${key}=${value}`))

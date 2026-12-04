@@ -27,7 +27,7 @@ describe("xml", () => {
     expect(() => parseXml("<a><b></a>")).toThrow();
   });
   it("builds EC2's list parameters", () => {
-    expect(filters({ "tag:hangar-env": ["e1", "e2"] })).toEqual({ "Filter.1.Name": "tag:hangar-env", "Filter.1.Value.1": "e1", "Filter.1.Value.2": "e2" });
+    expect(filters({ "tag:islet-env": ["e1", "e2"] })).toEqual({ "Filter.1.Name": "tag:islet-env", "Filter.1.Value.1": "e1", "Filter.1.Value.2": "e2" });
     expect(tagSpecifications(["volume"], { k: "v" })).toEqual({ "TagSpecification.1.ResourceType": "volume", "TagSpecification.1.Tag.1.Key": "k", "TagSpecification.1.Tag.1.Value": "v" });
   });
 });

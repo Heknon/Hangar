@@ -24,7 +24,7 @@ export interface ContractOptions {
 }
 
 /** Where the contract hook writes what it saw, under the user's home. */
-const REPORT = ".hangar-contract";
+const REPORT = ".islet-contract";
 /**
  * A postStartCommand that records what user code sees: who it runs as, where, the contract's variables, and
  * whether its home and workspace are writable. Hooks get exactly what runtimes get.
@@ -32,7 +32,7 @@ const REPORT = ".hangar-contract";
 const HOOK = [
   `f="$HOME/${REPORT}"`,
   `{ echo "user=$(id -un)"; echo "uid=$(id -u)"; echo "home=$HOME"; echo "pwd=$(pwd)"`,
-  `touch "$HOME/.hangar-contract-w" && touch ./.hangar-contract-w && echo "writable=yes"`,
+  `touch "$HOME/.islet-contract-w" && touch ./.islet-contract-w && echo "writable=yes"`,
   `env | grep -E '^(ISLET_[A-Z_]+|TZ)=' | grep -vE '^ISLET_(ASSERTION|ACTIVITY|ACCESS|HOME|NODE|T3|INPUTS|PKG)' | sort; } > "$f.tmp" && mv "$f.tmp" "$f"`,
 ].join("; ");
 

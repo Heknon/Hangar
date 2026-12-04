@@ -233,7 +233,7 @@ function dockerBuild(): DockerBuild {
 }
 
 /**
- * The bundle image, busybox plus /opt/hangar with one platform's program only. Built for both platforms, it is one
+ * The bundle image, busybox plus /opt/islet with one platform's program only. Built for both platforms, it is one
  * image per platform under one tag (a manifest list, with buildx), so each node pulls its own; built for one
  * (`--platform`, or when this Docker cannot hold both), plain `docker build`. The arm64 one carries the core alone
  * (no components, no gh or glab), as those are linux-x64 builds; its environments take their tools from the image.
@@ -259,10 +259,10 @@ function buildImage(root: string, stage: string, tag: string, requested: Platfor
   try {
     if (platforms.length === 1) {
       // Named, not $TARGETARCH: the legacy builder does not set it.
-      const dockerfile = `FROM mirror.gcr.io/library/busybox\nCOPY ${arch(platforms[0]!)}/hangar /opt/hangar\n`;
+      const dockerfile = `FROM mirror.gcr.io/library/busybox\nCOPY ${arch(platforms[0]!)}/hangar /opt/islet\n`;
       execFileSync("docker", ["build", "-q", "--platform", IMAGE_PLATFORMS[platforms[0]!], "-t", tag, "-f", "-", stage], { input: dockerfile, stdio: ["pipe", "inherit", "inherit"] });
     } else {
-      const dockerfile = "FROM mirror.gcr.io/library/busybox\nARG TARGETARCH\nCOPY $TARGETARCH/hangar /opt/hangar\n";
+      const dockerfile = "FROM mirror.gcr.io/library/busybox\nARG TARGETARCH\nCOPY $TARGETARCH/hangar /opt/islet\n";
       const list = platforms.map((platform) => IMAGE_PLATFORMS[platform]).join(",");
       execFileSync("docker", ["buildx", "build", "-q", "--platform", list, "--load", "-t", tag, "-f", "-", stage], { input: dockerfile, stdio: ["pipe", "inherit", "inherit"] });
     }
@@ -278,7 +278,7 @@ function buildImage(root: string, stage: string, tag: string, requested: Platfor
 
 function npmInstall(prefix: string, specs: string[]): void {
   mkdirSync(prefix, { recursive: true });
-  writeFileSync(join(prefix, "package.json"), `${JSON.stringify({ name: "hangar-bundled", private: true }, null, 2)}\n`);
+  writeFileSync(join(prefix, "package.json"), `${JSON.stringify({ name: "islet-bundled", private: true }, null, 2)}\n`);
   execFileSync("npm", ["install", "--prefix", prefix, "--no-audit", "--no-fund", "--omit=dev", "--loglevel=error", ...specs], { stdio: "inherit" });
 }
 
@@ -500,9 +500,9 @@ export interface BuildOptions {
   agents?: string[];
   /** T3 Code's server (the t3-server runtime); default the latest release, `false` for none. */
   t3?: T3Source | false;
-  /** Build the bundle image (busybox plus /opt/hangar), tagged `imageTag`. */
+  /** Build the bundle image (busybox plus /opt/islet), tagged `imageTag`. */
   image?: boolean;
-  /** The bundle image's tag; default hangar-bundle:dev. */
+  /** The bundle image's tag; default islet-bundle:dev. */
   imageTag?: string;
   /** Build the image for this platform only; default both, when this Docker can (see imagePlan). */
   imagePlatform?: Platform;
@@ -512,7 +512,7 @@ export interface BuildOptions {
   python?: boolean;
   /** gh and glab in tools/bin; on by default for image builds. */
   forgeClis?: boolean;
-  /** Where the bundle (`<outDir>/opt/hangar`) and its manifest go; default packages/bundle/dist. */
+  /** Where the bundle (`<outDir>/opt/islet`) and its manifest go; default packages/bundle/dist. */
   outDir?: string;
 }
 
@@ -522,7 +522,7 @@ export async function buildBundle(options: BuildOptions = {}) {
   const root = join(dist, "opt", "hangar");
   const t3 = options.t3 ?? { range: "latest" };
   const agents = options.agents ?? Object.keys(AGENT_PACKAGES);
-  const imageTag = options.imageTag ?? "hangar-bundle:dev";
+  const imageTag = options.imageTag ?? "islet-bundle:dev";
   rmSync(root, { recursive: true, force: true });
   for (const dir of ["bin", "lib", "runtimes"]) mkdirSync(join(root, dir), { recursive: true });
 
@@ -617,7 +617,7 @@ export async function buildBundle(options: BuildOptions = {}) {
   const size = treeSize(root);
   const shared = size - components.reduce((sum, entry) => sum + entry.size, 0) - Object.values(program).reduce((sum, bytes) => sum + bytes, 0);
   const manifest = {
-    name: "hangar-bundle",
+    name: "islet-bundle",
     version: readPackage(packageRoot).version,
     source,
     options: built,

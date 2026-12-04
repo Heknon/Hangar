@@ -44,10 +44,10 @@ export const REPOS: Repo[] = [
 
 /** package → versions, per repository. pypi-official is virtual over pypi-remote, so they share content. */
 export const PYPI: Record<string, Record<string, string[]>> = {
-  "pypi-official": { "hangar-demo": ["1.0.0"], requests: ["2.31.0", "2.32.3"] },
-  "pypi-remote": { "hangar-demo": ["1.0.0"], requests: ["2.31.0", "2.32.3"] },
-  "pypi-ml": { "hangar-ml": ["0.3.0", "0.4.0"] },
-  "pypi-secret": { "hangar-ml": ["9.9.9"], "top-secret": ["1.0"] },
+  "pypi-official": { "islet-demo": ["1.0.0"], requests: ["2.31.0", "2.32.3"] },
+  "pypi-remote": { "islet-demo": ["1.0.0"], requests: ["2.31.0", "2.32.3"] },
+  "pypi-ml": { "islet-ml": ["0.3.0", "0.4.0"] },
+  "pypi-secret": { "islet-ml": ["9.9.9"], "top-secret": ["1.0"] },
 };
 export const NPM: Record<string, Record<string, string[]>> = {
   "npm-official": { "left-pad": ["1.2.0", "1.3.0"] },
@@ -172,7 +172,7 @@ const debControl = (name: string, version: string) => `Package: ${name}\nVersion
 export function deb(name: string, version: string): { file: string; path: string; data: Buffer } {
   const doc = `./usr/share/doc/${name}/`;
   const control = tar([{ name: "./" }, { name: "./control", data: debControl(name, version) }]);
-  const data = tar([{ name: "./" }, { name: "./usr/" }, { name: "./usr/share/" }, { name: "./usr/share/doc/" }, { name: doc }, { name: `${doc}hangar-fake`, data: `${name} ${version}\n` }]);
+  const data = tar([{ name: "./" }, { name: "./usr/" }, { name: "./usr/share/" }, { name: "./usr/share/doc/" }, { name: doc }, { name: `${doc}islet-fake`, data: `${name} ${version}\n` }]);
   const file = `${name}_${version}_all.deb`;
   return { file, path: `pool/main/${name[0]}/${name}/${file}`, data: ar({ "debian-binary": Buffer.from("2.0\n"), "control.tar": control, "data.tar": data }) };
 }

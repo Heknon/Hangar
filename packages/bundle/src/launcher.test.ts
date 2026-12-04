@@ -10,7 +10,7 @@ const machine = process.arch === "arm64" ? "linux-arm64" : "linux-x64";
 
 /** A bundle whose program for this machine prints the variables it was started with, one per line. */
 function bundle(platforms = [machine]) {
-  const home = mkdtempSync(join(tmpdir(), "hangar-launcher-"));
+  const home = mkdtempSync(join(tmpdir(), "islet-launcher-"));
   mkdirSync(join(home, "lib"));
   writeFileSync(join(home, "lib", "hangar"), LAUNCHER, { mode: 0o755 });
   const names = [...RUNTIME_VARIABLES, ...RUNTIME_VARIABLES.map((name) => `ISLET_IMAGE_${name}`)];

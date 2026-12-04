@@ -23,7 +23,7 @@ harness ──Hangar protocol──▶ broker ──provider protocol──▶ p
 | `providers/*` | One package per backend: `memory`, `docker`, `ssh`, `kubernetes`, `devpod`. |
 | `apps/broker` | The Hangar API, accounts, template catalog, user-defined providers, policy, audit log, idle reaper, the gateway, and serving the web console. |
 | `packages/sdk` | `@islet/sdk`, the TypeScript SDK: generated types and operations, a hand-written layer, and webhook verification. See [The API document and the SDKs](#the-api-document-and-the-sdks). |
-| `sdks/python`, `sdks/terraform` | The Python SDK (`hangar-sdk`, standard library only) and the `hangar/hangar` Terraform provider (Go). |
+| `sdks/python`, `sdks/terraform` | The Python SDK (`islet-sdk`, standard library only) and the `hangar/hangar` Terraform provider (Go). |
 | `examples/webhooks` | Webhook receivers in TypeScript, Python and Go that check the signature, run by its test against a broker. |
 | `apps/site` | The docs (`/docs`) and cloud mode's landing page (`/`), built to static files beside the console. See [The public site and the docs](#the-public-site-and-the-docs). |
 | `apps/cli` | The one `hangar` binary: the command tree and its registry, `server start` (broker and gateway), `gateway start`, `provider serve <kind>`, `airgap`, and its builds (one executable per platform, and the slim one the bundle ships). See [The CLI](#the-cli). |
@@ -46,7 +46,7 @@ bootstrap runs them **in key order**, because a template's hook must finish befo
 ## Runtimes
 
 A runtime is a process the bundle supervises in the environment, described by
-`/opt/hangar/runtimes/<name>/runtime.json` (`RuntimeManifest`: kind, port, start command, `root`, health,
+`/opt/islet/runtimes/<name>/runtime.json` (`RuntimeManifest`: kind, port, start command, `root`, health,
 `requires`, snapshot `state`, and `always`). The built-in ones:
 
 | Runtime | Kind, port | Root | Components it ships | Notes |
@@ -99,12 +99,12 @@ before, and control needs one); map such a profile to a bridge network.
 
 ## The bundle contract (provider ↔ environment)
 
-A provider that runs images unchanged makes the bundle available at `/opt/hangar` (read-only) and
-mounts a tmpfs at `/run/hangar`. It then runs `/opt/hangar/bin/hangar environment boot` as the
+A provider that runs images unchanged makes the bundle available at `/opt/islet` (read-only) and
+mounts a tmpfs at `/run/islet`. It then runs `/opt/islet/bin/hangar environment boot` as the
 container's entrypoint, as root when the backend allows it.
 
 ```
-/opt/hangar/
+/opt/islet/
   bin/hangar            POSIX sh: runs `lib/hangar` with its arguments; as PID 1 with `environment boot`, it
                         stays in front of init to reap orphans and forward signals
   bin/git-credential-hangar         POSIX sh
@@ -176,8 +176,8 @@ Python needs nothing at runtime: uv finds whichever `python3` is on PATH, and pi
 **What each provider delivers.** Docker bind-mounts `bundleDir` read-only, or copies `bundleImage` into
 a volume once per host per image id; either way nothing is copied per environment and only detection and
 PATH apply. Kubernetes copies into an emptyDir for every pod, so it copies only what is missing: the
-`hangar-probe` init container runs `components.sh detect` in the environment's own image, with the main
-container's securityContext, user and env, and writes `/mnt/hangar/.image`; `hangar-bundle` then copies
+`islet-probe` init container runs `components.sh detect` in the environment's own image, with the main
+container's securityContext, user and env, and writes `/mnt/islet/.image`; `islet-bundle` then copies
 the core and only the components that probe did not find at a compatible version (or that `tools` forces
 to the bundle), and logs which. An image with everything gets the core only. The script is part of the
 pod shape hash, so changing it rolls new pod templates; `bundleCopyCommand` still replaces the copy, and a
@@ -186,7 +186,7 @@ reason (phase `bundle`): init, hooks and the readiness probe need a shell anyway
 runs Docker on each host with the same `bundleDir` or `bundleImage`, so the Docker rule applies; devpod
 installs the bundle as a Dev Container Feature at image build, so there is nothing to copy at start.
 
-**Inputs.** init (`hangar environment boot`) waits for `/run/hangar/inputs.json` (or the path in `ISLET_INPUTS`):
+**Inputs.** init (`hangar environment boot`) waits for `/run/islet/inputs.json` (or the path in `ISLET_INPUTS`):
 
 ```jsonc
 {
@@ -194,7 +194,7 @@ installs the bundle as a Dev Container Feature at image build, so there is nothi
   "owner": "alice",
   "spec": { /* resolved spec */ },
   "runtimes": [{ "name": "t3-server", "version": ">=0.0.40" }],
-  "secrets": { "llm-key": "…" },           // values; written to /run/hangar/secrets/<name> mode 0400
+  "secrets": { "llm-key": "…" },           // values; written to /run/islet/secrets/<name> mode 0400
   "git": { "username": "oauth2", "secret": "gitlab-token" },  // optional: which secret clones the repo
   "assertion": { "issuer": "https://hangar.internal", "jwksUrl": "https://hangar.internal/.well-known/jwks.json" },  // optional
   "hangar": { "url": "https://hangar.internal", "token": "hgv_…" },  // optional: the environment's credential for its forge and Artifactory tokens
@@ -202,22 +202,22 @@ installs the bundle as a Dev Container Feature at image build, so there is nothi
 }
 ```
 
-On Docker the provider writes it with `docker exec -i <c> sh -c 'umask 077; cat > /run/hangar/inputs.json'`
+On Docker the provider writes it with `docker exec -i <c> sh -c 'umask 077; cat > /run/islet/inputs.json'`
 after the container starts; on Kubernetes it is a mounted Secret. Init deletes `secrets` from the file
 after writing them out, so on Docker the only copies are the per-secret files on tmpfs. On Kubernetes
 the inputs file is a read-only Secret mount, so init leaves it in place and the Secret object (in
 etcd) remains the platform's copy; protect it with RBAC and etcd encryption like any other Secret.
 
-**Steps**, each recorded in `/run/hangar/bootstrap.json` (`BootstrapReport`) with logs under `/run/hangar/logs/`:
+**Steps**, each recorded in `/run/islet/bootstrap.json` (`BootstrapReport`) with logs under `/run/islet/logs/`:
 
-1. Write secrets to `/run/hangar/secrets/<name>` and export env vars that reference them.
+1. Write secrets to `/run/islet/secrets/<name>` and export env vars that reference them.
 2. Ensure `remoteUser` exists (append to `/etc/passwd` if needed) and owns the persistent paths.
 3. Components: take each tool from the image when it is compatible, else from the bundle (above); write `components`.
 4. Packages: trust the operator's CA, write the OS-package sudo rule when policy allows it, and hangar package's config (see [Artifactory](#artifactory-and-package-sources)).
 5. Start the credential agent when inputs carry `hangar` (see [Forge credentials](#forge-credentials)); it never fails bootstrap. Then write every package manager's config.
 6. Clone `repo` at `ref` into `workspaceFolder` unless the disk already has it: with the agent's git helper when it has a token for the repo's host, otherwise with `git` (askpass).
 7. `onCreateCommand`, then `postCreateCommand` (first start only; marked in `~/.local/state/islet/created`).
-8. Run the materializer (agent configs, MCP, skills, instructions); write `/run/hangar/materialized.json`.
+8. Run the materializer (agent configs, MCP, skills, instructions); write `/run/islet/materialized.json`.
 9. `postStartCommand` (every start).
 10. Start control, then each requested runtime (and the ones it `requires`), binding `0.0.0.0:<port>` inside the environment.
 11. Report `ready` once every runtime's health check passes; keep supervising them.
@@ -242,15 +242,15 @@ User steps run as `remoteUser`. When init is not root (restricted platforms), ev
 current user and root-only runtimes such as `sshd` are skipped, recorded in bootstrap.json's `skipped` with the
 reason.
 
-**Status.** Providers read `/run/hangar/bootstrap.json` to map state: `running` → `bootstrapping`
+**Status.** Providers read `/run/islet/bootstrap.json` to map state: `running` → `bootstrapping`
 (phase = step), `ready` → `ready`, `failed` → `failed` with the step and last log lines in `message`.
 A ready report with any runtime `healthy: false` (one crash-looping after it first came up) is
 `ready` with `phase: "degraded"` and a message naming the runtimes and their last log line: the state
 stays `ready` so connect keeps working for the healthy ones. Providers read the report while ready too.
 
 **Busy signal.** The idle reaper must not pause an environment while an agent works for a user who has
-closed their laptop. Init creates `/run/hangar/activity/` (owned by `remoteUser`) and gives every
-runtime `ISLET_ACTIVITY_FILE=/run/hangar/activity/<runtime>`. A runtime doing work on a user's behalf
+closed their laptop. Init creates `/run/islet/activity/` (owned by `remoteUser`) and gives every
+runtime `ISLET_ACTIVITY_FILE=/run/islet/activity/<runtime>`. A runtime doing work on a user's behalf
 touches that file at least every 60 s; init stats the directory every 30 s and records the newest
 mtime as `activeAt` in bootstrap.json. Providers report `lastActiveAt` as the later of the container's
 start and `activeAt`. Runtimes that never touch the file count only client traffic, as before.
@@ -258,7 +258,7 @@ start and `activeAt`. Runtimes that never touch the file count only client traff
 **Persistence.** `workspaceFolder` and the user's home directory live on the environment's disk,
 which survives a pause unless the spec sets `lifecycle.persistent: false` (then the disk is wiped on
 pause). Persistence is the default because an idle pause must not destroy the workspace or a harness's
-state in the home directory (T3 Code's thread database, for one); `/run/hangar` is always fresh.
+state in the home directory (T3 Code's thread database, for one); `/run/islet` is always fresh.
 
 ## Connect, the gateway and tokens
 
@@ -345,7 +345,7 @@ such an environment go through it as well (`:connect p<port>` and every port's `
 share links: they are redeemed with the gateway secret, which only the operator's gateways hold, so making
 a port open to links, making a link and redeeming one are refused for it.
 Before connect uses it, `POST /v1/gateways/{id}:check` must work: the broker sends a token it signed
-(audience `hangar-gateway-check`, which is never an envId, with `gw` and a nonce) to
+(audience `islet-gateway-check`, which is never an envId, with `gw` and a nonce) to
 `<url>/.hangar/check`; the gateway verifies it and answers with the nonce keyed by its own token's hash,
 which only it and the broker know. Until a check has worked, and after one fails, connect answers
 `backend_unavailable` and names the gateway and what to do. Since anyone may register a URL, the check is
@@ -397,7 +397,7 @@ your login on it to. (next.md section 17 records the question of shares without 
 | `run` | `argv`, `cwd?` (relative to the workspace), `env?`, `tty: false`, `timeout?` (s) | one command in its own session and process group |
 | `shell` | `tty: true`, `cols`, `rows`, `session?`, `offset?` | a login shell on a PTY, or the one `session` names |
 | `tcp` | `port` | a byte stream to `127.0.0.1:<port>` (never 7022 itself) |
-| `context` | `name`, `version?` | writes `/run/hangar/control/name` unless it has a later `version`, then exits (broker only) |
+| `context` | `name`, `version?` | writes `/run/islet/control/name` unless it has a later `version`, then exits (broker only) |
 
 Every later message is a binary frame: one byte of channel, then the payload.
 
@@ -487,7 +487,7 @@ provider it came from; anyone else it is shared with gets a note in `:connect`'s
 use shell, run and tcp, but not ssh.
 
 **Renames.** A rename is pushed into a running environment at once (a `context` session): commands and login
-shells started after it see the new `ISLET_ENV_NAME` (the profile reads `/run/hangar/control/name`). The
+shells started after it see the new `ISLET_ENV_NAME` (the profile reads `/run/islet/control/name`). The
 broker pushes the name the row has after its rename with the row's `rename_version`, which the rename's own
 update sets to `greatest(rename_version + 1, now in microseconds)`: it only grows, across broker restarts,
 replicas and clocks set back, and stays near the clock so a database restored to an older state still pushes
@@ -743,8 +743,8 @@ much it is needed: `required` (pods, pods/exec, persistentvolumeclaims, secrets,
 `diagnostics` (events, pods/log), `disks` (volumesnapshots) or `reads` (storageclasses, csidrivers and
 volumesnapshotclasses, the only cluster-scoped entries, in a ClusterRole of their own). The connection test
 fails on a missing required entry and warns on an optional one, saying what turns off without it.
-`bun run generate` writes the Helm chart [`deploy/helm/hangar-kubernetes`](../deploy/helm/hangar-kubernetes)
-and the Terraform module [`deploy/terraform/hangar-kubernetes`](../deploy/terraform/hangar-kubernetes) from it:
+`bun run generate` writes the Helm chart [`deploy/helm/islet-kubernetes`](../deploy/helm/islet-kubernetes)
+and the Terraform module [`deploy/terraform/islet-kubernetes`](../deploy/terraform/islet-kubernetes) from it:
 a service account, a Role and binding with exactly the namespaced entries, the optional ClusterRole, a token
 Secret and, when asked, a VolumeSnapshotClass, each optional group behind a switch. `setup.test.ts` fails when
 a committed file differs from what the list generates, so `bun run check` catches drift. Both were applied to
@@ -758,7 +758,7 @@ permission (failing for a required one, warning for an optional one).
 | PersistentVolumeClaim | `<pod>-disk` | create → delete, unless `persistent: false` (then an emptyDir). `keepDisk` detaches it instead of deleting it. |
 | NetworkPolicy | `hangar-<envId>` | create → delete. Default deny: DNS, the broker, the network profile, and the gateway in. |
 | Service | `hangar-<envId>` | first connect → delete. |
-| VolumeSnapshot | `hangar-disk-<hash of the snapshot id>` | a disk snapshot: `snapshotCreate` → `snapshotDelete`. A fork by `volume-snapshot` from how the environment is now makes one for the fork and deletes it with the fork. |
+| VolumeSnapshot | `islet-disk-<hash of the snapshot id>` | a disk snapshot: `snapshotCreate` → `snapshotDelete`. A fork by `volume-snapshot` from how the environment is now makes one for the fork and deletes it with the fork. |
 
 **Bare pods, not a controller.** Nothing in the cluster recreates an environment's pod: a pod that is
 evicted, finishes or disappears reports `failed` with a retryable problem, and the broker's recovery
@@ -833,13 +833,13 @@ providers add the region they picked and write it to inputs.json. Bootstrap give
 shells `ISLET_ENV_ID`, `ISLET_ENV_NAME`, `ISLET_OWNER`, `ISLET_URL`, `ISLET_REGION` (empty when the
 provider names none) and `TZ=UTC` unless the spec or the image's own `ENV TZ` sets `TZ`; nothing names the
 provider. They go over the spec's env layers: `TZ` is the only one a template may choose. Login shells read
-them from `/etc/profile.d/hangar.sh` when init is root, else from `/run/hangar/profile.sh`, which the user's
+them from `/etc/profile.d/hangar.sh` when init is root, else from `/run/islet/profile.sh`, which the user's
 `~/.profile` (and bash's `~/.bash_profile` or `~/.bash_login` when there) includes; every value is
 single-quoted and a key sh cannot export is left out. Without root and without a passwd entry for its uid
 (a platform-assigned uid), init takes the uid, `$HOME` (or `/tmp`) and the spec's `remoteUser` as the name.
 `ISLET_NETWORKS` comes with environment networks (phase 4b). A rename reaches `ISLET_ENV_NAME` at the next
 resume; a resume keeps every context field it is not given (docker keeps the create's in a container label,
-since `/run/hangar` is a tmpfs; kubernetes merges into its inputs Secret). A provider that wraps another (ssh over docker) tells the environment its
+since `/run/islet` is a tmpfs; kubernetes merges into its inputs Secret). A provider that wraps another (ssh over docker) tells the environment its
 own envId, the one gateway tokens name. User and paths: `remoteUser` (uid 1000 when bootstrap creates it),
 home `/home/<user>`, the workspace at `workspaceFolder`, all writable and the same after a pause.
 
@@ -862,7 +862,7 @@ user for `user`), `size`, `access` (`exclusive` = ReadWriteOnce, `shared` = Read
 `class`. Providers only ever see the resolved volume.
 
 On Kubernetes, a `template` or `user` volume is one PersistentVolumeClaim per volume and key
-(`hangar-vol-<name>-<hash(key)>`, labelled `hangar.dev/role=volume`); each environment mounts
+(`islet-vol-<name>-<hash(key)>`, labelled `hangar.dev/role=volume`); each environment mounts
 `envs/<envId>/workspace` and `envs/<envId>/home` from it. Before starting an environment on an
 exclusive volume the provider looks for another environment's live pod carrying the claim in
 `hangar.dev/volume`, and refuses with `conflict` naming it. Templates on a shared volume never use warm
@@ -1089,7 +1089,7 @@ out, or deleting a network, revokes the pairs that no longer share a network at 
 (`/v1/internal/revocations`), which cut their relayed connections at once.
 
 **Names.** The control runtime listens on each peer's address and each port the peer publishes, and writes the
-names to the file in `ISLET_PEERS` (`/run/hangar/network/hosts`, always) and to `/etc/hosts` when it may: bootstrap,
+names to the file in `ISLET_PEERS` (`/run/islet/network/hosts`, always) and to `/etc/hosts` when it may: bootstrap,
 when it runs as root, gives the environment's user the file (Docker, ssh). A restricted pod (Kubernetes, OpenShift)
 cannot, so names are in `ISLET_PEERS` and `hangar network hosts` only, and the member's `names` says which (`hosts`
 or `file`). Binding `127.77.x.y` needs no root.
@@ -1128,7 +1128,7 @@ only in `env_name`, which a rename changes). The envId is never reused, so a new
 name is another subject. A trust policy names one environment by its whole `sub` (`StringEquals`, e.g.
 `"<issuer host>:sub": "env:alice/env-3f9a2c"`), or all of an owner's with `StringLike` `env:<owner>/*`; a name is
 never part of what it matches. The control runtime keeps one for the audience
-`hangar` at `ISLET_IDENTITY_TOKEN_FILE` (`/run/hangar/identity/token`), refreshed when 5 minutes of it remain;
+`hangar` at `ISLET_IDENTITY_TOKEN_FILE` (`/run/islet/identity/token`), refreshed when 5 minutes of it remain;
 `hangar identity token` prints it while it has a minute left, else asks the broker, and `--audience
 sts.amazonaws.com` asks the broker for another audience. `policy.identity.enabled` turns it off. The fake STS
 (`@islet/aws/testing`, re-exported by `apps/broker/src/fake-aws-sts.ts`) is AWS STS's
@@ -1251,7 +1251,7 @@ policy (RBAC, quotas, limit ranges, NetworkPolicies), cluster-scoped objects, or
 
 **On Kubernetes** (`zones` in the provider config), a zone is a `namespace` and an app is Kubernetes
 manifests (YAML; `helm template … | hangar zone deploy` works). A dynamic zone is a namespace
-`hangar-z-<id>` with Pod Security `baseline` (`zones.dynamic: namespace`, which needs a ClusterRole that
+`islet-z-<id>` with Pod Security `baseline` (`zones.dynamic: namespace`, which needs a ClusterRole that
 creates namespaces and works in them, or `projectrequest`, OpenShift's self-provisioning, which needs
 none); a fixed zone uses one of `zones.fixedNamespaces`, where the provider is admin. The zone gets a
 ServiceAccount with a read-and-debug Role, a default-deny NetworkPolicy that lets in the zone's own pods
@@ -1505,8 +1505,8 @@ configured hosts that policy's `forges.allow` and the spec's `customizations.han
 both allow, plus the owner's Artifactory token, rate-limited per environment (`/v1/environment/forge-tokens`
 stays for older bundles). Inside, the credential agent fetches at start, every five minutes and two minutes before
 the earliest expiry, and atomically rewrites, on tmpfs and private to `remoteUser`: gh's
-`/run/hangar/forge/gh/hosts.yml`, glab's `/run/hangar/forge/glab/config.yml`, and the token file
-`/opt/hangar/bin/git-credential-hangar` answers `get` from (https only). Runtimes and hooks get
+`/run/islet/forge/gh/hosts.yml`, glab's `/run/islet/forge/glab/config.yml`, and the token file
+`/opt/islet/bin/git-credential-hangar` answers `get` from (https only). Runtimes and hooks get
 `GH_CONFIG_DIR`, `GLAB_CONFIG_DIR` and git config through `GIT_CONFIG_COUNT` (a helper per host, plus an
 include the agent rewrites for hosts connected later); as root, `/etc/gitconfig` includes the same file
 and `/etc/profile.d/hangar.sh` exports the directories. `GH_TOKEN` and `GITLAB_TOKEN` are deliberately
@@ -1543,7 +1543,7 @@ repository lacks. Repositories the token cannot read are reported as skipped. On
 **Self-service.** `hangar package setup <ecosystem|all>` writes or repairs tool configs at any time (a tool
 installed mid-task), idempotently and merged with what is there: our own file on tmpfs if a tool or the
 user changed it, else the user's `~/.npmrc`, `~/.config/uv/uv.toml`, `~/.docker/config.json`,
-`~/.netrc`. Everything sits under `/run/hangar/pkg`, and tools find it through env vars set for runtimes,
+`~/.netrc`. Everything sits under `/run/islet/pkg`, and tools find it through env vars set for runtimes,
 hooks and login shells (`NPM_CONFIG_USERCONFIG`, `PIP_CONFIG_FILE`, `UV_CONFIG_FILE`, `NETRC`,
 `DOCKER_CONFIG`, `REGISTRY_AUTH_FILE`, `GOENV`, `MAVEN_ARGS=--global-settings …`). Maven's file is global
 settings because Maven itself merges the user's `~/.m2/settings.xml` over it; rewriting the user's XML
@@ -1557,7 +1557,7 @@ rewrites them all at every token refresh. apt and dnf need fixed paths on the ro
 disk. The image's own sources are moved aside as `*.islet-disabled`.
 
 **Limited sudo.** OS packages need root. With `osPackages: allow` and init running as root, bootstrap
-writes `/etc/sudoers.d/hangar` for remoteUser, NOPASSWD, naming only wrappers in `/usr/local/sbin`
+writes `/etc/sudoers.d/islet` for remoteUser, NOPASSWD, naming only wrappers in `/usr/local/sbin`
 (`apt-get`, `dnf`/`yum`) and `hangar package setup|install apt|rpm`. sudo's `secure_path` finds the wrappers
 first, so `sudo apt-get install jq` works as typed; under sudo they let through only install and
 update/makecache of plain package names and run the real package manager. A rule for
@@ -1746,7 +1746,7 @@ instance's token and gateway secret are generated once into `local.json`; the de
 Debian with git, curl and ssh (`buildpack-deps:bookworm-scm`) with user `dev`, so `hangar new --repo` can
 clone. Its policy allows everything, as with no policy file, and turns snapshots on, kept in
 `<data>/snapshots`, so fork and resuming a deleted environment work. `ISLET_DOCKER_NAME_PREFIX` replaces the
-containers' `hangar-local` prefix, for a second local server on one Docker. The CLI's instance is `local` for the default port and data directory, `local-<port>`
+containers' `islet-local` prefix, for a second local server on one Docker. The CLI's instance is `local` for the default port and data directory, `local-<port>`
 otherwise, and the banner says when the current instance changed. The provider child gets an allowlist of
 the shell's environment (PATH, HOME, the Docker and OTLP variables; `inheritEnv: false` in its provider
 config), never its tokens or cloud keys. Only the `open` network profile is mapped, to Docker's bridge:
@@ -2063,7 +2063,7 @@ only, marked `≈`, the org's choice first when an org's amounts are shown; budg
 `--json` stay in the stored currency.
 
 **Billed cost.** `BilledSource` reads what a cloud charged: `costExplorer` calls AWS Cost Explorer's
-`GetCostAndUsage` (daily, grouped by the `hangar-env` tag, filtered to `hangar-managed`, every page), signed
+`GetCostAndUsage` (daily, grouped by the `islet-env` tag, filtered to `islet-managed`, every page), signed
 with SigV4 (`ce`) and sent through the outbound guard; `LimitExceededException` and throttling are retried
 with backoff. Errors carry the status and AWS's error type, never its message. The `cost-sync` job stores days
 in `billed_costs`, each in the currency the cloud billed in. `GetCostForecast` is not called: its filter takes
@@ -2083,7 +2083,7 @@ budgets, a reached cap and an alert whose delivery fails echoing the alert.
 
 ## Observability
 
-Every process (services `hangar-broker`, `hangar-gateway`, `hangar-provider-<name>` and `hangar-bundle`,
+Every process (services `islet-broker`, `islet-gateway`, `islet-provider-<name>` and `islet-bundle`,
 all of them the one `hangar` binary) logs,
 traces and counts through [`packages/telemetry`](../packages/telemetry/src). Nothing leaves a process
 unless the operator configured somewhere for it to go, so the air-gapped setup needs nothing turned off.

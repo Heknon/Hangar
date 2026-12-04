@@ -35,7 +35,7 @@ export const DEBUG_RULES = [
 const MERGE = { contentType: "application/merge-patch+json" };
 const IN_CLUSTER_CA = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt";
 
-export const zoneObjectName = (zoneId: string) => `hangar-zone-${zoneId}`;
+export const zoneObjectName = (zoneId: string) => `islet-zone-${zoneId}`;
 export const zoneNamespaceName = (config: KubernetesConfig, zoneId: string) => `${config.zones.namespacePrefix}${zoneId.replace(/^z-/, "")}`;
 export const envZonePolicyName = (envId: string, zoneId: string) => `${objectName(envId)}-${zoneId}`;
 

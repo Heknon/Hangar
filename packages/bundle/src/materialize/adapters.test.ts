@@ -118,7 +118,7 @@ describe("materialize", () => {
   const owner = { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 };
 
   it("writes every agent's config at mode 0600, copies skills and drops stale entries on the next run", async () => {
-    const home = mkdtempSync(join(tmpdir(), "hangar-mat-"));
+    const home = mkdtempSync(join(tmpdir(), "islet-mat-"));
     writeFileSync(join(home, ".claude.json"), JSON.stringify({ userID: "u1" }));
     const run = (hangar: Record<string, unknown>) =>
       materialize({
@@ -126,7 +126,7 @@ describe("materialize", () => {
         secrets,
         home,
         owner,
-        bundleHome: "/opt/hangar",
+        bundleHome: "/opt/islet",
         tmp: join(home, "tmp"),
         log: () => {},
         runGit: async () => 1,

@@ -65,7 +65,7 @@ function fakeDocker() {
         return ok("last line\n");
       case "exec": {
         const c = byRef(rest[0] === "-i" ? rest[1]! : rest[0]!);
-        if (rest.includes("cat") && rest.at(-1) === "/run/hangar/bootstrap.json") {
+        if (rest.includes("cat") && rest.at(-1) === "/run/islet/bootstrap.json") {
           return c?.bootstrap ? ok(c.bootstrap) : { code: 1, stdout: "", stderr: "No such file" };
         }
         return ok();
@@ -118,7 +118,7 @@ describe("createArgs", () => {
     runtimes: [{ name: "echo" }],
     createdAt: "2026-01-01T00:00:00.000Z",
     image: "img",
-    bundle: ["--mount", "type=bind,src=/b,dst=/opt/hangar,readonly"],
+    bundle: ["--mount", "type=bind,src=/b,dst=/opt/islet,readonly"],
     bundleComponents: [] as string[],
     network: undefined,
     published: [{ runtime: "echo", kind: "ws" as const, port: 8080 }],
@@ -129,7 +129,7 @@ describe("createArgs", () => {
     const all = ["node", "t3", "claude-code", "codex", "opencode", "python", "uv"];
     const hidden = (runtimes: { name: string }[]) =>
       createArgs({ ...base, spec, runtimes, bundleComponents: all })
-        .filter((arg) => arg.startsWith("type=tmpfs,dst=/opt/hangar/components/"))
+        .filter((arg) => arg.startsWith("type=tmpfs,dst=/opt/islet/components/"))
         .map((arg) => arg.split("/").at(-1)!.split(",")[0]);
     expect(hidden([{ name: "echo" }])).toEqual(["node", "t3", "claude-code", "codex", "opencode"]);
     expect(hidden([{ name: "t3-server" }])).toEqual([]);
@@ -139,14 +139,14 @@ describe("createArgs", () => {
   it("runs init as root with dropped capabilities, the bundle, tmpfs and both volumes", () => {
     const argv = createArgs({ ...base, spec });
     const joined = argv.join(" ");
-    expect(argv.slice(0, 3)).toEqual(["create", "--name", "hangar-env-abc"]);
-    expect(joined).toContain("--entrypoint /opt/hangar/bin/hangar --user 0:0");
+    expect(argv.slice(0, 3)).toEqual(["create", "--name", "islet-env-abc"]);
+    expect(joined).toContain("--entrypoint /opt/islet/bin/hangar --user 0:0");
     expect(joined).toContain("--security-opt no-new-privileges --cap-drop ALL");
     expect(argv.filter((_, i) => argv[i - 1] === "--cap-add")).toEqual(["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER", "KILL"]);
-    expect(joined).toContain("--tmpfs /run/hangar:");
-    expect(joined).toContain("--mount type=bind,src=/b,dst=/opt/hangar,readonly");
-    expect(joined).toContain("-v hangar-env-abc-workspace:/workspaces/app");
-    expect(joined).toContain("-v hangar-env-abc-home:/home/dev");
+    expect(joined).toContain("--tmpfs /run/islet:");
+    expect(joined).toContain("--mount type=bind,src=/b,dst=/opt/islet,readonly");
+    expect(joined).toContain("-v islet-env-abc-workspace:/workspaces/app");
+    expect(joined).toContain("-v islet-env-abc-home:/home/dev");
     expect(joined).toContain("-p 127.0.0.1::8080");
     expect(argv.slice(-3)).toEqual(["img", "environment", "boot"]);
   });
@@ -169,8 +169,8 @@ describe("createArgs", () => {
     expect(joined).not.toContain("::3000");
     expect(joined).toContain("-e PLAIN=1");
     const env = argv.filter((_, i) => argv[i - 1] === "-e");
-    expect(env).toEqual(["ISLET_HOME=/opt/hangar", "ISLET_ENV_ID=env-abc", "PLAIN=1"]);
-    expect(joined).toContain("-v hangar-env-abc-home:/root");
+    expect(env).toEqual(["ISLET_HOME=/opt/islet", "ISLET_ENV_ID=env-abc", "PLAIN=1"]);
+    expect(joined).toContain("-v islet-env-abc-home:/root");
   });
 
   it("adds sshd capabilities only when sshd is requested", () => {
@@ -182,7 +182,7 @@ describe("createArgs", () => {
 
 describe("mapState", () => {
   const info = (Status: string, ExitCode = 0, extra: Partial<Inspect["State"]> = {}): Inspect => ({
-    Name: "/hangar-env-x",
+    Name: "/islet-env-x",
     Created: "",
     State: { Status, ExitCode, StartedAt: "", FinishedAt: "", ...extra },
     Config: { Labels: {} },
@@ -219,8 +219,8 @@ describe("mapState", () => {
     expect(mapState(info("exited", 1), undefined, "write /workspace/x: no space left on device").problem?.code).toBe("out_of_disk");
     expect(mapState(info("exited", 137, { OOMKilled: true }), undefined, undefined).state).toBe("failed");
     expect(inspectEvents(info("exited", 137, { OOMKilled: true, Error: "x" })).map((e) => [e.reason, e.object])).toEqual([
-      ["OOMKilled", "Container/hangar-env-x"],
-      ["Error", "Container/hangar-env-x"],
+      ["OOMKilled", "Container/islet-env-x"],
+      ["Error", "Container/islet-env-x"],
     ]);
   });
 
@@ -500,17 +500,17 @@ describe("docker provider with a fake runner", () => {
     await expect(client.call("create", { ...createRequest, spec: { ...spec, image: undefined, build: { dockerfile: "../x" } } })).rejects.toMatchObject({ code: "invalid_spec", path: "build.dockerfile" });
     calls.length = 0;
     await client.call("create", { ...createRequest, spec: { ...spec, image: undefined, build } });
-    expect(calls.find((c) => c.argv[0] === "image")!.argv.at(-1)).toMatch(/^hangar-build:/);
+    expect(calls.find((c) => c.argv[0] === "image")!.argv.at(-1)).toMatch(/^islet-build:/);
   });
 
   it("uses a configured network profile and a bundle image volume", async () => {
-    const { client, calls, containers } = setup({ bundleDir: undefined, bundleImage: "ghcr.io/x/bundle:1", networks: { locked: "hangar-locked" } });
+    const { client, calls, containers } = setup({ bundleDir: undefined, bundleImage: "ghcr.io/x/bundle:1", networks: { locked: "islet-locked" } });
     const { envId } = await client.call("create", { ...createRequest, spec: { ...spec, customizations: { hangar: { network: "locked" } } } });
     const argv = containers.get(`hangar-${envId}`)!.argv.join(" ");
-    expect(argv).toContain("--network hangar-locked");
-    expect(argv).toContain("-v hangar-bundle-abcdef012345:/opt/hangar:ro");
-    const populate = calls.find((c) => c.argv[0] === "run" && c.argv.includes("hangar-bundle-abcdef012345:/dst"))!;
-    expect(populate.argv.at(-1)).toContain("cp -a /opt/hangar/. /dst/");
+    expect(argv).toContain("--network islet-locked");
+    expect(argv).toContain("-v islet-bundle-abcdef012345:/opt/islet:ro");
+    const populate = calls.find((c) => c.argv[0] === "run" && c.argv.includes("islet-bundle-abcdef012345:/dst"))!;
+    expect(populate.argv.at(-1)).toContain("cp -a /opt/islet/. /dst/");
   });
 
   it("says the provider is unavailable when its bundle image cannot be pulled, and the spec is wrong when its own image cannot", async () => {
@@ -609,7 +609,7 @@ describe("config", () => {
 describe("the host's architecture", () => {
   /** A CLI named `name` that logs its argv and answers `info --format <its field>` with what `answer` holds. */
   const fakeBin = (name: string, field: string) => {
-    const dir = mkdtempSync(join(tmpdir(), "hangar-test-bin-"));
+    const dir = mkdtempSync(join(tmpdir(), "islet-test-bin-"));
     const bin = join(dir, name);
     writeFileSync(join(dir, "answer"), "");
     writeFileSync(

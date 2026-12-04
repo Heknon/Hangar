@@ -36,7 +36,7 @@ describe("mirror and import of files", () => {
     const dir = tempDir();
     const local = join(dir, "notes.txt");
     writeFileSync(local, "release notes\n");
-    const manifest = join(dir, "hangar-release.yaml");
+    const manifest = join(dir, "islet-release.yaml");
     writeFileSync(
       manifest,
       manifestYaml(`  - { name: install.sh, kind: file, ref: "${url}/tools/install.sh", digest: "sha256:${sha(content)}" }
@@ -53,7 +53,7 @@ describe("mirror and import of files", () => {
     expect(mirrored.code).toBe(0);
     expect(JSON.parse(mirrored.out)).toMatchObject({ out: bundle, artifacts: [{ name: "install.sh" }, { name: "docs/notes.txt" }] });
     expect(tar("-tf", bundle).split("\n").filter(Boolean).sort()).toEqual(
-      ["blobs/", "blobs/sha256/", `blobs/sha256/${sha(content)}`, `blobs/sha256/${sha("release notes\n")}`, "hangar-release.yaml", "index.json"].sort(),
+      ["blobs/", "blobs/sha256/", `blobs/sha256/${sha(content)}`, `blobs/sha256/${sha("release notes\n")}`, "islet-release.yaml", "index.json"].sort(),
     );
     expect(readdirSync(dir).filter((f) => f.startsWith(".hangar"))).toEqual([]);
 
@@ -101,16 +101,16 @@ describe("mirror and import of files", () => {
     await expectRefused(consistent, new RegExp(`refused: install\\.sh \\(file\\): content is sha256:${sha(evil)}, the manifest pins sha256:${sha(content)}`));
 
     const rewritten = repack(bundle, (d) => {
-      const text = readFileSync(join(d, "hangar-release.yaml"), "utf8").replace(sha(content), sha(evil));
-      writeFileSync(join(d, "hangar-release.yaml"), text);
+      const text = readFileSync(join(d, "islet-release.yaml"), "utf8").replace(sha(content), sha(evil));
+      writeFileSync(join(d, "islet-release.yaml"), text);
     });
-    await expectRefused(rewritten, /was written for a different hangar-release\.yaml/);
+    await expectRefused(rewritten, /was written for a different islet-release\.yaml/);
     await expectRefused(rewritten, /the bundle's manifest differs from/, ["--manifest", manifest]);
 
     await expectRefused(repack(bundle, (d) => writeFileSync(join(d, "evil.sh"), "x")), /^error invalid_spec: tampered\.tar contains an unexpected file evil\.sh\n$/);
     await expectRefused(
-      repack(bundle, (d) => writeFileSync(join(d, "hangar-release.yaml"), manifestYaml(`  - { name: x, kind: file, ref: "https://e.com/x" }\n`))),
-      /error invalid_spec: \S*tampered\.tar:hangar-release\.yaml: artifacts\.0\.digest: Invalid input/,
+      repack(bundle, (d) => writeFileSync(join(d, "islet-release.yaml"), manifestYaml(`  - { name: x, kind: file, ref: "https://e.com/x" }\n`))),
+      /error invalid_spec: \S*tampered\.tar:islet-release\.yaml: artifacts\.0\.digest: Invalid input/,
     );
   });
 });
@@ -141,7 +141,7 @@ const dockerAvailable = docker("info", "--format", "{{.Driver}}").status === 0;
 if (!dockerAvailable) console.warn("skipping docker mirror/import tests: docker is not available");
 
 describe.skipIf(!dockerAvailable)("mirror and import of images and OCI artifacts (docker)", () => {
-  const name = `hangar-test-cli-registry-${process.pid}`;
+  const name = `islet-test-cli-registry-${process.pid}`;
   let registry = "";
   const pushedTags: string[] = [];
   let hadBusybox = true;
@@ -175,7 +175,7 @@ describe.skipIf(!dockerAvailable)("mirror and import of images and OCI artifacts
         layers: [{ mediaType: "text/markdown", digest: `sha256:${sha(layer)}`, size: layer.length }],
       }),
     );
-    await pushArtifact(`${registry}/hangar-test-cli/skill`, "1.0", {
+    await pushArtifact(`${registry}/islet-test-cli/skill`, "1.0", {
       top: { bytes: manifest, mediaType: "application/vnd.oci.image.manifest.v1+json" },
       parts: [
         { descriptor: { mediaType: "application/vnd.oci.empty.v1+json", digest: `sha256:${sha(config)}`, size: config.length }, bytes: config },
@@ -190,11 +190,11 @@ describe.skipIf(!dockerAvailable)("mirror and import of images and OCI artifacts
   it("mirrors by digest, verifies, and pushes into a registry; tampering is refused", async () => {
     const skillDigest = await seedSkill();
     const dir = tempDir();
-    const manifest = join(dir, "hangar-release.yaml");
+    const manifest = join(dir, "islet-release.yaml");
     writeFileSync(
       manifest,
       manifestYaml(`  - { name: busybox, kind: image, ref: "${BUSYBOX}:1.36", digest: "${BUSYBOX_DIGEST}" }
-  - { name: skills/conventions, kind: oci-artifact, ref: "oci://${registry}/hangar-test-cli/skill:1.0", digest: "${skillDigest}" }
+  - { name: skills/conventions, kind: oci-artifact, ref: "oci://${registry}/islet-test-cli/skill:1.0", digest: "${skillDigest}" }
 `),
     );
     const bundle = join(dir, "bundle.tar");
@@ -222,7 +222,7 @@ describe.skipIf(!dockerAvailable)("mirror and import of images and OCI artifacts
       Object.assign(entry, { blob: `blobs/sha256/${hex}`, sha256: hex, size: readFileSync(join(d, "blobs", "sha256", hex)).length });
       writeFileSync(join(d, "index.json"), JSON.stringify(index));
     });
-    const refused = await cli(["airgap", "import", tampered, "--registry", `${registry}/hangar-test-cli-tampered`]);
+    const refused = await cli(["airgap", "import", tampered, "--registry", `${registry}/islet-test-cli-tampered`]);
     expect(refused.code).toBe(1);
     expect(refused.err).toMatch(/refused: busybox \(image\): content sha256:\w+ does not match its digest/);
     expect(refused.err).toMatch(/nothing was imported\n$/);
@@ -231,22 +231,22 @@ describe.skipIf(!dockerAvailable)("mirror and import of images and OCI artifacts
       const path = join(d, index.artifacts[1].blob);
       writeFileSync(path, readFileSync(path, "utf8").replace("hangar.skill", "hangar.evil"));
     });
-    expect((await cli(["airgap", "import", flipped, "--registry", `${registry}/hangar-test-cli-tampered`])).err).toMatch(/refused: skills\/conventions \(oci-artifact\): blob hashes to/);
-    expect((await catalog()).filter((r) => r.startsWith("hangar-test-cli-tampered"))).toEqual([]);
+    expect((await cli(["airgap", "import", flipped, "--registry", `${registry}/islet-test-cli-tampered`])).err).toMatch(/refused: skills\/conventions \(oci-artifact\): blob hashes to/);
+    expect((await catalog()).filter((r) => r.startsWith("islet-test-cli-tampered"))).toEqual([]);
 
     const missingRegistry = await cli(["airgap", "import", bundle]);
     expect(missingRegistry.err).toMatch(/^error usage: the bundle has 2 image\(s\) or OCI artifact\(s\); pass --registry/);
 
-    const target = `${registry}/hangar-test-cli-imported`;
+    const target = `${registry}/islet-test-cli-imported`;
     pushedTags.push(`${target}/busybox:1.36`);
     const imported = await cli(["airgap", "import", bundle, "--registry", target, "--manifest", manifest]);
     expect(imported.err).not.toMatch(/error/);
     expect(imported.code).toBe(0);
     expect(imported.out).toMatch(new RegExp(`busybox\\s+image\\s+pushed ${target}/busybox:1\\.36`));
-    expect(await catalog()).toEqual(expect.arrayContaining(["hangar-test-cli-imported/busybox", "hangar-test-cli-imported/skills/conventions"]));
+    expect(await catalog()).toEqual(expect.arrayContaining(["islet-test-cli-imported/busybox", "islet-test-cli-imported/skills/conventions"]));
     const skill = await fetch(`http://${target.replace(registry, `${registry}/v2`)}/skills/conventions/manifests/1.0`, { headers: { accept: "application/vnd.oci.image.manifest.v1+json" } });
     expect(skill.headers.get("docker-content-digest")).toBe(skillDigest);
-    const tags = (await (await fetch(`http://${registry}/v2/hangar-test-cli-imported/busybox/tags/list`)).json()) as { tags: string[] };
+    const tags = (await (await fetch(`http://${registry}/v2/islet-test-cli-imported/busybox/tags/list`)).json()) as { tags: string[] };
     expect(tags.tags).toEqual(["1.36"]);
   }, 300_000);
 });

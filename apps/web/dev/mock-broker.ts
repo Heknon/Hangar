@@ -335,7 +335,7 @@ const kubeKind = (kind: "kubernetes" | "openshift", label: string, cli: string):
     { key: "auth.kubeconfig", label: "Kubeconfig", type: "multiline", required: true, code: true, file: true, masked: true, when: { key: "auth.method", in: ["kubeconfig"] } },
     { key: "auth.context", label: "Context", type: "text", code: true, when: { key: "auth.method", in: ["kubeconfig"] }, hint: "Leave empty for the kubeconfig's current context.", choicesFrom: { key: "auth.kubeconfig", read: "kubeconfigContexts" } },
     { key: "apiServer", label: "API server", type: "url", required: true, code: true, when: { key: "auth.method", in: ["token", "clientCertificate"] }, pattern: { regex: "^https://.+", message: "An https:// URL" }, placeholder: "https://api.cluster.example:6443" },
-    { key: "namespace", label: "Namespace", type: "text", required: true, code: true, pattern: { regex: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", message: "A namespace name" }, placeholder: "hangar-envs" },
+    { key: "namespace", label: "Namespace", type: "text", required: true, code: true, pattern: { regex: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", message: "A namespace name" }, placeholder: "islet-envs" },
     { key: "caCertificate", label: "CA certificate", type: "multiline", code: true, file: true },
     { key: "insecureSkipTlsVerify", label: "Skip TLS verification", type: "boolean", hint: "Not recommended.", caution: { title: "Credentials can be intercepted", text: "Paste the cluster's CA certificate instead." } },
     { key: "storageClass", label: "Storage class", type: "text", code: true, advanced: true, placeholder: "gp3" },
@@ -343,8 +343,8 @@ const kubeKind = (kind: "kubernetes" | "openshift", label: string, cli: string):
   ],
   setup: {
     title: "Create a service account",
-    defaults: { namespace: "hangar-envs" },
-    steps: [{ text: "Create the namespace and a service account with a Role in it, then mint a token:", code: `${cli} create namespace {{namespace}}\n${cli} apply -f hangar-rbac.yaml\n${cli} create token hangar -n {{namespace}}`, copy: "Copy commands" }],
+    defaults: { namespace: "islet-envs" },
+    steps: [{ text: "Create the namespace and a service account with a Role in it, then mint a token:", code: `${cli} create namespace {{namespace}}\n${cli} apply -f islet-rbac.yaml\n${cli} create token hangar -n {{namespace}}`, copy: "Copy commands" }],
   },
   permissions: [{ name: "pods", need: "required", why: "Each environment is a pod.", scope: "namespace", group: "", resource: "pods", verbs: ["create", "get", "list", "patch", "delete"] }],
 });
@@ -354,8 +354,8 @@ const stores: StoreView[] = [{ id: "st-mockarchive1", name: "team-archive", kind
 const PROVIDER_KINDS: ProviderKindView[] = [kubeKind("kubernetes", "Kubernetes", "kubectl"), kubeKind("openshift", "OpenShift", "oc")];
 const passingChecks = (kind: string) => [
   { name: "API server reachable", ok: true, message: "TLS verified, Kubernetes v1.31.4" },
-  { name: "Credentials accepted", ok: true, message: "authenticated as system:serviceaccount:hangar-envs:hangar" },
-  { name: "Namespace", ok: true, message: "hangar-envs exists" },
+  { name: "Credentials accepted", ok: true, message: "authenticated as system:serviceaccount:islet-envs:hangar" },
+  { name: "Namespace", ok: true, message: "islet-envs exists" },
   { name: "RBAC", ok: true, message: "can manage pods, persistentvolumeclaims, secrets, services, networkpolicies and pods/exec" },
   ...(kind === "openshift" ? [{ name: "Security context", ok: true, message: "restricted-v2 SCC: environments run as a random non-root UID" }] : []),
 ];
@@ -379,7 +379,7 @@ const providers: StoredProvider[] = [
     owner: "alice",
     description: "EKS us-east-1, team namespace",
     apiServer: "https://4F2A9C.gr7.us-east-1.eks.amazonaws.com",
-    namespace: "hangar-envs",
+    namespace: "islet-envs",
     authMethod: "token",
     insecureSkipTlsVerify: false,
     storageClass: "gp3",
@@ -505,14 +505,14 @@ const environments: StoredEnv[] = [
       retryable: false,
       phase: "bootstrap:postCreateCommand",
       since: ago(44),
-      detail: "log: /run/hangar/logs/postCreateCommand.log",
+      detail: "log: /run/islet/logs/postCreateCommand.log",
     },
     message:
       "postCreateCommand exited with status 1 after 38s\n" +
       "  info: downloading component 'clippy'\n" +
       "  error: could not create temp directory: Permission denied (os error 13)\n" +
       "  hint: the image writes to /usr/local/rustup; under OpenShift's restricted SCC the UID is random and non-root.\n" +
-      "  log: /run/hangar/logs/postCreateCommand.log",
+      "  log: /run/islet/logs/postCreateCommand.log",
   }),
   env({ envId: "env-4a77e1", state: "paused", template: "default", provider: "docker-local", createdAt: ago(60 * 24 * 4), lastActiveAt: ago(60 * 20), runtimes: [{ name: "echo" }] }),
   env({ envId: "env-d03f99", state: "provisioning", phase: "pulling image", template: "gpu-pytorch", labels: { experiment: "lora-sweep" }, createdAt: ago(1), lastActiveAt: ago(1), plan: BOOT.slice(2) }),

@@ -12,7 +12,7 @@ export type SkillSource =
 const invalid = (source: string, why: string) => new HangarError("invalid_spec", `skill source ${source}: ${why}`, { path: "customizations.hangar.skills" });
 
 /** `oci://registry/repo:tag|@sha256:…`, `git+https://host/repo.git#<ref>/<path>`, `file://<path>` (relative to the bundle root). */
-export function parseSkillSource(source: string, bundleHome = "/opt/hangar"): SkillSource {
+export function parseSkillSource(source: string, bundleHome = "/opt/islet"): SkillSource {
   if (source.startsWith("oci://")) {
     const rest = source.slice("oci://".length);
     const slash = rest.indexOf("/");

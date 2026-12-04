@@ -1,6 +1,6 @@
 import { appendFileSync, readFileSync } from "node:fs";
 
-// Step logs under /run/hangar/logs: what a step and the commands it runs printed, for a person to read
+// Step logs under /run/islet/logs: what a step and the commands it runs printed, for a person to read
 // (their tail is in bootstrap.json and the environment's status). Hangar's own process log is the
 // telemetry logger on stdout.
 

@@ -150,12 +150,12 @@ async function mirrorArtifact(artifact: ReleaseArtifact, { ctx, work, plainHttp 
 
 export async function mirror(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { out: { type: "string" }, "plain-http": { type: "boolean" }, json: { type: "boolean" } }, mirrorUsage);
-  const [manifestPath] = positionals(rest, ["hangar-release.yaml"], mirrorUsage);
+  const [manifestPath] = positionals(rest, ["islet-release.yaml"], mirrorUsage);
   if (!values.out) throw new UsageError("missing --out <bundle.tar>", mirrorUsage);
   const text = await readFile(resolve(ctx.cwd, manifestPath!), "utf8");
   const manifest = parseManifest(text, manifestPath!);
   const out = resolve(ctx.cwd, values.out);
-  const work = mkdtempSync(join(dirname(out), ".hangar-mirror-"));
+  const work = mkdtempSync(join(dirname(out), ".islet-mirror-"));
   try {
     mkdirSync(join(work, "blobs", "sha256"), { recursive: true });
     const entries: BundleEntry[] = [];
@@ -256,7 +256,7 @@ export async function importBundle(argv: string[], ctx: Ctx): Promise<number> {
   );
   const [bundle] = positionals(rest, ["bundle.tar"], importUsage);
   const bundlePath = resolve(ctx.cwd, bundle!);
-  const work = mkdtempSync(join(dirname(bundlePath), ".hangar-import-"));
+  const work = mkdtempSync(join(dirname(bundlePath), ".islet-import-"));
   try {
     await safeExtract(bundlePath, work, BUNDLE_PATH);
     if (!existsSync(join(work, MANIFEST_FILE)) || !existsSync(join(work, INDEX_FILE))) {
@@ -289,7 +289,7 @@ export async function importBundle(argv: string[], ctx: Ctx): Promise<number> {
       return 0;
     }
 
-    const outDir = resolve(ctx.cwd, values.out ?? "hangar-import");
+    const outDir = resolve(ctx.cwd, values.out ?? "islet-import");
     const results: { name: string; kind: string; result: string }[] = [];
     for (const artifact of manifest.artifacts) {
       const entry = index.artifacts.find((e) => e.name === artifact.name)!;

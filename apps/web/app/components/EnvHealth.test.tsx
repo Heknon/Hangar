@@ -39,20 +39,20 @@ describe("environment health", () => {
       <Why
         now={NOW}
         diagnostics={{
-          pod: { name: "hangar-env-1", phase: "Failed", reason: "Evicted", conditions: [{ type: "Ready", status: "False", reason: "PodFailed" }], containers: [{ name: "workspace", init: false, ready: false, restartCount: 1, state: "terminated", reason: "Error", exitCode: 137 }] },
+          pod: { name: "islet-env-1", phase: "Failed", reason: "Evicted", conditions: [{ type: "Ready", status: "False", reason: "PodFailed" }], containers: [{ name: "workspace", init: false, ready: false, restartCount: 1, state: "terminated", reason: "Error", exitCode: 137 }] },
           events: [
-            { type: "Warning", reason: "Evicted", message: "The node was low on resource: ephemeral-storage.", object: "Pod/hangar-env-1", count: 2, lastSeen: "2026-06-01T11:58:00Z" },
-            { type: "Normal", reason: "Scheduled", message: "Successfully assigned", object: "Pod/hangar-env-1" },
+            { type: "Warning", reason: "Evicted", message: "The node was low on resource: ephemeral-storage.", object: "Pod/islet-env-1", count: 2, lastSeen: "2026-06-01T11:58:00Z" },
+            { type: "Normal", reason: "Scheduled", message: "Successfully assigned", object: "Pod/islet-env-1" },
           ],
-          logs: [{ source: "hangar-env-1/workspace (previous)", lines: ["hangar: runtimes", "killed"] }],
+          logs: [{ source: "islet-env-1/workspace (previous)", lines: ["hangar: runtimes", "killed"] }],
         }}
       />,
     );
-    expect(html).toContain("Pod <span class=\"mono\">hangar-env-1</span>: Failed (Evicted)");
+    expect(html).toContain("Pod <span class=\"mono\">islet-env-1</span>: Failed (Evicted)");
     expect(html).toContain("terminated · Error · exit 137");
     expect(html).toMatch(/<li class="why-warning"><span class="why-reason">Evicted<\/span>/);
     expect(html).toContain("×2");
-    expect(html).toMatch(/<details class="why-log"><summary class="mono small">hangar-env-1\/workspace \(previous\)<\/summary><pre class="failure-log">hangar: runtimes\nkilled<\/pre>/);
+    expect(html).toMatch(/<details class="why-log"><summary class="mono small">islet-env-1\/workspace \(previous\)<\/summary><pre class="failure-log">hangar: runtimes\nkilled<\/pre>/);
   });
 
   it("says when an environment stops and is deleted, from its last activity", () => {

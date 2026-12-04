@@ -32,7 +32,7 @@ export const SshConfig = z.strictObject({
   knownHostsFile: z.string().min(1),
   connectTimeoutSec: z.number().int().positive().default(10),
   /** Where ControlMaster sockets live. Keep it short: socket paths are limited to ~100 bytes. */
-  controlDir: z.string().default(join(tmpdir(), `hangar-ssh-${process.getuid?.() ?? "u"}`)),
+  controlDir: z.string().default(join(tmpdir(), `islet-ssh-${process.getuid?.() ?? "u"}`)),
   controlPersistSec: z.number().int().nonnegative().default(300),
   sshBin: z.string().default("ssh"),
   /** SSH user CA private key (unencrypted). Enables `ssh` endpoints for the sshd runtime. */

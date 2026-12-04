@@ -6,7 +6,7 @@ Getting Hangar in is a two-step transfer: on a connected machine you fetch and v
 
 ## The release manifest
 
-A release manifest lists every artifact a release needs, each pinned by SHA-256 digest: images, OCI artifacts, npm packages and plain files. The repository's `examples/release/hangar-release.yaml` is one:
+A release manifest lists every artifact a release needs, each pinned by SHA-256 digest: images, OCI artifacts, npm packages and plain files. The repository's `examples/release/islet-release.yaml` is one:
 
 ```yaml
 apiVersion: hangar/1
@@ -24,7 +24,7 @@ Carry a copy of the manifest across separately, by a channel you trust, so the i
 ## On the connected side
 
 ```sh
-hangar airgap mirror hangar-release.yaml --out hangar-0.1.0.tar
+hangar airgap mirror islet-release.yaml --out islet-0.1.0.tar
 ```
 
 `hangar airgap mirror` fetches each artifact by its digest and checks it: images with `docker pull` and `docker save` (which needs Docker's containerd image store), OCI artifacts from the registry API with every manifest and blob checked, npm packages with `npm pack`, and files by download. It writes one tar with the manifest, an index of digests and the artifacts. Any mismatch stops it.
@@ -34,13 +34,13 @@ hangar airgap mirror hangar-release.yaml --out hangar-0.1.0.tar
 Check the bundle first without publishing anything:
 
 ```sh
-hangar airgap import hangar-0.1.0.tar --manifest trusted/hangar-release.yaml --verify-only
+hangar airgap import islet-0.1.0.tar --manifest trusted/islet-release.yaml --verify-only
 ```
 
 Then publish to your internal registries:
 
 ```sh
-hangar airgap import hangar-0.1.0.tar --manifest trusted/hangar-release.yaml --registry registry.internal/hangar --npm-registry https://npm.internal/ --out /srv/hangar-files
+hangar airgap import islet-0.1.0.tar --manifest trusted/islet-release.yaml --registry registry.internal/hangar --npm-registry https://npm.internal/ --out /srv/islet-files
 ```
 
 Images and OCI artifacts go to `--registry`, npm packages to `--npm-registry`, and files to `--out`. Every digest is checked before anything is pushed; one mismatch exits 1 with nothing imported.

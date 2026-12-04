@@ -296,7 +296,7 @@ ${problem(
   "self-host",
   "Run all of it yourself, even offline",
   html`One binary holds the broker, the gateway, the console and these docs. A self-hosted server runs with no connection outside your network, and <code>hangar airgap</code> carries a release across an air gap, every artifact checked by digest. <a href="/docs/air-gap">Air-gapped installs</a>`,
-  codeFrame("Commands", "$ hangar server start --local\n$ hangar airgap mirror hangar-release.yaml --out hangar.tar", "Two commands: start a local server, and mirror a release for an air gap"),
+  codeFrame("Commands", "$ hangar server start --local\n$ hangar airgap mirror islet-release.yaml --out hangar.tar", "Two commands: start a local server, and mirror a release for an air gap"),
 )}
 </div>
 

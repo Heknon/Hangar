@@ -53,10 +53,10 @@ export const ANNOTATION = {
 } as const;
 
 export const MAIN = "workspace";
-export const PROBE = "hangar-probe";
-export const RUN_DIR = "/run/hangar";
+export const PROBE = "islet-probe";
+export const RUN_DIR = "/run/islet";
 export const INPUTS_MOUNT = `${RUN_DIR}/inputs`;
-export const DISK = "hangar-disk";
+export const DISK = "islet-disk";
 /** Marker the provider writes next to inputs.json when it delivers them through exec. */
 export const DELIVERED = `${RUN_DIR}/.inputs-delivered`;
 
@@ -127,14 +127,14 @@ export function podInputs(spec: ResolvedSpec, config: KubernetesConfig) {
   };
 }
 
-const BUNDLE_MOUNT = "/mnt/hangar";
+const BUNDLE_MOUNT = "/mnt/islet";
 
 /** The image probe: which components the environment image already has, as its user sees them in a login shell. */
 const probeCommand = (components: readonly string[]) => [
   "/bin/sh",
   "-c",
   componentsScript(),
-  "hangar-components",
+  "islet-components",
   "detect",
   `${BUNDLE_MOUNT}/.image`,
   ...components.map((entry) => entry.split("=")[0]!).map((name) => `${name}=${COMPONENT_COMMANDS[name as keyof typeof COMPONENT_COMMANDS]}`),
@@ -142,11 +142,11 @@ const probeCommand = (components: readonly string[]) => [
 
 /** The bundle's core, then only the components the probe did not find at a compatible version. */
 export function bundleCopyCommand(spec: ResolvedSpec, config: KubernetesConfig): string[] {
-  return config.bundleCopyCommand ?? ["/bin/sh", "-c", componentsScript(), "hangar-components", "copy", "/opt/hangar", BUNDLE_MOUNT, ...podInputs(spec, config).components];
+  return config.bundleCopyCommand ?? ["/bin/sh", "-c", componentsScript(), "islet-components", "copy", "/opt/islet", BUNDLE_MOUNT, ...podInputs(spec, config).components];
 }
 
 /** A shared volume's claim: one per volume name and scope key. */
-export const volumeClaimName = (name: string, key: string) => `hangar-vol-${name}-${sha256(key).slice(0, 10)}`;
+export const volumeClaimName = (name: string, key: string) => `islet-vol-${name}-${sha256(key).slice(0, 10)}`;
 export const envPrefix = (envId: string) => `envs/${envId}/`;
 
 /** Where an environment's disk lives: a claim of its own, or its directory on a shared volume. */
@@ -193,12 +193,12 @@ export function podSpec(spec: ResolvedSpec, config: KubernetesConfig, options: P
   if (host.gpu === true) resources.limits[config.gpuResource] = "1";
 
   const asRoot = !config.restricted;
-  const home = pod.remoteUser && pod.remoteUser !== "root" ? `/home/${pod.remoteUser}` : asRoot ? "/root" : "/home/hangar";
+  const home = pod.remoteUser && pod.remoteUser !== "root" ? `/home/${pod.remoteUser}` : asRoot ? "/root" : "/home/islet";
   const env = [
     ...Object.entries(pod.containerEnv)
       .filter((entry): entry is [string, string] => entry[1] !== null && !entry[1].includes("${secret:"))
       .map(([name, value]) => ({ name, value })),
-    { name: "ISLET_HOME", value: "/opt/hangar" },
+    { name: "ISLET_HOME", value: "/opt/islet" },
     ...(options.inputsSecret ? [{ name: "ISLET_INPUTS", value: `${INPUTS_MOUNT}/inputs.json` }] : []),
     ...(asRoot ? [] : [{ name: "HOME", value: home }]),
   ];
@@ -218,9 +218,9 @@ export function podSpec(spec: ResolvedSpec, config: KubernetesConfig, options: P
 
   const prefix = options.disk?.subPathPrefix ?? "";
   const volumes: Record<string, unknown>[] = [
-    { name: "hangar-bundle", emptyDir: {} },
-    { name: "hangar-run", emptyDir: { medium: "Memory" } },
-    ...(options.inputsSecret ? [{ name: "hangar-inputs", secret: { secretName: options.inputsSecret, defaultMode: 0o400 } }] : []),
+    { name: "islet-bundle", emptyDir: {} },
+    { name: "islet-run", emptyDir: { medium: "Memory" } },
+    ...(options.inputsSecret ? [{ name: "islet-inputs", secret: { secretName: options.inputsSecret, defaultMode: 0o400 } }] : []),
     options.disk ? { name: DISK, persistentVolumeClaim: { claimName: options.disk.claimName } } : { name: DISK, emptyDir: {} },
   ];
 
@@ -243,15 +243,15 @@ export function podSpec(spec: ResolvedSpec, config: KubernetesConfig, options: P
         command: probeCommand(pod.components),
         env: env.filter((entry) => entry.name !== "ISLET_INPUTS"),
         securityContext: containerSecurity,
-        volumeMounts: [{ name: "hangar-bundle", mountPath: BUNDLE_MOUNT }],
+        volumeMounts: [{ name: "islet-bundle", mountPath: BUNDLE_MOUNT }],
       },
       {
-        name: "hangar-bundle",
+        name: "islet-bundle",
         image: config.bundleImage,
         imagePullPolicy: config.bundleImagePullPolicy,
         command: bundleCopyCommand(spec, config),
         securityContext: initSecurity,
-        volumeMounts: [{ name: "hangar-bundle", mountPath: BUNDLE_MOUNT }],
+        volumeMounts: [{ name: "islet-bundle", mountPath: BUNDLE_MOUNT }],
       },
     ],
     containers: [
@@ -259,7 +259,7 @@ export function podSpec(spec: ResolvedSpec, config: KubernetesConfig, options: P
         name: MAIN,
         image: pod.image,
         imagePullPolicy: config.imagePullPolicy,
-        command: ["/opt/hangar/bin/hangar", "environment", "boot"],
+        command: ["/opt/islet/bin/hangar", "environment", "boot"],
         env,
         resources,
         securityContext: containerSecurity,
@@ -277,9 +277,9 @@ export function podSpec(spec: ResolvedSpec, config: KubernetesConfig, options: P
           failureThreshold: 1,
         },
         volumeMounts: [
-          { name: "hangar-bundle", mountPath: "/opt/hangar", readOnly: true },
-          { name: "hangar-run", mountPath: RUN_DIR },
-          ...(options.inputsSecret ? [{ name: "hangar-inputs", mountPath: INPUTS_MOUNT, readOnly: true }] : []),
+          { name: "islet-bundle", mountPath: "/opt/islet", readOnly: true },
+          { name: "islet-run", mountPath: RUN_DIR },
+          ...(options.inputsSecret ? [{ name: "islet-inputs", mountPath: INPUTS_MOUNT, readOnly: true }] : []),
           { name: DISK, mountPath: pod.workspaceFolder, subPath: `${prefix}workspace` },
           { name: DISK, mountPath: home, subPath: `${prefix}home` },
         ],
@@ -442,7 +442,7 @@ export function inputsSecret(id: EnvIdentity, inputs: InputsFile, config: Kubern
 }
 
 export const poolName = (template: string, shape: string) =>
-  `hangar-pool-${template.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36)}-${shape}`;
+  `islet-pool-${template.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36)}-${shape}`;
 
 /** A warm pod: bundle copied, image pulled, waiting for inputs through exec. */
 export function warmPod(name: string, pool: string, shape: string, template: string, spec: ResolvedSpec, config: KubernetesConfig, persistent: boolean): KubeObject {

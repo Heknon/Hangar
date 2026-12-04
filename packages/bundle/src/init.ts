@@ -21,7 +21,7 @@ const paths = bundlePaths();
  * (docker logs, kubectl logs) and providers show in diagnostics. It stays inside the user's own
  * environment, so only secrets are removed; what leaves (OTLP) is the scrubbed, structured channel.
  */
-const logger = createLogger({ service: "hangar-bundle", mode: "local", write: (line) => process.stdout.write(`${line}\n`) });
+const logger = createLogger({ service: "islet-bundle", mode: "local", write: (line) => process.stdout.write(`${line}\n`) });
 /**
  * The image's environment as it started: what hooks and runtimes get. OTEL_* variables in it are the
  * user's, for their own apps; they are taken out of init's own process so Hangar's exporters never read
@@ -119,7 +119,7 @@ async function stepMetrics(endpoint: string | undefined) {
   if (!endpoint) return undefined;
   try {
     const { createMetrics, SECONDS_BUCKETS } = await import("@islet/telemetry/metrics");
-    const metrics = createMetrics({ service: "hangar-bundle", prometheus: false, otlpEndpoint: endpoint, otlpIntervalMs: 24 * 3600_000, env: {} });
+    const metrics = createMetrics({ service: "islet-bundle", prometheus: false, otlpEndpoint: endpoint, otlpIntervalMs: 24 * 3600_000, env: {} });
     const histogram = metrics.histogram("hangar_bootstrap_step_duration_seconds", "How long each bootstrap step took", { unit: "s", buckets: SECONDS_BUCKETS });
     return { record: histogram.record, done: () => capped(metrics.shutdown(), TELEMETRY_FLUSH_MS) };
   } catch (error) {
@@ -171,7 +171,7 @@ async function main(): Promise<void> {
 
   // Spans and the step metric go only where inputs say, with nothing from the image's env.
   const endpoint = inputs.telemetry?.otlpEndpoint;
-  tracing = await initTracing({ service: "hangar-bundle", endpoint, env: {}, headers: {}, exportTimeoutMs: TELEMETRY_FLUSH_MS });
+  tracing = await initTracing({ service: "islet-bundle", endpoint, env: {}, headers: {}, exportTimeoutMs: TELEMETRY_FLUSH_MS });
   const metrics = await stepMetrics(endpoint);
 
   const readyTimeoutMs = Number(process.env.ISLET_READY_TIMEOUT ?? 300) * 1000;

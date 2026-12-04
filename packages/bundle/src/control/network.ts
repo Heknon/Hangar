@@ -33,11 +33,11 @@ export interface BrokerAccess {
 export interface NetworkAgentOptions {
   /** The environment's broker credential (re-read each time: every start rewrites it). */
   access: () => BrokerAccess | undefined;
-  /** Where the key and the peers' hosts file are kept (`/run/hangar/network`). */
+  /** Where the key and the peers' hosts file are kept (`/run/islet/network`). */
   stateDir: string;
   /** The system's hosts file, written when this user may write it. */
   systemHosts?: string;
-  /** Where the identity token is kept fresh (`/run/hangar/identity`); without it, no token is kept. */
+  /** Where the identity token is kept fresh (`/run/islet/identity`); without it, no token is kept. */
   identityDir?: string | undefined;
   fetch?: typeof fetch;
   log?: (line: string) => void;

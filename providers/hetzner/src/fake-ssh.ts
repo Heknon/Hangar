@@ -81,7 +81,7 @@ if (!line) fail("Permission denied (publickey).");
 const forced = /(?:^|,)command="([^"]+)"/.exec(line!.split(/\s+/)[0]!)?.[1];
 
 // A server whose engine refuses everything, saying what the test asked (the leak test's echo of a secret).
-if (remote.startsWith("hangar-docker ") && existsSync(join(root!, "refuses"))) {
+if (remote.startsWith("islet-docker ") && existsSync(join(root!, "refuses"))) {
   process.stderr.write(`${readFileSync(join(root!, "refuses"), "utf8")}\n`);
   process.exit(1);
 }

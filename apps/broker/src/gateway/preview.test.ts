@@ -23,7 +23,7 @@ import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTempl
  */
 
 const SUFFIX = "envs.test";
-const dir = mkdtempSync(join(tmpdir(), "hangar-preview-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-preview-"));
 const controls = new Map<string, ControlServer>();
 let broker: RunningBroker;
 let gateway: RunningGateway;

@@ -94,7 +94,7 @@ const SERVE_FLUSH_MS = 1000;
  * what it has (for at most a second) and closes. Closing shuts down only the tracing it started.
  */
 export async function serveProvider(provider: Provider, port: number, options: HttpProviderOptions = {}, host = "127.0.0.1"): Promise<Server> {
-  const tracing = await initTracing({ service: `hangar-provider-${provider.name}`, rootSampled: false });
+  const tracing = await initTracing({ service: `islet-provider-${provider.name}`, rootSampled: false });
   const handler = createProviderHandler(provider, options);
   const server = createServer((req, res) => void handler(req, res));
   const onTerm = () => {

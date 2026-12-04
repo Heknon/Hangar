@@ -37,7 +37,7 @@ describe("runtime manifests", () => {
   });
 
   it("rejects invalid manifests with the file path", () => {
-    const dir = mkdtempSync(join(tmpdir(), "hangar-rt-"));
+    const dir = mkdtempSync(join(tmpdir(), "islet-rt-"));
     mkdirSync(join(dir, "bad"));
     writeFileSync(join(dir, "bad", "runtime.json"), JSON.stringify({ name: "bad", version: "1", kind: "http" }));
     expect(() => loadRuntimes(dir)).toThrow(/bad\/runtime.json/);
@@ -45,8 +45,8 @@ describe("runtime manifests", () => {
 
   it("substitutes ${VAR} in start.env from the runtime env", () => {
     const entry = loadRuntimes(shipped).get("t3-server")!;
-    const env = runtimeEnv(entry, { env: { HOME: "/home/dev", PATH: "/bin" }, bundleHome: "/opt/hangar", activityDir: "/run/hangar/activity" });
-    expect(env).toMatchObject({ ISLET_ACTIVITY_FILE: "/run/hangar/activity/t3-server", PORT: "3773", HOST: "0.0.0.0", ISLET_HOME: "/opt/hangar", T3CODE_HOME: "/home/dev/.t3", T3CODE_PORT: "3773", T3CODE_HOST: "0.0.0.0" });
+    const env = runtimeEnv(entry, { env: { HOME: "/home/dev", PATH: "/bin" }, bundleHome: "/opt/islet", activityDir: "/run/islet/activity" });
+    expect(env).toMatchObject({ ISLET_ACTIVITY_FILE: "/run/islet/activity/t3-server", PORT: "3773", HOST: "0.0.0.0", ISLET_HOME: "/opt/islet", T3CODE_HOME: "/home/dev/.t3", T3CODE_PORT: "3773", T3CODE_HOST: "0.0.0.0" });
     // `t3 serve` never bootstraps a project; the default command honors the variable, so the workspace is the thread's project.
     // Bootstrap points ISLET_T3 at the image's t3 or the bundle's.
     expect(entry.manifest.start!.command).toEqual(["${ISLET_T3}"]);

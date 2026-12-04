@@ -16,8 +16,8 @@ import { buildBundle } from "./build.ts";
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 if (!dockerOk) console.warn("skipping the docker contract test: `docker info` failed");
 
-const bundleOut = mkdtempSync(join(tmpdir(), "hangar-test-contract-bundle-"));
-const prefix = `hangar-test-contract-${process.pid}`;
+const bundleOut = mkdtempSync(join(tmpdir(), "islet-test-contract-bundle-"));
+const prefix = `islet-test-contract-${process.pid}`;
 
 describe.skipIf(!dockerOk)("docker provider and the environment contract, from inside", () => {
   beforeAll(async () => {

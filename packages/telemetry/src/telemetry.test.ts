@@ -35,7 +35,7 @@ describe("context", () => {
 describe("logger", () => {
   it("writes one JSON line with the service, context and trace ids, with user ids pseudonymized", async () => {
     const lines: string[] = [];
-    const logger = createLogger({ service: "hangar-test", write: (line) => lines.push(line), now: () => new Date("2026-01-01T00:00:00Z") });
+    const logger = createLogger({ service: "islet-test", write: (line) => lines.push(line), now: () => new Date("2026-01-01T00:00:00Z") });
     const tracing = memoryTracing();
     try {
       await withContext({ request_id: "r1", user_id: "alice", env_id: "env-1" }, () => withSpan("work", {}, () => logger.info("starting", { step: "clone" })));
@@ -43,14 +43,14 @@ describe("logger", () => {
       await tracing.shutdown();
     }
     const line = JSON.parse(lines[0]!);
-    expect(line).toMatchObject({ time: "2026-01-01T00:00:00.000Z", level: "info", service: "hangar-test", version: "0.1.0", msg: "starting", request_id: "r1", env_id: "env-1", user_id: pseudonym("alice"), step: "clone" });
+    expect(line).toMatchObject({ time: "2026-01-01T00:00:00.000Z", level: "info", service: "islet-test", version: "0.1.0", msg: "starting", request_id: "r1", env_id: "env-1", user_id: pseudonym("alice"), step: "clone" });
     expect(line.trace_id).toMatch(/^[0-9a-f]{32}$/);
     expect(line.span_id).toMatch(/^[0-9a-f]{16}$/);
   });
 
   it("drops lines under its level and never lets secrets or personal data through", () => {
     const lines: string[] = [];
-    const logger = createLogger({ service: "hangar-test", level: "info", write: (line) => lines.push(line) });
+    const logger = createLogger({ service: "islet-test", level: "info", write: (line) => lines.push(line) });
     logger.debug("hidden");
     logger.warn("Cloning failed", {
       error: new Error(`clone of ${LEAK_PERSONAL.repoUrl} into ${LEAK_PERSONAL.homePath} failed for ${LEAK_PERSONAL.email} with Bearer ${LEAK_SECRETS.bearer}`),
@@ -68,15 +68,15 @@ describe("logger", () => {
 
   it("names dropped fields at debug level only", () => {
     const lines: string[] = [];
-    createLogger({ service: "hangar-test", level: "debug", write: (line) => lines.push(line) }).info("Done", { template: "x", count: 2 });
-    createLogger({ service: "hangar-test", level: "info", write: (line) => lines.push(line) }).info("Done", { template: "x", count: 2 });
+    createLogger({ service: "islet-test", level: "debug", write: (line) => lines.push(line) }).info("Done", { template: "x", count: 2 });
+    createLogger({ service: "islet-test", level: "info", write: (line) => lines.push(line) }).info("Done", { template: "x", count: 2 });
     expect(JSON.parse(lines[0]!)).toMatchObject({ count: 2, dropped: ["template"] });
     expect(JSON.parse(lines[1]!)).not.toHaveProperty("dropped");
   });
 
   it("writes readable lines in local mode with only the message, step and error, secrets and home paths removed", () => {
     const lines: string[] = [];
-    const logger = createLogger({ service: "hangar-bundle", mode: "local", write: (line) => lines.push(line) });
+    const logger = createLogger({ service: "islet-bundle", mode: "local", write: (line) => lines.push(line) });
     logger.info("Bootstrap step started", { step: "clone", repo: LEAK_PERSONAL.repoUrl, token: LEAK_SECRETS.githubToken, env_id: "env-1" });
     logger.error("Bootstrap step failed", { step: "clone", error: new Error(`cannot read ${LEAK_PERSONAL.homePath} with ${LEAK_SECRETS.githubToken}`) });
     expect(lines).toEqual(["hangar: [clone] Bootstrap step started", "hangar: [clone] Bootstrap step failed: cannot read /home/~/projects/engine with [redacted]"]);
@@ -85,7 +85,7 @@ describe("logger", () => {
 
 describe("tracing", () => {
   it("does nothing without an endpoint: no provider, non-recording spans, nothing to propagate", async () => {
-    const tracing = await initTracing({ service: "hangar-test", env: {} });
+    const tracing = await initTracing({ service: "islet-test", env: {} });
     expect(tracing.enabled).toBe(false);
     let recording = true;
     await withSpan("idle", {}, (span) => {
@@ -102,11 +102,11 @@ describe("tracing", () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     try {
-      const off = await initTracing({ service: "hangar-test", env: {} });
+      const off = await initTracing({ service: "islet-test", env: {} });
       await withSpan("idle", {}, () => undefined);
       await off.flush();
       expect(paths).toEqual([]);
-      const on = await initTracing({ service: "hangar-test", env: { OTEL_EXPORTER_OTLP_ENDPOINT: endpoint } });
+      const on = await initTracing({ service: "islet-test", env: { OTEL_EXPORTER_OTLP_ENDPOINT: endpoint } });
       await withSpan("busy", {}, () => undefined);
       await on.shutdown();
       expect(paths).toEqual(["/v1/traces"]);
@@ -116,11 +116,11 @@ describe("tracing", () => {
   });
 
   it("turns itself off, never failing its caller, on a bad endpoint", async () => {
-    for (const endpoint of ["not a url", "ftp://collector.internal"]) expect((await initTracing({ service: "hangar-test", env: { OTEL_EXPORTER_OTLP_ENDPOINT: endpoint } })).enabled).toBe(false);
+    for (const endpoint of ["not a url", "ftp://collector.internal"]) expect((await initTracing({ service: "islet-test", env: { OTEL_EXPORTER_OTLP_ENDPOINT: endpoint } })).enabled).toBe(false);
   });
 
   it("gives up flushing to an unreachable collector after the cap", async () => {
-    const tracing = await initTracing({ service: "hangar-test", endpoint: "http://10.255.255.1:4318", exportTimeoutMs: 30_000 });
+    const tracing = await initTracing({ service: "islet-test", endpoint: "http://10.255.255.1:4318", exportTimeoutMs: 30_000 });
     await withSpan("lost", {}, () => undefined);
     const started = performance.now();
     await tracing.shutdown(300);
@@ -268,7 +268,7 @@ describe("tracing", () => {
   });
 
   it("propagates a not-sampled context where tracing is suppressed, and a provider records no root for an untraced call", async () => {
-    const tracing = memoryTracing("hangar-provider-test", { rootSampled: false });
+    const tracing = memoryTracing("islet-provider-test", { rootSampled: false });
     try {
       let carrier: { traceparent?: string } = {};
       await withSpan("outer", {}, () => withoutTracing(() => (carrier = currentCarrier())));
@@ -284,7 +284,7 @@ describe("tracing", () => {
 
 describe("metrics", () => {
   it("serves Prometheus text with only bounded labels", async () => {
-    const metrics = createMetrics({ service: "hangar-test", env: {} });
+    const metrics = createMetrics({ service: "islet-test", env: {} });
     metrics.counter("hangar_test_requests", "Requests").add(1, { route: "/v1/x/{id}", code: "ok", user_id: "alice", env_id: "env-1" });
     metrics.histogram("hangar_test_duration_seconds", "Durations", { unit: "s", buckets: [0.1, 1] }).record(0.5, { route: "/v1/x/{id}" });
     metrics.gauge("hangar_test_things", "Things").onCollect((observe) => observe(3, { state: "ready", provider: LEAK_PERSONAL.ipv4 }));

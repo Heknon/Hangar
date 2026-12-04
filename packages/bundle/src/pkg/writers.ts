@@ -141,7 +141,7 @@ export function goEnv(existing: string | undefined, proxy: string): string {
 const xml = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /** The repository id `find` tells Maven users to give a non-default repository: unmirrored, with the credential. */
-export const MAVEN_EXTRA = "hangar-extra";
+export const MAVEN_EXTRA = "islet-extra";
 
 /**
  * Maven global settings (MAVEN_ARGS --global-settings). Maven merges the user's ~/.m2/settings.xml over

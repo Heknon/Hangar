@@ -8,7 +8,7 @@ import type { ResolvedSpec } from "@islet/protocol";
 import { parseConfig } from "./config.ts";
 import { podSpec, shapeHash } from "./manifests.ts";
 
-const config = parseConfig({ namespace: "hangar-envs", bundleImage: "registry.internal/hangar-bundle:0.1.0" });
+const config = parseConfig({ namespace: "islet-envs", bundleImage: "registry.internal/islet-bundle:0.1.0" });
 // create puts the requested runtimes in the spec; these pods run T3 Code unless a test says otherwise.
 const spec = (hangar: Record<string, unknown> = {}): ResolvedSpec =>
   resolveSpec({ defaults: { image: "registry.internal/app:1", customizations: { hangar: { runtimes: ["t3-server"], ...hangar } } } }).spec;
@@ -25,7 +25,7 @@ const BUNDLE_RANGES = "node >=22.18\nt3 =0.1.13-dev.e68da83c\nclaude-code *\ncod
 
 /** A pod's init containers, run with sh on this host: the image is a PATH of fake commands, the bundle a tree of empty components. */
 function runInit(s: ResolvedSpec, image: Record<string, string>, options: { loginPath?: Record<string, string>; c?: typeof config; platforms?: string[] } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "hangar-k8s-components-"));
+  const dir = mkdtempSync(join(tmpdir(), "islet-k8s-components-"));
   const commands = (path: string, entries: Record<string, string>) => {
     mkdirSync(path, { recursive: true });
     for (const [name, output] of Object.entries(entries)) writeFileSync(join(path, name), `#!/bin/sh\necho "${output}"\n`, { mode: 0o755 });
@@ -80,7 +80,7 @@ describe("what the Kubernetes init containers copy", () => {
   });
 
   it("ships no runtime's components unless that runtime is requested", () => {
-    const copied = (runtimes: string[]) => pod(spec({ runtimes })).initContainers.find((c) => c.name === "hangar-bundle")!.command.slice(7);
+    const copied = (runtimes: string[]) => pod(spec({ runtimes })).initContainers.find((c) => c.name === "islet-bundle")!.command.slice(7);
     expect(copied(["sshd"])).toEqual(["python", "uv"]);
     expect(copied(["agents"])).toEqual(["node", "claude-code", "codex", "opencode", "python", "uv"]);
     expect(copied(["t3-server"])).toEqual(["node", "t3", "claude-code", "codex", "opencode", "python", "uv"]);
@@ -105,16 +105,16 @@ describe("what the Kubernetes init containers copy", () => {
   it("copies only the agents the spec names, and follows customizations.hangar.tools", () => {
     const s = spec({ agents: ["codex"], tools: { python: "bundle", node: "image" } });
     const [probe, copy] = pod(s).initContainers;
-    expect(probe!.command.slice(4)).toEqual(["detect", "/mnt/hangar/.image", "node=node", "t3=t3", "codex=codex", "python=python3", "uv=uv"]);
-    expect(copy!.command.slice(4)).toEqual(["copy", "/opt/hangar", "/mnt/hangar", "node=image", "t3", "codex", "python=bundle", "uv"]);
+    expect(probe!.command.slice(4)).toEqual(["detect", "/mnt/islet/.image", "node=node", "t3=t3", "codex=codex", "python=python3", "uv=uv"]);
+    expect(copy!.command.slice(4)).toEqual(["copy", "/opt/islet", "/mnt/islet", "node=image", "t3", "codex", "python=bundle", "uv"]);
     // python is forced from the bundle although the image's fits; node from the image although it is too old.
     expect(runInit(s, { ...VERSIONS, node: "v20.11.1" }).copied).toEqual(["python"]);
     expect(runInit(s, {}).copied).toEqual(["codex", "python", "t3", "uv"]);
   });
 
   it("copies everything from a bundle without components.txt, and keeps an overridden copy command", () => {
-    const custom = parseConfig({ ...config, bundleCopyCommand: ["/bin/sh", "-c", "cp -R /opt/hangar/. /mnt/hangar/"] });
-    expect(pod(spec(), custom).initContainers[1]!.command).toEqual(["/bin/sh", "-c", "cp -R /opt/hangar/. /mnt/hangar/"]);
+    const custom = parseConfig({ ...config, bundleCopyCommand: ["/bin/sh", "-c", "cp -R /opt/islet/. /mnt/islet/"] });
+    expect(pod(spec(), custom).initContainers[1]!.command).toEqual(["/bin/sh", "-c", "cp -R /opt/islet/. /mnt/islet/"]);
     expect(shapeHash(spec(), custom)).not.toBe(shapeHash(spec(), config));
   });
 

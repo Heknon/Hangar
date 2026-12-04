@@ -53,7 +53,7 @@ export async function testConnection(options: ConnectionOptions): Promise<Connec
       checks.push({ name: "signs in", ok: false, message: "Hangar's identity issuer could not sign a token" });
       return checks;
     }
-    credentials = webIdentityCredentials({ token, region: options.region, roleArn: options.roleArn, sessionName: "hangar-test", client: options.client ?? {}, now });
+    credentials = webIdentityCredentials({ token, region: options.region, roleArn: options.roleArn, sessionName: "islet-test", client: options.client ?? {}, now });
   } else {
     if (!options.credentials) return [{ name: "signs in", ok: false, message: "no credentials to sign in with" }];
     const base = awsClient({ ...options.client, region: options.region, credentials: options.credentials, backoffMs: [] });
@@ -64,7 +64,7 @@ export async function testConnection(options: ConnectionOptions): Promise<Connec
       checks.push({ name: "signs in", ok: false, message: isAwsError(error) ? `AWS refused the credentials (${error.code})` : "AWS could not be reached" });
       return checks;
     }
-    credentials = roleCredentials({ base: options.credentials, region: options.region, roleArn: options.roleArn, externalId: options.externalId, sessionName: "hangar-test", client: options.client ?? {}, now });
+    credentials = roleCredentials({ base: options.credentials, region: options.region, roleArn: options.roleArn, externalId: options.externalId, sessionName: "islet-test", client: options.client ?? {}, now });
   }
 
   const role = awsApi(awsClient({ ...options.client, region: options.region, credentials, backoffMs: [] }));
@@ -119,7 +119,7 @@ export async function testConnection(options: ConnectionOptions): Promise<Connec
 
 /**
  * The subnets and security groups a launch uses (the default VPC's when none are set): the role launches only into
- * ones tagged hangar-managed=true or listed in the setup (permissions.ts, LaunchInto*). An untagged one is asked of
+ * ones tagged islet-managed=true or listed in the setup (permissions.ts, LaunchInto*). An untagged one is asked of
  * the policy simulator on its own ARN; one the role may not use fails the test, since every launch would.
  */
 async function networkCheck(role: ReturnType<typeof awsApi>, options: ConnectionOptions, account: string): Promise<ConnectionCheck> {

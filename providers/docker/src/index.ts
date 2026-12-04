@@ -44,7 +44,7 @@ export const LABEL = {
   spec: "dev.hangar.spec",
   endpoints: "dev.hangar.endpoints",
   placement: "dev.hangar.placement",
-  /** The create's context (name, URL): a resume that is not given one keeps it, since /run/hangar is a tmpfs. */
+  /** The create's context (name, URL): a resume that is not given one keeps it, since /run/islet is a tmpfs. */
   context: "dev.hangar.context",
 } as const;
 
@@ -102,7 +102,7 @@ interface Pending {
 export interface DockerProviderOptions {
   runner?: Runner;
   name?: string;
-  /** Defaults to JSON lines on stderr as `hangar-provider-docker`. */
+  /** Defaults to JSON lines on stderr as `islet-provider-docker`. */
   logger?: Logger;
   /**
    * The envId the environment is known by outside this backend, when a provider wraps it (ssh puts the host
@@ -310,18 +310,18 @@ export function createArgs(input: {
     "--name", containerName(config.namePrefix, envId),
     "--hostname", envId,
     ...Object.entries(labels).flatMap(([k, v]) => ["--label", `${k}=${v}`]),
-    "--entrypoint", "/opt/hangar/bin/hangar",
+    "--entrypoint", "/opt/islet/bin/hangar",
     "--user", "0:0",
     "--security-opt", "no-new-privileges",
     "--cap-drop", "ALL",
     ...caps.flatMap((cap) => ["--cap-add", cap]),
-    "--tmpfs", "/run/hangar:rw,nosuid,nodev,mode=0755,size=64m",
+    "--tmpfs", "/run/islet:rw,nosuid,nodev,mode=0755,size=64m",
     ...input.bundle,
     // Components no requested runtime needs stay out of the container: an empty mount hides each.
-    ...unneededComponents(spec, input.runtimes, input.bundleComponents).flatMap((name) => ["--mount", `type=tmpfs,dst=/opt/hangar/components/${name},tmpfs-size=4096`]),
+    ...unneededComponents(spec, input.runtimes, input.bundleComponents).flatMap((name) => ["--mount", `type=tmpfs,dst=/opt/islet/components/${name},tmpfs-size=4096`]),
     "-v", `${config.volumeRoot ? `${config.volumeRoot}/${envId}/workspace` : workspace}:${workspaceOf(spec)}`,
     ...(homeOf(spec) === workspaceOf(spec) ? [] : ["-v", `${config.volumeRoot ? `${config.volumeRoot}/${envId}/home` : home}:${homeOf(spec)}`]),
-    "-e", "ISLET_HOME=/opt/hangar",
+    "-e", "ISLET_HOME=/opt/islet",
     "-e", `ISLET_ENV_ID=${input.publicId ?? envId}`,
     ...env.flatMap(([k, v]) => ["-e", `${k}=${v}`]),
     ...(spec.hostRequirements?.cpus ? ["--cpus", String(spec.hostRequirements.cpus)] : []),
@@ -413,7 +413,7 @@ function parseJson(text: string): unknown {
 export function dockerProvider(configInput: DockerConfigInput = {}, options: DockerProviderOptions = {}): Provider {
   const config = parseConfig(configInput);
   const runner = options.runner ?? localRunner(config.bin);
-  const logger = options.logger ?? createLogger({ service: `hangar-provider-${options.name ?? "docker"}` });
+  const logger = options.logger ?? createLogger({ service: `islet-provider-${options.name ?? "docker"}` });
   const pending = new Map<string, Pending>();
   const quiet = options.quietOutput === true;
   /** What a failed command printed, for a message: nothing from a quiet host. */
@@ -456,7 +456,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       return `${r.stdout}${r.stderr}`.trimEnd().split("\n").filter(Boolean);
     };
     if (info.State.Status === "running") {
-      const r = await run(["exec", name, "cat", "/run/hangar/bootstrap.json"], { timeoutMs: 15_000 });
+      const r = await run(["exec", name, "cat", "/run/islet/bootstrap.json"], { timeoutMs: 15_000 });
       if (r.code === 0) report = parseJson(r.stdout);
     } else if (info.State.Status === "exited") {
       logs = await containerLogs();
@@ -517,7 +517,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     return tag;
   };
 
-  /** Mount flags that put the bundle at /opt/hangar, and the components it has (none in an older bundle). */
+  /** Mount flags that put the bundle at /opt/islet, and the components it has (none in an older bundle). */
   const ensureBundle = async (): Promise<{ mount: string[]; components: string[] }> => {
     if (config.bundleDir) {
       let components: string[] = [];
@@ -526,7 +526,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       } catch {
         // an older bundle without components
       }
-      return { mount: ["--mount", `type=bind,src=${config.bundleDir},dst=/opt/hangar,readonly`], components };
+      return { mount: ["--mount", `type=bind,src=${config.bundleDir},dst=/opt/islet,readonly`], components };
     }
     const image = config.bundleImage!;
     await ensureImage(image, "bundleImage");
@@ -534,16 +534,16 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     const volume = `${config.namePrefix}-bundle-${id.replace(/^sha256:/, "").slice(0, 12)}`;
     const listed = await must("populating the bundle volume", [
       "run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "/bin/sh", "-v", `${volume}:/dst`, image,
-      "-c", "test -f /dst/.hangar-complete || { cp -a /opt/hangar/. /dst/ && touch /dst/.hangar-complete; }; ls /dst/components 2>/dev/null || true",
+      "-c", "test -f /dst/.islet-complete || { cp -a /opt/islet/. /dst/ && touch /dst/.islet-complete; }; ls /dst/components 2>/dev/null || true",
     ], { timeoutMs: 5 * 60_000 });
-    return { mount: ["-v", `${volume}:/opt/hangar:ro`], components: listed.split("\n").map((line) => line.trim()).filter(Boolean) };
+    return { mount: ["-v", `${volume}:/opt/islet:ro`], components: listed.split("\n").map((line) => line.trim()).filter(Boolean) };
   };
 
   /** Ports to publish: each requested runtime's manifest from the bundle, else the defaults. */
   const runtimePorts = async (image: string, bundle: string[], runtimes: RuntimeRequest[]): Promise<Published[]> => {
     // Control is in every environment, asked for or not (a provider called directly may not name it).
     const names = [...new Set([CONTROL_RUNTIME, ...runtimes.map((r) => r.name)])];
-    const script = 'for n do echo "--- $n"; cat "/opt/hangar/runtimes/$n/runtime.json" 2>/dev/null; echo; done';
+    const script = 'for n do echo "--- $n"; cat "/opt/islet/runtimes/$n/runtime.json" 2>/dev/null; echo; done';
     const r = await run(["run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "/bin/sh", ...bundle, image, "-c", script, "sh", ...names]);
     if (r.code !== 0) logger.warn("Could not read the bundle's runtime manifests, so the default ports are used", { error: said(r) });
     const sections = new Map<string, string>();
@@ -600,7 +600,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     };
     await must("writing inputs.json", [
       "exec", "-i", target, "sh", "-c",
-      "umask 077; cat > /run/hangar/.inputs.json.tmp && mv /run/hangar/.inputs.json.tmp /run/hangar/inputs.json",
+      "umask 077; cat > /run/islet/.inputs.json.tmp && mv /run/islet/.inputs.json.tmp /run/islet/inputs.json",
     ], { stdin: JSON.stringify(inputs), timeoutMs: 30_000 });
   };
 

@@ -16,8 +16,8 @@ import { startPostgresContainer } from "../apps/broker/src/testkit.ts";
  */
 
 const ROOT = resolve(import.meta.dirname, "..");
-const PREFIX = `hangar-test-trace-${process.pid}`;
-const POSTGRES = `hangar-test-trace-pg-${process.pid}`;
+const PREFIX = `islet-test-trace-${process.pid}`;
+const POSTGRES = `islet-test-trace-pg-${process.pid}`;
 const TOKEN = "trace-token-0123456789abcdef";
 const PROVIDER_TOKEN = "trace-provider-token-0123456789";
 
@@ -67,7 +67,7 @@ const start = (args: string[], env: NodeJS.ProcessEnv) => {
 describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap step", () => {
   beforeAll(async () => {
     if (!reachable || !collector) return;
-    dir = mkdtempSync(join(tmpdir(), "hangar-trace-"));
+    dir = mkdtempSync(join(tmpdir(), "islet-trace-"));
     const [databaseUrl] = await Promise.all([startPostgresContainer(POSTGRES), buildBundle({ agents: [], t3: false, python: false, forgeClis: false, outDir: join(dir, "bundle") })]);
     const [port, providerPort] = [await freePort(), await freePort()];
     brokerUrl = `http://127.0.0.1:${port}`;
@@ -137,7 +137,7 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
       () => {
         const inTrace = collector!.spans.filter((span) => span.traceId === trace);
         const has = (service: string, name: string) => inTrace.some((span) => span.service === service && span.name === name);
-        const all = [["hangar-broker", "POST /v1/environments"], ["hangar-broker", "provider create"], ["hangar-provider-docker", "serve create"], ["hangar-bundle", "bootstrap"]] as const;
+        const all = [["islet-broker", "POST /v1/environments"], ["islet-broker", "provider create"], ["islet-provider-docker", "serve create"], ["islet-bundle", "bootstrap"]] as const;
         return all.every(([service, name]) => has(service, name)) ? inTrace : undefined;
       },
       60_000,
@@ -158,10 +158,10 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
   // Both skipped when a container cannot reach the collector on Docker's bridge: there is no bootstrap trace to follow.
   it.skipIf(!reachable)("links the API request, the CLI provider process and every bootstrap step in the caller's trace", async () => {
     const { envId, spans, one, descends } = await traced("docker", "5bf92f3577b34da6a3ce929d0e0e4736", "10f067aa0ba902b7");
-    const api = one("hangar-broker", "POST /v1/environments");
-    const call = one("hangar-broker", "provider create");
-    const provider = one("hangar-provider-docker", "serve create");
-    const bootstrap = one("hangar-bundle", "bootstrap");
+    const api = one("islet-broker", "POST /v1/environments");
+    const call = one("islet-broker", "provider create");
+    const provider = one("islet-provider-docker", "serve create");
+    const bootstrap = one("islet-bundle", "bootstrap");
     expect(api.parentSpanId).toBe("10f067aa0ba902b7");
     expect(descends(call, api)).toBe(true);
     expect(call.attributes["hangar.provider.transport"]).toBe("cli");
@@ -170,15 +170,15 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
     expect(bootstrap.attributes["hangar.env_id"]).toBe(envId);
     const steps = spans.filter((span) => span.parentSpanId === bootstrap.spanId).map((span) => span.name);
     expect(steps).toEqual(expect.arrayContaining(["bootstrap inputs", "bootstrap secrets", "bootstrap user", "bootstrap components", "bootstrap clone", "bootstrap runtimes"]));
-    expect(spans.some((span) => span.service === "hangar-broker" && span.name.startsWith("db ") && descends(span, api))).toBe(true);
+    expect(spans.some((span) => span.service === "islet-broker" && span.name.startsWith("db ") && descends(span, api))).toBe(true);
   }, 300_000);
 
   it.skipIf(!reachable)("does the same through an HTTP provider", async () => {
     const { one, descends } = await traced("docker-http", "6cf92f3577b34da6a3ce929d0e0e4736", "20f067aa0ba902b7");
-    const api = one("hangar-broker", "POST /v1/environments");
-    const call = one("hangar-broker", "provider create");
-    const provider = one("hangar-provider-docker", "serve create");
-    const bootstrap = one("hangar-bundle", "bootstrap");
+    const api = one("islet-broker", "POST /v1/environments");
+    const call = one("islet-broker", "provider create");
+    const provider = one("islet-provider-docker", "serve create");
+    const bootstrap = one("islet-bundle", "bootstrap");
     expect(descends(call, api)).toBe(true);
     expect(call.attributes["hangar.provider.transport"]).toBe("http");
     expect(provider.parentSpanId).toBe(call.spanId);

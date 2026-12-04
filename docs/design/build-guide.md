@@ -123,7 +123,7 @@ UI work is not done until it has been looked at.
   `apps/web` (`cd apps/web && bun test <path>`) for its happy-dom preload. Bun is pinned in `package.json`
   and `.bun-version`, and every entry point refuses an older one.
 - The k3s tests are opt-in: build a bundle image under a tag of your own, from the repository root
-  (`bun packages/bundle/src/build.ts --image --tag hangar-bundle:<branch>`; both platforms need `docker
+  (`bun packages/bundle/src/build.ts --image --tag islet-bundle:<branch>`; both platforms need `docker
   buildx` and the containerd image store, else add `--platform linux/amd64`), import it into the
   cluster, and run `providers/kubernetes/src/real-cluster.test.ts` and the broker's
   `*.e2e.test.ts` with the variables their headers name.

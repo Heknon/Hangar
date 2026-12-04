@@ -63,14 +63,14 @@ auth:
       issuer: https://login.acme.example
       clientId: hangar
       clientSecretEnv: ISLET_OIDC_SECRET
-      cliClientId: hangar-cli
+      cliClientId: islet-cli
     - kind: ldap
       id: directory
       url: ldaps://ldap.acme.internal
       bindDN: cn=hangar,ou=services,dc=acme,dc=internal
       bindPasswordEnv: ISLET_LDAP_PASSWORD
       userSearchBase: ou=people,dc=acme,dc=internal
-      adminGroup: cn=hangar-admins,ou=groups,dc=acme,dc=internal
+      adminGroup: cn=islet-admins,ou=groups,dc=acme,dc=internal
     - kind: password
 ```
 
@@ -99,7 +99,7 @@ defaultTemplate: default
 policy: ./policy.yaml
 images:
   - { ref: registry.acme.internal/dev/python:3.12, label: Python 3.12, defaultUser: dev }
-bundleManifest: /opt/hangar-bundle/manifest.json
+bundleManifest: /opt/islet-bundle/manifest.json
 ```
 
 `templates` is a directory of `<name>.json` devcontainer files. `policy` is the file that grants what specs ask for: images, egress, MCP servers, skills, secrets, sizes, snapshots and zones, all denied by default. `images` lists what the console offers when someone creates an environment. `bundleManifest` tells the broker which runtimes the bundle carries.

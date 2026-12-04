@@ -84,7 +84,7 @@ describe("package sources and environment instructions", () => {
   });
 
   it("reads CA and key paths relative to policy.yaml", () => {
-    const dir = mkdtempSync(join(tmpdir(), "hangar-policy-"));
+    const dir = mkdtempSync(join(tmpdir(), "islet-policy-"));
     writeFileSync(join(dir, "ca.pem"), "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----\n");
     writeFileSync(join(dir, "policy.yaml"), "apiVersion: hangar/1\nkind: Policy\nca: ca.pem\nartifactory:\n  url: https://a.corp/artifactory\n  ca: |\n    -----BEGIN CERTIFICATE-----\n    BBB\n    -----END CERTIFICATE-----\n");
     const loaded = loadPolicy(join(dir, "policy.yaml"));

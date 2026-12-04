@@ -12,7 +12,7 @@ import { principal, tempDir, testConfig, testDb, testTemplates } from "./testkit
 import { silentLogger } from "@islet/telemetry";
 
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
-const prefix = `hangar-test-recover-${randomBytes(3).toString("hex")}`;
+const prefix = `islet-test-recover-${randomBytes(3).toString("hex")}`;
 const bundleDir = join(import.meta.dirname, "..", "..", "..", "providers", "docker", "test", "fixture-bundle");
 let broker: RunningBroker | undefined;
 

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-/** What the bundle can supply when the environment image lacks it (`/opt/hangar/components/<name>`). */
+/** What the bundle can supply when the environment image lacks it (`/opt/islet/components/<name>`). */
 export const COMPONENT_NAMES = ["node", "t3", "claude-code", "codex", "opencode", "python", "uv", "code-server"] as const;
 export const ComponentName = z.enum(COMPONENT_NAMES);
 export type ComponentName = z.infer<typeof ComponentName>;
@@ -16,7 +16,7 @@ export const ComponentStatus = z.object({
 export type ComponentStatus = z.infer<typeof ComponentStatus>;
 
 /**
- * A runtime bundle's manifest, at `/opt/hangar/runtimes/<name>/runtime.json` inside an environment.
+ * A runtime bundle's manifest, at `/opt/islet/runtimes/<name>/runtime.json` inside an environment.
  * Paths in `start.command` may use `${ISLET_HOME}` (the bundle root) and `${PORT}`.
  */
 export const RuntimeManifest = z.object({
@@ -53,7 +53,7 @@ export const RuntimeManifest = z.object({
 });
 export type RuntimeManifest = z.infer<typeof RuntimeManifest>;
 
-/** Written by bootstrap to /run/hangar/bootstrap.json. */
+/** Written by bootstrap to /run/islet/bootstrap.json. */
 export const BootstrapReport = z.object({
   state: z.enum(["running", "ready", "failed"]),
   step: z.string().optional(),
@@ -78,13 +78,13 @@ export const BootstrapReport = z.object({
   forge: z.object({ lastRefreshAt: z.string().optional(), hosts: z.array(z.string()).default([]), error: z.string().optional() }).optional(),
   /** Each component the environment needs, and where it came from. */
   components: z.array(ComponentStatus).optional(),
-  /** Newest mtime under /run/hangar/activity: a runtime was busy on a user's behalf (e.g. an agent turn). */
+  /** Newest mtime under /run/islet/activity: a runtime was busy on a user's behalf (e.g. an agent turn). */
   activeAt: z.string().optional(),
   updatedAt: z.string(),
 });
 export type BootstrapReport = z.infer<typeof BootstrapReport>;
 
-/** Written by the materializer to /run/hangar/materialized.json. */
+/** Written by the materializer to /run/islet/materialized.json. */
 export const MaterializedReport = z.object({
   agents: z.array(z.string()),
   mcp: z.array(z.object({ name: z.string(), type: z.enum(["stdio", "http"]), writtenTo: z.array(z.string()) })),

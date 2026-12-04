@@ -22,8 +22,8 @@ Pods are bare: nothing in the cluster restarts one. When a pod is evicted or its
 Hangar needs a service account with a Role in the namespace. The repository has a Helm chart and a Terraform module, generated from the provider's own list of permissions, that make exactly that. With Helm, from a checkout:
 
 ```sh
-helm install hangar deploy/helm/hangar-kubernetes --namespace hangar-envs --create-namespace
-kubectl get secret hangar-token -n hangar-envs -o jsonpath='{.data.token}' | base64 -d > hangar-token.txt
+helm install hangar deploy/helm/islet-kubernetes --namespace islet-envs --create-namespace
+kubectl get secret islet-token -n islet-envs -o jsonpath='{.data.token}' | base64 -d > islet-token.txt
 ```
 
 The Role grants what the provider requires (pods, pods/exec, persistentvolumeclaims, secrets, services, networkpolicies) and, behind switches in `values.yaml`, what it can use: events and pod logs to explain failures, volumesnapshots for disk snapshots, and a ClusterRole that reads storage classes and CSI drivers. Without an optional permission the connection test warns and says what turns off.
@@ -31,7 +31,7 @@ The Role grants what the provider requires (pods, pods/exec, persistentvolumecla
 ## Add the cluster as your own provider
 
 ```sh
-hangar provider add kubernetes my-cluster --set auth.token=@hangar-token.txt --set apiServer=https://k8s.example.com:6443 --set namespace=hangar-envs
+hangar provider add kubernetes my-cluster --set auth.token=@islet-token.txt --set apiServer=https://k8s.example.com:6443 --set namespace=islet-envs
 ```
 
 Use the `openshift` kind for an OpenShift cluster: it runs under the restricted SCC and uses OpenShift's DNS. Hangar checks every permission with an access review before it saves the provider. `hangar provider add kubernetes --setup` prints every field and step, and the console has the same under **Providers**.
@@ -50,8 +50,8 @@ providers:
 ```yaml
 # /etc/islet/kubernetes.yaml
 kubeconfig: /etc/islet/kubeconfig
-namespace: hangar-envs
-bundleImage: registry.internal/hangar-bundle:0.1.0
+namespace: islet-envs
+bundleImage: registry.internal/islet-bundle:0.1.0
 storageClass: ceph-rbd
 defaultStorage: 20gb
 restricted: true

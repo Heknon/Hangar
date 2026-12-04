@@ -12,7 +12,7 @@ import { fields, interactive, json, next, table, UsageError, type Ctx } from "..
 import type { Command } from "../registry.ts";
 import { confirmByName } from "./common.ts";
 
-export const CLIENT = { name: "hangar-cli", version: "0.1.0" };
+export const CLIENT = { name: "islet-cli", version: "0.1.0" };
 
 export function hello(client: BrokerClient, runtimes: string[] = []) {
   return client.json(HelloResponse, "POST", "/v1/hello", { body: { client: CLIENT, protocols: [PROTOCOL], runtimes } });

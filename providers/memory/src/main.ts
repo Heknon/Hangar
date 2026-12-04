@@ -7,5 +7,5 @@ import { memoryProvider } from "./index.ts";
  */
 export async function main(argv: string[]): Promise<void> {
   const [cloud, region] = (process.env.ISLET_MEMORY_PRICING ?? "").split("/");
-  await runCli(memoryProvider({ stateFile: process.env.ISLET_MEMORY_STATE ?? "/tmp/hangar-memory-provider.json", ...(cloud && region ? { pricing: { cloud, region } } : {}) }), argv);
+  await runCli(memoryProvider({ stateFile: process.env.ISLET_MEMORY_STATE ?? "/tmp/islet-memory-provider.json", ...(cloud && region ? { pricing: { cloud, region } } : {}) }), argv);
 }

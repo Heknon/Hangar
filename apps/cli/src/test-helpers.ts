@@ -15,7 +15,7 @@ afterAll(() => {
   for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-export function tempDir(prefix = "hangar-test-cli-"): string {
+export function tempDir(prefix = "islet-test-cli-"): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   created.push(dir);
   return dir;

@@ -244,7 +244,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       const zones = (store.zones ??= {});
       const existing = zones[zoneId];
       if (existing && !existing.deleted) return { zoneId, handle: existing.handle, state: "ready" as const };
-      const handle = target.mode === "fixed" ? target.namespace : `hangar-z-${zoneId.slice(2)}`;
+      const handle = target.mode === "fixed" ? target.namespace : `islet-z-${zoneId.slice(2)}`;
       zones[zoneId] = { zoneId, envId, handle, size };
       save(store);
       return { zoneId, handle, state: "ready" as const, warnings: target.mode === "fixed" ? [`namespace ${handle} is shared: only objects labelled hangar.dev/zone=${zoneId} are cleaned up`] : [] };

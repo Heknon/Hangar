@@ -69,7 +69,7 @@ export const ReleaseArtifact = z
   });
 export type ReleaseArtifact = z.infer<typeof ReleaseArtifact>;
 
-/** hangar-release.yaml: every artifact a release needs, each pinned by sha256. The unit carried across an air gap. */
+/** islet-release.yaml: every artifact a release needs, each pinned by sha256. The unit carried across an air gap. */
 export const ReleaseManifest = z
   .strictObject({
     apiVersion: z.literal("hangar/1"),
@@ -86,7 +86,7 @@ export const ReleaseManifest = z
   });
 export type ReleaseManifest = z.infer<typeof ReleaseManifest>;
 
-export function parseManifest(text: string, source = "hangar-release.yaml"): ReleaseManifest {
+export function parseManifest(text: string, source = "islet-release.yaml"): ReleaseManifest {
   return parseOrThrow(ReleaseManifest, parseYaml(text), source);
 }
 
@@ -126,6 +126,6 @@ export const BundleIndex = z.strictObject({
 });
 export type BundleIndex = z.infer<typeof BundleIndex>;
 
-export const MANIFEST_FILE = "hangar-release.yaml";
+export const MANIFEST_FILE = "islet-release.yaml";
 export const INDEX_FILE = "index.json";
 export const blobPath = (hex: string) => `blobs/sha256/${hex}`;

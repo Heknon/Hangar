@@ -50,8 +50,8 @@ export const KubernetesConfig = z.strictObject({
   bundleImage: z.string().min(1),
   bundleImagePullPolicy: z.enum(["Always", "IfNotPresent", "Never"]).default("IfNotPresent"),
   /**
-   * How the bundle init container copies the bundle into the shared emptyDir (mounted at /mnt/hangar).
-   * Default: the bundle's core plus only the components the image probe found missing (/mnt/hangar/.image).
+   * How the bundle init container copies the bundle into the shared emptyDir (mounted at /mnt/islet).
+   * Default: the bundle's core plus only the components the image probe found missing (/mnt/islet/.image).
    */
   bundleCopyCommand: z.array(z.string()).optional(),
   imagePullPolicy: z.enum(["Always", "IfNotPresent", "Never"]).default("IfNotPresent"),
@@ -78,7 +78,7 @@ export const KubernetesConfig = z.strictObject({
   /** Who may reach environments (the gateway). */
   gateway: Selector.default({
     namespaceSelector: { "kubernetes.io/metadata.name": "hangar" },
-    podSelector: { "app.kubernetes.io/name": "hangar-gateway" },
+    podSelector: { "app.kubernetes.io/name": "islet-gateway" },
   }),
   /** Where DNS lives; OpenShift: openshift-dns / dns.operator.openshift.io/daemonset-dns=default, port 5353. */
   dns: Selector.extend({ ports: z.array(z.number().int()).default([53]) }).default({
@@ -96,7 +96,7 @@ export const KubernetesConfig = z.strictObject({
     .strictObject({
       /** `namespace` needs a ClusterRole that creates namespaces and binds `dynamicRole` in them; `projectrequest` is OpenShift self-provisioning. */
       dynamic: z.enum(["off", "namespace", "projectrequest"]).default("off"),
-      namespacePrefix: z.string().regex(/^[a-z0-9-]*$/).default("hangar-z-"),
+      namespacePrefix: z.string().regex(/^[a-z0-9-]*$/).default("islet-z-"),
       /** Pre-existing namespaces zones may use (policy picks among them); the provider must be admin there. */
       fixedNamespaces: z.array(z.string()).default([]),
       /** Pod Security level for namespaces made for zones; `off` leaves it to the cluster. */
@@ -111,7 +111,7 @@ export const KubernetesConfig = z.strictObject({
       containerDefaults: z.strictObject({ cpu: z.string(), memory: z.string() }).default({ cpu: "250m", memory: "256Mi" }),
       tokenTtlSeconds: z.number().int().min(600).max(86_400).default(3600),
     })
-    .default({ dynamic: "off", namespacePrefix: "hangar-z-", fixedNamespaces: [], podSecurity: "baseline", apiServer: "https://kubernetes.default.svc", apiServerEgress: [], egress: [], containerDefaults: { cpu: "250m", memory: "256Mi" }, tokenTtlSeconds: 3600 }),
+    .default({ dynamic: "off", namespacePrefix: "islet-z-", fixedNamespaces: [], podSecurity: "baseline", apiServer: "https://kubernetes.default.svc", apiServerEgress: [], egress: [], containerDefaults: { cpu: "250m", memory: "256Mi" }, tokenTtlSeconds: 3600 }),
   /** Fallback ws ports by runtime name, used when bootstrap.json cannot be read. */
   runtimePorts: z.record(z.string(), z.number().int()).default({}),
 });

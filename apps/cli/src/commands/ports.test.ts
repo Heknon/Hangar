@@ -19,7 +19,7 @@ import { GATEWAY_SECRET, principal, tempDir, testConfig, testDb, testPolicy, tes
  */
 
 const BIN = join(import.meta.dirname, "..", "bin.ts");
-const dir = mkdtempSync(join(tmpdir(), "hangar-ports-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-ports-"));
 const controls = new Map<string, ControlServer>();
 let broker: RunningBroker;
 let gateway: RunningGateway;

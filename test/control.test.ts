@@ -30,7 +30,7 @@ import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTempl
  * on a real cluster with a bundle image of this branch, both with an image that has a passwd entry for the uid
  * (ssh needs one: sshd refuses a user it cannot look up) and with one that has none (run, shell and tcp):
  *   ISLET_K8S_REAL_KUBECONFIG=/etc/rancher/k3s/k3s.yaml ISLET_K8S_REAL_NAMESPACE=<ns> \
- *   ISLET_TEST_BUNDLE_IMAGE=hangar-bundle:<tag> ISLET_TEST_SSHD_IMAGE=<the image below, imported> \
+ *   ISLET_TEST_BUNDLE_IMAGE=islet-bundle:<tag> ISLET_TEST_SSHD_IMAGE=<the image below, imported> \
  *   bun test --timeout 900000 test/control.test.ts
  * There the gateway runs on this machine, outside the cluster, so the test reaches each pod's control port with
  * kubectl port-forward (a deployment runs the gateway in the cluster and reaches the Service).
@@ -38,13 +38,13 @@ import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTempl
 
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 const kubeconfig = process.env.ISLET_K8S_REAL_KUBECONFIG;
-const namespace = process.env.ISLET_K8S_REAL_NAMESPACE ?? "hangar-test";
+const namespace = process.env.ISLET_K8S_REAL_NAMESPACE ?? "islet-test";
 const ROOT = join(import.meta.dirname, "..");
 const CLI = join(ROOT, "apps", "cli", "src", "bin.ts");
 const prefix = `w4-2b-${randomBytes(3).toString("hex")}`;
-const BASE_IMAGE = "hangar-test-ssh-host:dev";
+const BASE_IMAGE = "islet-test-ssh-host:dev";
 /** debian with OpenSSH's server and a user dev with uid 1000. */
-const SSHD_IMAGE = process.env.ISLET_TEST_SSHD_IMAGE ?? "hangar-w4-2b-sshd:dev";
+const SSHD_IMAGE = process.env.ISLET_TEST_SSHD_IMAGE ?? "islet-w4-2b-sshd:dev";
 const PLAIN_IMAGE = "mirror.gcr.io/library/debian:bookworm-slim";
 const HOST_DOCKERFILE = `FROM mirror.gcr.io/library/debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-server docker.io && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd
@@ -60,7 +60,7 @@ EOF
 CMD ["/start.sh"]
 `;
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
-const dir = mkdtempSync(join(tmpdir(), "hangar-control-e2e-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-control-e2e-"));
 let bundleDir = "";
 
 beforeAll(async () => {
@@ -344,7 +344,7 @@ function checks(label: string, setup: () => Promise<System>, expected: Checks) {
       expect(url).toBe(`${s.gateway.url.replace("0.0.0.0", "127.0.0.1")}/e/${s.env.envId}/p8080/`);
       const connected = await alice<{ endpoints: { token: string }[] }>("POST", `/v1/environments/${s.env.envId}:connect`, { runtime: "p8080" });
       const token = connected.body.endpoints[0]!.token;
-      const seen = (await (await fetch(`${url}hangar-request?hangar_token=${token}`)).json()) as { headers: Record<string, string> };
+      const seen = (await (await fetch(`${url}islet-request?hangar_token=${token}`)).json()) as { headers: Record<string, string> };
       expect(seen.headers).toMatchObject({ host: "localhost:8080", "x-hangar-user": "alice" });
       const echoed = await fetch(url, { method: "POST", headers: { "x-hangar-token": token }, body });
       expect(Buffer.from(await echoed.arrayBuffer()).equals(body)).toBe(true);
@@ -405,7 +405,7 @@ describe.skipIf(!dockerOk)("on docker", () => {
       uid: "1000",
       sshd: "runtime",
       activityMtime: (s) => {
-        const r = spawnSync("docker", ["exec", containerOf(s), "stat", "-c", "%Y", "/run/hangar/activity/control"], { encoding: "utf8" });
+        const r = spawnSync("docker", ["exec", containerOf(s), "stat", "-c", "%Y", "/run/islet/activity/control"], { encoding: "utf8" });
         return r.status === 0 ? Number(r.stdout.trim()) * 1000 : undefined;
       },
     },
@@ -461,12 +461,12 @@ function kubernetesClient(): ProviderClient {
       config: {
         kubeconfig,
         namespace,
-        bundleImage: process.env.ISLET_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev",
+        bundleImage: process.env.ISLET_TEST_BUNDLE_IMAGE ?? "islet-bundle:dev",
         bundleImagePullPolicy: "IfNotPresent",
         imagePullPolicy: "IfNotPresent",
         networkProfiles: { e2e: { egress: ["0.0.0.0/0"] } },
         defaultNetworkProfile: "e2e",
-        gateway: { podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
+        gateway: { podSelector: { "app.kubernetes.io/name": "islet-gateway" } },
         dns: { namespaceSelector: { "kubernetes.io/metadata.name": "kube-system" }, podSelector: { "k8s-app": "kube-dns" }, ports: [53] },
         restricted: true,
         runAsUser: 1000,

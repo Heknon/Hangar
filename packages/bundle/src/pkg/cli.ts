@@ -50,7 +50,7 @@ export function formatComponents(components: ComponentStatus[]): string {
 
 export function runtime(paths: PkgPaths, sysRoot?: string) {
   const config = loadConfig(paths);
-  if (!config) throw new HangarError("not_found", "Artifactory is not configured for this environment (no /run/hangar/pkg/config.json): packages come from wherever the image points");
+  if (!config) throw new HangarError("not_found", "Artifactory is not configured for this environment (no /run/islet/pkg/config.json): packages come from wherever the image points");
   const credentials = loadCredentials(paths);
   const client = artifactoryClient({ url: config.url, credentials, ca: config.ca ? readText(paths.ca) : undefined });
   const distro = detectDistro(sysRoot);

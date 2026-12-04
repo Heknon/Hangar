@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import type { EnvironmentForgeToken } from "@islet/protocol";
 import { credentialAgent, forgeEnv, forgePaths, ghHosts, GIT_CREDENTIAL_HELPER, glabConfig, includeInSystemGitconfig, nextDelay, writeForgeFiles } from "./forge.ts";
 
-const temp = () => mkdtempSync(join(tmpdir(), "hangar-forge-"));
+const temp = () => mkdtempSync(join(tmpdir(), "islet-forge-"));
 const items: EnvironmentForgeToken[] = [
   { host: "gitlab.test", kind: "gitlab", token: "glo-one", username: "oauth2", account: "alice-gl", apiHost: "gitlab.test", expiresAt: "2026-11-01T12:00:00.000Z" },
   { host: "github.test", kind: "github", token: "gho-one", username: "x-access-token", account: "alice-gh" },
@@ -51,36 +51,36 @@ describe("forge files", () => {
     expect(glabConfig([])).toBe("check_update: false\ngit_protocol: https\nhosts: {}\n");
 
     const paths = forgePaths(join(temp(), "forge"));
-    writeForgeFiles(paths, items, "/opt/hangar/bin/git-credential-hangar", undefined);
+    writeForgeFiles(paths, items, "/opt/islet/bin/git-credential-hangar", undefined);
     const mode = (path: string) => (statSync(path).mode & 0o777).toString(8);
     expect([paths.dir, paths.gh, paths.glab].map(mode)).toEqual(["700", "700", "700"]);
     for (const file of [join(paths.gh, "hosts.yml"), join(paths.gh, "config.yml"), join(paths.glab, "config.yml"), paths.credentials, paths.gitconfig]) expect(mode(file)).toBe("600");
     expect(readFileSync(paths.credentials, "utf8")).toBe("gitlab.test\toauth2\tglo-one\ngithub.test\tx-access-token\tgho-one\n");
     expect(readFileSync(paths.gitconfig, "utf8")).toBe(
-      `[credential "https://gitlab.test"]\n\thelper = /opt/hangar/bin/git-credential-hangar\n[credential "https://github.test"]\n\thelper = /opt/hangar/bin/git-credential-hangar\n`,
+      `[credential "https://gitlab.test"]\n\thelper = /opt/islet/bin/git-credential-hangar\n[credential "https://github.test"]\n\thelper = /opt/islet/bin/git-credential-hangar\n`,
     );
   });
 
   it("exports per-host helpers after inherited git config, plus the include, and no token variables", () => {
-    const paths = forgePaths("/run/hangar/forge");
+    const paths = forgePaths("/run/islet/forge");
     const env = forgeEnv({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: "*" }, paths, "/h", ["gitlab.test"]);
     expect(env).toEqual({
-      GH_CONFIG_DIR: "/run/hangar/forge/gh",
-      GLAB_CONFIG_DIR: "/run/hangar/forge/glab",
+      GH_CONFIG_DIR: "/run/islet/forge/gh",
+      GLAB_CONFIG_DIR: "/run/islet/forge/glab",
       GIT_CONFIG_COUNT: "3",
       GIT_CONFIG_KEY_1: "credential.https://gitlab.test.helper",
       GIT_CONFIG_VALUE_1: "/h",
       GIT_CONFIG_KEY_2: "include.path",
-      GIT_CONFIG_VALUE_2: "/run/hangar/forge/gitconfig",
+      GIT_CONFIG_VALUE_2: "/run/islet/forge/gitconfig",
     });
   });
 
   it("adds the include to the system gitconfig once, keeping what the image had", () => {
     const path = join(temp(), "gitconfig");
     writeFileSync(path, "[core]\n\tautocrlf = false");
-    includeInSystemGitconfig(path, "/run/hangar/forge/gitconfig");
-    includeInSystemGitconfig(path, "/run/hangar/forge/gitconfig");
-    expect(readFileSync(path, "utf8")).toBe("[core]\n\tautocrlf = false\n# Added by Hangar: forge credentials from the credential agent.\n[include]\n\tpath = /run/hangar/forge/gitconfig\n");
+    includeInSystemGitconfig(path, "/run/islet/forge/gitconfig");
+    includeInSystemGitconfig(path, "/run/islet/forge/gitconfig");
+    expect(readFileSync(path, "utf8")).toBe("[core]\n\tautocrlf = false\n# Added by Hangar: forge credentials from the credential agent.\n[include]\n\tpath = /run/islet/forge/gitconfig\n");
   });
 
   it("the git credential helper answers get over https for known hosts only", () => {

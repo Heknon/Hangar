@@ -20,9 +20,9 @@ type Items<T> = { items: T[] };
 const docker = (...args: string[]) => spawnSync("docker", args, { encoding: "utf8" });
 const dockerOk = docker("info").status === 0;
 if (!dockerOk) console.warn("stores.test.ts: Docker is unavailable, skipping the MinIO bucket tests");
-const MINIO = `${process.env.ISLET_TEST_PREFIX ?? "hangar-test"}-minio-${process.pid}`;
+const MINIO = `${process.env.ISLET_TEST_PREFIX ?? "islet-test"}-minio-${process.pid}`;
 const MINIO_IMAGE = "mirror.gcr.io/bitnamilegacy/minio:2024.11.7";
-const KEY = "hangar-minio-key";
+const KEY = "islet-minio-key";
 const SECRET = "minio-secret-0123456789-abcdef";
 /** A MinIO test can take a while on a loaded machine (each bucket call is a real request). */
 const MINIO_MS = 60_000;

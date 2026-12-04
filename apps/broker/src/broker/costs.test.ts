@@ -318,8 +318,8 @@ describe("billed cost", () => {
         if (target.endsWith("GetCostForecast")) return res.end(JSON.stringify({ Total: { Amount: "12.5", Unit: "USD" } }));
         const day = new Date().toISOString().slice(0, 10);
         const group = (key: string, amount: string) => ({ Keys: [key], Metrics: { UnblendedCost: { Amount: amount, Unit: "USD" } } });
-        if (!body.NextPageToken) return res.end(JSON.stringify({ ResultsByTime: [{ TimePeriod: { Start: day }, Groups: [group(`hangar-env$${envId}`, "0.75"), group("hangar-env$", "9.99")] }], NextPageToken: "page-2" }));
-        res.end(JSON.stringify({ ResultsByTime: [{ TimePeriod: { Start: day }, Groups: [group(`hangar-env$${envId}`, "0.25")] }] }));
+        if (!body.NextPageToken) return res.end(JSON.stringify({ ResultsByTime: [{ TimePeriod: { Start: day }, Groups: [group(`islet-env$${envId}`, "0.75"), group("islet-env$", "9.99")] }], NextPageToken: "page-2" }));
+        res.end(JSON.stringify({ ResultsByTime: [{ TimePeriod: { Start: day }, Groups: [group(`islet-env$${envId}`, "0.25")] }] }));
       });
     });
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
@@ -333,7 +333,7 @@ describe("billed cost", () => {
       expect(await t.broker.broker.jobs.tick("cost-sync")).toMatchObject({ ran: true, counts: { days: 1, failed: 0 } });
       expect(seen.map((each) => each.target)).toEqual(["AWSInsightsIndexService.GetCostAndUsage", "AWSInsightsIndexService.GetCostAndUsage"]);
       expect(seen[0]!.headers.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE\/\d{8}\/us-east-1\/ce\/aws4_request, SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date;x-amz-target, Signature=[0-9a-f]{64}$/);
-      expect(seen[0]!.body).toMatchObject({ Granularity: "DAILY", Metrics: ["UnblendedCost"], GroupBy: [{ Type: "TAG", Key: "hangar-env" }], Filter: { Tags: { Key: "hangar-managed", Values: ["true"] } } });
+      expect(seen[0]!.body).toMatchObject({ Granularity: "DAILY", Metrics: ["UnblendedCost"], GroupBy: [{ Type: "TAG", Key: "islet-env" }], Filter: { Tags: { Key: "islet-managed", Values: ["true"] } } });
       const report = (await t.as("alice")<CostReport>("GET", "/v1/costs")).body;
       expect(report.byEnvironment[0]!.billed).toBe(1);
       expect(report.billed).toMatchObject({ amount: 1, sources: ["aws-cost-explorer"] });
@@ -378,7 +378,7 @@ async function fakeCostExplorer(billed: () => Record<string, number>, first?: { 
       // The whole account's forecast, should anything ask: never one person's.
       if (target.endsWith("GetCostForecast")) return res.end(JSON.stringify({ Total: { Amount: "500.00", Unit: "USD" } }));
       const day = new Date().toISOString().slice(0, 10);
-      const groups = Object.entries(billed()).map(([envId, amount]) => ({ Keys: [`hangar-env$${envId}`], Metrics: { UnblendedCost: { Amount: String(amount), Unit: "USD" } } }));
+      const groups = Object.entries(billed()).map(([envId, amount]) => ({ Keys: [`islet-env$${envId}`], Metrics: { UnblendedCost: { Amount: String(amount), Unit: "USD" } } }));
       res.end(JSON.stringify({ ResultsByTime: [{ TimePeriod: { Start: day }, Groups: groups }] }));
     });
   });
@@ -519,7 +519,7 @@ describe("review round 1", () => {
   });
 
   it("keeps a short amount out of a failed alert's log line (S5)", async () => {
-    const logger = capturingLogger("hangar-broker");
+    const logger = capturingLogger("islet-broker");
     const t = await setup({ logger, notify: async (alert) => { throw new Error(`hook answered 400 to ${JSON.stringify({ amount: alert.budget.amount, spent: Number(alert.budget.spent.toFixed(2)) })}`); } });
     const env = await t.create();
     await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 250, thresholds: [1] });
@@ -555,7 +555,7 @@ async function fakeBilledDays(days: () => Array<[string, string, number]>, unit 
       res.writeHead(200, { "content-type": "application/x-amz-json-1.1" });
       const byDay = new Map<string, Array<[string, number]>>();
       for (const [day, envId, amount] of days()) byDay.set(day, [...(byDay.get(day) ?? []), [envId, amount]]);
-      const results = [...byDay].map(([day, groups]) => ({ TimePeriod: { Start: day }, Groups: groups.map(([envId, amount]) => ({ Keys: [`hangar-env$${envId}`], Metrics: { UnblendedCost: { Amount: String(amount), Unit: unit } } })) }));
+      const results = [...byDay].map(([day, groups]) => ({ TimePeriod: { Start: day }, Groups: groups.map(([envId, amount]) => ({ Keys: [`islet-env$${envId}`], Metrics: { UnblendedCost: { Amount: String(amount), Unit: unit } } })) }));
       res.end(JSON.stringify({ ResultsByTime: results }));
     });
   });
@@ -703,7 +703,7 @@ describe("review round 2", () => {
     let calls = 0;
     const inner = inProcessClient(memoryProvider({ readyAfterMs: 0, pricing: { cloud: "aws", region: "us-east-1" } }));
     const counting = { description: inner.description, call: ((verb: string, request: unknown) => (verb === "estimate" && calls++, (inner.call as (v: string, r: unknown) => Promise<unknown>)(verb, request))) as typeof inner.call };
-    const logger = capturingLogger("hangar-broker");
+    const logger = capturingLogger("islet-broker");
     const t = await setup({ logger, policy: { cost: { currency: "EUR" } }, providers: { euro: counting } });
     const env = await t.create("alice", { provider: "euro" });
     expect(env.cost).toBeUndefined();
@@ -961,7 +961,7 @@ describe("follow-up", () => {
   });
 
   it("logs a source in another currency with its kind and a provider's name only when it is shared (nit)", async () => {
-    const logger = capturingLogger("hangar-broker");
+    const logger = capturingLogger("islet-broker");
     const t = await setup({ logger, policy: { cost: { currency: "EUR" } } });
     const client = inProcessClient(memoryProvider({ readyAfterMs: 0, pricing: { cloud: "aws", region: "us-east-1" } }));
     const capabilities = await t.broker.broker.providers.capabilities(client);
@@ -1014,7 +1014,7 @@ describe("follow-up 2", () => {
     expect(typeof providerSettingsDigest).toBe("function");
     const digest = providerSettingsDigest!;
     const http = (token: string) => ({ remote: { http: "https://provider.internal", token } });
-    const cli = (env: Record<string, string>) => ({ local: { cli: ["hangar-provider-x"], env, inheritEnv: true } });
+    const cli = (env: Record<string, string>) => ({ local: { cli: ["islet-provider-x"], env, inheritEnv: true } });
     expect(digest(http("token-one"))).toBe(digest(http("token-two")));
     expect(digest(cli({ API_KEY: "one" }))).toBe(digest(cli({ API_KEY: "two" })));
     expect(digest(cli({ API_KEY: "one" }))).not.toBe(digest(cli({ OTHER_KEY: "one" })));

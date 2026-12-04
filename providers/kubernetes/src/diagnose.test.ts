@@ -10,7 +10,7 @@ const NS = "envs";
 const ENV = "env-diag";
 const NAME = `hangar-${ENV}`;
 const T0 = Date.parse("2026-03-01T10:00:00Z");
-const config = { namespace: NS, bundleImage: "registry.internal/hangar-bundle:1", runtimePorts: {} };
+const config = { namespace: NS, bundleImage: "registry.internal/islet-bundle:1", runtimePorts: {} };
 
 const fake = new FakeKubeApi();
 let url = "";
@@ -64,7 +64,7 @@ async function statusOf(scenario: Scenario, minutesLater = 1): Promise<Status> {
   if (scenario.pod) {
     fake.put(`${paths.pods(NS)}/${NAME}`, {
       metadata: { name: NAME, creationTimestamp: at(0), labels: { "hangar.dev/env-id": ENV } },
-      spec: { containers: [{ name: MAIN, image: "registry.internal/python:3.12", resources: { limits: { memory: "4000M" } } }], initContainers: [{ name: "hangar-bundle", image: "b" }], ...scenario.podSpec },
+      spec: { containers: [{ name: MAIN, image: "registry.internal/python:3.12", resources: { limits: { memory: "4000M" } } }], initContainers: [{ name: "islet-bundle", image: "b" }], ...scenario.podSpec },
       status: scenario.pod,
     });
   }
@@ -75,7 +75,7 @@ async function statusOf(scenario: Scenario, minutesLater = 1): Promise<Status> {
   return inProcessClient(provider).call("status", { envId: ENV });
 }
 
-const initDone = [{ name: "hangar-bundle", state: { terminated: { exitCode: 0, reason: "Completed" } }, ready: true, restartCount: 0 }];
+const initDone = [{ name: "islet-bundle", state: { terminated: { exitCode: 0, reason: "Completed" } }, ready: true, restartCount: 0 }];
 const scheduled = cond("PodScheduled", "True");
 
 describe("kubernetes diagnostics", () => {
@@ -130,16 +130,16 @@ describe("kubernetes diagnostics", () => {
         initContainerStatuses: initDone,
         containerStatuses: [{ name: MAIN, state: { waiting: { reason: "CrashLoopBackOff", message: "back-off 40s" } }, lastState: { terminated: { exitCode: 2, reason: "Error" } }, restartCount: 4, ready: false }],
       },
-      logs: { [`${NAME}/hangar-bundle`]: "copied\n", [`${NAME}/${MAIN} (previous)`]: "hangar: waiting\nusing key sk-live-secret\nhangar: cannot write /run/hangar\n" },
+      logs: { [`${NAME}/islet-bundle`]: "copied\n", [`${NAME}/${MAIN} (previous)`]: "hangar: waiting\nusing key sk-live-secret\nhangar: cannot write /run/islet\n" },
       secrets: { "llm-key": "sk-live-secret" },
     });
-    expect(status).toMatchObject({ state: "failed", phase: "crash-loop", message: "hangar environment boot exited 2 (restarting): hangar: cannot write /run/hangar", problem: { code: "environment_crashed" } });
+    expect(status).toMatchObject({ state: "failed", phase: "crash-loop", message: "hangar environment boot exited 2 (restarting): hangar: cannot write /run/islet", problem: { code: "environment_crashed" } });
     expect(status.diagnostics!.logs).toEqual([
-      { source: `${NAME}/hangar-bundle`, lines: ["copied"] },
-      { source: `${NAME}/${MAIN} (previous)`, lines: ["hangar: waiting", "using key [redacted]", "hangar: cannot write /run/hangar"] },
+      { source: `${NAME}/islet-bundle`, lines: ["copied"] },
+      { source: `${NAME}/${MAIN} (previous)`, lines: ["hangar: waiting", "using key [redacted]", "hangar: cannot write /run/islet"] },
     ]);
     expect(status.diagnostics!.pod!.containers).toEqual([
-      { name: "hangar-bundle", init: true, ready: true, restartCount: 0, state: "terminated", reason: "Completed", exitCode: 0 },
+      { name: "islet-bundle", init: true, ready: true, restartCount: 0, state: "terminated", reason: "Completed", exitCode: 0 },
       { name: MAIN, init: false, ready: false, restartCount: 4, state: "waiting", reason: "CrashLoopBackOff", message: "back-off 40s", lastState: { state: "terminated", reason: "Error", exitCode: 2 } },
     ]);
   });
@@ -187,7 +187,7 @@ describe("kubernetes diagnostics", () => {
     const status = await statusOf({
       pod: { phase: "Pending", conditions: [scheduled], initContainerStatuses: initDone, containerStatuses: [{ name: MAIN, state: { waiting: { reason: "ContainerCreating" } }, restartCount: 0 }] },
       podSpec: { nodeName: "node-1" },
-      events: [event(`Pod/${NAME}`, "FailedMount", 'MountVolume.SetUp failed for volume "hangar-disk": mount failed: exit status 32')],
+      events: [event(`Pod/${NAME}`, "FailedMount", 'MountVolume.SetUp failed for volume "islet-disk": mount failed: exit status 32')],
     });
     expect(status).toMatchObject({ state: "provisioning", phase: "volume", problem: { code: "disk_unavailable", phase: "disk", detail: "FailedMount" } });
   });
@@ -206,14 +206,14 @@ describe("kubernetes diagnostics", () => {
   });
 
   it("says an image without /bin/sh cannot run the probe, and a copy that failed", async () => {
-    const probe = (state: Record<string, unknown>, lastState?: Record<string, unknown>) => ({ name: "hangar-probe", state, ...(lastState ? { lastState } : {}), ready: false, restartCount: 2 });
+    const probe = (state: Record<string, unknown>, lastState?: Record<string, unknown>) => ({ name: "islet-probe", state, ...(lastState ? { lastState } : {}), ready: false, restartCount: 2 });
     const noShell = await statusOf({
-      pod: { phase: "Pending", conditions: [scheduled], initContainerStatuses: [probe({ waiting: { reason: "CrashLoopBackOff" } }, { terminated: { exitCode: 128, reason: "StartError" } }), { name: "hangar-bundle", state: { waiting: { reason: "PodInitializing" } } }] },
+      pod: { phase: "Pending", conditions: [scheduled], initContainerStatuses: [probe({ waiting: { reason: "CrashLoopBackOff" } }, { terminated: { exitCode: 128, reason: "StartError" } }), { name: "islet-bundle", state: { waiting: { reason: "PodInitializing" } } }] },
     });
     expect(noShell).toMatchObject({ state: "failed", phase: "bundle", problem: { code: "bootstrap_failed", retryable: false, phase: "image" } });
     expect(noShell.message).toContain("the environment image has no /bin/sh");
     const copyFailed = await statusOf({
-      pod: { phase: "Pending", conditions: [scheduled], initContainerStatuses: [{ name: "hangar-probe", state: { terminated: { exitCode: 0 } } }, { name: "hangar-bundle", state: { terminated: { exitCode: 1 } }, restartCount: 0 }] },
+      pod: { phase: "Pending", conditions: [scheduled], initContainerStatuses: [{ name: "islet-probe", state: { terminated: { exitCode: 0 } } }, { name: "islet-bundle", state: { terminated: { exitCode: 1 } }, restartCount: 0 }] },
     });
     expect(copyFailed).toMatchObject({ state: "failed", phase: "bundle", message: "bundle copy exited 1" });
   });

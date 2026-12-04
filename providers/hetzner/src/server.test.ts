@@ -142,13 +142,13 @@ describe.skipIf(!dockerOk)("a server's user data with a real sshd (a real Ubuntu
       const served = spawnSync("docker", ["exec", name, "cat", "/etc/ssh/ssh_host_ed25519_key.pub"], { encoding: "utf8" }).stdout.trim().split(" ").slice(0, 2).join(" ");
       expect(hostKey).toBe(served);
       // The pinned key: a helper runs (read-env of an environment it does not have fails in the helper, not in ssh).
-      const read = await runners.runner({ ...target, hostKey })(["hangar-disk", "read-env", ENV]);
+      const read = await runners.runner({ ...target, hostKey })(["islet-disk", "read-env", ENV]);
       expect(read.code).not.toBe(255);
       expect(read.code).not.toBe(0);
-      const usage = await runners.runner({ ...target, hostKey })(["hangar-disk", "nothing"]);
-      expect(usage.stderr).toContain("usage: hangar-disk");
+      const usage = await runners.runner({ ...target, hostKey })(["islet-disk", "nothing"]);
+      expect(usage.stderr).toContain("usage: islet-disk");
       // Another host key pinned: refused before anything runs.
-      await expect(runners.runner({ ...target, name: `${SERVER}-x`, hostKey: `ssh-ed25519 ${"A".repeat(68)}` })(["hangar-disk", "nothing"])).rejects.toThrow(/host-key/);
+      await expect(runners.runner({ ...target, name: `${SERVER}-x`, hostKey: `ssh-ed25519 ${"A".repeat(68)}` })(["islet-disk", "nothing"])).rejects.toThrow(/host-key/);
       // Anything but a helper is refused by the forced command, whatever is asked.
       const known = join(stateDir, `${SERVER}.known`);
       const raw = (remote: string[], identity = join(dir, "id")) => spawnSync("ssh", sshArgv({ name: SERVER, address: "127.0.0.1", port, user: "root", identityFile: identity, bin: "x", publishHost: "x" } as never, { knownHostsFile: known, connectTimeoutSec: 10, controlDir: stateDir, controlPersistSec: 0, sshBin: "ssh" } as never, remote), { encoding: "utf8" });
@@ -157,7 +157,7 @@ describe.skipIf(!dockerOk)("a server's user data with a real sshd (a real Ubuntu
       // A key that is not the environment's is refused by sshd.
       const other = envSshKey(KEY, PREFIX, ENV, "req-2");
       writeFileSync(join(stateDir, "other"), other.privateKey, { mode: 0o600 });
-      const denied = raw(["hangar-enroll"], join(stateDir, "other"));
+      const denied = raw(["islet-enroll"], join(stateDir, "other"));
       expect(denied.status).toBe(255);
       expect(denied.stderr).toMatch(/Permission denied/);
     } finally {

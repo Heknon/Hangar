@@ -7,17 +7,17 @@ import { readAudit, testBroker, TOKENS } from "../testkit.ts";
 const SESSION = "__Host-hangar_session";
 /** And so is the sign-in flow's: a sibling host cannot set one of its own (cookie tossing) (round 2, O1). */
 const FLOW = "__Host-hangar_oidc";
-const CLIENT = { id: "hangar-console", secret: "console-secret-0123456789" };
+const CLIENT = { id: "islet-console", secret: "console-secret-0123456789" };
 const closers: (() => Promise<void>)[] = [];
 afterEach(async () => {
   await Promise.all(closers.splice(0).map((close) => close()));
 });
 
 async function setup(options: { person?: Parameters<typeof startFakeIdp>[0]["person"]; oidc?: Record<string, unknown>; password?: boolean; now?: () => number } = {}) {
-  const idp = await startFakeIdp({ clientId: CLIENT.id, clientSecret: CLIENT.secret, cliClientId: "hangar-cli", person: options.person ?? { sub: "g-1001", preferred_username: "ada", email: "ada@example.test", email_verified: true, name: "Ada L" } });
+  const idp = await startFakeIdp({ clientId: CLIENT.id, clientSecret: CLIENT.secret, cliClientId: "islet-cli", person: options.person ?? { sub: "g-1001", preferred_username: "ada", email: "ada@example.test", email_verified: true, name: "Ada L" } });
   closers.push(idp.close);
   const providers: Record<string, unknown>[] = [
-    { kind: "oidc", id: "idp", label: "Example IdP", issuer: idp.issuer, clientId: CLIENT.id, clientSecret: CLIENT.secret, cliClientId: "hangar-cli", ...options.oidc },
+    { kind: "oidc", id: "idp", label: "Example IdP", issuer: idp.issuer, clientId: CLIENT.id, clientSecret: CLIENT.secret, cliClientId: "islet-cli", ...options.oidc },
     ...(options.password ? [{ kind: "password", label: "Hangar account" }] : []),
   ];
   const t = await testBroker({ config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true }, [TOKENS.bob]: { user: "bob" } }, providers } }, ...(options.now ? { now: options.now } : {}) });
@@ -306,7 +306,7 @@ describe("identities", () => {
   it("accepts the CLI's ID tokens as bearer tokens, for the CLI's client only", async () => {
     const t = await setup();
     const wellKnown = (await (await fetch(`${t.url}/.well-known/hangar`)).json()) as { auth: unknown; mode: string };
-    expect(wellKnown).toMatchObject({ auth: { kind: "oidc", issuer: t.idp.issuer, clientId: "hangar-cli" }, mode: "self-hosted" });
+    expect(wellKnown).toMatchObject({ auth: { kind: "oidc", issuer: t.idp.issuer, clientId: "islet-cli" }, mode: "self-hosted" });
     const cli = await t.idp.idToken();
     expect(((await t.as(cli)<Me>("GET", "/v1/me")).body)).toMatchObject({ id: "ada", via: "oidc" });
     // A token for the console's confidential client is not a bearer token.
@@ -323,7 +323,7 @@ describe("identities", () => {
     expect((await t.as(await t.idp.idToken())("GET", "/v1/me")).status).toBe(401);
     t.idp.tamper = {};
     expect((await t.as(await t.idp.idToken({ client_id: "some-other-app" }))("GET", "/v1/me")).status).toBe(401);
-    expect((await t.as(await t.idp.idToken({ client_id: "hangar-cli" }))("GET", "/v1/me")).status).toBe(200);
+    expect((await t.as(await t.idp.idToken({ client_id: "islet-cli" }))("GET", "/v1/me")).status).toBe(200);
   });
 });
 

@@ -106,7 +106,7 @@ export async function installFromRepo(ecosystem: "apt" | "rpm", args: readonly s
   if (!listed.repos.some((repo) => repo.key === parsed.repo)) return fail(`${parsed.repo} is not a ${PACKAGE_TYPE[ecosystem]} repository in Artifactory (hangar package repos ${ecosystem} lists them)`);
 
   const run = ctx.run ?? runManager;
-  const id = `hangar-extra-${process.pid}`;
+  const id = `islet-extra-${process.pid}`;
   const written: string[] = [];
   const write = (path: string, content: string, mode: number) => {
     mkdirSync(dirname(sys(path)), { recursive: true });
@@ -120,7 +120,7 @@ export async function installFromRepo(ecosystem: "apt" | "rpm", args: readonly s
       const rpm = ctx.config.ecosystems.rpm!;
       const keyPath = "etc/pki/rpm-gpg/RPM-GPG-KEY-hangar";
       if (rpm.gpgKey && !existsSync(sys(keyPath))) writeFileSync(sys(keyPath), rpm.gpgKey, { mode: 0o644 });
-      const repoId = `hangar-extra-${parsed.repo}`;
+      const repoId = `islet-extra-${parsed.repo}`;
       write(`etc/yum.repos.d/${id}.repo`, yumRepo(ctx.config.url, parsed.repo, ctx.credentials, rpm.gpgKey ? `/${keyPath}` : undefined, ctx.config.ca ? ctx.paths.caBundle : undefined, { id: repoId, includepkgs: parsed.packages }), 0o600);
       const code = run([`/${manager}`, ...parsed.options, "install", `--enablerepo=${repoId}`, ...parsed.packages]);
       return { code, message: code === 0 ? `installed ${parsed.packages.join(" ")} from ${parsed.repo}` : `${manager.split("/").at(-1)} failed (exit ${code})` };

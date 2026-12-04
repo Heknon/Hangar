@@ -96,7 +96,7 @@ describe("broker HTTP robustness", () => {
   });
 
   it("names a method the API does not use OTHER in its span", async () => {
-    const tracing = memoryTracing("hangar-broker");
+    const tracing = memoryTracing("islet-broker");
     const t = await testBroker();
     try {
       // Node parses any registered method (PROPFIND, MKCOL, …): those are not the API's, so spans say OTHER.

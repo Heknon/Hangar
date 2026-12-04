@@ -14,7 +14,7 @@ import { secretBox } from "./secretbox.ts";
 import { filesystemStore } from "./snapshot-store.ts";
 import { Store } from "./store.ts";
 
-const NAME = `hangar-test-broker-pg-${process.pid}`;
+const NAME = `islet-test-broker-pg-${process.pid}`;
 const docker = (...args: string[]) => spawnSync("docker", args, { encoding: "utf8" });
 const dockerOk = docker("info").status === 0;
 if (!dockerOk) console.warn("postgres.test.ts: Docker is unavailable, skipping the real Postgres test (the rest of the suite uses PGlite)");
@@ -80,13 +80,13 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
   });
 
   it("never makes two identities signing in at once with the same preferred id one user", async () => {
-    const idp = await startFakeIdp({ clientId: "c", clientSecret: "s", cliClientId: "hangar-cli", person: { sub: "x" } });
+    const idp = await startFakeIdp({ clientId: "c", clientSecret: "s", cliClientId: "islet-cli", person: { sub: "x" } });
     // A database of its own, so the broker starts from nothing.
     const admin = postgresDb(url, { max: 1 });
     await admin.query("create database identity_race");
     await admin.close();
     const db = postgresDb(url.replace(/\/hangar$/, "/identity_race"), { max: 10 });
-    const broker = await startBroker(testConfig(tempDir(), { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "oidc", id: "idp", label: "IdP", issuer: idp.issuer, clientId: "c", clientSecret: "s", cliClientId: "hangar-cli" }] } }), {
+    const broker = await startBroker(testConfig(tempDir(), { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "oidc", id: "idp", label: "IdP", issuer: idp.issuer, clientId: "c", clientSecret: "s", cliClientId: "islet-cli" }] } }), {
       db,
       providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
       policy: testPolicy(),

@@ -4,11 +4,11 @@ kind: Secret
 type: kubernetes.io/service-account-token
 metadata:
   name: {{ .Values.serviceAccount.name }}-token
-  namespace: {{ include "hangar.namespace" . }}
+  namespace: {{ include "islet.namespace" . }}
   annotations:
     kubernetes.io/service-account.name: {{ .Values.serviceAccount.name }}
   labels:
     app.kubernetes.io/managed-by: {{ .Release.Service }}
-    app.kubernetes.io/name: hangar-kubernetes
-    hangar-managed: "true"
+    app.kubernetes.io/name: islet-kubernetes
+    islet-managed: "true"
 {{- end }}

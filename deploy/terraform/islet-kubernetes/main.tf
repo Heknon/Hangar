@@ -2,11 +2,11 @@
 locals {
   labels = {
     "app.kubernetes.io/managed-by" = "terraform"
-    "app.kubernetes.io/name"       = "hangar-kubernetes"
-    "hangar-managed"               = "true"
+    "app.kubernetes.io/name"       = "islet-kubernetes"
+    "islet-managed"               = "true"
   }
   namespace = var.create_namespace ? kubernetes_namespace_v1.this[0].metadata[0].name : var.namespace
-  reads     = "hangar-${local.namespace}-${var.service_account}-reads"
+  reads     = "islet-${local.namespace}-${var.service_account}-reads"
 }
 
 resource "kubernetes_namespace_v1" "this" {
@@ -17,7 +17,7 @@ resource "kubernetes_namespace_v1" "this" {
   }
 }
 
-resource "kubernetes_service_account_v1" "hangar" {
+resource "kubernetes_service_account_v1" "islet" {
   metadata {
     name      = var.service_account
     namespace = local.namespace
@@ -25,7 +25,7 @@ resource "kubernetes_service_account_v1" "hangar" {
   }
 }
 
-resource "kubernetes_role_v1" "hangar" {
+resource "kubernetes_role_v1" "islet" {
   metadata {
     name      = var.service_account
     namespace = local.namespace
@@ -105,7 +105,7 @@ resource "kubernetes_role_v1" "hangar" {
   }
 }
 
-resource "kubernetes_role_binding_v1" "hangar" {
+resource "kubernetes_role_binding_v1" "islet" {
   metadata {
     name      = var.service_account
     namespace = local.namespace
@@ -114,11 +114,11 @@ resource "kubernetes_role_binding_v1" "hangar" {
   role_ref {
     api_group = "rbac.authorization.k8s.io"
     kind      = "Role"
-    name      = kubernetes_role_v1.hangar.metadata[0].name
+    name      = kubernetes_role_v1.islet.metadata[0].name
   }
   subject {
     kind      = "ServiceAccount"
-    name      = kubernetes_service_account_v1.hangar.metadata[0].name
+    name      = kubernetes_service_account_v1.islet.metadata[0].name
     namespace = local.namespace
   }
 }
@@ -165,7 +165,7 @@ resource "kubernetes_cluster_role_binding_v1" "reads" {
   }
   subject {
     kind      = "ServiceAccount"
-    name      = kubernetes_service_account_v1.hangar.metadata[0].name
+    name      = kubernetes_service_account_v1.islet.metadata[0].name
     namespace = local.namespace
   }
 }
@@ -177,7 +177,7 @@ resource "kubernetes_secret_v1" "token" {
     namespace = local.namespace
     labels    = local.labels
     annotations = {
-      "kubernetes.io/service-account.name" = kubernetes_service_account_v1.hangar.metadata[0].name
+      "kubernetes.io/service-account.name" = kubernetes_service_account_v1.islet.metadata[0].name
     }
   }
   type                           = "kubernetes.io/service-account-token"

@@ -1,5 +1,5 @@
 # Generated from providers/kubernetes/src/access.ts by `bun run generate`. Do not edit: change the permission list instead.
-# Exactly what a hangar_provider resource of kind kubernetes needs, with the cluster's API server.
+# Exactly what a islet_provider resource of kind kubernetes needs, with the cluster's API server.
 
 output "namespace" {
   description = "The namespace environments run in."
@@ -7,8 +7,8 @@ output "namespace" {
 }
 
 output "service_account" {
-  description = "The identity Hangar signs in as."
-  value       = kubernetes_service_account_v1.hangar.metadata[0].name
+  description = "The identity Islet signs in as."
+  value       = kubernetes_service_account_v1.islet.metadata[0].name
 }
 
 output "token" {

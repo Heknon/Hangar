@@ -15,7 +15,7 @@ import { silentLogger } from "@islet/telemetry";
 const dockerAvailable = spawnSync("docker", ["info", "--format", "{{.ServerVersion}}"], { encoding: "utf8" }).status === 0;
 if (!dockerAvailable) console.warn("skipping ssh provider e2e tests: `docker info` failed (no docker daemon)");
 
-const HOST_IMAGE = "hangar-test-ssh-host:dev";
+const HOST_IMAGE = "islet-test-ssh-host:dev";
 const HOST_DOCKERFILE = `FROM mirror.gcr.io/library/debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-server docker.io && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd
 COPY --chmod=755 <<'EOF' /start.sh
@@ -30,11 +30,11 @@ EOF
 CMD ["/start.sh"]
 `;
 const tag = randomBytes(3).toString("hex");
-const prefix = `hangar-test-ssh-${tag}`;
+const prefix = `islet-test-ssh-${tag}`;
 const echoBundle = join(import.meta.dirname, "..", "..", "docker", "test", "fixture-bundle");
 const sshdBundle = join(import.meta.dirname, "..", "test", "sshd-bundle");
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
-const dir = mkdtempSync(join(tmpdir(), "hangar-test-ssh-"));
+const dir = mkdtempSync(join(tmpdir(), "islet-test-ssh-"));
 const logger = silentLogger;
 
 const hosts: { name: string; container: string; port: number }[] = [];
@@ -118,7 +118,7 @@ describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", () => {
 
   it("meets the environment contract with the real bundle, checked from inside", async () => {
     // The hosts share this machine's Docker daemon, so a bundle built here is at the same path for them.
-    const out = mkdtempSync(join(tmpdir(), "hangar-test-ssh-bundle-"));
+    const out = mkdtempSync(join(tmpdir(), "islet-test-ssh-bundle-"));
     await buildBundle({ agents: [], t3: false, python: false, forgeClis: false, outDir: out });
     const client = inProcessClient(sshProvider({ ...base, bundleDir: join(out, "opt", "hangar"), region: "eu-de" }, { logger }));
     const { spec } = resolveSpec({ defaults: { image: "mirror.gcr.io/library/debian:bookworm-slim", remoteUser: "dev" } });

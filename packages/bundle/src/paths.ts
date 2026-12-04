@@ -1,8 +1,8 @@
 import { join } from "node:path";
 
 export function bundlePaths(env: NodeJS.ProcessEnv = process.env) {
-  const run = env.ISLET_RUN_DIR ?? "/run/hangar";
-  const home = env.ISLET_HOME ?? "/opt/hangar";
+  const run = env.ISLET_RUN_DIR ?? "/run/islet";
+  const home = env.ISLET_HOME ?? "/opt/islet";
   return {
     run,
     home,
@@ -25,7 +25,7 @@ export function bundlePaths(env: NodeJS.ProcessEnv = process.env) {
     toolsBin: join(home, "tools", "bin"),
     gitHelper: join(home, "bin", "git-credential-hangar"),
     /** The environment's broker credential, readable by remoteUser: hangar zone uses it. Rewritten every start. */
-    access: join(run, "hangar-access.json"),
+    access: join(run, "islet-access.json"),
   };
 }
 export type BundlePaths = ReturnType<typeof bundlePaths>;

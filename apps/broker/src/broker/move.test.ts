@@ -143,7 +143,7 @@ describe("a move refuses, and its dry run says so", () => {
       return next();
     }));
     // Docker, which says it takes the ssh form too (nothing is created on it: a dry run).
-    const docker = spyClient(inProcessClient(dockerProvider({ namePrefix: "hangar-move-test", bundleDir: "/nonexistent" } as never, { logger: silentLogger })));
+    const docker = spyClient(inProcessClient(dockerProvider({ namePrefix: "islet-move-test", bundleDir: "/nonexistent" } as never, { logger: silentLogger })));
     const t = await testBroker({ providers: { ssh: fromSsh, plain, docker }, policy: policy() });
     try {
       const alice = t.as(TOKENS.alice);
