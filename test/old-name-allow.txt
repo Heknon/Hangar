@@ -1,0 +1,11 @@
+# Lines that may still say the product's old name (test/old-name.test.ts). Each entry: <path> <regex for the line>.
+
+# Migration 5 reads the legacy share-with label into a column. Old migrations are not edited.
+apps/broker/src/broker/migrations.ts 'hangar\.dev/share-with'
+# Migration 45 moves stored specs, overrides and template sources off the old customizations key, so it names it.
+apps/broker/src/broker/migrations.ts customizations[.,]hangar|'hangar'|"hangar"
+# The migration tests write what those two migrations read: the legacy label and the old customizations key.
+apps/broker/src/broker/migrations.test.ts hangar\.dev/share-with|customizations[.:{ ]+hangar|"hangar"
+# The encryption-key check: every existing database stores this sentinel encrypted with its key. Changing it would
+# make those databases refuse their own key; it never surfaces.
+apps/broker/src/broker/store.ts ^const KEY_CHECK = "hangar key check";$
