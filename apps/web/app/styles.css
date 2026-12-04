@@ -3806,6 +3806,8 @@ a.cell-main:hover {
 @media (max-width: 640px) {
   .cell-sub .show-sm {
     display: inline;
+  }
+}
 /* ------------------------------------------------------------------------------------------ */
 /* Phase 6a: the Storage page (snapshot storage per environment, the hosted quota, buckets) */
 
