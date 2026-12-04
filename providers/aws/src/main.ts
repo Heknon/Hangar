@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { openSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runCli, serveProvider } from "@hangar/provider-kit";
@@ -72,13 +72,41 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
 const LASTING = new Set(["create", "resume", "pause", "delete"]);
 const WORKER = "HANGAR_AWS_WORKER";
 
+/** Where the CLI's workers log: the user's own state directory ($XDG_STATE_HOME/hangar, else ~/.local/state/hangar). */
+export function workerLogPath(env: NodeJS.ProcessEnv = process.env): string {
+  const base = env.XDG_STATE_HOME || join(env.HOME || homedir(), ".local", "state");
+  return join(base, "hangar", "provider-aws.log");
+}
+
+/**
+ * Opens the workers' log for appending, safely in a directory others might write to: the directory is made 0700 and
+ * must be this user's own real directory, the file is opened without following a symlink (O_NOFOLLOW) and must be
+ * a regular file this user owns. A file planted by someone else, or a link to one, is refused, never written.
+ */
+export function openWorkerLog(path: string): number {
+  const dir = join(path, "..");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const uid = process.getuid?.();
+  const at = lstatSync(dir);
+  if (!at.isDirectory() || (uid !== undefined && at.uid !== uid)) throw new Error(`the worker log's directory ${dir} is not this user's own directory`);
+  const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  const stat = fstatSync(fd);
+  if (!stat.isFile() || (uid !== undefined && stat.uid !== uid)) {
+    closeSync(fd);
+    throw new Error(`the worker log ${path} is not a file this user owns`);
+  }
+  return fd;
+}
+
 /**
  * Runs `command` detached with `input` on its stdin and answers the first line it writes: the CLI transport's
  * caller gets the answer at once, and the worker carries on (its log is `logFile`) after this process exits.
  */
 export async function detached(command: readonly string[], input: string, env: NodeJS.ProcessEnv, logFile: string): Promise<string> {
   const [bin, ...args] = command;
-  const child = spawn(bin!, args, { env, detached: true, stdio: ["pipe", "pipe", openSync(logFile, "a", 0o600)] });
+  const log = openWorkerLog(logFile);
+  const child = spawn(bin!, args, { env, detached: true, stdio: ["pipe", "pipe", log] });
+  closeSync(log);
   child.stdin!.on("error", () => {});
   child.stdin!.end(input);
   return new Promise((resolve, reject) => {
@@ -116,7 +144,7 @@ export async function main(argv: string[], options: { self?: string[]; env?: Nod
   // the work's progress from the definition's heartbeat.
   if (!serve && options.self && verb && LASTING.has(verb) && !env[WORKER]) {
     const input = process.stdin.isTTY ? "" : await new Response(process.stdin as unknown as ReadableStream).text();
-    const line = await detached([...options.self, "provider", "serve", "aws", ...argv], input, { ...env, [WORKER]: "1" }, join(tmpdir(), "hangar-provider-aws.log"));
+    const line = await detached([...options.self, "provider", "serve", "aws", ...argv], input, { ...env, [WORKER]: "1" }, workerLogPath(env));
     await new Promise<void>((resolve) => process.stdout.write(`${line}\n`, () => resolve()));
     return;
   }

@@ -301,7 +301,8 @@ derived from the region, the role and the External ID, so two providers in one a
 Over the CLI transport, create, resume, pause and delete run in a detached worker (the same command with
 `HANGAR_AWS_WORKER=1`): the command relays the worker's first answer and exits, and the worker finishes the
 work, so the client's ten-minute limit never kills a verb half way. The workers log to
-`hangar-provider-aws.log` in the system temp directory.
+`$XDG_STATE_HOME/hangar/provider-aws.log` (else `~/.local/state/hangar/provider-aws.log`): the directory is
+the user's own (0700), and the file is opened without following a link and only if the user owns it.
 
 The base credentials come only from the standard `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
 `AWS_SESSION_TOKEN` variables, never from a flag, since a flag shows in `ps`. `--serve <port>` serves the

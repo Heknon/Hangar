@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -10,7 +10,7 @@ import { WEB_IDENTITY_AUDIENCE, webIdentityCredentials, webIdentitySubject } fro
 import { webIdentityTrust } from "./setup.ts";
 import { checkBucket, createBucket } from "./bucket.ts";
 import { bundledSheet } from "@hangar/pricing";
-import { configFromArgs, detached, main } from "./main.ts";
+import { configFromArgs, detached, main, openWorkerLog, workerLogPath } from "./main.ts";
 import { unsupportedPartition } from "./config.ts";
 import { allActions, AWS_PERMISSIONS, MANAGED_TAG, rolePolicy, simulationPlan, UNSCOPED_NOTE } from "./permissions.ts";
 import { notPublic, testConnection } from "./connection.ts";
@@ -465,6 +465,27 @@ describe("hangar provider serve aws", () => {
       for (let i = 0; i < 100 && !existsSync(marker); i++) await Bun.sleep(50);
       expect(readFileSync(marker, "utf8")).toBe("done");
       await expect(detached([process.execPath, "-e", "process.exit(3)"], "", process.env, join(dir, "worker.log"))).rejects.toThrow("exited 3 without answering");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("logs its workers in the user's own state directory, never through a planted link", () => {
+    expect(workerLogPath({ HOME: "/home/someone" })).toBe("/home/someone/.local/state/hangar/provider-aws.log");
+    expect(workerLogPath({ XDG_STATE_HOME: "/var/state/me", HOME: "/home/someone" })).toBe("/var/state/me/hangar/provider-aws.log");
+    const dir = mkdtempSync(join(tmpdir(), "hangar-aws-log-"));
+    try {
+      const path = join(dir, "hangar", "provider-aws.log");
+      closeSync(openWorkerLog(path));
+      expect(statSync(join(dir, "hangar")).mode & 0o777).toBe(0o700);
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+      // A symlink where the log goes (someone else's file, or /etc/passwd) is refused, and its target untouched.
+      const target = join(dir, "target");
+      writeFileSync(target, "theirs");
+      rmSync(path);
+      symlinkSync(target, path);
+      expect(() => openWorkerLog(path)).toThrow();
+      expect(readFileSync(target, "utf8")).toBe("theirs");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
