@@ -230,6 +230,43 @@ cd /home/hangar
 exec runuser -u hangar -- env XDG_RUNTIME_DIR=/run/user/$uid HOME=/home/hangar podman "$@"
 `;
 
+/**
+ * The instance metadata service (169.254.169.254, and fd00:ec2::254 on IPv6) hands out the instance role's
+ * credentials to whoever asks from the instance. Rootless Podman's networking (pasta, or slirp4netns) makes an
+ * environment's connections as host sockets of the user `hangar`, so the hop limit of 1 does not stop them: this
+ * nftables table rejects that user's packets to the metadata addresses, and the SSM agent (root) keeps it.
+ */
+export function imdsRules(uid: number | string): string {
+  return [
+    "table inet hangar_imds",
+    "delete table inet hangar_imds",
+    "table inet hangar_imds {",
+    "  chain output {",
+    "    type filter hook output priority 0; policy accept;",
+    `    meta skuid ${uid} ip daddr 169.254.169.254 reject`,
+    `    meta skuid ${uid} ip6 daddr fd00:ec2::254 reject`,
+    "  }",
+    "}",
+    "",
+  ].join("\n");
+}
+
+/** Loads the rules at every boot, before the network and the user's services, and now. */
+const IMDS_UNIT = `[Unit]
+Description=Hangar: environments may not reach the instance metadata service
+DefaultDependencies=no
+Before=network-pre.target user@.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/hangar/imds.nft
+
+[Install]
+WantedBy=sysinit.target
+`;
+
 const heredoc = (path: string, body: string, mode: string) => `cat > "${path}" <<'HANGAR_EOF'\n${body}HANGAR_EOF\nchmod ${mode} "${path}"\n`;
 
 /** The part of user data that installs the helpers and makes the sealing key; the fake runs this part too. */
@@ -259,8 +296,15 @@ export function userData(): string {
     "set -eu",
     "export DEBIAN_FRONTEND=noninteractive",
     "apt-get update -q",
-    "apt-get install -y -q podman uidmap passt slirp4netns fuse-overlayfs openssl python3",
+    "apt-get install -y -q podman uidmap passt slirp4netns fuse-overlayfs openssl python3 nftables",
     "id hangar >/dev/null 2>&1 || useradd --create-home --shell /usr/sbin/nologin hangar",
+    // Before anything runs as hangar: its packets to the metadata service are rejected, now and at every boot.
+    "mkdir -p /etc/hangar",
+    heredoc("/etc/hangar/imds.nft.in", imdsRules("HANGAR_UID"), "0644"),
+    `sed "s/HANGAR_UID/$(id -u hangar)/" /etc/hangar/imds.nft.in > /etc/hangar/imds.nft`,
+    heredoc("/etc/systemd/system/hangar-imds.service", IMDS_UNIT, "0644"),
+    "systemctl daemon-reload",
+    "systemctl enable --now hangar-imds.service",
     "loginctl enable-linger hangar",
     // Wait for the user's runtime directory, which lingering makes.
     'for i in $(seq 1 60); do [ -d "/run/user/$(id -u hangar)" ] && break; sleep 1; done',

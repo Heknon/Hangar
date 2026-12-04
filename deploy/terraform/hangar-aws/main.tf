@@ -285,9 +285,47 @@ resource "aws_iam_role" "instance" {
   tags = { "hangar-managed" = "true" }
 }
 
-resource "aws_iam_role_policy_attachment" "instance_ssm" {
-  role       = aws_iam_role.instance.name
-  policy_arn = "arn:${local.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+# Not AmazonSSMManagedInstanceCore: only what the SSM agent needs (no Parameter Store, no S3).
+resource "aws_iam_role_policy" "instance" {
+  name   = "hangar-instance"
+  role   = aws_iam_role.instance.id
+  policy = jsonencode({
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "AgentRegisters",
+        "Effect": "Allow",
+        "Action": [
+          "ssm:UpdateInstanceInformation"
+        ],
+        "Resource": "*"
+      },
+      {
+        "Sid": "AgentCommands",
+        "Effect": "Allow",
+        "Action": [
+          "ec2messages:AcknowledgeMessage",
+          "ec2messages:DeleteMessage",
+          "ec2messages:FailMessage",
+          "ec2messages:GetEndpoint",
+          "ec2messages:GetMessages",
+          "ec2messages:SendReply"
+        ],
+        "Resource": "*"
+      },
+      {
+        "Sid": "AgentChannels",
+        "Effect": "Allow",
+        "Action": [
+          "ssmmessages:CreateControlChannel",
+          "ssmmessages:CreateDataChannel",
+          "ssmmessages:OpenControlChannel",
+          "ssmmessages:OpenDataChannel"
+        ],
+        "Resource": "*"
+      }
+    ]
+  })
 }
 
 resource "aws_iam_instance_profile" "instance" {

@@ -2,7 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { dirname, join } from "node:path";
 import { BUCKET_LIFECYCLE_DAYS, bucketPolicy } from "./bucket.ts";
 import { WEB_IDENTITY_AUDIENCE, webIdentitySubject } from "./api.ts";
-import { AWS_PERMISSIONS, MANAGED_TAG, rolePolicy, UNSCOPED_NOTE } from "./permissions.ts";
+import { AWS_PERMISSIONS, INSTANCE_POLICY, MANAGED_TAG, rolePolicy, UNSCOPED_NOTE } from "./permissions.ts";
 
 /**
  * The setup artifacts for an AWS account (next.md section 9, "AWS"), generated from AWS_PERMISSIONS: the Terraform
@@ -228,9 +228,11 @@ resource "aws_iam_role" "instance" {
   tags = { "${MANAGED_TAG}" = "true" }
 }
 
-resource "aws_iam_role_policy_attachment" "instance_ssm" {
-  role       = aws_iam_role.instance.name
-  policy_arn = "arn:\${local.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+# Not AmazonSSMManagedInstanceCore: only what the SSM agent needs (no Parameter Store, no S3).
+resource "aws_iam_role_policy" "instance" {
+  name   = "hangar-instance"
+  role   = aws_iam_role.instance.id
+  policy = jsonencode(${hcl(INSTANCE_POLICY)})
 }
 
 resource "aws_iam_instance_profile" "instance" {
@@ -472,7 +474,8 @@ export function cloudFormationTemplate(): Record<string, unknown> {
         Properties: {
           RoleName: { Ref: "InstanceProfileName" },
           AssumeRolePolicyDocument: { Version: "2012-10-17", Statement: [{ Effect: "Allow", Principal: { Service: "ec2.amazonaws.com" }, Action: "sts:AssumeRole" }] },
-          ManagedPolicyArns: [{ "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore" }],
+          // Not AmazonSSMManagedInstanceCore: only what the SSM agent needs (no Parameter Store, no S3).
+          Policies: [{ PolicyName: "hangar-instance", PolicyDocument: INSTANCE_POLICY }],
           Tags: managedTags(),
         },
       },

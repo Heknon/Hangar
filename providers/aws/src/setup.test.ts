@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
-import { allActions } from "./permissions.ts";
+import { allActions, INSTANCE_POLICY } from "./permissions.ts";
 import { CLOUDFORMATION_PATH, cloudFormationTemplate, quickCreateLink, setupFiles, staleSetupFiles, webIdentityTrust } from "./setup.ts";
 
 /**
@@ -43,12 +43,26 @@ describe("AWS setup artifacts (deploy/terraform/hangar-aws and the CloudFormatio
     const listed = new Set(allActions());
     const module = granted(files["deploy/terraform/hangar-aws/main.tf"]!);
     const template = granted(files[CLOUDFORMATION_PATH]!);
-    // The trust policy's sts:AssumeRole and the instance role's are the setup's own, not the role's grants.
-    for (const set of [module, template]) for (const trust of ["sts:AssumeRole", "sts:AssumeRoleWithWebIdentity"]) set.delete(trust);
+    // The trust policy's sts:AssumeRole and the instance role's policy are the setup's own, not the role's grants.
+    const instance = INSTANCE_POLICY.Statement.flatMap((s) => s.Action);
+    for (const set of [module, template]) for (const own of ["sts:AssumeRole", "sts:AssumeRoleWithWebIdentity", ...instance]) set.delete(own);
     expect([...module].filter((a) => !listed.has(a))).toEqual([]);
     expect([...listed].filter((a) => !module.has(a))).toEqual([]);
     expect([...template].filter((a) => !listed.has(a))).toEqual([]);
     expect([...listed].filter((a) => !template.has(a))).toEqual([]);
+  });
+
+  it("the instances' role is the SSM agent's minimum: no AWS managed policy, no Parameter Store, no S3", () => {
+    const files = setupFiles();
+    for (const text of [files["deploy/terraform/hangar-aws/main.tf"]!, files[CLOUDFORMATION_PATH]!]) {
+      expect(text).not.toContain("policy/AmazonSSMManagedInstanceCore");
+      expect(text).toContain('"ec2messages:GetMessages"');
+    }
+    const actions = INSTANCE_POLICY.Statement.flatMap((s) => s.Action) as string[];
+    expect(actions.filter((a) => !/^(ec2messages|ssmmessages):/.test(a))).toEqual(["ssm:UpdateInstanceInformation"]);
+    const template = cloudFormationTemplate() as { Resources: { InstanceRole: { Properties: { Policies: { PolicyDocument: unknown }[]; ManagedPolicyArns?: unknown } } } };
+    expect(template.Resources.InstanceRole.Properties.ManagedPolicyArns).toBeUndefined();
+    expect(template.Resources.InstanceRole.Properties.Policies[0]!.PolicyDocument).toEqual(INSTANCE_POLICY);
   });
 
   it("the CloudFormation template's references all resolve", () => {

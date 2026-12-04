@@ -60,8 +60,10 @@ Both make:
 
 - the role;
 - keyless, the IAM OIDC provider for the issuer;
-- the `hangar-instance` instance profile, whose only policy is AmazonSSMManagedInstanceCore, so an instance's
-  SSM agent can register;
+- the `hangar-instance` instance profile. Its only policy lets the instance's SSM agent register and take
+  commands (`ssm:UpdateInstanceInformation`, `ec2messages:*` and `ssmmessages:*`, listed in
+  `permissions.ts`, `INSTANCE_POLICY`). It is not AWS's AmazonSSMManagedInstanceCore, which can also read any
+  Parameter Store parameter;
 - optionally, the snapshot bucket;
 - optionally, a VPC with one public subnet per zone and a security group that lets the broker reach the
   published ports (32768 to 60999).
@@ -174,8 +176,17 @@ actions AWS has no resource-level permissions for. Each one is listed with its r
 - **Boot.** User data installs Podman and Hangar's two helpers, and nothing else. The bundle comes from
   `bundleImage`. Inputs and secrets never go in user data or instance metadata (IMDSv2 is required in any
   case). They go over SSM Run Command, sealed to a key the instance generates at boot (X25519, then
-  AES-256-CTR with HMAC-SHA256), so SSM's command history holds neither the arguments nor the answers. The docker
-  provider then runs on the instance through that channel.
+  AES-256-CTR with HMAC-SHA256), so SSM's command history holds neither the arguments nor the answers. The
+  instance runs each sealed request once, and only within 15 minutes of sealing, so a replayed command is
+  refused. The docker provider then runs on the instance through that channel.
+- **The instance role stays out of reach.** The environment runs as the user `hangar` in rootless Podman, whose
+  networking (pasta or slirp4netns) makes the container's connections as that user's sockets on the host, so
+  the metadata service's hop limit of 1 does not stop them. User data loads an nftables table (`hangar_imds`,
+  from a systemd unit at every boot) that rejects that user's packets to 169.254.169.254 and fd00:ec2::254. The
+  SSM agent runs as root and keeps the role. `instance.test.ts` checks this in a real Ubuntu 24.04 container:
+  the user and a rootless container started through `hangar-docker` reach the address without the table and
+  not with it, root and other addresses still do. That container has no IPv6, so the IPv6 rule is loaded
+  there but not exercised.
 - **Tags.** The instance, its volumes, its network interface and its snapshots are tagged when they are made:
   `hangar-managed`, `hangar-env` (the envId), `hangar-owner` (an HMAC of the owner's id, never a name or an
   email), `hangar-template` (likewise opaque for a user's template) and `hangar-provider` (the provider's

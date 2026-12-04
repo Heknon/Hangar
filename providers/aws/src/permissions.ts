@@ -95,7 +95,7 @@ export const AWS_PERMISSIONS: AwsPermission[] = [
     scope: "account",
     resource: "role/hangar-instance*",
     actions: ["iam:PassRole"],
-    why: "Instances get the hangar-instance profile, whose only policy is AmazonSSMManagedInstanceCore, so their SSM agent can register.",
+    why: "Instances get the hangar-instance profile, whose only policy (INSTANCE_POLICY) lets their SSM agent register and take commands: no Parameter Store, no S3.",
   },
   {
     name: "disk snapshots",
@@ -310,3 +310,24 @@ export function rolePolicy(options: PolicyOptions, permissions: readonly AwsPerm
   add({ Sid: "SimulateSelf", Effect: "Allow", Action: of("check its own permissions"), Resource: `arn:${p}:iam::${options.account}:role/hangar*` });
   return { Version: "2012-10-17", Statement: statements };
 }
+
+/**
+ * The instances' own role (the hangar-instance profile): what the SSM agent needs to register and to take Run
+ * Commands (ec2messages), and Session Manager's channels (ssmmessages), and nothing else. Not AWS's
+ * AmazonSSMManagedInstanceCore, which also reads any Parameter Store parameter (ssm:GetParameter*) and more: the
+ * environment's own processes are kept from these credentials (scripts.ts, imdsRules), and a role that could
+ * read /hangar/ definitions would be one leak away from every environment's.
+ */
+export const INSTANCE_POLICY = {
+  Version: "2012-10-17",
+  Statement: [
+    { Sid: "AgentRegisters", Effect: "Allow", Action: ["ssm:UpdateInstanceInformation"], Resource: "*" },
+    {
+      Sid: "AgentCommands",
+      Effect: "Allow",
+      Action: ["ec2messages:AcknowledgeMessage", "ec2messages:DeleteMessage", "ec2messages:FailMessage", "ec2messages:GetEndpoint", "ec2messages:GetMessages", "ec2messages:SendReply"],
+      Resource: "*",
+    },
+    { Sid: "AgentChannels", Effect: "Allow", Action: ["ssmmessages:CreateControlChannel", "ssmmessages:CreateDataChannel", "ssmmessages:OpenControlChannel", "ssmmessages:OpenDataChannel"], Resource: "*" },
+  ],
+} as const;
