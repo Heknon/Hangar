@@ -90,7 +90,21 @@ describe("the Storage page", () => {
     expect([meter.getAttribute("aria-valuenow"), meter.getAttribute("aria-valuetext")]).toEqual([String(850 * 1024 ** 2), "83% used"]);
     expect(host.querySelector(".callout")!.textContent).toContain("Hosted storage is over 80%");
 
+    // Header cells: the four sortable ones hold a button each (the sort control), and only the sorted one says
+    // how (aria-sort) and is marked active; Store and the actions column are plain.
+    const heads = [...host.querySelectorAll(".storage-table thead th")];
+    expect(heads.map((th) => [th.textContent, th.getAttribute("scope"), !!th.querySelector("button.th-sort")])).toEqual([
+      ["Environment", "col", true],
+      ["Snapshots", "col", true],
+      ["Size", "col", true],
+      ["Last snapshot", "col", true],
+      ["Store", "col", false],
+      ["Actions", "col", false],
+    ]);
+    expect(host.querySelectorAll("th[aria-sort]").length).toBe(1);
     expect(host.querySelector("th[aria-sort]")!.textContent).toBe("Size");
+    expect(host.querySelector("th[aria-sort]")!.getAttribute("aria-sort")).toBe("descending");
+    expect([...host.querySelectorAll(".th-sort-active")].map((b) => b.textContent)).toEqual(["Size"]);
     await click(button("Environment"));
     expect(rows()).toEqual(["api", "big", "gone"]);
     expect(host.querySelector("th[aria-sort]")!.getAttribute("aria-sort")).toBe("ascending");
