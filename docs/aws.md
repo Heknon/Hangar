@@ -242,7 +242,11 @@ actions AWS has no resource-level permissions for. Each one is listed with its r
   and the tombstone, writes, and reads the tombstone again; when a delete landed in between, it writes the
   definition back as deleted and stops, terminating the instances and deleting the volumes it made. This
   holds across processes (a delete from another broker replica or CLI call). The reaper treats a
-  tombstoned definition as deleted and drops tombstones after six hours.
+  tombstoned definition as deleted and drops tombstones after six hours. Instances and volumes carry
+  `hangar-made-for`, a hash of the create request they were made for: one made for an earlier create of
+  the same envId (a process that died after launching it) is never taken for the environment's own, and
+  the reaper removes it. A fork's temporary snapshot is left alone while the fork works, in any process
+  (its heartbeat), and one nothing works on is removed after an hour.
 - **Long work in another process.** A definition carries a heartbeat while a verb is working (`busy`: the
   verb and its phase, renewed every minute). Status in another process reads it as provisioning or pausing
   rather than interrupted, the reaper leaves that environment's volumes alone, and pause, resume and

@@ -319,7 +319,7 @@ async function settle(f: FakeAws, provider: { reap(): Promise<number>; settled()
 }
 const gone = { instances: [], volumes: [], meta: undefined };
 
-describe("a delete is final, and races with it leave nothing (fix round 2, X1-X7)", () => {
+describe("a delete is final, and races with it leave nothing (review X1-X9)", () => {
   it("X1: a delete while RunInstances is in flight leaves no instance, no volume, and the environment unlisted", async () => {
     let started = false;
     const provider = providerFor(fake, {}, { transport: slow("RunInstances", 400, () => (started = true)) });
@@ -451,6 +451,79 @@ describe("a delete is final, and races with it leave nothing (fix round 2, X1-X7
       await slowEbs.close();
     }
   }, 120_000);
+
+  it("X8: a reaper in another process leaves a working fork's snapshot alone, and removes one left behind after an hour", async () => {
+    const provider = providerFor(fake);
+    const client = inProcessClient(provider);
+    const { envId: source } = await client.call("create", createRequest());
+    await wait(client, source, "ready");
+    // The fork's CreateVolume from its finished snapshot is slow to go out (a slow network, a busy event loop).
+    let holding = false;
+    const forker = providerFor(fake, {}, { transport: async (url, request) => {
+      if (typeof request.body === "string" && request.body.includes("Action=CreateVolume&") && request.body.includes("SnapshotId=")) {
+        holding = true;
+        await Bun.sleep(800);
+      }
+      return fetchTransport(url, request);
+    } });
+    const forkClient = inProcessClient(forker);
+    const { envId: fork } = await forkClient.call("create", createRequest({ envId: "env-x8fork01", source: { method: "volume-snapshot", envId: source } }));
+    while (!holding) await Bun.sleep(5);
+    // Another process's reaper pass meanwhile (a second broker, a CLI verb).
+    await providerFor(fake).reap();
+    expect((await waitForState(forkClient, fork, ["ready", "failed"], { timeoutMs: 30_000, intervalMs: 50 })).state).toBe("ready");
+    // A temp snapshot nothing works on: left while it is new, removed once it is an hour old.
+    const clock = { at: Date.now() };
+    const later = providerFor(fake, {}, { now: () => clock.at });
+    const made = "snap-x8left000000001";
+    fake.snapshots.set(made, { snapshotId: made, startTime: new Date(clock.at).toISOString(), state: "completed", volumeId: volumeOf(fake, source)[0]!.volumeId, size: 1, tags: { [TAG.managed]: "true", [TAG.provider]: "hangar", [TAG.env]: source, [TAG.temp]: "true" } });
+    await later.reap();
+    expect(fake.snapshots.has(made)).toBe(true);
+    clock.at += 2 * 3600_000;
+    await later.reap();
+    expect(fake.snapshots.has(made)).toBe(false);
+    for (const id of [fork, source]) await client.call("delete", { envId: id });
+    expect(await leftovers(fake, provider)).toEqual(clean);
+  }, 90_000);
+
+  it("X9: an instance a dead process launched for a deleted create is not the re-created environment's, and is reaped", async () => {
+    // Process A creates; its RunInstances answer comes back, then the process dies (every later call hangs).
+    let dead = false;
+    let launched = false;
+    const dying: Transport = async (url, request) => {
+      if (dead) await new Promise(() => undefined);
+      const isRun = typeof request.body === "string" && request.body.includes("Action=RunInstances&");
+      if (isRun) await Bun.sleep(400);
+      const answer = await fetchTransport(url, request);
+      if (isRun) {
+        launched = true;
+        dead = true;
+      }
+      return answer;
+    };
+    const envId = "env-x9crash01";
+    await inProcessClient(providerFor(fake, {}, { transport: dying })).call("create", createRequest({ envId }));
+    // Process B deletes while A's launch is in flight, then creates the envId again (a move back, a restore).
+    const b = providerFor(fake);
+    const bc = inProcessClient(b);
+    await Bun.sleep(100);
+    await bc.call("delete", { envId });
+    while (!launched) await Bun.sleep(5);
+    await b.settled();
+    await bc.call("create", createRequest({ envId }));
+    await wait(bc, envId, "ready");
+    const mine = (await bc.call("status", { envId })) as { state: string };
+    expect(mine.state).toBe("ready");
+    for (let i = 0; i < 3; i++) {
+      await b.reap();
+      await Bun.sleep(100);
+    }
+    expect(instanceOf(fake, envId)).toHaveLength(1);
+    // The one left is the re-created environment's: connect reaches it, and status is still ready.
+    expect((await bc.call("status", { envId })).state).toBe("ready");
+    await bc.call("delete", { envId });
+    expect(await settle(fake, b, envId)).toEqual(gone);
+  }, 90_000);
 
   it("tries the next zone when a zone has no capacity, and a failed create terminates its instance and drops its empty volume", async () => {
     const provider = providerFor(fake);

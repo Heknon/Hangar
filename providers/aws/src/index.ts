@@ -64,6 +64,11 @@ export const TAG = {
   snapshot: "hangar-snapshot",
   /** The request a fork's snapshot was made for (CreateSnapshot takes no idempotency token). */
   request: "hangar-request",
+  /**
+   * A hash of the create request an instance or volume was made for: one made for an earlier request of the same
+   * envId (a create a delete stopped, in a process that died) is not this environment's, however it is tagged.
+   */
+  made: "hangar-made-for",
 } as const;
 
 export const AWS_PAUSE: PauseDescriptor[] = [
@@ -249,12 +254,17 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     const ref = (spec.customizations?.hangar as { template?: unknown } | undefined)?.template;
     return typeof ref !== "string" || !ref ? "none" : ref.includes("/") ? opaque("t", ref) : ref.slice(0, 200);
   };
-  const tagsFor = (meta: Pick<EnvMeta, "envId" | "owner" | "template">) => ({
+  /** The made-for tag of a definition's request (TAG.made). */
+  const madeFor = (meta: Pick<EnvMeta, "envId" | "requestId">) => token(meta, "made").slice(0, 16);
+  /** Whether a resource tagged for an envId was made for another request than this definition's. */
+  const madeElsewhere = (tags: Record<string, string>, meta: Pick<EnvMeta, "envId" | "requestId">) => !!tags[TAG.made] && tags[TAG.made] !== madeFor(meta);
+  const tagsFor = (meta: Pick<EnvMeta, "envId" | "owner" | "template" | "requestId">) => ({
     [TAG.managed]: "true",
     [TAG.env]: meta.envId,
     [TAG.owner]: opaque("o", meta.owner),
     [TAG.template]: meta.template,
     [TAG.provider]: config.namePrefix,
+    [TAG.made]: madeFor(meta),
   });
   const ours = { [TAG.managed]: "true", [TAG.provider]: config.namePrefix };
 
@@ -330,7 +340,11 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       await sleep(config.pollMs);
     }
   };
-  const liveInstances = (envId: string) => api.instances({ ...ours, [TAG.env]: envId }, ["pending", "running", "stopping", "stopped", "shutting-down"]);
+  /** The envId's instances; with its definition, only those made for its request (never a stale one of an earlier create). */
+  const liveInstances = async (envId: string, meta?: EnvMeta) => {
+    const all = await api.instances({ ...ours, [TAG.env]: envId }, ["pending", "running", "stopping", "stopped", "shutting-down"]);
+    return meta ? all.filter((i) => !madeElsewhere(i.tags, meta)) : all;
+  };
   const instanceById = async (envId: string, instanceId: string) => (await api.instances({ ...ours, [TAG.env]: envId })).find((i) => i.instanceId === instanceId);
 
   const runnerFor = (instanceId: string) => ssmRunner({ api, instanceId, pollMs: Math.min(config.pollMs, 2000), timeoutMs: config.commandTimeoutMs, sleep, keys });
@@ -782,7 +796,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       const state = meta.busy!.verb === "pause" ? "pausing" : meta.busy!.verb === "restore" ? "paused" : "provisioning";
       return { ...statusBase(meta), state, ...(meta.busy!.phase ? { phase: meta.busy!.phase } : {}) };
     }
-    const [instance] = await liveInstances(envId);
+    const [instance] = await liveInstances(envId, meta);
     if (!instance) {
       if (!meta.busy) await buried();
       if (meta.phase === "paused") return { ...statusBase(meta), state: "paused" };
@@ -860,25 +874,49 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       if (pending.has(envId) && !buried.has(envId)) return false;
       return !meta || meta.phase === "deleted";
     };
+    // A resource made for another request than the definition read above: a newer definition (a create in another
+    // process since) may be what it was made for, so that is read again; made for none, it is an earlier create's
+    // of the envId (deleted, its process died after launching) and goes.
+    const fate = async (tags: Record<string, string>): Promise<{ gone: boolean; stale: boolean }> => {
+      const envId = tags[TAG.env];
+      if (!envId) return { gone: false, stale: false };
+      const known = metas.get(envId);
+      if (tags[TAG.made] && (!known || madeElsewhere(tags, known))) {
+        const fresh = await getMeta(envId);
+        if (fresh && !madeElsewhere(tags, fresh)) metas.set(envId, fresh);
+        else if (known && known.phase !== "deleted") return { gone: true, stale: true };
+      }
+      return { gone: gone(envId), stale: false };
+    };
     const instances = await api.instances(ours, ["pending", "running", "stopping", "stopped"]);
-    const doomed = instances.filter((i) => gone(i.tags[TAG.env])).map((i) => i.instanceId);
+    const doomed: string[] = [];
+    for (const instance of instances) if ((await fate(instance.tags)).gone) doomed.push(instance.instanceId);
     await api.terminateInstances(doomed);
     removed += doomed.length;
     const hourAgo = now() - 3600_000;
     for (const volume of await api.volumes(ours)) {
       if (volume.state !== "available") continue;
       const envId = volume.tags[TAG.env];
+      const made = await fate(volume.tags);
       const meta = envId ? metas.get(envId) : undefined;
+      // A kept disk comes back with its envId under a new request: the definition naming it makes it this one's.
+      const stale = made.stale && meta?.volumeId !== volume.volumeId;
       const kept = meta?.phase === "deleted" && meta.kept && meta.volumeId === volume.volumeId;
       // A live environment's other volume (an old one after a restore, one of a create that failed) once it is an hour old.
       const stray = meta && meta.phase !== "deleted" && meta.volumeId !== volume.volumeId && !pending.has(envId!) && !busyRecent(meta) && Date.parse(meta.createdAt) < hourAgo;
-      if (!kept && (gone(envId) || stray)) {
+      if (!kept && (gone(envId) || stray || stale)) {
         await api.deleteVolume(volume.volumeId);
         removed++;
       }
     }
+    // A fork's snapshot: while the fork works (here, or in another process, by its heartbeat) it is the fork's to
+    // delete once its volume exists. One left behind goes when its fork is gone, or after an hour without work.
     for (const snapshot of await api.snapshots({ ...ours, [TAG.temp]: "true" })) {
-      if (snapshot.state !== "pending" && !pending.has(snapshot.tags[TAG.env] ?? "")) {
+      const envId = snapshot.tags[TAG.env] ?? "";
+      const meta = metas.get(envId);
+      if (snapshot.state === "pending" || pending.has(envId) || (meta && busyRecent(meta))) continue;
+      const old = now() - (Date.parse(snapshot.startTime ?? "") || 0) > 3600_000;
+      if (gone(envId) || old) {
         await api.deleteSnapshot(snapshot.snapshotId);
         removed++;
       }
@@ -1024,7 +1062,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       const meta = await liveMeta(envId);
       refuseBusy(meta);
       if (!meta.volumeId) throw new HangarError("conflict", `environment ${envId} never finished its create; delete it and create it again`);
-      const [instance] = await liveInstances(envId);
+      const [instance] = await liveInstances(envId, meta);
       if (instance?.state === "running") {
         const docker = dockerOn(instance.instanceId, meta);
         const inner = await Promise.resolve(docker.status({ protocol: "hangar/1", envId })).catch(() => undefined);
@@ -1062,7 +1100,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       const descriptor = pauseLevel(level, AWS_PAUSE, name);
       const meta = await liveMeta(envId);
       refuseBusy(meta);
-      const [instance] = await liveInstances(envId);
+      const [instance] = await liveInstances(envId, meta);
       const hibernate = descriptor.level === "suspend";
       if (hibernate && instance && (instance.spot || !instance.hibernation)) {
         throw new HangarError("unsupported_field", instance.spot ? "a spot environment cannot hibernate; stop it instead" : `this environment's instance (${instance.instanceType}) was not launched with hibernation; stop it instead`, { path: "level" });
@@ -1136,7 +1174,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
 
     connect: async ({ envId }) => {
       const meta = await liveMeta(envId);
-      const [instance] = await liveInstances(envId);
+      const [instance] = await liveInstances(envId, meta);
       if (!instance || instance.state !== "running") throw new HangarError("conflict", `environment ${envId} is not running`);
       const address = addressOf(instance);
       if (!address) throw new HangarError("backend_unavailable", "the instance has no address the broker can reach");
@@ -1251,7 +1289,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       const snapshot = await ownSnapshot(handle);
       if (!snapshot || snapshot.state !== "completed") throw new HangarError("not_found", "no finished snapshot by that handle");
       refuseBusy(meta);
-      const [instance] = await liveInstances(envId);
+      const [instance] = await liveInstances(envId, meta);
       if (instance && instance.state !== "stopped") throw new HangarError("conflict", `pause environment ${envId} before restoring its disk`);
       if (meta.pause?.level === "suspend") throw new HangarError("conflict", "a hibernated environment's memory belongs to its disk as it is: resume it, then stop it, before restoring");
       const old = meta.volumeId;
