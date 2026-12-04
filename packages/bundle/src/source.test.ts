@@ -40,6 +40,23 @@ describe("a stale bundle", () => {
     expect(await staleBundle(bundle, root, {}, ENTRY)).toMatch(/was built from other sources than this tree's .*; rebuild the bundle: bun packages\/bundle\/src\/build\.ts/);
   });
 
+  it("is stale after a change whatever the working directory, one deep under the same parent included", async () => {
+    // Bun's metafile names inputs relative to the working directory; a checkout deep under /tmp (a worktree in a
+    // scratch directory) made them resolve, against the tree, to files that do not exist, so no change counted.
+    const { root, bundle, write } = await tree();
+    const deep = join(mkdtempSync(join(tmpdir(), "hangar-source-cwd-")), "a", "b", "c", "d", "e", "f");
+    mkdirSync(deep, { recursive: true });
+    const was = process.cwd();
+    process.chdir(deep);
+    try {
+      expect(await staleBundle(bundle, root, {}, ENTRY)).toBeUndefined();
+      write("packages/core/src/two.ts", "export const two = 4;\n");
+      expect(await staleBundle(bundle, root, {}, ENTRY)).toMatch(/was built from other sources than this tree's/);
+    } finally {
+      process.chdir(was);
+    }
+  });
+
   it("counts a runtime's manifest the bundle carries", async () => {
     const { root, bundle, write } = await tree();
     write("packages/bundle/runtimes/echo/runtime.json", '{"port": 1}\n');

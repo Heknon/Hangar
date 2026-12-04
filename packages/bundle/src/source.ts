@@ -27,7 +27,10 @@ async function programInputs(root: string, entry: string): Promise<string[]> {
   const built = await Bun.build({ entrypoints: [join(root, entry)], target: "bun", metafile: true } as Parameters<typeof Bun.build>[0]);
   if (!built.success) throw new Error(`resolving the bundle's program from ${entry} failed: ${built.logs.map((log) => String(log)).join("; ")}`);
   const inputs = Object.keys((built as unknown as { metafile: { inputs: Record<string, unknown> } }).metafile.inputs);
-  return inputs.map((input) => (isAbsolute(input) ? relative(root, input) : input));
+  // The metafile's paths are relative to the working directory, not to `root`: read as relative to `root`, a tree
+  // outside the working directory (a test's, under /tmp, run from a checkout under /tmp) named files that do not
+  // exist, and their content went uncounted.
+  return inputs.map((input) => relative(root, isAbsolute(input) ? input : resolve(process.cwd(), input)));
 }
 
 /**
