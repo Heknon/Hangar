@@ -327,6 +327,16 @@ describe("docker provider with a fake runner", () => {
     await expect(inProcessClient(down).call("status", { envId: "env-abc" })).rejects.toMatchObject({ code: "backend_unavailable", retryable: true });
   });
 
+  it("keeps an untrusted host's output out of its errors, classifying them all the same (quietOutput)", async () => {
+    const said = "permission denied for alice@example.org with s3cr3t-value";
+    const failing = (quietOutput: boolean, stderr: string) => inProcessClient(dockerProvider({ bundleDir: "/b" }, { ...silent, quietOutput, runner: async () => ({ code: 1, stdout: "", stderr }) }));
+    await expect(failing(false, said).call("status", { envId: "env-abc" })).rejects.toMatchObject({ message: expect.stringContaining("s3cr3t-value") });
+    const quiet = await failing(true, said).call("status", { envId: "env-abc" }).catch((e: Error) => e);
+    expect(quiet).toMatchObject({ code: "internal", message: "docker inspect failed (exit 1)" });
+    const down = await failing(true, `Cannot connect to the Docker daemon (${said})`).call("status", { envId: "env-abc" }).catch((e: Error) => e);
+    expect(down).toMatchObject({ code: "backend_unavailable", message: "docker inspect: the docker daemon cannot be reached" });
+  });
+
   it("is idempotent by requestId and does not create twice", async () => {
     const { client, calls } = setup();
     const first = await client.call("create", createRequest);

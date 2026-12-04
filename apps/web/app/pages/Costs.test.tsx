@@ -6,7 +6,8 @@ import { money, recentMonths } from "../lib/format.ts";
 import { ApiError } from "../lib/api.ts";
 import { BudgetCallout, CostSection, EstimateText, pressingBudget } from "../components/Cost.tsx";
 import { billingText } from "../components/Pause.tsx";
-import { BadMonth, budgetErrorText, budgetProblems, BudgetMeter, Report } from "./Costs.tsx";
+import { BadMonth, budgetErrorText, budgetProblems, BudgetMeter, DisplayCurrencySelect, Report } from "./Costs.tsx";
+import { CurrencyViewProvider } from "../lib/currency.tsx";
 import type { Environment } from "@hangar/protocol";
 
 const budget: BudgetStatus = {
@@ -198,5 +199,38 @@ describe("review round 2", () => {
   it("says why the drawer's environment is not priced (6)", () => {
     const env = { envId: "env-1", name: "lab", state: "ready", unpriced: "priced in USD; policy is EUR" } as Environment;
     expect(renderToStaticMarkup(<CostSection env={env} />)).toContain("priced in USD; policy is EUR");
+  });
+});
+
+describe("display currency", () => {
+  const view = { base: "USD", display: "EUR", displayFrom: "user" as const, rates: { source: "ecb" as const, asOf: "2026-12-03", perUsd: { USD: 1, EUR: 0.8, GBP: 0.75 } } };
+  it("shows the month's amounts converted to the person's currency, marked as converted", () => {
+    const html = renderToStaticMarkup(
+      <CurrencyViewProvider view={view}>
+        <Report report={report} current org={undefined} onBudget={() => {}} />
+      </CurrencyViewProvider>,
+    );
+    expect(html).toContain("≈€32.96");
+    expect(html).toContain("≈€0.0342/hr");
+    expect(html).not.toContain("$41.20");
+  });
+
+  it("offers the currencies the rates know, and the person's own choice selected", () => {
+    const html = renderToStaticMarkup(
+      <CurrencyViewProvider view={view}>
+        <DisplayCurrencySelect org={undefined} />
+      </CurrencyViewProvider>,
+    );
+    expect(html).toContain('aria-label="Show amounts in"');
+    expect(html).toMatch(/<option value="EUR" selected="">EUR<\/option>/);
+    expect(html).toContain('<option value="GBP">GBP</option>');
+    expect(html).toContain("the ECB&#x27;s reference rates of 2026-12-03");
+    // Without rates nothing converts, and only dollars can be chosen.
+    const bare = renderToStaticMarkup(
+      <CurrencyViewProvider view={{ base: "USD", display: "USD", displayFrom: "default" }}>
+        <DisplayCurrencySelect org={undefined} />
+      </CurrencyViewProvider>,
+    );
+    expect(bare).toContain('<option value="EUR" disabled="">EUR</option>');
   });
 });

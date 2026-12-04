@@ -157,6 +157,8 @@ import { Jobs } from "./jobs.ts";
 import { Webhooks } from "./webhooks.ts";
 import { allowAll, planRequired, requireFeature, type BillingService, type Entitlements, type Subject } from "./entitlements.ts";
 import { Costs, personalAmounts, providerSettingsDigest, type BudgetNotifier, type Priced } from "./costs.ts";
+import { Currencies, ratesFromConfig } from "./currency.ts";
+import type { ExchangeRates } from "@hangar/pricing";
 import { costExplorer, type BilledSource } from "./billed.ts";
 import { allowList } from "./outbound.ts";
 
@@ -285,6 +287,8 @@ export interface BrokerOptions {
   budgetNotifier?: BudgetNotifier;
   /** Overrides broker.yaml's `cost.billed` (tests). */
   billed?: BilledSource[];
+  /** Overrides broker.yaml's `cost.exchangeRates` (tests). */
+  exchangeRates?: () => Promise<ExchangeRates | undefined>;
 }
 
 /** The hosted store (cloud mode, `snapshots.hosted`), its keys from the broker's environment. */
@@ -557,6 +561,7 @@ export class Broker {
   readonly orgs: Orgs;
   readonly retention: Retention;
   readonly costs: Costs;
+  readonly currencies: Currencies;
   readonly gateways: Gateways;
   /** Webhooks: who is told of which events, and the deliveries that tell them. */
   readonly webhooks: Webhooks;
@@ -665,6 +670,7 @@ export class Broker {
       onAttempt: (result, reason) => this.metrics.webhookDeliveries.add(1, { result, reason }),
     });
     this.retention = new Retention({ store, policy: () => this.policy, audited: this.#audited, now: this.#now, deletedDaysDefault: config.retention?.deletedDays });
+    const rates = options.exchangeRates ?? ratesFromConfig(config.cost.exchangeRates, this.logger);
     this.costs = new Costs({
       db: store.db,
       policy: () => this.policy,
@@ -678,7 +684,10 @@ export class Broker {
       onEstimate: (source) => this.metrics.estimates.add(1, { source }),
       onSync: (kind, result) => this.metrics.costSyncs.add(1, { kind, result }),
       pricingSettings: providerSettingsDigest(config.providers),
+      ...(config.cost.exchangeRates.source === "none" ? {} : { rates }),
+      ratesKey: JSON.stringify(config.cost.exchangeRates),
     });
+    this.currencies = new Currencies({ db: store.db, rates, audited: this.#audited, requireOrg: (user, slug, role) => this.orgs.require(user, slug, role) });
     this.forges = new Forges({ ...common, policy: this.policy, audit: this.#audit, env: this.#env, logger: this.logger, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.artifactory = new Artifactory({ store, policy: this.policy, audited: this.#audited, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#envLimiter = new EnvRateLimiter(ENV_TOKEN_FETCHES_PER_MINUTE, 60_000, this.#now);

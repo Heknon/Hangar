@@ -392,6 +392,13 @@ export type Credential = {
 
 export type Currency = string;
 
+export type CurrencyView = {
+  base: Currency;
+  display: Currency;
+  displayFrom: "user" | "org" | "default";
+  rates?: ExchangeRatesView;
+};
+
 export type DiagnosticEvent = {
   count?: number;
   lastSeen?: string;
@@ -408,6 +415,10 @@ export type Diagnostics = {
     source: string;
   }[];
   pod?: PodSummary;
+};
+
+export type DisplayCurrencyRequest = {
+  currency: Currency | null;
 };
 
 export type Duration = string;
@@ -600,12 +611,14 @@ export type ErrorResponse = {
 
 export type Estimate = {
   computeHourly: number;
+  computeMonthlyCap?: number;
   costHourly: number;
   currency: Currency;
   estimatedMonthly: number;
   label?: string;
   levels: LevelCost[];
   notes: Note[];
+  original?: OriginalAmounts;
   pricingSource: PricingSource;
   size: PricedSize;
   snapshotGbMonthly?: number;
@@ -613,6 +626,14 @@ export type Estimate = {
   storageGbMonthly: number;
   storageMonthly: number;
   updatedAt: string;
+};
+
+export type ExchangeRatesView = {
+  asOf: string;
+  perUsd: {
+    [key: string]: number;
+  };
+  source: RatesSource;
 };
 
 export type ExposePortRequest = {
@@ -1137,6 +1158,17 @@ export type OrgRole = "owner" | "admin" | "member";
 
 export type OrgSlug = string;
 
+export type OriginalAmounts = {
+  computeHourly: number;
+  costHourly: number;
+  currency: Currency;
+  estimatedMonthly: number;
+  rate: number;
+  ratesAsOf: string;
+  ratesSource: RatesSource;
+  storageGbMonthly: number;
+};
+
 export type PackageOverrides = {
   apt?: {
     default: {
@@ -1509,6 +1541,8 @@ export type PublishNetworkPortRequest = {
   network?: string;
   port: PortNumber;
 };
+
+export type RatesSource = "ecb" | "fixed";
 
 export type Readiness = {
   checks: {
@@ -2390,6 +2424,8 @@ export const OPERATIONS = {
   createToken: { method: "POST", path: "/v1/me/tokens", params: [], query: [], status: 201, content: "json", scope: "admin" },
   /** Create a webhook; its signing secret is shown once */
   createWebhook: { method: "POST", path: "/v1/webhooks", params: [], query: [], status: 201, content: "json", scope: "webhooks:manage" },
+  /** The currency amounts are shown in, and the rates to convert US dollars to it */
+  currency: { method: "GET", path: "/v1/currency", params: [], query: ["org"], status: 200, content: "json", scope: "envs:read" },
   /** Remove a budget */
   deleteBudget: { method: "DELETE", path: "/v1/budgets/{budget}/{budget2}", params: ["budget", "budget2"], query: [], status: 200, content: "json", scope: "admin" },
   /** Sign out of the console */
@@ -2644,10 +2680,14 @@ export const OPERATIONS = {
   runCommandSocket: { method: "GET", path: "/v1/environments/{env}:run", params: ["env"], query: [], status: 101, content: "websocket", scope: "envs:run" },
   /** Save a named snapshot */
   saveSnapshot: { method: "POST", path: "/v1/environments/{env}/snapshots", params: ["env"], query: [], status: 201, content: "json", scope: "snapshots:write" },
+  /** Choose the currency you see amounts in (null: the org's, else US dollars) */
+  setMyCurrency: { method: "PUT", path: "/v1/me/currency", params: [], query: [], status: 200, content: "json", scope: "admin" },
   /** Set your spec overrides */
   setMyOverrides: { method: "PUT", path: "/v1/me/overrides", params: [], query: [], status: 200, content: "json", scope: "admin" },
   /** Set your snapshot retention */
   setMyRetention: { method: "PUT", path: "/v1/me/retention", params: [], query: [], status: 200, content: "json", scope: "admin" },
+  /** Choose the currency an org's amounts are shown in (its admins) */
+  setOrgCurrency: { method: "PUT", path: "/v1/orgs/{org}/currency", params: ["org"], query: [], status: 200, content: "json", scope: "admin" },
   /** Set an org's snapshot retention (its admins) */
   setOrgRetention: { method: "PUT", path: "/v1/orgs/{org}/retention", params: ["org"], query: [], status: 200, content: "json", scope: "admin" },
   /** Share an environment */
@@ -2727,6 +2767,7 @@ export interface Operations {
   createTemplate: { params: {}; query: {}; body: TemplateInput; bodyRequired: true; response: TemplateView };
   createToken: { params: {}; query: {}; body: CreateApiTokenRequest; bodyRequired: true; response: CreateApiTokenResponse };
   createWebhook: { params: {}; query: {}; body: WebhookRequest; bodyRequired: true; response: WebhookCreated };
+  currency: { params: {}; query: { org?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: CurrencyView };
   deleteBudget: { params: { budget: string; budget2: string }; query: {}; body: never; bodyRequired: false; response: Empty };
   deleteConsoleSession: { params: {}; query: {}; body: never; bodyRequired: false; response: Empty };
   deleteCredential: { params: { credential: string }; query: {}; body: never; bodyRequired: false; response: NamedCredential };
@@ -2854,8 +2895,10 @@ export interface Operations {
   runCommand: { params: { env: string }; query: {}; body: RunRequest; bodyRequired: true; response: RunEvent };
   runCommandSocket: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: void };
   saveSnapshot: { params: { env: string }; query: {}; body: SaveSnapshotRequest; bodyRequired: true; response: Snapshot };
+  setMyCurrency: { params: {}; query: {}; body: DisplayCurrencyRequest; bodyRequired: true; response: CurrencyView };
   setMyOverrides: { params: {}; query: {}; body: SpecInput; bodyRequired: false; response: Spec };
   setMyRetention: { params: {}; query: {}; body: RetentionSettings; bodyRequired: false; response: RetentionView };
+  setOrgCurrency: { params: { org: string }; query: {}; body: DisplayCurrencyRequest; bodyRequired: true; response: CurrencyView };
   setOrgRetention: { params: { org: string }; query: {}; body: RetentionSettings; bodyRequired: false; response: RetentionView };
   share: { params: { env: string }; query: {}; body: ShareRequest; bodyRequired: true; response: ShareList };
   startForgeOAuth: { params: { host: string }; query: {}; body: never; bodyRequired: false; response: OAuthStartResponse };

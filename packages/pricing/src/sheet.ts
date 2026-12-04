@@ -11,9 +11,25 @@ export const PriceSheet = z.object({
   currency: z.string().regex(/^[A-Z]{3}$/),
   /** When these prices were current (a date for bundled ones, the fetch time for live ones). */
   asOf: z.string(),
-  compute: z.record(z.string(), z.object({ onDemand: z.number().nonnegative(), spot: z.number().nonnegative().optional() })),
+  compute: z.record(
+    z.string(),
+    z.object({
+      onDemand: z.number().nonnegative(),
+      spot: z.number().nonnegative().optional(),
+      /** Billed by the hour up to this much a month (Hetzner): a month's running costs the lesser of the two. */
+      monthly: z.number().nonnegative().optional(),
+    }),
+  ),
   diskGbMonthly: z.number().nonnegative(),
   snapshotGbMonthly: z.number().nonnegative().optional(),
+  /**
+   * What the sizes are, where the source says (a live sheet can list sizes newer than the bundled table): by
+   * name, with CPUs, memory and architecture. Unset: the cloud's bundled table (`SKUS`).
+   */
+  skus: z.record(z.string(), z.object({ cpus: z.number().positive(), memoryGb: z.number().positive(), arch: z.enum(["amd64", "arm64"]) })).optional(),
+  /** A public IPv4 address, billed while its server exists (Hetzner's primary IP): per hour, up to `addressMonthly`. */
+  addressHourly: z.number().nonnegative().optional(),
+  addressMonthly: z.number().nonnegative().optional(),
 });
 export type PriceSheet = z.infer<typeof PriceSheet>;
 

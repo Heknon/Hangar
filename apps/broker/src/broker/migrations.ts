@@ -836,6 +836,12 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `create index webhook_deliveries_due on webhook_deliveries (next_at) where state = 'pending'`,
     `create index webhook_deliveries_webhook on webhook_deliveries (webhook_id, created_at desc, seq desc)`,
   ],
+  // 44 (phase 6c): the currency a person or an org has amounts shown in. Amounts stay stored in US dollars; this is
+  // for display only. Null: the org's, then US dollars.
+  [
+    `alter table users add column display_currency text check (display_currency ~ '^[A-Z]{3}$')`,
+    `alter table orgs add column display_currency text check (display_currency ~ '^[A-Z]{3}$')`,
+  ],
 ];
 
 const LOCK = 0x48414e47; // "HANG"

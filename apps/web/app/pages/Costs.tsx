@@ -1,7 +1,8 @@
 import { Fragment, useId, useState, type FormEvent } from "react";
 import { CostMonth, type BudgetKind, type BudgetStatus, type CostLine, type CostReport } from "@hangar/protocol";
 import { api, isApiError, type ApiError } from "../lib/api.ts";
-import { money, monthName, recentMonths } from "../lib/format.ts";
+import { monthName, recentMonths } from "../lib/format.ts";
+import { CurrencyProvider, useCurrency, useMoney } from "../lib/currency.tsx";
 import { useResource } from "../lib/hooks.ts";
 import { Link, setQuery, useLocation } from "../lib/router.tsx";
 import { loadSession } from "../lib/session.ts";
@@ -31,41 +32,78 @@ export function CostsPage() {
   const months = recentMonths();
 
   return (
-    <div className="page">
-      <PageHeader
-        title="Costs"
-        description="What your environments cost each month. Amounts are estimates from each provider's prices; where a cloud's billing is synced, what it billed is shown beside them."
-      />
-      <div className="filter-bar">
-        {(adminOf.length > 0 || org) && (
-          <Select aria-label="Whose costs" className="filter-select" value={org ?? ""} onChange={(e) => setQuery({ org: e.target.value || undefined })}>
-            <option value="">Yours</option>
-            {adminOf.map((o) => (
-              <option key={o.slug} value={o.slug}>
-                {o.name} (org)
+    <CurrencyProvider org={org}>
+      <div className="page">
+        <PageHeader
+          title="Costs"
+          description="What your environments cost each month. Amounts are estimates from each provider's prices; where a cloud's billing is synced, what it billed is shown beside them."
+        />
+        <div className="filter-bar">
+          {(adminOf.length > 0 || org) && (
+            <Select aria-label="Whose costs" className="filter-select" value={org ?? ""} onChange={(e) => setQuery({ org: e.target.value || undefined })}>
+              <option value="">Yours</option>
+              {adminOf.map((o) => (
+                <option key={o.slug} value={o.slug}>
+                  {o.name} (org)
+                </option>
+              ))}
+              {org && !adminOf.some((o) => o.slug === org) && <option value={org}>{org} (org)</option>}
+            </Select>
+          )}
+          <Select aria-label="Month" className="filter-select" value={month ?? months[0]} onChange={(e) => setQuery({ month: e.target.value === months[0] ? undefined : e.target.value })}>
+            {months.map((m) => (
+              <option key={m} value={m}>
+                {monthName(m)}
               </option>
             ))}
-            {org && !adminOf.some((o) => o.slug === org) && <option value={org}>{org} (org)</option>}
           </Select>
+          <DisplayCurrencySelect org={org && adminOf.some((o) => o.slug === org) ? org : undefined} />
+        </div>
+        {badMonth ? (
+          <BadMonth month={month} />
+        ) : report.error !== undefined && !report.data ? (
+          <ErrorState error={report.error} onRetry={report.reload} />
+        ) : !report.data ? (
+          <Loading label="Loading costs" />
+        ) : (
+          <Report report={report.data} current={!month || month === months[0]} org={org} onBudget={report.reload} />
         )}
-        <Select aria-label="Month" className="filter-select" value={month ?? months[0]} onChange={(e) => setQuery({ month: e.target.value === months[0] ? undefined : e.target.value })}>
-          {months.map((m) => (
-            <option key={m} value={m}>
-              {monthName(m)}
-            </option>
-          ))}
-        </Select>
       </div>
-      {badMonth ? (
-        <BadMonth month={month} />
-      ) : report.error !== undefined && !report.data ? (
-        <ErrorState error={report.error} onRetry={report.reload} />
-      ) : !report.data ? (
-        <Loading label="Loading costs" />
-      ) : (
-        <Report report={report.data} current={!month || month === months[0]} org={org} onBudget={report.reload} />
-      )}
-    </div>
+    </CurrencyProvider>
+  );
+}
+
+/** Currencies offered to show amounts in besides those the rates know: the common ones. */
+const COMMON_CURRENCIES = ["USD", "EUR", "GBP"];
+
+/**
+ * The currency amounts are shown in: the person's own, or an org's (its admins choose it). Amounts stay in US
+ * dollars; converted ones are marked ≈.
+ */
+export function DisplayCurrencySelect({ org }: { org: string | undefined }) {
+  const { view, reload } = useCurrency();
+  const toast = useToast();
+  if (!view) return null;
+  const known = Object.keys(view.rates?.perUsd ?? {});
+  const options = [...new Set([...COMMON_CURRENCIES, ...known, view.display])].sort();
+  const chosen = view.displayFrom === (org ? "org" : "user") ? view.display : "";
+  const choose = async (value: string) => {
+    try {
+      await (org ? api.currency.putOrg(org, value || null) : api.currency.putMine(value || null));
+      reload();
+    } catch (error) {
+      toast.error(error);
+    }
+  };
+  return (
+    <Select aria-label="Show amounts in" className="filter-select" value={chosen} onChange={(e) => void choose(e.target.value)} title={view.rates ? `Converted from ${view.base} at ${view.rates.source === "ecb" ? "the ECB's reference rates" : "your operator's rates"} of ${view.rates.asOf}` : "No exchange rates: amounts show as they are"}>
+      <option value="">{org ? `Each member's own (${view.base} by default)` : `Default (${view.display})`}</option>
+      {options.map((code) => (
+        <option key={code} value={code} disabled={code !== view.base && !known.includes(code)}>
+          {code}
+        </option>
+      ))}
+    </Select>
   );
 }
 
@@ -79,6 +117,7 @@ export function BadMonth({ month }: { month: string }) {
 }
 
 export function Report({ report, current, org, onBudget }: { report: CostReport; current: boolean; org: string | undefined; onBudget: () => void }) {
+  const { money } = useMoney();
   const c = report.currency;
   const [groupBy, setGroupBy] = useState<GroupBy>("environment");
   const groups: { value: GroupBy; label: string }[] = [
@@ -189,6 +228,7 @@ function priceNames(report: CostReport): string | undefined {
 }
 
 function EnvironmentTable({ report, billed, current }: { report: CostReport; billed: boolean; current: boolean }) {
+  const { money, hourly } = useMoney();
   const c = report.currency;
   return (
     <div className="table-wrap">
@@ -233,7 +273,7 @@ function EnvironmentTable({ report, billed, current }: { report: CostReport; bil
               <td className="hide-sm">
                 <StateBadge state={line.state as State} />
               </td>
-              <td className="num nowrap hide-sm">{line.pricingSource ? rateText(line.hourly, c) : <span className="muted">not priced</span>}</td>
+              <td className="num nowrap hide-sm">{line.pricingSource ? rateText(line.hourly, c, hourly) : <span className="muted">not priced</span>}</td>
               <td className="num nowrap">{money(line.accrued, c)}</td>
               {current && <td className="num nowrap">{money(line.forecast, c)}</td>}
               {billed && <td className="num nowrap hide-sm">{line.billed === undefined ? <span className="muted">none yet</span> : money(line.billed, c)}</td>}
@@ -246,6 +286,7 @@ function EnvironmentTable({ report, billed, current }: { report: CostReport; bil
 }
 
 function LineTable({ first, lines, currency: c, billed, current }: { first: string; lines: CostLine[]; currency: string; billed: boolean; current: boolean }) {
+  const { money } = useMoney();
   return (
     <div className="table-wrap">
       <table className="table cost-table">
@@ -326,6 +367,7 @@ function BudgetSection({ report, org, onChange }: { report: CostReport; org: str
 }
 
 export function BudgetMeter({ budget }: { budget: BudgetStatus }) {
+  const { money } = useMoney();
   const c = budget.currency;
   const tone = budget.capped ? "bad" : budget.reached.length ? "warn" : "ok";
   return (

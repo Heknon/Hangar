@@ -85,6 +85,9 @@ export const CAPABILITY_LABELS: Record<string, string> = {
   "instance-types": "Machine sizes offered here",
   "quota.on-demand": "Room in the on-demand quota",
   "quota.spot": "Room in the spot quota",
+  locations: "Locations that offer the sizes",
+  "network.nat": "IPv4 egress for IPv6-only servers",
+  "project.usage": "What the project already holds",
 };
 
 /** The label for a capability name, or the name itself for one this table does not know yet. */

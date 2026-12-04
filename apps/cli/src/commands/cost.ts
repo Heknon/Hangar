@@ -1,10 +1,10 @@
 import { z } from "zod";
-import { BudgetRequest, BudgetStatus, CostMonth, CostReport, EnvironmentCostDetail, Me, type CostLine } from "@hangar/protocol";
+import { BudgetRequest, BudgetStatus, CostMonth, CostReport, CurrencyView, EnvironmentCostDetail, Me, type CostLine } from "@hangar/protocol";
 import { clientFor, environments } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { fields, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
 import type { Command } from "../registry.ts";
-import { confirmByName, hourlyLine, money, notPriced, SOURCE } from "./common.ts";
+import { confirmByName, hourlyLine, money, notPriced, showAmountsIn, SOURCE } from "./common.ts";
 
 /** next.md sections 2 and 10: what environments cost (always an estimate), and monthly budgets. */
 
@@ -22,21 +22,44 @@ each came to.
   --month <YYYY-MM>   a past month (UTC); the current one by default
   --org <slug>        an org's month, by person too (its admins)
   --owner <user>      someone else's month (operator admins)
-  --json              print the API's report
+  --currency <code>   show amounts in this currency (EUR); your display currency
+                      (hangar currency) by default. Amounts are kept in US
+                      dollars; converted ones are marked ≈
+  --json              print the API's report (in US dollars)
 `;
 
+/**
+ * Amounts from here on in `code` (or the display currency the broker has for the caller, or the org with `org`):
+ * a line saying so, or why not, for the end of the output. Nothing when amounts show as they are.
+ */
+async function displayFor(ctx: Ctx, org: string | undefined, code: string | undefined): Promise<string> {
+  showAmountsIn(undefined);
+  if (code !== undefined && !/^[A-Z]{3}$/.test(code)) throw new UsageError("--currency is a currency code like EUR", costUsage);
+  const view = await clientFor(ctx)
+    .json(CurrencyView, "GET", `/v1/currency${org ? `?org=${encodeURIComponent(org)}` : ""}`)
+    .catch(() => undefined);
+  const wanted = code ?? view?.display;
+  if (!view || !wanted || wanted === view.base) return "";
+  if (!view.rates?.perUsd[wanted]) return `amounts are in ${view.base}: the broker has no exchange rate for ${wanted}\n`;
+  showAmountsIn({ code: wanted, perUsd: view.rates.perUsd });
+  const source = view.rates.source === "ecb" ? "the ECB's reference rates" : "the operator's rates";
+  return `≈ converted from ${view.base} to ${wanted} at ${source} of ${view.rates.asOf}\n`;
+}
+
 async function cost(argv: string[], ctx: Ctx): Promise<number> {
-  const { values, positionals: rest } = parse(argv, { month: { type: "string" }, org: { type: "string" }, owner: { type: "string" }, json: { type: "boolean" } }, costUsage);
+  const { values, positionals: rest } = parse(argv, { month: { type: "string" }, org: { type: "string" }, owner: { type: "string" }, currency: { type: "string" }, json: { type: "boolean" } }, costUsage);
   const [ref] = positionals(rest, ["env"], costUsage, 1);
   if (values.month !== undefined && !CostMonth.safeParse(values.month).success) throw new UsageError("--month is a month like 2026-11", costUsage);
   if (values.org !== undefined && values.owner !== undefined) throw new UsageError("--org and --owner each name whose month; give one", costUsage);
   const client = clientFor(ctx);
+  // The API's answers stay in dollars (--json); what is printed for a person is in their currency.
+  const shown = values.json ? "" : await displayFor(ctx, values.org, values.currency);
   if (ref !== undefined) {
     if (values.month || values.org || values.owner) throw new UsageError("--month, --org and --owner are for the report; an environment's ledger covers its whole life", costUsage);
     const detail = await client.json(EnvironmentCostDetail, "GET", `/v1/environments/${encodeURIComponent(ref)}/cost`);
     // Never priced: that, rather than a table of $0.00.
     if (!values.json && !detail.estimate && !detail.intervals.length) ctx.out(`${ref} is ${notPriced(detail.unpriced)}\n`);
-    else ctx.out(values.json ? json(detail) : renderDetail(ref, detail));
+    else ctx.out(values.json ? json(detail) : renderDetail(ref, detail) + shown);
     return 0;
   }
   const query = new URLSearchParams();
@@ -52,7 +75,41 @@ async function cost(argv: string[], ctx: Ctx): Promise<number> {
   const unpriced = values.month || values.org || values.owner ? "" : await unpricedLines(ctx, report.owner);
   const whose = values.org || values.owner ? ` for ${report.owner}` : "";
   if (!report.byEnvironment.length) ctx.err(`no priced environments in ${report.month}${whose}\n${unpriced}${renderBudget(report)}${unpriced ? "" : next("hangar new <name>")}`);
-  else ctx.out(renderReport(report, values.org ? "org" : values.owner ? "other" : "own") + (unpriced ? `\n${unpriced}` : ""));
+  else ctx.out(renderReport(report, values.org ? "org" : values.owner ? "other" : "own") + (unpriced ? `\n${unpriced}` : "") + shown);
+  return 0;
+}
+
+const currencyUsage = `usage: hangar currency [set <code>|unset] [--org <slug>] [--json]
+
+The currency you see amounts in, in the console and in hangar cost. Amounts
+are kept in US dollars; they are converted only to show them, at the ECB's
+daily reference rates or your operator's.
+
+  set <code>     show amounts in this currency (an ISO 4217 code like EUR)
+  unset          your org's choice, else US dollars
+  --org <slug>   an org's currency for its amounts (its admins set it)
+  --json         print the API's answer
+`;
+
+async function currency(argv: string[], ctx: Ctx): Promise<number> {
+  const { values, positionals: rest } = parse(argv, { org: { type: "string" }, json: { type: "boolean" } }, currencyUsage);
+  const [verb, code] = rest;
+  const client = clientFor(ctx);
+  let view: CurrencyView;
+  if (verb === undefined) view = await client.json(CurrencyView, "GET", `/v1/currency${values.org ? `?org=${encodeURIComponent(values.org)}` : ""}`);
+  else if ((verb === "set" && code !== undefined && rest.length === 2) || (verb === "unset" && rest.length === 1)) {
+    const chosen = verb === "set" ? code!.toUpperCase() : null;
+    const path = values.org ? `/v1/orgs/${encodeURIComponent(values.org)}/currency` : "/v1/me/currency";
+    view = await client.json(CurrencyView, "PUT", path, { body: { currency: chosen } });
+  } else throw new UsageError("give set <code>, unset, or nothing to see it", currencyUsage);
+  if (values.json) {
+    ctx.out(json(view));
+    return 0;
+  }
+  const whose = { user: "your choice", org: `${values.org ?? "the org"}'s choice`, default: "the default" }[view.displayFrom];
+  const rates = view.rates ? `${view.rates.source === "ecb" ? "the ECB's reference rates" : "the operator's rates"} of ${view.rates.asOf}` : "none (amounts show in US dollars)";
+  const known = view.rates && view.display !== view.base && !view.rates.perUsd[view.display] ? `; the rates have none for ${view.display}, so amounts show in ${view.base}` : "";
+  ctx.out(fields([["shown in", `${view.display} (${whose})${known}`], ["kept in", view.base], ["rates", rates]]) + (verb ? "" : next("hangar currency set EUR")));
   return 0;
 }
 
@@ -256,6 +313,7 @@ async function budgetRemove(argv: string[], ctx: Ctx): Promise<number> {
 
 export const costCommands: Command[] = [
   { path: ["cost"], args: "[<env>]", section: "Cost and storage", summary: "accrued and forecast cost, by environment and provider", usage: costUsage, run: cost },
+  { path: ["currency"], args: "[set <code>|unset]", section: "Cost and storage", summary: "the currency amounts are shown in", usage: currencyUsage, run: currency },
   { path: ["budget", "list"], args: "", section: "Cost and storage", summary: "monthly budgets and how this month stands", usage: budgetListUsage, run: budgetList },
   { path: ["budget", "set"], args: "<scope> <amount>", section: "Cost and storage", summary: "set a monthly budget", usage: budgetSetUsage, run: budgetSet },
   { path: ["budget", "remove"], args: "<scope>", section: "Cost and storage", summary: "remove a monthly budget", usage: budgetRemoveUsage, run: budgetRemove },

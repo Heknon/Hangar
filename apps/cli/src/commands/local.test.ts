@@ -170,6 +170,6 @@ process.stdout.write(out);
   });
 
   it("serves only the kinds it has", async () => {
-    expect(await cli(["provider", "serve", "nomad"])).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: no provider kind nomad; the kinds are docker, kubernetes, ssh, devpod, aws, memory/) });
+    expect(await cli(["provider", "serve", "nomad"])).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: no provider kind nomad; the kinds are docker, kubernetes, ssh, devpod, aws, hetzner, memory/) });
   });
 });

@@ -389,7 +389,7 @@ async function gatewayStart(argv: string[], ctx: Ctx): Promise<number> {
   return untilSignal([gateway], () => tracing.shutdown());
 }
 
-const KINDS = ["docker", "kubernetes", "ssh", "devpod", "aws", "memory"] as const;
+const KINDS = ["docker", "kubernetes", "ssh", "devpod", "aws", "hetzner", "memory"] as const;
 type Kind = (typeof KINDS)[number];
 const MAINS: Record<Kind, () => Promise<{ main(argv: string[], options?: { self?: string[] }): Promise<void> }>> = {
   docker: () => import("@hangar/provider-docker/main"),
@@ -397,6 +397,7 @@ const MAINS: Record<Kind, () => Promise<{ main(argv: string[], options?: { self?
   ssh: () => import("@hangar/provider-ssh/main"),
   devpod: () => import("@hangar/provider-devpod/main"),
   aws: () => import("@hangar/provider-aws/main"),
+  hetzner: () => import("@hangar/provider-hetzner/main"),
   memory: () => import("@hangar/provider-memory/main"),
 };
 
@@ -408,9 +409,9 @@ call with the request on stdin, or with --serve as an HTTP provider. In
 broker.yaml, a provider's cli is this command, so it needs no install.
 
 Kinds: ${KINDS.join(", ")} (memory is for
-tests). Each takes its own options; see docs/architecture.md and
-docs/aws.md. A third-party provider is any program that speaks the
-provider protocol.
+tests). Each takes its own options; see docs/architecture.md,
+docs/aws.md and docs/hetzner.md. A third-party provider is any program
+that speaks the provider protocol.
 `;
 
 async function providerServe(argv: string[], ctx: Ctx): Promise<number> {

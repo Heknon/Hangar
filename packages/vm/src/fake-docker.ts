@@ -1,8 +1,8 @@
 /**
- * A docker CLI stand-in for the fake AWS's instances, when no Docker daemon is at hand: enough of create, start,
+ * A docker CLI stand-in for a fake cloud's servers, when no Docker daemon is at hand: enough of create, start,
  * stop, rm, ps, inspect, exec and logs for the docker provider to drive an environment through every verb.
- * State is a JSON file in the instance's state directory ($HANGAR_STATE); the fake AWS marks its containers
- * exited when it stops the instance, and drops the file when it terminates it. The inputs written over
+ * State is a JSON file in the server's state directory ($HANGAR_STATE); the fake cloud marks its containers
+ * exited when it stops the server, and drops the file when it deletes it. The inputs written over
  * `exec -i ... cat > /run/hangar/inputs.json` land in $HANGAR_STATE/inputs/<container>.json, for tests to read.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";

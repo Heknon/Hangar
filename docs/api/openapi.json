@@ -1456,6 +1456,33 @@
         "pattern": "^[A-Z]{3}$",
         "type": "string"
       },
+      "CurrencyView": {
+        "properties": {
+          "base": {
+            "$ref": "#/components/schemas/Currency"
+          },
+          "display": {
+            "$ref": "#/components/schemas/Currency"
+          },
+          "displayFrom": {
+            "enum": [
+              "user",
+              "org",
+              "default"
+            ],
+            "type": "string"
+          },
+          "rates": {
+            "$ref": "#/components/schemas/ExchangeRatesView"
+          }
+        },
+        "required": [
+          "base",
+          "display",
+          "displayFrom"
+        ],
+        "type": "object"
+      },
       "DiagnosticEvent": {
         "properties": {
           "count": {
@@ -1529,6 +1556,24 @@
         "required": [
           "events",
           "logs"
+        ],
+        "type": "object"
+      },
+      "DisplayCurrencyRequest": {
+        "properties": {
+          "currency": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Currency"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "currency"
         ],
         "type": "object"
       },
@@ -2267,6 +2312,10 @@
             "minimum": 0,
             "type": "number"
           },
+          "computeMonthlyCap": {
+            "minimum": 0,
+            "type": "number"
+          },
           "costHourly": {
             "minimum": 0,
             "type": "number"
@@ -2296,6 +2345,9 @@
               "$ref": "#/components/schemas/Note"
             },
             "type": "array"
+          },
+          "original": {
+            "$ref": "#/components/schemas/OriginalAmounts"
           },
           "pricingSource": {
             "$ref": "#/components/schemas/PricingSource"
@@ -2335,6 +2387,32 @@
           "size",
           "levels",
           "notes"
+        ],
+        "type": "object"
+      },
+      "ExchangeRatesView": {
+        "properties": {
+          "asOf": {
+            "type": "string"
+          },
+          "perUsd": {
+            "additionalProperties": {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/Currency"
+            },
+            "type": "object"
+          },
+          "source": {
+            "$ref": "#/components/schemas/RatesSource"
+          }
+        },
+        "required": [
+          "source",
+          "asOf",
+          "perUsd"
         ],
         "type": "object"
       },
@@ -4298,6 +4376,50 @@
         "pattern": "^[a-z0-9][a-z0-9-]{0,38}$",
         "type": "string"
       },
+      "OriginalAmounts": {
+        "properties": {
+          "computeHourly": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "costHourly": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/Currency"
+          },
+          "estimatedMonthly": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "rate": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "ratesAsOf": {
+            "type": "string"
+          },
+          "ratesSource": {
+            "$ref": "#/components/schemas/RatesSource"
+          },
+          "storageGbMonthly": {
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "currency",
+          "computeHourly",
+          "storageGbMonthly",
+          "estimatedMonthly",
+          "costHourly",
+          "rate",
+          "ratesSource",
+          "ratesAsOf"
+        ],
+        "type": "object"
+      },
       "PackageOverrides": {
         "properties": {
           "apt": {
@@ -5659,6 +5781,13 @@
           "port"
         ],
         "type": "object"
+      },
+      "RatesSource": {
+        "enum": [
+          "ecb",
+          "fixed"
+        ],
+        "type": "string"
       },
       "Readiness": {
         "additionalProperties": {},
@@ -10393,6 +10522,59 @@
         "x-hangar-scope": "envs:read"
       }
     },
+    "/v1/currency": {
+      "get": {
+        "operationId": "currency",
+        "parameters": [
+          {
+            "description": "An org's choice, for its amounts (its members).",
+            "in": "query",
+            "name": "org",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrencyView"
+                }
+              }
+            },
+            "description": "The currency amounts are shown in, and the rates to convert US dollars to it"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "envs:read"
+            ]
+          },
+          {
+            "consoleSession": []
+          }
+        ],
+        "summary": "The currency amounts are shown in, and the rates to convert US dollars to it",
+        "tags": [
+          "Cost"
+        ],
+        "x-hangar-scope": "envs:read"
+      }
+    },
     "/v1/environment/credentials": {
       "get": {
         "operationId": "environmentCredentials",
@@ -14730,6 +14912,59 @@
         "x-hangar-scope": "admin"
       }
     },
+    "/v1/me/currency": {
+      "put": {
+        "operationId": "setMyCurrency",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DisplayCurrencyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrencyView"
+                }
+              }
+            },
+            "description": "Choose the currency you see amounts in (null: the org's, else US dollars)"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Choose the currency you see amounts in (null: the org's, else US dollars)",
+        "tags": [
+          "Cost"
+        ],
+        "x-hangar-scope": "admin"
+      }
+    },
     "/v1/me/overrides": {
       "delete": {
         "operationId": "deleteMyOverrides",
@@ -16115,6 +16350,69 @@
         "summary": "The payment provider's portal for an org's subscription",
         "tags": [
           "Billing"
+        ],
+        "x-hangar-scope": "admin"
+      }
+    },
+    "/v1/orgs/{org}/currency": {
+      "put": {
+        "operationId": "setOrgCurrency",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DisplayCurrencyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrencyView"
+                }
+              }
+            },
+            "description": "Choose the currency an org's amounts are shown in (its admins)"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Choose the currency an org's amounts are shown in (its admins)",
+        "tags": [
+          "Orgs"
         ],
         "x-hangar-scope": "admin"
       }

@@ -157,6 +157,17 @@ const UserProviders = z.strictObject({
       endpoints: z.record(z.string(), z.url()).default({}),
     })
     .default({ accessKeyIdEnv: "HANGAR_AWS_ACCESS_KEY_ID", secretAccessKeyEnv: "HANGAR_AWS_SECRET_ACCESS_KEY", sessionTokenEnv: "HANGAR_AWS_SESSION_TOKEN", allowPrivate: [], endpoints: {} }),
+  /** The `hetzner` kind (next.md section 9, "Hetzner Cloud"). */
+  hetzner: z
+    .strictObject({
+      /** The Hetzner Cloud API (a proxy's, or a test's). */
+      endpoint: z.url().default("https://api.hetzner.cloud/v1"),
+      /** Non-public addresses its calls may reach, as CIDRs; every other private address is refused. */
+      allowPrivate: z.array(z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8")).default([]),
+      /** The `ssh` client the broker reaches servers with (it must be installed where the broker runs). */
+      sshBin: z.string().default("ssh"),
+    })
+    .default({ endpoint: "https://api.hetzner.cloud/v1", allowPrivate: [], sshBin: "ssh" }),
 });
 
 const ForgeOAuth = z
@@ -268,6 +279,8 @@ const Telemetry = z.strictObject({
 /** A price as a decimal string in the plan's currency: `"5.00"`. */
 const Price = z.string().regex(/^\d{1,6}(\.\d{2})?$/, "a decimal price like 5.00");
 const Cidr = z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8");
+/** The ECB's daily reference rates (as @hangar/pricing's ECB_DAILY_URL). */
+const ECB_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml";
 
 /** Paddle Billing (API v2): the account's API key and webhook secret come from the environment, never broker.yaml. */
 const PaddleConfig = z.strictObject({
@@ -454,8 +467,21 @@ export const BrokerConfig = z.strictObject({
           }),
         )
         .default([]),
+      /**
+       * Exchange rates (amounts are kept in US dollars; a provider pricing in euros is converted when read, and
+       * people may see amounts in a currency of their own). `ecb`: the ECB's daily reference rates, fetched at most
+       * once a day through the outbound guard (`allowPrivate` for a mirror inside the network). `fixed`: rates the
+       * operator sets, units of each currency per US dollar (an air-gapped broker). `none`: no conversion.
+       */
+      exchangeRates: z
+        .discriminatedUnion("source", [
+          z.strictObject({ source: z.literal("ecb"), url: z.url({ protocol: /^https?$/ }).default(ECB_URL), allowPrivate: z.array(Cidr).default([]) }),
+          z.strictObject({ source: z.literal("fixed"), asOf: z.iso.date(), perUsd: z.record(z.string().regex(/^[A-Z]{3}$/), z.number().positive()) }),
+          z.strictObject({ source: z.literal("none") }),
+        ])
+        .default({ source: "ecb", url: ECB_URL, allowPrivate: [] }),
     })
-    .default({ budgetSeconds: 300, repriceSeconds: 3600, syncSeconds: 86_400, billed: [] }),
+    .default({ budgetSeconds: 300, repriceSeconds: 3600, syncSeconds: 86_400, billed: [], exchangeRates: { source: "ecb", url: ECB_URL, allowPrivate: [] } }),
   /** The runtimes environments may ask for. Default: `bundleManifest`'s when it is set, else DEFAULT_RUNTIMES. */
   runtimes: z.array(RuntimeInfo).optional(),
   /** The bundle's manifest.json (packages/bundle/dist/manifest.json once built): the runtimes it carries, with their sizes. */
@@ -503,6 +529,7 @@ export const BrokerConfig = z.strictObject({
     networkProfiles: {},
     brokerEgress: [],
     aws: { accessKeyIdEnv: "HANGAR_AWS_ACCESS_KEY_ID", secretAccessKeyEnv: "HANGAR_AWS_SECRET_ACCESS_KEY", sessionTokenEnv: "HANGAR_AWS_SESSION_TOKEN", allowPrivate: [], endpoints: {} },
+    hetzner: { endpoint: "https://api.hetzner.cloud/v1", allowPrivate: [], sshBin: "ssh" },
   }),
   /**
    * Where environment snapshots are stored when policy enables them (policy `snapshots`). The default is

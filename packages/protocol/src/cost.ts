@@ -41,6 +41,27 @@ export const LevelCost = z.object({
 });
 export type LevelCost = z.infer<typeof LevelCost>;
 
+/** Where exchange rates came from: the ECB's daily reference rates, or rates the operator set (an air gap). */
+export const RatesSource = z.enum(["ecb", "fixed"]);
+export type RatesSource = z.infer<typeof RatesSource>;
+
+/**
+ * An estimate's amounts as its source priced them, before they were converted to US dollars (Hangar stores and
+ * computes every amount in USD): Hetzner's euros, with the rate used.
+ */
+export const OriginalAmounts = z.object({
+  currency: Currency,
+  computeHourly: z.number().nonnegative(),
+  storageGbMonthly: z.number().nonnegative(),
+  estimatedMonthly: z.number().nonnegative(),
+  costHourly: z.number().nonnegative(),
+  /** Units of `currency` one US dollar bought, from `ratesSource`, current at `ratesAsOf`. */
+  rate: z.number().positive(),
+  ratesSource: RatesSource,
+  ratesAsOf: z.string(),
+});
+export type OriginalAmounts = z.infer<typeof OriginalAmounts>;
+
 /**
  * An estimate for one resolved spec on one provider (the `estimate` capability). Amounts are in `currency`;
  * hourly ones are per hour, monthly ones for 730 hours. It is an estimate: clients label it one.
@@ -56,8 +77,10 @@ export const Estimate = z.object({
   storageMonthly: z.number().nonnegative(),
   /** Snapshot storage per GB-month, where the provider keeps snapshots (its bucket); the archive level is billed at it. */
   snapshotGbMonthly: z.number().nonnegative().optional(),
-  /** Running all month: compute for 730 hours plus the disk. */
+  /** Running all month: compute for 730 hours (or its monthly cap, where it has one) plus the disk. */
   estimatedMonthly: z.number().nonnegative(),
+  /** The most a month of compute costs, where the cloud bills by the hour up to a monthly price (Hetzner). */
+  computeMonthlyCap: z.number().nonnegative().optional(),
   /** Running, per hour: compute plus the disk. */
   costHourly: z.number().nonnegative(),
   pricingSource: PricingSource,
@@ -70,6 +93,8 @@ export const Estimate = z.object({
   levels: z.array(LevelCost).default([]),
   /** Caveats in the source's own words, shown verbatim. */
   notes: z.array(Note).default([]),
+  /** Priced in another currency and converted to `currency` (US dollars): what the source said, and the rate. */
+  original: OriginalAmounts.optional(),
 });
 export type Estimate = z.infer<typeof Estimate>;
 export type EstimateInput = z.input<typeof Estimate>;
@@ -236,3 +261,30 @@ export const BudgetStatus = Budget.extend({
   capped: z.boolean(),
 });
 export type BudgetStatus = z.infer<typeof BudgetStatus>;
+
+/** The exchange rates the broker converts with: units of each currency one US dollar buys. */
+export const ExchangeRatesView = z.object({
+  source: RatesSource,
+  /** The day the rates are for (the ECB's reference day, or when the operator set them). */
+  asOf: z.string(),
+  perUsd: z.record(Currency, z.number().positive()),
+});
+export type ExchangeRatesView = z.infer<typeof ExchangeRatesView>;
+
+/**
+ * GET /v1/currency: what amounts are shown in for the caller. Amounts are stored, budgeted and reported in `base`
+ * (US dollars); clients convert them to `display` only to show them, with `rates`, and say they are converted.
+ */
+export const CurrencyView = z.object({
+  base: Currency,
+  display: Currency,
+  /** Whose choice `display` is: the caller's own, the org's (`?org=`), or none (the base currency). */
+  displayFrom: z.enum(["user", "org", "default"]),
+  /** Absent when no rates are at hand (the ECB unreachable and none set): amounts are then shown in `base`. */
+  rates: ExchangeRatesView.optional(),
+});
+export type CurrencyView = z.infer<typeof CurrencyView>;
+
+/** PUT /v1/me/currency and PUT /v1/orgs/{slug}/currency: a display currency, or null for none. */
+export const DisplayCurrencyRequest = z.object({ currency: Currency.nullable() });
+export type DisplayCurrencyRequest = z.infer<typeof DisplayCurrencyRequest>;

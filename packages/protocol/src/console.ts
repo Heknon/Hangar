@@ -79,7 +79,7 @@ export const CreateApiTokenResponse = ApiToken.extend({ token: z.string() });
 
 /**
  * A kind of user provider. The broker serves each kind's settings as data (GET /v1/provider-kinds), so this is
- * any name it offers: `kubernetes`, `openshift` and `aws` today.
+ * any name it offers: `kubernetes`, `openshift`, `aws` and `hetzner` today.
  */
 export const ProviderKind = z.string().regex(/^[a-z][a-z0-9-]{0,30}$/, "a provider kind, like kubernetes");
 
@@ -151,6 +151,52 @@ export const AwsProviderSettings = z.object({
   imageId: z.string().regex(/^ami-[0-9a-f]{8,17}$/, "an AMI id, like ami-0abc...").optional(),
 });
 export type AwsProviderSettings = z.infer<typeof AwsProviderSettings>;
+
+/** Hetzner Cloud's locations (next.md section 9, "Hetzner Cloud"), each in one network zone. */
+export const HETZNER_LOCATIONS = ["fsn1", "nbg1", "hel1", "ash", "hil", "sin"] as const;
+/** Hetzner Cloud's network zones: one provider runs in one, choosing among its locations. */
+export const HETZNER_NETWORK_ZONES = ["eu-central", "us-east", "us-west", "ap-southeast"] as const;
+
+/**
+ * How the broker signs in to Hetzner Cloud: a project API token (read and write), stored encrypted and never
+ * returned. Hetzner has no IAM, so the token reaches the whole project: the setup asks for a project of Hangar's
+ * own. The S3 keys are Hetzner Object Storage's (or any S3-compatible store's), for the snapshot bucket only.
+ */
+export const HetznerAuth = z.discriminatedUnion("method", [
+  z.object({
+    method: z.literal("token"),
+    token: z.string().regex(/^[A-Za-z0-9]{32,128}$/, "a Hetzner Cloud API token: letters and digits"),
+    s3AccessKeyId: z.string().regex(/^[A-Za-z0-9]{16,128}$/, "an S3 access key").optional(),
+    s3SecretAccessKey: z.string().min(16).max(256).optional(),
+  }),
+]);
+export type HetznerAuth = z.infer<typeof HetznerAuth>;
+
+const Cidr = z.string().regex(/^[0-9a-fA-F:.]+\/\d{1,3}$/, "a CIDR, like 203.0.113.7/32 or 2001:db8::/48");
+
+/** The settings of the `hetzner` kind: where environments run, who may reach them, and how. */
+export const HetznerProviderSettings = z.object({
+  /** The network zone environments run in; a create picks the location in it that offers the size. */
+  networkZone: z.enum(HETZNER_NETWORK_ZONES).default("eu-central"),
+  /** Only these locations of the zone; empty: any of them. */
+  locations: z.array(z.enum(HETZNER_LOCATIONS)).max(6).default([]),
+  /** Where Hangar's broker and gateways connect from: the firewall admits SSH and the published ports from these only. */
+  allowFrom: z.array(Cidr).min(1).max(32),
+  /**
+   * `ipv4`: a public IPv4 per server (released when it is parked). `ipv6`: IPv6 only, in a private network whose
+   * NAT gateway server gives IPv4 egress. `private`: in that network too, reached at its private address (the
+   * broker reaches the network itself, through a VPN).
+   */
+  address: z.enum(["ipv4", "ipv6", "private"]).default("ipv4"),
+  /** A Hetzner image name instead of ubuntu-24.04. */
+  image: z.string().regex(/^[a-z0-9][a-z0-9.-]{0,62}$/, "an image name, like ubuntu-24.04").optional(),
+  /** A bucket for this provider's environments' snapshots: Hetzner Object Storage or any S3-compatible store. */
+  snapshotBucket: z.string().regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/, "a bucket name").optional(),
+  /** The store's endpoint; empty: Hetzner Object Storage in the zone's first location that has it. */
+  snapshotEndpoint: z.url().optional(),
+  createBucket: z.boolean().default(false),
+});
+export type HetznerProviderSettings = z.infer<typeof HetznerProviderSettings>;
 
 /** POST /v1/providers; PUT /v1/providers/{name} (auth optional on PUT: omitted keeps the stored credential). */
 /**

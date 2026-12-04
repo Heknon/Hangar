@@ -117,6 +117,10 @@ export async function checkedGet(url: URL, options: { headers: Record<string, st
   return checkedRequest(url, { maxBytes: 64 * 1024, ...options, method: "GET" });
 }
 
+/** An answer's headers, one string each (a repeated header's values joined). */
+const headersOf = (headers: http.IncomingHttpHeaders): Record<string, string> =>
+  Object.fromEntries(Object.entries(headers).flatMap(([key, value]) => (value === undefined ? [] : [[key, Array.isArray(value) ? value.join(", ") : value]])));
+
 /**
  * Any method to `url` at the address it resolves to now, checked as `checkedGet` is (no redirect followed, at most
  * `maxBytes` of the answer read), with a query and a body. For APIs the broker calls on the operator's behalf with
@@ -125,12 +129,13 @@ export async function checkedGet(url: URL, options: { headers: Record<string, st
  *
  * `timeoutMs` ends a request that goes quiet that long. `deadlineMs` ends it that long after it started whatever the
  * other side does (a slow lookup or connection, or an answer that trickles a byte at a time), and `statusOnly`
- * answers as soon as the status line and headers arrive, without reading the body (`body` is then "").
+ * answers as soon as the status line and headers arrive, without reading the body (`body` is then ""). The answer's
+ * headers come back too, one value each (an API's rate-limit headers).
  */
 export async function checkedRequest(
   url: URL,
   options: { method: string; headers: Record<string, string>; body?: string | Buffer; allow: BlockList; timeoutMs: number; maxBytes?: number; deadlineMs?: number; statusOnly?: boolean },
-): Promise<{ status: number; body: string }> {
+): Promise<{ status: number; body: string; headers: Record<string, string> }> {
   if (url.username || url.password || url.hash) throw new OutboundRefused("a URL with credentials or a fragment");
   if (!["https:", "http:", "wss:", "ws:"].includes(url.protocol)) throw new OutboundRefused("not an http or https URL");
   const secure = url.protocol === "https:" || url.protocol === "wss:";
@@ -148,7 +153,7 @@ export async function checkedRequest(
   deadline.catch(() => undefined);
   try {
     const pinned = await Promise.race([resolveAllowed(url.hostname, options.allow), deadline]);
-    const answer = new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const answer = new Promise<{ status: number; body: string; headers: Record<string, string> }>((resolve, reject) => {
       const request = (secure ? https : http).request(
         {
           host: url.hostname.replace(/^\[|\]$/g, ""),
@@ -162,7 +167,7 @@ export async function checkedRequest(
         },
         (response) => {
           if (options.statusOnly) {
-            resolve({ status: response.statusCode ?? 0, body: "" });
+            resolve({ status: response.statusCode ?? 0, body: "", headers: headersOf(response.headers) });
             response.destroy();
             return;
           }
@@ -172,7 +177,7 @@ export async function checkedRequest(
             text += chunk;
             if (text.length > maxBytes) response.destroy(new OutboundRefused("the answer is too large"));
           });
-          response.on("end", () => resolve({ status: response.statusCode ?? 0, body: text }));
+          response.on("end", () => resolve({ status: response.statusCode ?? 0, body: text, headers: headersOf(response.headers) }));
           response.on("error", reject);
         },
       );

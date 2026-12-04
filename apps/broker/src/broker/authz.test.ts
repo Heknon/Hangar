@@ -317,6 +317,10 @@ const ELSEWHERE: Record<string, Who> = {
   "DELETE /v1/orgs/{id}": "signed-in",
   "GET /v1/orgs/{id}/retention": "signed-in",
   "PUT /v1/orgs/{id}/retention": "signed-in",
+  // Currencies: one's own choice, an org's by its admins (currency.test.ts).
+  "GET /v1/currency": "signed-in",
+  "PUT /v1/me/currency": "signed-in",
+  "PUT /v1/orgs/{id}/currency": "signed-in",
   // Cost: each decides by whose it is (one's own, an org's admins, operator admins), costs.test.ts and below.
   "GET /v1/costs": "signed-in",
   "GET /v1/budgets": "signed-in",

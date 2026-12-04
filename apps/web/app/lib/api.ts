@@ -64,6 +64,7 @@ import {
   SpecCheckResponse,
   BudgetStatus,
   CostReport,
+  CurrencyView,
   EnvironmentCostDetail,
   type BudgetKind,
   type BudgetRequest,
@@ -374,6 +375,14 @@ export function createClient(options: ClientOptions = {}) {
       },
       /** An environment's ledger: each state it was in, its rate and what it came to. */
       environment: (envId: string) => call("GET", `/v1/environments/${seg(envId)}/cost`, { schema: EnvironmentCostDetail }),
+    },
+    currency: {
+      /** What amounts are shown in for the caller (an org's choice with `org`), and the rates to convert US dollars with. */
+      get: (org?: string) => call("GET", `/v1/currency${org ? `?org=${encodeURIComponent(org)}` : ""}`, { schema: CurrencyView }),
+      /** The caller's own display currency; null: the org's, else US dollars. */
+      putMine: (currency: string | null) => call("PUT", "/v1/me/currency", { body: { currency }, schema: CurrencyView }),
+      /** An org's display currency (its admins). */
+      putOrg: (slug: string, currency: string | null) => call("PUT", `/v1/orgs/${seg(slug)}/currency`, { body: { currency }, schema: CurrencyView }),
     },
     budgets: {
       list: () => call("GET", "/v1/budgets", { schema: list(BudgetStatus) }).then((r) => r.items),

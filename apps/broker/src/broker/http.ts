@@ -152,7 +152,7 @@ const BUDGET_ROUTE = /^\/v1\/budgets\/([^/]+)\/([^/]+)$/;
 /** An org, its members, one member: `/v1/orgs/{slug}[/members[/{user}]]`. */
 /** A registered gateway: `/v1/gateways/{id}[:check]`. */
 const GATEWAY_ROUTE = /^\/v1\/gateways\/([^/:]+)(?::(check))?$/;
-const ORG_ROUTE = /^\/v1\/orgs\/([^/]+)(?:\/(members|retention)(?:\/([^/]+))?)?$/;
+const ORG_ROUTE = /^\/v1\/orgs\/([^/]+)(?:\/(members|retention|currency)(?:\/([^/]+))?)?$/;
 /** One share of an environment: `/v1/environments/{id}/shares/{user or org:slug}`. */
 const SHARE_ROUTE = /^\/v1\/environments\/([^/:]+)\/shares\/([^/]+)$/;
 const SNAPSHOT_ROUTE = /^\/v1\/snapshots\/([^/]+)$/;
@@ -233,7 +233,7 @@ const STATIC_PATHS = new Set([
   "/v1/auth/logout", "/v1/me", "/v1/me/tokens", "/v1/forges", "/v1/artifactory", "/v1/artifactory/token", "/v1/artifactory/repositories",
   "/v1/secrets", "/v1/network-profiles", "/v1/storage-volumes", "/v1/environments/events", "/v1/zone-requests/events", "/v1/hello",
   "/v1/specs:preview", "/v1/specs:check", "/v1/templates", "/v1/catalog/templates", "/v1/images", "/v1/providers", "/v1/providers:test", "/v1/provider-kinds", "/v1/stores", "/v1/stores:test", "/v1/storage",
-  "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials", "/v1/me/retention",
+  "/v1/environments:resumable", "/v1/environments", "/v1/me/overrides", "/v1/me/credentials", "/v1/me/retention", "/v1/me/currency", "/v1/currency",
   "/v1/orgs", "/v1/costs", "/v1/budgets", "/v1/networks", "/v1/environment/network", "/v1/environment/network/paths", "/v1/environment/identity-token",
   "/.well-known/openid-configuration", "/.well-known/identity-jwks.json", "/v1/gateways", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
   BILLING_WEBHOOK_PATH, BILLING_PAY_PATH, BILLING_CONFLICTS_PATH, "/v1/webhooks", "/v1/openapi.json",
@@ -366,6 +366,10 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "DELETE /v1/orgs/{id}",
   "GET /v1/orgs/{id}/retention",
   "PUT /v1/orgs/{id}/retention",
+  // Currencies (phase 6c): what amounts are shown in, and the rates to convert them with.
+  "GET /v1/currency",
+  "PUT /v1/me/currency",
+  "PUT /v1/orgs/{id}/currency",
   // Cost (phase 7): an owner's month, budgets, and an environment's ledger.
   "GET /v1/costs",
   "GET /v1/budgets",
@@ -489,7 +493,7 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
 ]);
 
 /** Words that are part of routes, never something a user named. */
-const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "gateways", "gateway", "self", "telemetry-key", "check", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links", "networks", "network-ports", "network", "paths", "identity-token", "openid-configuration", "identity-jwks.json", "cost", "costs", "budgets", "user", "org", "template", "billing", "invoices", "subscriptions", "webhooks", "deliveries"]));
+const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "currency", "gateways", "gateway", "self", "telemetry-key", "check", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links", "networks", "network-ports", "network", "paths", "identity-token", "openid-configuration", "identity-jwks.json", "cost", "costs", "budgets", "user", "org", "template", "billing", "invoices", "subscriptions", "webhooks", "deliveries"]));
 
 /** Ids Hangar gave (environments, snapshots, zones, networks, webhooks and their deliveries): never something a user chose, and what errors name. */
 const HANGAR_ID = /^(env|snap|z|net|wh|whd)-[a-z0-9-]+$/;
@@ -820,6 +824,11 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const orgs = [...(await broker.orgs.memberships(user.id))].map(([slug, role]) => ({ slug, role }));
       return sendJson(res, 200, { ...accounts.me(user), ...(orgs.length ? { orgs } : {}) });
     }
+    if (path === "/v1/currency" && method === "GET") {
+      const org = new URL(req.url ?? "/", "http://broker").searchParams.get("org");
+      return sendJson(res, 200, await broker.currencies.view(user, org || undefined));
+    }
+    if (path === "/v1/me/currency" && method === "PUT") return sendJson(res, 200, await broker.currencies.putUser(user, await readJson(req)));
     if (path === "/v1/me/retention") {
       if (method === "GET") return sendJson(res, 200, await broker.retention.view(user.id));
       if (method === "PUT") return sendJson(res, 200, await broker.retention.put(user.id, user.id, await readJson(req)));
@@ -868,6 +877,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         if (method === "GET") return (await broker.orgs.require(user, slug), sendJson(res, 200, await broker.retention.view(orgOwner(slug))));
         if (method === "PUT") return (await broker.orgs.require(user, slug, "admin"), sendJson(res, 200, await broker.retention.put(user.id, orgOwner(slug), await readJson(req))));
       }
+      // Its admins choose the currency its members see its amounts in (GET /v1/currency?org= reads it).
+      if (members === "currency" && !memberRaw && method === "PUT") return sendJson(res, 200, await broker.currencies.putOrg(user, slug, await readJson(req)));
       if (!members && method === "GET") return sendJson(res, 200, await broker.orgs.get(user, slug));
       if (!members && method === "PATCH") return sendJson(res, 200, await broker.orgs.rename(user, slug, await readJson(req)));
       if (!members && method === "DELETE") return (await broker.orgs.delete(user, slug), sendJson(res, 200, {}));

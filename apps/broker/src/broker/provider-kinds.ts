@@ -7,6 +7,7 @@ import type { Provider } from "@hangar/provider-kit";
 import { clusterRoleYaml, kubeAuthFromValues, kubernetesProvider, OPENSHIFT_DEFAULTS, permissionViews, roleYaml, type KubeAuth, type KubeClient } from "@hangar/provider-kubernetes";
 import type { BrokerConfig } from "../config.ts";
 import { awsKind } from "./aws-kind.ts";
+import { hetznerKind } from "./hetzner-kind.ts";
 import { testCluster } from "./provider-test.ts";
 import type { ProviderAuthRow, ProviderRow, ProviderSettingsRow } from "./store.ts";
 import type { S3StoreOptions } from "./snapshot-store.ts";
@@ -428,4 +429,4 @@ function kubernetesKind(kind: "kubernetes" | "openshift"): ProviderKindDefinitio
 }
 
 /** The kinds every broker offers. Tests and embedders add their own through BrokerOptions.providerKinds. */
-export const BUILT_IN_KINDS: readonly ProviderKindDefinition[] = [kubernetesKind("kubernetes"), kubernetesKind("openshift"), awsKind()];
+export const BUILT_IN_KINDS: readonly ProviderKindDefinition[] = [kubernetesKind("kubernetes"), kubernetesKind("openshift"), awsKind(), hetznerKind()];
