@@ -94,6 +94,9 @@
     "packages/aws": {
       "name": "@hangar/aws",
       "version": "0.1.0",
+      "dependencies": {
+        "jose": "^6.1.0",
+      },
     },
     "packages/bundle": {
       "name": "@hangar/bundle",

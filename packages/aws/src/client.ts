@@ -74,6 +74,7 @@ const JSON_TARGETS: Record<string, { prefix: string; version: string }> = {
   pricing: { prefix: "AWSPriceListService", version: "1.1" },
   servicequotas: { prefix: "ServiceQuotasV20190624", version: "1.1" },
   ce: { prefix: "AWSInsightsIndexService", version: "1.1" },
+  kms: { prefix: "TrentService", version: "1.1" },
 };
 
 /** API versions of the query-protocol services. */
@@ -98,8 +99,11 @@ export interface AwsClient {
   readonly region: string;
   /** The URL a service is reached at (for S3, the bucket goes in the path or host by the caller). */
   endpoint(service: string): URL;
-  /** A query-protocol action (EC2, STS, IAM): the parsed XML answer. */
-  query(service: string, action: string, params?: Record<string, string | number | boolean | undefined>): Promise<XmlNode>;
+  /**
+   * A query-protocol action (EC2, STS, IAM): the parsed XML answer. `unsigned`: sent without SigV4, for the one
+   * action that takes none (STS AssumeRoleWithWebIdentity, whose token is the proof).
+   */
+  query(service: string, action: string, params?: Record<string, string | number | boolean | undefined>, options?: { unsigned?: boolean }): Promise<XmlNode>;
   /** A JSON-protocol action (SSM, Pricing, Service Quotas, Cost Explorer). */
   json<T = Record<string, unknown>>(service: string, action: string, payload?: unknown): Promise<T>;
   /** A REST call (S3): status and body; 4xx and 5xx other than the ones `accept` lists become AwsError. */
@@ -120,9 +124,9 @@ export function awsClient(options: AwsClientOptions): AwsClient {
     return new URL(`https://${service}.${options.region}.amazonaws.com/`);
   };
 
-  const send = async (service: string, url: URL, method: string, headers: Record<string, string>, body: string | Buffer | undefined) => {
+  const send = async (service: string, url: URL, method: string, headers: Record<string, string>, body: string | Buffer | undefined, unsigned = false) => {
     for (let attempt = 0; ; attempt++) {
-      const signed = signRequest({ method, url, headers, payloadHash: sha256Hex(body ?? ""), region: signingRegion(service), credentials: await options.credentials(), now: new Date(now()), service });
+      const signed = unsigned ? { ...headers, host: url.host } : signRequest({ method, url, headers, payloadHash: sha256Hex(body ?? ""), region: signingRegion(service), credentials: await options.credentials(), now: new Date(now()), service });
       let answer: { status: number; body: string; headers?: Record<string, string> };
       try {
         answer = await transport(url, { method, headers: signed, ...(body !== undefined ? { body } : {}), timeoutMs: options.timeoutMs ?? 30_000 });
@@ -147,11 +151,11 @@ export function awsClient(options: AwsClientOptions): AwsClient {
   return {
     region: options.region,
     endpoint,
-    async query(service, action, params = {}) {
+    async query(service, action, params = {}, queryOptions = {}) {
       const form = new URLSearchParams({ Action: action, Version: QUERY_VERSIONS[service] ?? "" });
       for (const [key, value] of Object.entries(params)) if (value !== undefined) form.set(key, String(value));
       const body = [...form].map(([k, v]) => `${awsEncode(k)}=${awsEncode(v)}`).join("&");
-      const answer = await send(service, endpoint(service), "POST", { "content-type": "application/x-www-form-urlencoded; charset=utf-8" }, body);
+      const answer = await send(service, endpoint(service), "POST", { "content-type": "application/x-www-form-urlencoded; charset=utf-8" }, body, queryOptions.unsigned);
       if (answer instanceof AwsError) throw answer;
       return parseXml(answer.body);
     },
