@@ -25,6 +25,8 @@ import { FakePaddle } from "./billing/paddle-fake.ts";
 import { startBroker, type RunningBroker } from "./server.ts";
 import type { ProviderKindDefinition } from "./broker/provider-kinds.ts";
 import { awsKind } from "./broker/aws-kind.ts";
+import { hetznerKind } from "./broker/hetzner-kind.ts";
+import { startFakeHcloud, type FakeHcloud } from "@hangar/provider-hetzner/testing";
 import { startFakeAws, type FakeAws } from "@hangar/provider-aws/testing";
 import { webIdentityTrust } from "@hangar/provider-aws/setup";
 import { startFakeKms, type FakeKms } from "@hangar/aws/testing";
@@ -186,6 +188,12 @@ const NAMES = {
   /** Phase 6b, keyless: a provider signing in with the broker's identity tokens, and an environment on it. */
   awsKeyless: "sandpiper-keyless-cloud",
   awsKeylessEnv: "dunlin-keyless-env",
+  /** Phase 6c: a Hetzner provider, its snapshot bucket, an environment on it and one no location has room for. */
+  hzProvider: "puffin-own-hetzner",
+  hzBucket: "samphire-snapshot-bucket",
+  hzEnv: "gannet-hetzner-env",
+  hzFailEnv: "fulmar-roomless-env",
+  hzReadOnlyEnv: "skua-readonly-env",
   /** Phase 4b: a network and its members (names people chose), one never made, and an environment moved between providers. */
   network: "kestrel-mesh-net",
   netEnvA: "alder-net-alpha",
@@ -264,7 +272,10 @@ const OIDC_CLIENT_SECRET = "leak-oidc-client-secret-5d2e";
 const CRON_SECRET = "leak-cron-tick-secret-8a4b";
 let idp: FakeIdp;
 /** Secrets the broker mints or is configured with (sessions, CSRF, invites, tokens, OIDC state and codes): never telemetry. */
-const minted: Record<string, string> = { OIDC_CLIENT_SECRET, CRON_SECRET };
+/** Phase 6c: the person's Hetzner Cloud API token (letters and digits, no shape a scrubber knows) and their Object Storage key. */
+const HETZNER_TOKEN = "LeakHetznerToken0123456789abcdefLeakHetznerToken0123456789abcdef";
+const HETZNER_S3_SECRET = "leak-hetzner-s3-secret-77e1c0";
+const minted: Record<string, string> = { OIDC_CLIENT_SECRET, CRON_SECRET, HETZNER_TOKEN, HETZNER_S3_SECRET };
 /** The user ids requests were made as, for the pseudonym check. */
 const users = new Set<string>([username]);
 /** Response headers per call, for redirects and cookies. */
@@ -423,6 +434,8 @@ let s3Deny = false;
 let awsFake: FakeAws;
 /** Phase 6b: the identity issuer's signing key in a fake KMS, reached with the leak fixtures' keys. */
 let kmsFake: FakeKms;
+/** Phase 6c: the fake Hetzner Cloud, the person's token its own. */
+let hzFake: FakeHcloud;
 /** Refuses only deletes: an archive put, its row failed, then its delete refused, stays in the bucket. */
 let s3DenyDelete = false;
 const s3Server = createHttpServer((req, res) => {
@@ -565,6 +578,56 @@ async function phaseAws(): Promise<void> {
   });
 }
 
+/**
+ * Phase 6c's paths: a Hetzner Cloud provider of the person's own. Hetzner's error text repeats the token, the
+ * person's email and the environment's name; the server's engine refuses commands saying the same over SSH. None
+ * of it may reach a log, a span, a metric or an answer.
+ */
+async function phaseHetzner(): Promise<void> {
+  await call("hz-kinds", "GET", "/v1/provider-kinds");
+  const hz = { name: NAMES.hzProvider, kind: "hetzner", allowFrom: ["127.0.0.1/32"] };
+  const echo = `for ${email} in ${NAMES.hzEnv} with ${HETZNER_TOKEN} and ${HETZNER_S3_SECRET}`;
+  hzFake.errorEcho = echo;
+  // A token Hetzner refuses (its answer echoing the right one), then the right one.
+  await call("hz-test-refused", "POST", "/v1/providers:test", { ...hz, auth: { token: `${HETZNER_TOKEN.slice(0, -4)}0000` } });
+  await call("hz-test", "POST", "/v1/providers:test", { ...hz, auth: { token: HETZNER_TOKEN } });
+  hzFake.errorEcho = undefined;
+  const auth = { token: HETZNER_TOKEN, s3AccessKeyId: "HZLEAKS3ACCESSKEY001", s3SecretAccessKey: HETZNER_S3_SECRET };
+  await call("hz-provider", "POST", "/v1/providers", { ...hz, auth, snapshotBucket: NAMES.hzBucket });
+  const envId = String((await call("hz-env", "POST", "/v1/environments", { template: "default", provider: NAMES.hzProvider, name: NAMES.hzEnv })).envId ?? "");
+  const until = async (name: string, id: string, states: string[]) => {
+    for (let i = 0; i < 400; i++) {
+      if (states.includes(String((await call(name, "GET", `/v1/environments/${id}`)).state))) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+  await until("hz-env-ready", envId, ["ready", "failed"]);
+  // The server's engine refuses every command over SSH, repeating the token, the person's email and the name.
+  hzFake.refuse(`cannot run ${echo}`);
+  await call("hz-env-pause", "POST", `/v1/environments/${envId}:pause`, {});
+  await until("hz-env-paused", envId, ["paused", "failed"]);
+  await call("hz-env-resume", "POST", `/v1/environments/${envId}:resume`, {});
+  await until("hz-env-resume-failed", envId, ["failed", "ready"]);
+  hzFake.refuse(undefined);
+  // No location has room, and every refusal Hetzner sends repeats the secrets.
+  hzFake.errorEcho = echo;
+  for (const location of ["fsn1", "nbg1", "hel1"]) hzFake.noCapacityIn.add(location);
+  const failId = String((await call("hz-fail-env", "POST", "/v1/environments", { template: "default", provider: NAMES.hzProvider, name: NAMES.hzFailEnv })).envId ?? "");
+  await until("hz-fail-env-failed", failId, ["failed", "ready"]);
+  hzFake.noCapacityIn.clear();
+  // The token turns read-only: a refusal no step maps to a reason of its own, its text repeating the secrets.
+  hzFake.readOnly = true;
+  const readOnlyId = String((await call("hz-readonly-env", "POST", "/v1/environments", { template: "default", provider: NAMES.hzProvider, name: NAMES.hzReadOnlyEnv })).envId ?? "");
+  if (readOnlyId) await until("hz-readonly-env-failed", readOnlyId, ["failed", "ready"]);
+  hzFake.readOnly = false;
+  hzFake.errorEcho = undefined;
+  if (readOnlyId) await call("hz-readonly-env-delete", "DELETE", `/v1/environments/${readOnlyId}`);
+  await call("hz-fail-env-delete", "DELETE", `/v1/environments/${failId}`);
+  await call("hz-env-delete", "DELETE", `/v1/environments/${envId}`);
+  for (let i = 0; i < 200 && [...hzFake.volumes.values()].length; i++) await new Promise((r) => setTimeout(r, 50));
+  await call("hz-provider-delete", "DELETE", `/v1/providers/${NAMES.hzProvider}`);
+}
+
 function start(db: Db) {
   return startBroker(
     testConfig(join(dir, "data"), {
@@ -630,6 +693,7 @@ function start(db: Db) {
       providerKinds: [
         leakKind(),
         awsKind({ endpoints: awsFake.endpoints, allowPrivate: ["127.0.0.1/32"], tuning: { pollMs: 10, bootTimeoutMs: 20_000, commandTimeoutMs: 20_000, detachTimeoutMs: 5_000, livePricing: false } }),
+        hetznerKind({ endpoint: hzFake.url, allowPrivate: ["127.0.0.1/32"], tuning: { pollMs: 10, bootTimeoutMs: 20_000, commandTimeoutMs: 20_000, detachTimeoutMs: 5_000, listCacheMs: 0, sshBin: hzFake.sshBin, stateDir: join(dir, "hz"), livePricing: false } }),
       ],
       policy,
       templates,
@@ -1123,6 +1187,7 @@ beforeAll(async () => {
   await userCluster();
   awsFake = await startFakeAws({ accessKeyId: LEAK_SECRETS.awsAccessKeyId, secretAccessKey: LEAK_SECRETS.awsSecretAccessKey });
   kmsFake = await startFakeKms({ accessKeyId: LEAK_SECRETS.awsAccessKeyId, secretAccessKey: LEAK_SECRETS.awsSecretAccessKey });
+  hzFake = await startFakeHcloud({ token: HETZNER_TOKEN });
   // The IdP knows the person by their own name, email and preferred user name.
   idp = await startFakeIdp({ clientId: "hangar-console", clientSecret: OIDC_CLIENT_SECRET, cliClientId: "hangar-cli", person: { sub: `${username}-subject`, preferred_username: username, email, email_verified: true, name: displayName } });
   const db = testDb();
@@ -1327,6 +1392,7 @@ beforeAll(async () => {
   await broker.broker.recover();
   await phaseStorage();
   await phaseAws();
+  await phaseHetzner();
   await broker.broker.metrics.refresh();
   metricsText = await (await fetch(`${broker.metricsUrl}/metrics`)).text();
 
@@ -1547,6 +1613,7 @@ afterAll(async () => {
   s3Server.close();
   await awsFake?.close();
   await kmsFake?.close();
+  await hzFake?.close();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -1748,6 +1815,24 @@ describe("leak test: secrets and personal data", () => {
     expect(awsFake.webIdentityCalls.map((c) => c.result)).toContain("AccessDenied");
     expect(kmsFake.calls).toContain("kms:Sign ok");
     expect(kmsFake.calls).toContain("kms:Sign AccessDeniedException");
+    // Phase 6c: Hetzner.
+    expect(responses["hz-kinds"]).toMatch(/^200 .*"kind":"hetzner"/);
+    expect(responses["hz-test-refused"]).toMatch(/^200 .*"ok":false.*Hetzner refused the token \(unauthorized\)/);
+    expect(responses["hz-test"]).toMatch(/^200 .*"ok":true/);
+    expect(responses["hz-provider"]).toMatch(/^201/);
+    expect(responses["hz-env-ready"]).toMatch(/^200 .*"state":"ready"/);
+    expect(responses["hz-env-paused"]).toMatch(/^200 .*"state":"paused"/);
+    expect(responses["hz-env-resume-failed"]).toMatch(/^200 .*"state":"failed"/);
+    expect(responses["hz-fail-env-failed"]).toMatch(/^200 .*"state":"failed".*no capacity/);
+    expect(responses["hz-readonly-env"]).toMatch(/^503.*refused a change: the provider.s API key is read-only/);
+    expect(responses["hz-env-resume-failed"]).toMatch(/^200 .*"state":"failed".*failed \(exit 1\)/);
+    expect(responses["hz-provider-delete"]).toMatch(/^200/);
+    // Hetzner's own text never comes back (the fake's says "fake hetzner says"), and no answer carries its secrets.
+    for (const [name, text] of Object.entries(responses)) {
+      expect(text, name).not.toContain("fake hetzner says");
+      expect(text, name).not.toContain(HETZNER_TOKEN);
+      expect(text, name).not.toContain(HETZNER_S3_SECRET);
+    }
     // No answer, not even to the person whose provider it is, carries a token.
     for (const call of awsFake.webIdentityCalls) for (const [name, text] of Object.entries(responses)) expect(text, name).not.toContain(call.token.split(".")[2]);
     expect(responses["store-upload"]).toMatch(/^201 .*"store":"bucket:/);
@@ -1850,7 +1935,7 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["cost-spec-check-euro"]).toContain('"unpriced":"priced in EUR; policy is USD"');
     expect(responses["cost-create-euro"]).toContain('"unpriced":"priced in EUR; policy is USD"');
     // Said once, with which kind of source and the shared provider's name: nothing of the spec or the request.
-    const warned = brokerLogger.lines.filter((line) => line.includes("prices in another currency than policy's")).map((line) => JSON.parse(line) as Record<string, unknown>);
+    const warned = brokerLogger.lines.filter((line) => line.includes("prices in another currency than policy's")).map((line) => JSON.parse(line) as Record<string, unknown>).filter((line) => line.provider !== "user");
     expect(warned).toHaveLength(1);
     expect(Object.keys(warned[0]!).sort()).toEqual(["level", "msg", "provider", "request_id", "service", "source", "span_id", "time", "trace_id", "user_id", "version"]);
     expect(warned[0]).toMatchObject({ level: "warn", provider: "leaky", source: "bundled" });

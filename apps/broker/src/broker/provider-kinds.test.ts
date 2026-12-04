@@ -23,7 +23,7 @@ describe("provider kinds as data", () => {
     const kinds = await t.alice<{ items: ProviderKindView[] }>("GET", "/v1/provider-kinds");
     expect(kinds.status).toBe(200);
     const items = ProviderKindList.parse(kinds.body).items;
-    expect(items.map((k) => k.kind)).toEqual(["kubernetes", "openshift", "aws", "sandbox"]);
+    expect(items.map((k) => k.kind)).toEqual(["kubernetes", "openshift", "aws", "hetzner", "sandbox"]);
     const kube = items[0]!;
     // The permission list the probe checks is the one the console shows (and the Helm chart and module grant).
     expect(kube.permissions.map((p) => p.name)).toEqual(PERMISSIONS.map((p) => p.name));
@@ -77,7 +77,7 @@ describe("provider kinds as data", () => {
     const bad = await t.alice("POST", "/v1/providers", { ...input, region: "Lab 1" });
     expect([bad.status, bad.body.error?.code, bad.body.error?.path]).toEqual([400, "invalid_spec", "region"]);
     const unknown = await t.alice("POST", "/v1/providers", { ...input, kind: "nomad" });
-    expect([unknown.status, unknown.body.error?.path, unknown.body.error?.message]).toEqual([400, "kind", "this broker has no provider kind nomad; it offers kubernetes, openshift, aws, sandbox"]);
+    expect([unknown.status, unknown.body.error?.path, unknown.body.error?.message]).toEqual([400, "kind", "this broker has no provider kind nomad; it offers kubernetes, openshift, aws, hetzner, sandbox"]);
 
     const created = await t.alice<ProviderView>("POST", "/v1/providers", input);
     expect(created.status).toBe(201);

@@ -157,6 +157,17 @@ const UserProviders = z.strictObject({
       endpoints: z.record(z.string(), z.url()).default({}),
     })
     .default({ accessKeyIdEnv: "HANGAR_AWS_ACCESS_KEY_ID", secretAccessKeyEnv: "HANGAR_AWS_SECRET_ACCESS_KEY", sessionTokenEnv: "HANGAR_AWS_SESSION_TOKEN", allowPrivate: [], endpoints: {} }),
+  /** The `hetzner` kind (next.md section 9, "Hetzner Cloud"). */
+  hetzner: z
+    .strictObject({
+      /** The Hetzner Cloud API (a proxy's, or a test's). */
+      endpoint: z.url().default("https://api.hetzner.cloud/v1"),
+      /** Non-public addresses its calls may reach, as CIDRs; every other private address is refused. */
+      allowPrivate: z.array(z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8")).default([]),
+      /** The `ssh` client the broker reaches servers with (it must be installed where the broker runs). */
+      sshBin: z.string().default("ssh"),
+    })
+    .default({ endpoint: "https://api.hetzner.cloud/v1", allowPrivate: [], sshBin: "ssh" }),
 });
 
 const ForgeOAuth = z
@@ -503,6 +514,7 @@ export const BrokerConfig = z.strictObject({
     networkProfiles: {},
     brokerEgress: [],
     aws: { accessKeyIdEnv: "HANGAR_AWS_ACCESS_KEY_ID", secretAccessKeyEnv: "HANGAR_AWS_SECRET_ACCESS_KEY", sessionTokenEnv: "HANGAR_AWS_SESSION_TOKEN", allowPrivate: [], endpoints: {} },
+    hetzner: { endpoint: "https://api.hetzner.cloud/v1", allowPrivate: [], sshBin: "ssh" },
   }),
   /**
    * Where environment snapshots are stored when policy enables them (policy `snapshots`). The default is
