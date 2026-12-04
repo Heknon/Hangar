@@ -81,7 +81,7 @@ const wait = (client: ReturnType<typeof inProcessClient>, envId: string, state: 
 describe("hetzner provider on the fake Hetzner Cloud", () => {
   it("passes provider-kit conformance", async () => {
     const provider = providerFor(fake);
-    const results = await runConformance(inProcessClient(provider), { spec, runtimes, timeoutMs: 60_000, log: (l) => process.env.HANGAR_TEST_LOG && console.log(l) });
+    const results = await runConformance(inProcessClient(provider), { spec, runtimes, timeoutMs: 60_000, log: (l) => process.env.ISLET_TEST_LOG && console.log(l) });
     expect(results.filter((r) => !r.ok)).toEqual([]);
     expect(await leftovers(fake, provider)).toEqual(clean);
   }, 120_000);
@@ -312,9 +312,9 @@ describe("a delete is final, and races with it leave nothing", () => {
   }, 120_000);
 
   it("a shared provider's new API token (a rotation) still finds, lists and deletes what the old one made", async () => {
-    const base = { HANGAR_HETZNER_ALLOW_FROM: "127.0.0.1/32", HANGAR_HETZNER_BUNDLE_IMAGE: "b", HANGAR_HETZNER_KEY: KEY };
-    const before = configFromArgs(["status"], { ...base, HANGAR_HETZNER_API_TOKEN: "a".repeat(64) }).config.namePrefix!;
-    const after = configFromArgs(["status"], { ...base, HANGAR_HETZNER_API_TOKEN: "b".repeat(64) }).config.namePrefix!;
+    const base = { ISLET_HETZNER_ALLOW_FROM: "127.0.0.1/32", ISLET_HETZNER_BUNDLE_IMAGE: "b", ISLET_HETZNER_KEY: KEY };
+    const before = configFromArgs(["status"], { ...base, ISLET_HETZNER_API_TOKEN: "a".repeat(64) }).config.namePrefix!;
+    const after = configFromArgs(["status"], { ...base, ISLET_HETZNER_API_TOKEN: "b".repeat(64) }).config.namePrefix!;
     expect(after).toBe(before);
     const old = providerFor(fake, { namePrefix: before, stateDir: join(fake.root, "rotate-a") });
     const rotated = providerFor(fake, { namePrefix: after, stateDir: join(fake.root, "rotate-b") });

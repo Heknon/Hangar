@@ -19,7 +19,7 @@ function mapPlugin(readyPolls = 2) {
       zone.polls++;
       return { zoneId, state: zone.polls >= readyPolls ? "ready" : "provisioning" };
     },
-    zoneCredentials: () => ({ kind: "env", env: { HANGAR_VMS: "vm0" }, files: [{ path: "keys/vm0", content: "key", mode: 0o600 }] }),
+    zoneCredentials: () => ({ kind: "env", env: { ISLET_VMS: "vm0" }, files: [{ path: "keys/vm0", content: "key", mode: 0o600 }] }),
     zoneDelete: ({ zoneId }) => (zones.delete(zoneId), { state: "deleted", removed: [] }),
   });
 }

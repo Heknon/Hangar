@@ -47,7 +47,7 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", () => {
 
   it("passes conformance over the CLI transport", async () => {
     const bin = join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts");
-    const env = { ...process.env, HANGAR_DOCKER_BUNDLE_DIR: bundleDir, HANGAR_DOCKER_NAME_PREFIX: prefix };
+    const env = { ...process.env, ISLET_DOCKER_BUNDLE_DIR: bundleDir, ISLET_DOCKER_NAME_PREFIX: prefix };
     await expectConformant(cliClient([process.execPath, bin, "provider", "serve", "docker"], { env, timeoutMs: 120_000 }));
   });
 
@@ -82,7 +82,7 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", () => {
 
   it("reports bootstrap failures and unexpected exits as failed", async () => {
     const client = inProcessClient(dockerProvider({ bundleDir, namePrefix: prefix }, { logger }));
-    const failing = { ...spec, containerEnv: { HANGAR_FIXTURE_FAIL: "yes" } };
+    const failing = { ...spec, containerEnv: { ISLET_FIXTURE_FAIL: "yes" } };
     const { envId } = await client.call("create", request({ spec: failing }));
     const failed = await waitForState(client, envId, ["failed"], { timeoutMs: 30_000 });
     expect(failed).toMatchObject({ state: "failed", phase: "clone", message: expect.stringContaining("fixture asked to fail") });

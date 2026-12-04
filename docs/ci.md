@@ -10,7 +10,7 @@ Create a token that can create, run in and delete environments, and nothing else
 hangar token create ci --scope envs:create,envs:run,envs:delete --names 'ci-*' --expires 90d
 ```
 
-The token is printed once. Store it in your CI system's secrets as `HANGAR_TOKEN`, and your instance's URL as `HANGAR_URL`. With both set, the CLI uses them and reads no config file.
+The token is printed once. Store it in your CI system's secrets as `ISLET_TOKEN`, and your instance's URL as `ISLET_URL`. With both set, the CLI uses them and reads no config file.
 
 To pin CI to one template or provider, add `--template ci` or `--provider <name>`; the token then creates environments only from that template, or only on that provider.
 
@@ -48,16 +48,16 @@ jobs:
   test:
     runs-on: ubuntu-latest
     env:
-      HANGAR_URL: ${{ vars.HANGAR_URL }}
-      HANGAR_TOKEN: ${{ secrets.HANGAR_TOKEN }}
+      ISLET_URL: ${{ vars.ISLET_URL }}
+      ISLET_TOKEN: ${{ secrets.ISLET_TOKEN }}
       ENV_NAME: ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Install the Hangar CLI
         run: |
-          curl -fsSL "$HANGAR_CLI_URL" -o /usr/local/bin/hangar
+          curl -fsSL "$ISLET_CLI_URL" -o /usr/local/bin/hangar
           chmod +x /usr/local/bin/hangar
         env:
-          HANGAR_CLI_URL: ${{ vars.HANGAR_CLI_URL }}
+          ISLET_CLI_URL: ${{ vars.ISLET_CLI_URL }}
       - name: Create the environment
         run: hangar new "$ENV_NAME" --repo "${{ github.server_url }}/${{ github.repository }}" --ref "${{ github.sha }}" --template ci
       - name: Test
@@ -67,7 +67,7 @@ jobs:
         run: hangar delete "$ENV_NAME" --yes
 ```
 
-Hangar does not publish release binaries yet, so `HANGAR_CLI_URL` points at a copy of the `hangar-linux-x64` binary you built and host yourself, such as on an internal artifact server.
+Hangar does not publish release binaries yet, so `ISLET_CLI_URL` points at a copy of the `hangar-linux-x64` binary you built and host yourself, such as on an internal artifact server.
 
 ## GitLab CI
 
@@ -79,7 +79,7 @@ test:
     ENV_NAME: ci-$CI_PIPELINE_ID-$CI_JOB_ID
   before_script:
     - apt-get update && apt-get install -y curl
-    - curl -fsSL "$HANGAR_CLI_URL" -o /usr/local/bin/hangar && chmod +x /usr/local/bin/hangar
+    - curl -fsSL "$ISLET_CLI_URL" -o /usr/local/bin/hangar && chmod +x /usr/local/bin/hangar
   script:
     - hangar new "$ENV_NAME" --repo "$CI_PROJECT_URL" --ref "$CI_COMMIT_SHA" --template ci
     - hangar run "$ENV_NAME" --timeout 20m -- bun test
@@ -87,7 +87,7 @@ test:
     - hangar delete "$ENV_NAME" --yes
 ```
 
-Set `HANGAR_URL`, `HANGAR_TOKEN` and `HANGAR_CLI_URL` as CI/CD variables, with the token masked.
+Set `ISLET_URL`, `ISLET_TOKEN` and `ISLET_CLI_URL` as CI/CD variables, with the token masked.
 
 ## A template for CI
 

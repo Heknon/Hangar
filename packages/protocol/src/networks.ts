@@ -50,7 +50,7 @@ export type NetworkPath = z.infer<typeof NetworkPath>;
 
 /**
  * Where a member's peer names are: `hosts` (written to /etc/hosts, so every program resolves them) or `file`
- * (only in the file `HANGAR_PEERS` names and `hangar network hosts`, when the environment cannot write
+ * (only in the file `ISLET_PEERS` names and `hangar network hosts`, when the environment cannot write
  * /etc/hosts, as under OpenShift's restricted SCC). Absent until its control runtime has said.
  */
 export const PeerNames = z.enum(["hosts", "file"]);

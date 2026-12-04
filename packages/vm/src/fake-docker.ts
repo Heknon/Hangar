@@ -1,9 +1,9 @@
 /**
  * A docker CLI stand-in for a fake cloud's servers, when no Docker daemon is at hand: enough of create, start,
  * stop, rm, ps, inspect, exec and logs for the docker provider to drive an environment through every verb.
- * State is a JSON file in the server's state directory ($HANGAR_STATE); the fake cloud marks its containers
+ * State is a JSON file in the server's state directory ($ISLET_STATE); the fake cloud marks its containers
  * exited when it stops the server, and drops the file when it deletes it. The inputs written over
- * `exec -i ... cat > /run/hangar/inputs.json` land in $HANGAR_STATE/inputs/<container>.json, for tests to read.
+ * `exec -i ... cat > /run/hangar/inputs.json` land in $ISLET_STATE/inputs/<container>.json, for tests to read.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,7 +20,7 @@ interface Container {
   argv: string[];
 }
 
-const state = process.env.HANGAR_STATE!;
+const state = process.env.ISLET_STATE!;
 const file = join(state, "fake-docker.json");
 const lock = join(state, "fake-docker.lock");
 

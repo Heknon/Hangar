@@ -12,7 +12,7 @@ let t: Awaited<ReturnType<typeof testBroker>>;
 let receiver: Server;
 let url = "";
 let status = 204;
-const as = (token: string) => ({ env: { HANGAR_URL: t.url, HANGAR_TOKEN: token } });
+const as = (token: string) => ({ env: { ISLET_URL: t.url, ISLET_TOKEN: token } });
 
 beforeAll(async () => {
   receiver = createServer((req, res) => (req.resume(), req.on("end", () => res.writeHead(status).end())));

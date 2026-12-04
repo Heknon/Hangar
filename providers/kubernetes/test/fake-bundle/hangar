@@ -2,7 +2,7 @@
 # A stand-in for the real bundle: honors the inputs/bootstrap contract and serves HTTP on 8080.
 set -eu
 RUN=/run/hangar
-INPUTS="${HANGAR_INPUTS:-$RUN/inputs.json}"
+INPUTS="${ISLET_INPUTS:-$RUN/inputs.json}"
 report() {
   printf '{"state":"%s","step":"runtimes","log":[],"runtimes":[{"name":"t3-server","version":"0.0.0","kind":"ws","port":8080,"healthy":%s}],"updatedAt":"%s"}\n' \
     "$1" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$RUN/bootstrap.json.tmp"

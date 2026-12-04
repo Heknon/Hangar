@@ -100,7 +100,7 @@ The role's outputs are what the form asks for: `role_arn` and `instance_profile`
   key. It is stored encrypted, like every provider credential, and is only ever used to assume the role.
 - **The broker's own AWS identity.** This is offered where the operator gave the broker one: the variables
   `userProviders.aws.accessKeyIdEnv`, `secretAccessKeyEnv` and `sessionTokenEnv` name, which default to
-  `HANGAR_AWS_ACCESS_KEY_ID`, `HANGAR_AWS_SECRET_ACCESS_KEY` and `HANGAR_AWS_SESSION_TOKEN`. Set
+  `ISLET_AWS_ACCESS_KEY_ID`, `ISLET_AWS_SECRET_ACCESS_KEY` and `ISLET_AWS_SESSION_TOKEN`. Set
   `userProviders.aws.principalArn` too, so the setup steps name the principal to trust.
 
 IAM Identity Center (a device sign-in) is not offered. Its credentials last hours, and a person would have to
@@ -118,9 +118,9 @@ identitySigning:
   kms:
     keyArn: arn:aws:kms:eu-central-1:111122223333:key/0f1e2d3c-4b5a-6978-8091-a2b3c4d5e6f7
     # previousKeyArns: [arn:aws:kms:eu-central-1:111122223333:key/9a8b7c6d-5e4f-3a2b-1c0d-e9f8a7b6c5d4]   # after a rotation
-    # accessKeyIdEnv: HANGAR_KMS_ACCESS_KEY_ID          # the broker's credentials for KMS (defaults shown)
-    # secretAccessKeyEnv: HANGAR_KMS_SECRET_ACCESS_KEY
-    # sessionTokenEnv: HANGAR_KMS_SESSION_TOKEN
+    # accessKeyIdEnv: ISLET_KMS_ACCESS_KEY_ID          # the broker's credentials for KMS (defaults shown)
+    # secretAccessKeyEnv: ISLET_KMS_SECRET_ACCESS_KEY
+    # sessionTokenEnv: ISLET_KMS_SESSION_TOKEN
     # endpoint: https://vpce-...kms.eu-central-1.vpce.amazonaws.com   # a VPC endpoint
     # allowPrivate: [10.0.0.0/8]                                       # its private address, for the outbound guard
 ```
@@ -298,20 +298,20 @@ providers:
           "--bundle-image", "ghcr.io/heknon/hangar-bundle:..."]
 ```
 
-Each flag has a `HANGAR_AWS_*` variable as well: `HANGAR_AWS_REGION`, `HANGAR_AWS_ROLE_ARN`,
-`HANGAR_AWS_EXTERNAL_ID`, `HANGAR_AWS_SUBNETS`, `HANGAR_AWS_SECURITY_GROUPS`, `HANGAR_AWS_CAPACITY`,
-`HANGAR_AWS_ADDRESS`, `HANGAR_AWS_IMAGE_ID`, `HANGAR_AWS_NAME_PREFIX`, `HANGAR_AWS_BUNDLE_IMAGE`,
-`HANGAR_AWS_DISK_GB` and `HANGAR_AWS_TAG_KEY`.
+Each flag has a `ISLET_AWS_*` variable as well: `ISLET_AWS_REGION`, `ISLET_AWS_ROLE_ARN`,
+`ISLET_AWS_EXTERNAL_ID`, `ISLET_AWS_SUBNETS`, `ISLET_AWS_SECURITY_GROUPS`, `ISLET_AWS_CAPACITY`,
+`ISLET_AWS_ADDRESS`, `ISLET_AWS_IMAGE_ID`, `ISLET_AWS_NAME_PREFIX`, `ISLET_AWS_BUNDLE_IMAGE`,
+`ISLET_AWS_DISK_GB` and `ISLET_AWS_TAG_KEY`.
 
-`HANGAR_AWS_TAG_KEY` is required (16 characters or more): it keys the HMAC in the `hangar-owner` and
+`ISLET_AWS_TAG_KEY` is required (16 characters or more): it keys the HMAC in the `hangar-owner` and
 `hangar-template` tags, and without it they would be an unkeyed hash anyone could match to a user id. Keep
 it stable; a new key changes the tags of environments made after it. The name prefix defaults to one
 derived from the region, the role and the External ID, so two providers in one account never share it.
 
 Over the CLI transport, create, resume, pause and delete run in a detached worker (the same command with
-`HANGAR_AWS_WORKER=1`): the command relays the worker's first answer and exits, and the worker finishes the
+`ISLET_AWS_WORKER=1`): the command relays the worker's first answer and exits, and the worker finishes the
 work, so the client's ten-minute limit never kills a verb half way. The workers log to
-`$XDG_STATE_HOME/hangar/provider-aws.log` (else `~/.local/state/hangar/provider-aws.log`): the directory is
+`$XDG_STATE_HOME/hangar/provider-aws.log` (else `~/.local/state/islet/provider-aws.log`): the directory is
 the user's own (0700), and the file is opened without following a link and only if the user owns it.
 
 The base credentials come only from the standard `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
@@ -341,7 +341,7 @@ provider over HTTP instead.
 - `apps/broker/src/broker/aws-kind.test.ts` runs the kind through the broker's API, keyless included (with the
   issuer's key in a fake KMS); `identity-kms.test.ts` checks the KMS signer.
 - `real-aws.e2e.test.ts` runs against a real account. It is opt-in and never part of `bun run check`. It
-  needs `HANGAR_AWS_E2E=1` plus `HANGAR_AWS_E2E_REGION`, `HANGAR_AWS_E2E_ROLE_ARN`,
-  `HANGAR_AWS_E2E_EXTERNAL_ID`, `HANGAR_AWS_E2E_BUNDLE_IMAGE` and the standard AWS credential variables.
-  `HANGAR_AWS_E2E_INSTANCE_PROFILE`, `HANGAR_AWS_E2E_SUBNETS` and `HANGAR_AWS_E2E_SECURITY_GROUPS` are
+  needs `ISLET_AWS_E2E=1` plus `ISLET_AWS_E2E_REGION`, `ISLET_AWS_E2E_ROLE_ARN`,
+  `ISLET_AWS_E2E_EXTERNAL_ID`, `ISLET_AWS_E2E_BUNDLE_IMAGE` and the standard AWS credential variables.
+  `ISLET_AWS_E2E_INSTANCE_PROFILE`, `ISLET_AWS_E2E_SUBNETS` and `ISLET_AWS_E2E_SECURITY_GROUPS` are
   optional. Without the required ones it is skipped and says why. It launches and deletes real instances, which costs money.

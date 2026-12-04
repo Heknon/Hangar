@@ -89,7 +89,7 @@ afterAll(async () => {
   await broker.close();
 });
 
-const cliEnv = () => ({ ...process.env, HANGAR_URL: broker.url, HANGAR_TOKEN: TOKENS.alice, HOME: dir, HANGAR_CONFIG: join(dir, "config.json") });
+const cliEnv = () => ({ ...process.env, ISLET_URL: broker.url, ISLET_TOKEN: TOKENS.alice, HOME: dir, ISLET_CONFIG: join(dir, "config.json") });
 
 /** The CLI as a process of its own, with pipes. */
 function hangar(args: string[], options: { stdin?: string; signalAfterMs?: number; env?: Record<string, string> } = {}) {
@@ -288,7 +288,7 @@ describe("hangar ssh", () => {
     const config = join(dir, "old-config.json");
     writeFileSync(config, JSON.stringify({ current: "work", instances: { work: { url: broker.url, token: TOKENS.alice } } }));
     const result = await new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
-      const env = { ...process.env, HOME: dir, HANGAR_CONFIG: config };
+      const env = { ...process.env, HOME: dir, ISLET_CONFIG: config };
       const child = spawn(process.execPath, [BIN, "--server", "work", "ssh", envId, "--stdio", "--port", String(echoPort)], { env, stdio: ["pipe", "pipe", "pipe"] });
       let out = "";
       let err = "";
@@ -355,13 +355,13 @@ describe("hangar ssh", () => {
     expect(setup.code).toBe(1);
     expect(setup.err).toContain("answered with a user name that is not one");
     expect(readFileSync(config, "utf8")).toBe("Host other\n  User someone\n");
-    const interactive = await hangar(["ssh", "evil-env", "--", "true"], { env: { HANGAR_SSH: fakeSsh } });
+    const interactive = await hangar(["ssh", "evil-env", "--", "true"], { env: { ISLET_SSH: fakeSsh } });
     expect(interactive.code).toBe(1);
     expect(existsSync(argvFile)).toBe(false);
     expect(existsSync(marker)).toBe(false);
 
     // An honest environment: the user is an option of its own and the host comes after --.
-    const honest = await hangar(["ssh", envName, "--", "echo", "hi"], { env: { HANGAR_SSH: fakeSsh } });
+    const honest = await hangar(["ssh", envName, "--", "echo", "hi"], { env: { ISLET_SSH: fakeSsh } });
     expect(honest.code).toBe(0);
     const argv = readFileSync(argvFile, "utf8").trim().split("\n");
     const at = argv.indexOf("--");

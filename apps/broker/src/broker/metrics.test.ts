@@ -105,7 +105,7 @@ describe("GET /metrics", () => {
 
   it("asks for the bearer token named by telemetry.metrics.tokenEnv when it is set", async () => {
     const token = "metrics-token-0123456789";
-    const t = await testBroker({ env: { HANGAR_METRICS_TOKEN: token }, config: { telemetry: { metrics: { listen: { host: "127.0.0.1", port: 0 }, tokenEnv: "HANGAR_METRICS_TOKEN" } } } });
+    const t = await testBroker({ env: { ISLET_METRICS_TOKEN: token }, config: { telemetry: { metrics: { listen: { host: "127.0.0.1", port: 0 }, tokenEnv: "ISLET_METRICS_TOKEN" } } } });
     try {
       expect((await fetch(`${t.metricsUrl}/metrics`)).status).toBe(401);
       expect((await fetch(`${t.metricsUrl}/metrics`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(200);

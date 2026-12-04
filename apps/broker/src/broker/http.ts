@@ -498,7 +498,7 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
 const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "currency", "gateways", "gateway", "self", "telemetry-key", "check", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links", "networks", "network-ports", "network", "paths", "identity-token", "openid-configuration", "identity-jwks.json", "cost", "costs", "budgets", "user", "org", "template", "billing", "invoices", "subscriptions", "webhooks", "deliveries"]));
 
 /** Ids Hangar gave (environments, snapshots, zones, networks, webhooks and their deliveries): never something a user chose, and what errors name. */
-const HANGAR_ID = /^(env|snap|z|net|wh|whd)-[a-z0-9-]+$/;
+const ISLET_ID = /^(env|snap|z|net|wh|whd)-[a-z0-9-]+$/;
 
 /**
  * The names a user chose in a path (a template, a provider, a credential, an environment), decoded; they
@@ -510,7 +510,7 @@ export function pathNames(path: string): string[] {
   return segments
     // An id only where the route puts ids (after environments, snapshots, zones): a template or provider
     // named like one before that was refused is still a name.
-    .filter((segment, i) => segment && !ROUTE_WORDS.has(segment) && !(HANGAR_ID.test(segment) && ID_ROUTES.has(segments[i - 1] ?? "")) && !((segments[i - 1] === "ports" || segments[i - 1] === "network-ports") && /^[0-9]+$/.test(segment)))
+    .filter((segment, i) => segment && !ROUTE_WORDS.has(segment) && !(ISLET_ID.test(segment) && ID_ROUTES.has(segments[i - 1] ?? "")) && !((segments[i - 1] === "ports" || segments[i - 1] === "network-ports") && /^[0-9]+$/.test(segment)))
     .flatMap((segment) => {
       try {
         const decoded = decodeURIComponent(segment);

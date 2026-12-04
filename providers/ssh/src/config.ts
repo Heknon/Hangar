@@ -100,16 +100,16 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
     },
   });
   const pick = (flag: string | undefined, name: string) => flag ?? (env[name] || undefined);
-  const file = pick(values.config, "HANGAR_SSH_CONFIG");
+  const file = pick(values.config, "ISLET_SSH_CONFIG");
   const serve = values.serve === undefined ? undefined : Number(values.serve);
   const overrides = {
-    hosts: json("hosts", pick(values.hosts, "HANGAR_SSH_HOSTS")),
-    bundleDir: pick(values["bundle-dir"], "HANGAR_SSH_BUNDLE_DIR"),
-    bundleImage: pick(values["bundle-image"], "HANGAR_SSH_BUNDLE_IMAGE"),
-    knownHostsFile: pick(values["known-hosts"], "HANGAR_SSH_KNOWN_HOSTS"),
-    caKey: pick(values["ca-key"], "HANGAR_SSH_CA_KEY"),
-    controlDir: pick(values["control-dir"], "HANGAR_SSH_CONTROL_DIR"),
-    namePrefix: pick(values["name-prefix"], "HANGAR_SSH_NAME_PREFIX"),
+    hosts: json("hosts", pick(values.hosts, "ISLET_SSH_HOSTS")),
+    bundleDir: pick(values["bundle-dir"], "ISLET_SSH_BUNDLE_DIR"),
+    bundleImage: pick(values["bundle-image"], "ISLET_SSH_BUNDLE_IMAGE"),
+    knownHostsFile: pick(values["known-hosts"], "ISLET_SSH_KNOWN_HOSTS"),
+    caKey: pick(values["ca-key"], "ISLET_SSH_CA_KEY"),
+    controlDir: pick(values["control-dir"], "ISLET_SSH_CONTROL_DIR"),
+    namePrefix: pick(values["name-prefix"], "ISLET_SSH_NAME_PREFIX"),
     ...(serve === undefined ? {} : { background: true }),
   };
   const config = parseConfig({
@@ -119,6 +119,6 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
   return {
     config,
     positionals,
-    serve: serve === undefined ? undefined : { port: serve, host: values.host ?? "127.0.0.1", token: pick(values.token, "HANGAR_SSH_TOKEN") },
+    serve: serve === undefined ? undefined : { port: serve, host: values.host ?? "127.0.0.1", token: pick(values.token, "ISLET_SSH_TOKEN") },
   };
 }

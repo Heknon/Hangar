@@ -217,7 +217,7 @@ async function templatePublish(argv: string[], ctx: Ctx): Promise<number> {
 
 const initUsage = `usage: hangar init [--image <image>] [--user <name>] [-y]
 
-Write .hangar/devcontainer.json for the repository you are in, asking a few
+Write .islet/devcontainer.json for the repository you are in, asking a few
 questions. hangar new --repo then uses it, as does every environment made
 for this repository once you commit it.
 
@@ -245,14 +245,14 @@ async function initCommand(argv: string[], ctx: Ctx): Promise<number> {
   const spec = { name: root.split("/").at(-1), image, remoteUser: user };
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(spec, null, 2)}\n`);
-  ctx.out(values.json ? json(spec) : `wrote ${path}\n${next("hangar spec --file .hangar/devcontainer.json, to check it", "hangar new <name> --file .hangar/devcontainer.json")}`);
+  ctx.out(values.json ? json(spec) : `wrote ${path}\n${next("hangar spec --file .islet/devcontainer.json, to check it", "hangar new <name> --file .islet/devcontainer.json")}`);
   return 0;
 }
 
 export const projectGroups = { template: "what environments start from" };
 
 export const projectCommands: Command[] = [
-  { path: ["init"], section: "Project", summary: "write .hangar/devcontainer.json for this repository", usage: initUsage, run: initCommand },
+  { path: ["init"], section: "Project", summary: "write .islet/devcontainer.json for this repository", usage: initUsage, run: initCommand },
   { path: ["spec"], section: "Project", summary: "resolve a spec; which providers can run it", usage: specUsage, run: specCommand },
   { path: ["template", "list"], section: "Project", summary: "the templates you can use", usage: templateListUsage, run: templateList },
   { path: ["template", "show"], args: "<name>", section: "Project", summary: "print a template", usage: templateShowUsage, run: templateShow },

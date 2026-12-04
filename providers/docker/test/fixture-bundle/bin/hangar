@@ -12,7 +12,7 @@ while [ ! -s "$R/inputs.json" ]; do sleep 0.1 & wait $!; done
 report running secrets
 inputs=$(cat "$R/inputs.json")
 ws=$(printf '%s' "$inputs" | sed -n 's/.*"workspaceFolder":"\([^"]*\)".*/\1/p')
-if [ "${HANGAR_FIXTURE_FAIL:-}" = yes ]; then report failed clone "fixture asked to fail"; while :; do sleep 1 & wait $!; done; fi
+if [ "${ISLET_FIXTURE_FAIL:-}" = yes ]; then report failed clone "fixture asked to fail"; while :; do sleep 1 & wait $!; done; fi
 mkdir -p "$R/secrets" && printf '%s' "$inputs" > "$R/secrets/inputs" && chmod 400 "$R/secrets/inputs"
 printf '{"envId":"redacted"}\n' > "$R/inputs.json"
 report running workspace

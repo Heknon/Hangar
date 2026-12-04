@@ -18,7 +18,7 @@ import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTempl
 
 /**
  * Environment networks, workload identity and move (next.md section 19) on real providers, with the real bundle:
- * the broker and the gateway on this machine, where containers and pods reach them (HANGAR_E2E_HOST_IP, default
+ * the broker and the gateway on this machine, where containers and pods reach them (ISLET_E2E_HOST_IP, default
  * 192.0.2.2), and each environment's control runtime carrying its peers' connections, as uid 1000.
  *
  * On Docker (whenever Docker runs): two providers that name the daemon's bridge as their private network, and one
@@ -28,21 +28,21 @@ import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTempl
  *
  * Docker and Kubernetes (restricted) together, on a real cluster with a bundle image and a user image of this
  * branch imported:
- *   HANGAR_K8S_REAL_KUBECONFIG=/etc/rancher/k3s/k3s.yaml HANGAR_K8S_REAL_NAMESPACE=<ns> \
- *   HANGAR_TEST_BUNDLE_IMAGE=hangar-bundle:<tag> HANGAR_TEST_USER_IMAGE=<user image> \
+ *   ISLET_K8S_REAL_KUBECONFIG=/etc/rancher/k3s/k3s.yaml ISLET_K8S_REAL_NAMESPACE=<ns> \
+ *   ISLET_TEST_BUNDLE_IMAGE=hangar-bundle:<tag> ISLET_TEST_USER_IMAGE=<user image> \
  *   bun test --timeout 1200000 test/networks.e2e.test.ts
- * A Docker and a Kubernetes environment in one network reach each other by name (the pod through HANGAR_PEERS:
+ * A Docker and a Kubernetes environment in one network reach each other by name (the pod through ISLET_PEERS:
  * a restricted pod cannot write /etc/hosts), then the Docker one moves to Kubernetes and keeps its envId, its
  * shares, its network and its kept files, and reaches its peer again, now directly inside the cluster.
  */
 
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
-const kubeconfig = process.env.HANGAR_K8S_REAL_KUBECONFIG;
-const namespace = process.env.HANGAR_K8S_REAL_NAMESPACE ?? "hangar-test";
-const hostIp = process.env.HANGAR_E2E_HOST_IP ?? "192.0.2.2";
+const kubeconfig = process.env.ISLET_K8S_REAL_KUBECONFIG;
+const namespace = process.env.ISLET_K8S_REAL_NAMESPACE ?? "hangar-test";
+const hostIp = process.env.ISLET_E2E_HOST_IP ?? "192.0.2.2";
 const prefix = `w6-4b-${randomBytes(3).toString("hex")}`;
 /** debian with a user dev, uid 1000 (kubernetes: import it into the cluster and name it here). */
-const IMAGE = process.env.HANGAR_TEST_USER_IMAGE ?? "hangar-w6-4b-user:dev";
+const IMAGE = process.env.ISLET_TEST_USER_IMAGE ?? "hangar-w6-4b-user:dev";
 const SPEC = { image: IMAGE, remoteUser: "dev", hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" }, customizations: { hangar: { state: ["~/notes"] } } };
 const PORT = 9000;
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
@@ -359,7 +359,7 @@ function kubernetesClient(): ProviderClient {
       config: {
         kubeconfig,
         namespace,
-        bundleImage: process.env.HANGAR_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev",
+        bundleImage: process.env.ISLET_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev",
         bundleImagePullPolicy: "IfNotPresent",
         imagePullPolicy: "IfNotPresent",
         networkProfiles: { e2e: { egress: ["0.0.0.0/0"] } },
@@ -430,7 +430,7 @@ describe.skipIf(!dockerOk || !kubeconfig)("environment networks across docker an
     await serve(webSh);
     await serve(dbSh);
 
-    // The docker environment by /etc/hosts; the restricted pod cannot write it, so by HANGAR_PEERS (hangar network hosts).
+    // The docker environment by /etc/hosts; the restricted pod cannot write it, so by ISLET_PEERS (hangar network hosts).
     const lookup = (sh: Shell, name: string) => until(`${name}'s address`, async () => (await sh(`/opt/hangar/bin/hangar network hosts | awk '$2 == "${name}" { print $1 }'`)).out.trim() || undefined, 90_000);
     expect(await until("db's name in web", async () => (await webSh("getent hosts db.mix.hangar")).out.trim() || undefined, 90_000)).toMatch(/^127\.77\./);
     expect((await dbSh("id -u")).out.trim()).toBe("1000");

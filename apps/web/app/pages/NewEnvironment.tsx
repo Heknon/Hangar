@@ -378,7 +378,7 @@ function CreateForm({ initialTemplate, onCancel, onCreated }: { initialTemplate?
         </div>
         <Checkbox
           label="Use the repo's own config"
-          hint={<>Merge <code>.hangar/devcontainer.json</code> (or <code>.devcontainer/</code>) from the repo over the template.</>}
+          hint={<>Merge <code>.islet/devcontainer.json</code> (or <code>.devcontainer/</code>) from the repo over the template.</>}
           checked={useRepoConfig}
           onChange={setUseRepoConfig}
           disabled={!repoUrl.trim()}

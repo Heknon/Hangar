@@ -23,7 +23,7 @@ import {
 } from "./manifest.ts";
 import { hexOf, isManifestType, pullArtifact, pushArtifact, walkGraph } from "./oci.ts";
 
-const tool = (ctx: Ctx, name: "docker" | "npm") => ctx.env[name === "docker" ? "HANGAR_DOCKER" : "HANGAR_NPM"] ?? name;
+const tool = (ctx: Ctx, name: "docker" | "npm") => ctx.env[name === "docker" ? "ISLET_DOCKER" : "ISLET_NPM"] ?? name;
 
 /** List a tar first and refuse anything but plain files and directories at relative paths, then extract it. */
 export async function safeExtract(tarPath: string, dir: string, allowed?: (path: string) => boolean): Promise<void> {

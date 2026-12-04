@@ -2,7 +2,7 @@
 
     from hangar_sdk import Hangar
 
-    hangar = Hangar("https://hangar.example.com", token=os.environ["HANGAR_TOKEN"])
+    hangar = Hangar("https://hangar.example.com", token=os.environ["ISLET_TOKEN"])
     env = hangar.environments.create({"name": "ci-42", "template": "default"})
     hangar.environments.wait_for(env["envId"], "ready")
     result = hangar.environments.run(env["envId"], ["make", "test"])

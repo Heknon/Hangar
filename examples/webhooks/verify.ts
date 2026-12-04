@@ -1,6 +1,6 @@
 // A Hangar webhook receiver in TypeScript (Bun or Node), with nothing but the standard library.
 //
-//   HANGAR_WEBHOOK_SECRET=whsec_... PORT=8000 bun examples/webhooks/verify.ts
+//   ISLET_WEBHOOK_SECRET=whsec_... PORT=8000 bun examples/webhooks/verify.ts
 //
 // Every delivery is signed: X-Hangar-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">, keyed with
 // the webhook's secret. Check it against the raw body before parsing, and refuse one older than five minutes (a
@@ -27,7 +27,7 @@ export function verify(secret: string, header: string | undefined, body: string,
 }
 
 if (import.meta.main) {
-  const secret = process.env.HANGAR_WEBHOOK_SECRET ?? "";
+  const secret = process.env.ISLET_WEBHOOK_SECRET ?? "";
   const server = createServer((req, res) => {
     let body = "";
     req.setEncoding("utf8");

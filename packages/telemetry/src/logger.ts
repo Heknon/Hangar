@@ -1,6 +1,6 @@
 import { currentContext } from "./context.ts";
 import { redactSecrets, safeString, scrubHomes, scrubText, telemetryFields } from "./redact.ts";
-import { activeIds, HANGAR_VERSION } from "./tracing.ts";
+import { activeIds, ISLET_VERSION } from "./tracing.ts";
 
 export type Level = "debug" | "info" | "warn" | "error";
 const LEVELS: Record<Level, number> = { debug: 10, info: 20, warn: 30, error: 40 };
@@ -21,7 +21,7 @@ export interface LoggerOptions {
   /** `hangar-broker`, `hangar-gateway`, `hangar-provider-<name>`, `hangar-bundle`. */
   service: string;
   version?: string;
-  /** Defaults to HANGAR_LOG_LEVEL, else `info`. */
+  /** Defaults to ISLET_LOG_LEVEL, else `info`. */
   level?: Level;
   /** Where each line goes; defaults to stderr. */
   write?: (line: string) => void;
@@ -50,7 +50,7 @@ function errorFields(error: unknown): Fields {
  * `dropped` at debug level), so a line cannot carry personal data by accident.
  */
 export function createLogger(options: LoggerOptions): Logger {
-  const threshold = LEVELS[options.level ?? (isLevel(process.env.HANGAR_LOG_LEVEL) ? process.env.HANGAR_LOG_LEVEL : "info")];
+  const threshold = LEVELS[options.level ?? (isLevel(process.env.ISLET_LOG_LEVEL) ? process.env.ISLET_LOG_LEVEL : "info")];
   const write = options.write ?? ((line: string) => process.stderr.write(`${line}\n`));
   const now = options.now ?? (() => new Date());
   const local = options.mode === "local";
@@ -73,7 +73,7 @@ export function createLogger(options: LoggerOptions): Logger {
             time: now().toISOString(),
             level,
             service: options.service,
-            version: options.version ?? HANGAR_VERSION,
+            version: options.version ?? ISLET_VERSION,
             // A fixed sentence by contract: secrets still go, but no word in it is a name someone chose.
             msg: scrubText(message, 512, { personal: false }),
             ...kept,

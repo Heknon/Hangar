@@ -137,18 +137,18 @@ export function parseConfig(value: unknown, source = "kubernetes provider config
   return parsed.data;
 }
 
-/** YAML or JSON file; `HANGAR_K8S_*` env vars fill in the common fields. */
+/** YAML or JSON file; `ISLET_K8S_*` env vars fill in the common fields. */
 export function loadConfig(path: string | undefined, env: NodeJS.ProcessEnv = process.env): KubernetesConfig {
   const file = path ? (parseYaml(readFileSync(path, "utf8")) as Record<string, unknown>) : {};
   const fromEnv = Object.fromEntries(
     (
       [
-        ["kubeconfig", env.HANGAR_K8S_KUBECONFIG],
-        ["context", env.HANGAR_K8S_CONTEXT],
-        ["namespace", env.HANGAR_K8S_NAMESPACE],
-        ["bundleImage", env.HANGAR_K8S_BUNDLE_IMAGE],
-        ["storageClass", env.HANGAR_K8S_STORAGE_CLASS],
-        ["directNetwork", env.HANGAR_K8S_DIRECT_NETWORK],
+        ["kubeconfig", env.ISLET_K8S_KUBECONFIG],
+        ["context", env.ISLET_K8S_CONTEXT],
+        ["namespace", env.ISLET_K8S_NAMESPACE],
+        ["bundleImage", env.ISLET_K8S_BUNDLE_IMAGE],
+        ["storageClass", env.ISLET_K8S_STORAGE_CLASS],
+        ["directNetwork", env.ISLET_K8S_DIRECT_NETWORK],
       ] as const
     ).filter(([, v]) => v),
   );

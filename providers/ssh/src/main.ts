@@ -7,7 +7,7 @@ export async function main(argv: string[]): Promise<void> {
   const { config, positionals, serve } = configFromArgs(argv);
   const provider = sshProvider(config);
   if (serve) {
-    if (!serve.token) throw new Error("--serve needs --token (or HANGAR_SSH_TOKEN)");
+    if (!serve.token) throw new Error("--serve needs --token (or ISLET_SSH_TOKEN)");
     await serveProvider(provider, serve.port, { token: serve.token }, serve.host);
     createLogger({ service: "hangar-provider-ssh" }).info("Listening", { url: `http://${serve.host}:${serve.port}` });
   } else {

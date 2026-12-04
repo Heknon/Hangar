@@ -134,7 +134,7 @@ describe.skipIf(!dockerOk)("the SDKs on docker", () => {
   it.skipIf(!python)("Python: the same, from its own process", async () => {
     const child = Bun.spawn([python!, "-B", "tests/e2e_docker.py"], {
       cwd: join(import.meta.dir, "../sdks/python"),
-      env: { ...process.env, HANGAR_URL: broker.url, HANGAR_TOKEN: TOKENS.alice, HANGAR_HOOK_URL: `${hookUrl}/py` },
+      env: { ...process.env, ISLET_URL: broker.url, ISLET_TOKEN: TOKENS.alice, ISLET_HOOK_URL: `${hookUrl}/py` },
       stdout: "pipe",
       stderr: "pipe",
     });

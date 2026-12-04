@@ -13,7 +13,7 @@ function bundle(platforms = [machine]) {
   const home = mkdtempSync(join(tmpdir(), "hangar-launcher-"));
   mkdirSync(join(home, "lib"));
   writeFileSync(join(home, "lib", "hangar"), LAUNCHER, { mode: 0o755 });
-  const names = [...RUNTIME_VARIABLES, ...RUNTIME_VARIABLES.map((name) => `HANGAR_IMAGE_${name}`)];
+  const names = [...RUNTIME_VARIABLES, ...RUNTIME_VARIABLES.map((name) => `ISLET_IMAGE_${name}`)];
   for (const platform of platforms) {
     mkdirSync(join(home, "platform", platform), { recursive: true });
     writeFileSync(join(home, "platform", platform, "hangar"), `#!/bin/sh\n${names.map((name) => `echo "${name}=\${${name}-unset}"`).join("\n")}\necho "args=$*"\n`);
@@ -32,13 +32,13 @@ describe.skipIf(process.platform !== "linux")("lib/hangar", () => {
       "BUN_OPTIONS=unset",
       "BUN_BE_BUN=unset",
       "NODE_OPTIONS=unset",
-      "HANGAR_IMAGE_BUN_OPTIONS=--preload /image/preload.ts",
-      "HANGAR_IMAGE_BUN_BE_BUN=1",
-      "HANGAR_IMAGE_NODE_OPTIONS=--max-old-space-size=512",
+      "ISLET_IMAGE_BUN_OPTIONS=--preload /image/preload.ts",
+      "ISLET_IMAGE_BUN_BE_BUN=1",
+      "ISLET_IMAGE_NODE_OPTIONS=--max-old-space-size=512",
       "args=zone help",
     ]);
     // An unset variable stays unset, and an empty one empty.
-    expect(run(bundle(), { BUN_OPTIONS: "" }).stdout).toContain("HANGAR_IMAGE_BUN_OPTIONS=\nHANGAR_IMAGE_BUN_BE_BUN=unset");
+    expect(run(bundle(), { BUN_OPTIONS: "" }).stdout).toContain("ISLET_IMAGE_BUN_OPTIONS=\nHANGAR_IMAGE_BUN_BE_BUN=unset");
   });
 
   it("says which programs the bundle has when none is for this machine", () => {
@@ -49,9 +49,9 @@ describe.skipIf(process.platform !== "linux")("lib/hangar", () => {
   });
 
   it("puts the image's variables back for what the program starts", () => {
-    // Only the moved ones: HANGAR_IMAGE_PATH is the image's own variable, and PATH stays.
-    const env: NodeJS.ProcessEnv = { HANGAR_IMAGE_BUN_OPTIONS: "--smol", HANGAR_IMAGE_NODE_OPTIONS: "", HANGAR_IMAGE_PATH: "/evil", HANGAR_IMAGE_TAG: "v1", PATH: "/bin" };
+    // Only the moved ones: ISLET_IMAGE_PATH is the image's own variable, and PATH stays.
+    const env: NodeJS.ProcessEnv = { ISLET_IMAGE_BUN_OPTIONS: "--smol", ISLET_IMAGE_NODE_OPTIONS: "", ISLET_IMAGE_PATH: "/evil", ISLET_IMAGE_TAG: "v1", PATH: "/bin" };
     restoreImageEnv(env);
-    expect(env).toEqual({ BUN_OPTIONS: "--smol", NODE_OPTIONS: "", HANGAR_IMAGE_PATH: "/evil", HANGAR_IMAGE_TAG: "v1", PATH: "/bin" });
+    expect(env).toEqual({ BUN_OPTIONS: "--smol", NODE_OPTIONS: "", ISLET_IMAGE_PATH: "/evil", ISLET_IMAGE_TAG: "v1", PATH: "/bin" });
   });
 });

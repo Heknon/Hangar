@@ -327,7 +327,7 @@ async function renameCommand(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { json: { type: "boolean" } }, renameUsage);
   const api = environments(clientFor(ctx));
   // One argument is the new name: of this environment inside one, else of one picked at a terminal.
-  if (rest.length === 1 && ctx.env.HANGAR_ENV_ID) rest.unshift(ctx.env.HANGAR_ENV_ID);
+  if (rest.length === 1 && ctx.env.ISLET_ENV_ID) rest.unshift(ctx.env.ISLET_ENV_ID);
   else if (rest.length === 1 && interactive(ctx)) rest.unshift(await envArg(ctx, undefined, renameUsage, api));
   else if (rest.length === 0 && interactive(ctx)) {
     rest.push(await envArg(ctx, undefined, renameUsage, api));

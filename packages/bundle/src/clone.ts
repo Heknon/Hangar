@@ -19,8 +19,8 @@ export interface CloneOptions extends Identity {
 
 export const ASKPASS = `#!/bin/sh
 case "$1" in
-  Username*) printf '%s\\n' "$HANGAR_GIT_USERNAME" ;;
-  *) cat "$HANGAR_GIT_SECRET_FILE" ;;
+  Username*) printf '%s\\n' "$ISLET_GIT_USERNAME" ;;
+  *) cat "$ISLET_GIT_SECRET_FILE" ;;
 esac
 `;
 
@@ -56,8 +56,8 @@ export async function cloneRepo(options: CloneOptions): Promise<"cloned" | "pres
     if (options.uid !== undefined) chownSync(askpass, options.uid, options.gid ?? options.uid);
     Object.assign(env, {
       GIT_ASKPASS: askpass,
-      HANGAR_GIT_USERNAME: options.credential.username,
-      HANGAR_GIT_SECRET_FILE: options.credential.secretFile,
+      ISLET_GIT_USERNAME: options.credential.username,
+      ISLET_GIT_SECRET_FILE: options.credential.secretFile,
     });
   }
   try {

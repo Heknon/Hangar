@@ -13,7 +13,7 @@ On each host:
 Then collect each host's SSH host key in one `known_hosts` file. The provider connects with `StrictHostKeyChecking=yes` against that file alone, so it never trusts a key on first use.
 
 ```sh
-ssh-keyscan -t ed25519 build-1.internal build-2.internal > /etc/hangar/ssh_known_hosts
+ssh-keyscan -t ed25519 build-1.internal build-2.internal > /etc/islet/ssh_known_hosts
 ```
 
 ## Configure it
@@ -21,11 +21,11 @@ ssh-keyscan -t ed25519 build-1.internal build-2.internal > /etc/hangar/ssh_known
 Write the provider's settings to a YAML file:
 
 ```yaml
-# /etc/hangar/ssh-provider.yaml
+# /etc/islet/ssh-provider.yaml
 hosts:
   - { name: b1, address: build-1.internal, user: hangar, publishHost: 10.0.4.11, maxEnvs: 8 }
   - { name: b2, address: build-2.internal, user: hangar, publishHost: 10.0.4.12, bin: docker }
-knownHostsFile: /etc/hangar/ssh_known_hosts
+knownHostsFile: /etc/islet/ssh_known_hosts
 bundleImage: registry.internal/hangar-bundle:0.1.0
 region: eu-de
 ```
@@ -50,15 +50,15 @@ Then add it to `broker.yaml`:
 # broker.yaml
 providers:
   build-hosts:
-    cli: ["hangar", "provider", "serve", "ssh", "--config", "/etc/hangar/ssh-provider.yaml"]
+    cli: ["hangar", "provider", "serve", "ssh", "--config", "/etc/islet/ssh-provider.yaml"]
 ```
 
-Flags and environment variables override the file: `--hosts` (`HANGAR_SSH_HOSTS`, as JSON), `--bundle-dir`, `--bundle-image`, `--known-hosts`, `--ca-key`, `--control-dir` and `--name-prefix`.
+Flags and environment variables override the file: `--hosts` (`ISLET_SSH_HOSTS`, as JSON), `--bundle-dir`, `--bundle-image`, `--known-hosts`, `--ca-key`, `--control-dir` and `--name-prefix`.
 
 ## Run it over HTTP
 
 ```sh
-hangar provider serve ssh --config /etc/hangar/ssh-provider.yaml --serve 7401 --token "$PROVIDER_TOKEN"
+hangar provider serve ssh --config /etc/islet/ssh-provider.yaml --serve 7401 --token "$PROVIDER_TOKEN"
 ```
 
 ## Limits

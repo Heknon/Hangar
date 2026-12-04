@@ -80,7 +80,7 @@ beforeAll(async () => {
     port: 0,
     hostname: "127.0.0.1",
     verify: assertionVerifier({ issuer: ISSUER, audience: ENV_ID, keys: [jwk] }),
-    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, PS1: "$ ", PORT: "7022", HANGAR_ACTIVITY_FILE: activityFile, HANGAR_ENV_NAME: "before" },
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, PS1: "$ ", PORT: "7022", ISLET_ACTIVITY_FILE: activityFile, ISLET_ENV_NAME: "before" },
     cwd: dir,
     shell: "/bin/sh",
     setsid: hasSetsid ? "setsid" : undefined,
@@ -602,7 +602,7 @@ describe("context", () => {
     const broker = await open({ type: "context", name: "after" }, await token({ control: "context" }));
     await broker.closed;
     expect(broker.exit?.code).toBe(0);
-    const seen = await open({ type: "run", argv: ["sh", "-c", "echo $HANGAR_ENV_NAME"] });
+    const seen = await open({ type: "run", argv: ["sh", "-c", "echo $ISLET_ENV_NAME"] });
     await seen.closed;
     expect(seen.stdout).toBe("after\n");
   });

@@ -9,7 +9,7 @@ export interface MainOptions {
   self?: string[];
 }
 
-/** `hangar provider serve devpod [--config file] <verb>`, or `--serve` for HTTP (HANGAR_PROVIDER_TOKEN). */
+/** `hangar provider serve devpod [--config file] <verb>`, or `--serve` for HTTP (ISLET_PROVIDER_TOKEN). */
 export async function main(argv: string[], options: MainOptions = {}): Promise<void> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -22,12 +22,12 @@ export async function main(argv: string[], options: MainOptions = {}): Promise<v
     },
   });
   const provider = devpodProvider({
-    config: loadConfig(values.config ?? process.env.HANGAR_DEVPOD_CONFIG),
+    config: loadConfig(values.config ?? process.env.ISLET_DEVPOD_CONFIG),
     ...(options.self ? { worker: [...options.self, "provider", "worker", "devpod"] } : {}),
   });
   if (values.serve) {
-    const token = process.env.HANGAR_PROVIDER_TOKEN;
-    if (!token) throw new Error("--serve needs HANGAR_PROVIDER_TOKEN");
+    const token = process.env.ISLET_PROVIDER_TOKEN;
+    if (!token) throw new Error("--serve needs ISLET_PROVIDER_TOKEN");
     const server = await serveProvider(provider, Number(values.port), { token }, values.host);
     createLogger({ service: "hangar-provider-devpod" }).info("Listening", { address: server.address() });
   } else {

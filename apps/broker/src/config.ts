@@ -101,7 +101,7 @@ const PasswordProviderConfig = z.strictObject({ kind: z.literal("password"), id:
 export const AuthProviderConfig = z.union([OidcProviderConfig, LdapProviderConfig, PasswordProviderConfig]);
 export type AuthProviderConfig = z.infer<typeof AuthProviderConfig>;
 
-/** Any combination of sign-in methods; at least one. HANGAR_AUTH_PROVIDERS (a JSON list) replaces `providers`. */
+/** Any combination of sign-in methods; at least one. ISLET_AUTH_PROVIDERS (a JSON list) replaces `providers`. */
 const Auth = z
   .strictObject({
     /** Static bearer tokens (CI, a bootstrap admin). */
@@ -144,9 +144,9 @@ const UserProviders = z.strictObject({
        * The broker's own AWS identity, which users may let assume their role instead of giving an access key
        * (`auth.method: broker`): the variables holding its keys. Unset variables: that method is refused.
        */
-      accessKeyIdEnv: z.string().default("HANGAR_AWS_ACCESS_KEY_ID"),
-      secretAccessKeyEnv: z.string().default("HANGAR_AWS_SECRET_ACCESS_KEY"),
-      sessionTokenEnv: z.string().default("HANGAR_AWS_SESSION_TOKEN"),
+      accessKeyIdEnv: z.string().default("ISLET_AWS_ACCESS_KEY_ID"),
+      secretAccessKeyEnv: z.string().default("ISLET_AWS_SECRET_ACCESS_KEY"),
+      sessionTokenEnv: z.string().default("ISLET_AWS_SESSION_TOKEN"),
       /** That identity's ARN, shown in the setup steps as the principal the role trusts. */
       principalArn: z.string().optional(),
       /** The CloudFormation template (deploy/cloudformation/hangar-aws) published to S3, for the setup's Quick-Create link. */
@@ -156,7 +156,7 @@ const UserProviders = z.strictObject({
       /** Service endpoints instead of AWS's public ones (VPC endpoints): `{ ec2: "https://vpce-...ec2.eu-central-1.vpce.amazonaws.com" }`. */
       endpoints: z.record(z.string(), z.url()).default({}),
     })
-    .default({ accessKeyIdEnv: "HANGAR_AWS_ACCESS_KEY_ID", secretAccessKeyEnv: "HANGAR_AWS_SECRET_ACCESS_KEY", sessionTokenEnv: "HANGAR_AWS_SESSION_TOKEN", allowPrivate: [], endpoints: {} }),
+    .default({ accessKeyIdEnv: "ISLET_AWS_ACCESS_KEY_ID", secretAccessKeyEnv: "ISLET_AWS_SECRET_ACCESS_KEY", sessionTokenEnv: "ISLET_AWS_SESSION_TOKEN", allowPrivate: [], endpoints: {} }),
   /** The `hetzner` kind (next.md section 9, "Hetzner Cloud"). */
   hetzner: z
     .strictObject({
@@ -388,9 +388,9 @@ export const BrokerConfig = z.strictObject({
   alsoListen: z.array(z.strictObject({ host: z.string(), port: z.number().int().min(0).optional() })).default([]),
   /** Audit log and, without encryptionKey, the generated encryption key. */
   dataDir: z.string(),
-  /** Postgres. HANGAR_DATABASE_URL takes precedence. */
+  /** Postgres. ISLET_DATABASE_URL takes precedence. */
   database: z.strictObject({ url: z.string().optional() }).default({}),
-  /** AES-256-GCM key for secrets at rest. HANGAR_ENCRYPTION_KEY takes precedence; without either, `dataDir/credentials.key`. */
+  /** AES-256-GCM key for secrets at rest. ISLET_ENCRYPTION_KEY takes precedence; without either, `dataDir/credentials.key`. */
   encryptionKey: Base64Key.optional(),
   auth: Auth,
   providers: z.record(z.string(), ProviderConfig).refine((p) => Object.keys(p).length > 0, "at least one provider is required"),
@@ -413,7 +413,7 @@ export const BrokerConfig = z.strictObject({
   /** Browser origins allowed to call the API (harnesses like T3 Code's web app). Bearer auth only, so "*" is safe. */
   corsOrigins: z.array(z.string()).default(["*"]),
   /**
-   * `self-hosted` (default) or `cloud` (next.md section 14, billing.md). HANGAR_MODE takes precedence. In
+   * `self-hosted` (default) or `cloud` (next.md section 14, billing.md). ISLET_MODE takes precedence. In
    * cloud mode, sharing is between members of the same org.
    */
   mode: z.enum(["self-hosted", "cloud"]).default("self-hosted"),
@@ -528,7 +528,7 @@ export const BrokerConfig = z.strictObject({
     allowInsecureTls: false,
     networkProfiles: {},
     brokerEgress: [],
-    aws: { accessKeyIdEnv: "HANGAR_AWS_ACCESS_KEY_ID", secretAccessKeyEnv: "HANGAR_AWS_SECRET_ACCESS_KEY", sessionTokenEnv: "HANGAR_AWS_SESSION_TOKEN", allowPrivate: [], endpoints: {} },
+    aws: { accessKeyIdEnv: "ISLET_AWS_ACCESS_KEY_ID", secretAccessKeyEnv: "ISLET_AWS_SECRET_ACCESS_KEY", sessionTokenEnv: "ISLET_AWS_SESSION_TOKEN", allowPrivate: [], endpoints: {} },
     hetzner: { endpoint: "https://api.hetzner.cloud/v1", allowPrivate: [], sshBin: "ssh" },
   }),
   /**
@@ -610,9 +610,9 @@ export const BrokerConfig = z.strictObject({
           keyArn: z.string().regex(/^arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:key\/[\w-]+$/, "expected a KMS key ARN like arn:aws:kms:eu-central-1:123456789012:key/<id>"),
           /** Keys that signed before keyArn (a rotation): their public halves stay in the JWKS so tokens they signed verify. */
           previousKeyArns: z.array(z.string().regex(/^arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:key\/[\w-]+$/, "expected a KMS key ARN")).default([]),
-          accessKeyIdEnv: z.string().default("HANGAR_KMS_ACCESS_KEY_ID"),
-          secretAccessKeyEnv: z.string().default("HANGAR_KMS_SECRET_ACCESS_KEY"),
-          sessionTokenEnv: z.string().default("HANGAR_KMS_SESSION_TOKEN"),
+          accessKeyIdEnv: z.string().default("ISLET_KMS_ACCESS_KEY_ID"),
+          secretAccessKeyEnv: z.string().default("ISLET_KMS_SECRET_ACCESS_KEY"),
+          sessionTokenEnv: z.string().default("ISLET_KMS_SESSION_TOKEN"),
           /** KMS's URL instead of the region's public one (a VPC endpoint). */
           endpoint: z.url().optional(),
           allowPrivate: z.array(z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8")).default([]),
@@ -675,25 +675,25 @@ function readYaml(path: string): unknown {
   return parseYaml(readFileSync(path, "utf8"));
 }
 
-/** Load broker.yaml; relative paths resolve against the file's directory, and HANGAR_DATABASE_URL / HANGAR_ENCRYPTION_KEY override the file. */
+/** Load broker.yaml; relative paths resolve against the file's directory, and ISLET_DATABASE_URL / ISLET_ENCRYPTION_KEY override the file. */
 export function loadBrokerConfig(path: string, env: NodeJS.ProcessEnv = process.env): BrokerConfig {
   const config = parseOrThrow(BrokerConfig, readYaml(path), path);
   const base = dirname(resolve(path));
   const rel = (p: string | undefined) => (p === undefined ? undefined : resolve(base, p));
-  const encryptionKey = env.HANGAR_ENCRYPTION_KEY ? parseOrThrow(Base64Key, env.HANGAR_ENCRYPTION_KEY, "HANGAR_ENCRYPTION_KEY") : config.encryptionKey;
-  const providers = env.HANGAR_AUTH_PROVIDERS ? parseOrThrow(z.array(AuthProviderConfig), JSON.parse(env.HANGAR_AUTH_PROVIDERS), "HANGAR_AUTH_PROVIDERS") : config.auth.providers;
+  const encryptionKey = env.ISLET_ENCRYPTION_KEY ? parseOrThrow(Base64Key, env.ISLET_ENCRYPTION_KEY, "ISLET_ENCRYPTION_KEY") : config.encryptionKey;
+  const providers = env.ISLET_AUTH_PROVIDERS ? parseOrThrow(z.array(AuthProviderConfig), JSON.parse(env.ISLET_AUTH_PROVIDERS), "ISLET_AUTH_PROVIDERS") : config.auth.providers;
   return {
     ...config,
     dataDir: resolve(base, config.dataDir),
     templates: rel(config.templates),
     ...(config.bundleManifest ? { bundleManifest: rel(config.bundleManifest) } : {}),
     policy: rel(config.policy),
-    database: { url: env.HANGAR_DATABASE_URL || config.database.url },
+    database: { url: env.ISLET_DATABASE_URL || config.database.url },
     audit: { sinks: config.audit.sinks.map((sink) => (sink.kind === "file" && sink.path ? { ...sink, path: resolve(base, sink.path) } : sink)) },
     ...(encryptionKey ? { encryptionKey } : {}),
     // A client secret file is read relative to broker.yaml, like every other path in it.
     auth: { ...config.auth, providers: providers.map((p) => (p.kind === "oidc" && p.clientSecretFile ? { ...p, clientSecretFile: resolve(base, p.clientSecretFile) } : p)) },
-    ...(env.HANGAR_MODE ? { mode: parseOrThrow(BrokerConfig.shape.mode, env.HANGAR_MODE, "HANGAR_MODE") } : {}),
+    ...(env.ISLET_MODE ? { mode: parseOrThrow(BrokerConfig.shape.mode, env.ISLET_MODE, "ISLET_MODE") } : {}),
     ui: { ...(config.ui.dir ? { dir: resolve(base, config.ui.dir) } : {}) },
     snapshots: config.snapshots.store.kind === "filesystem" && config.snapshots.store.dir ? { ...config.snapshots, store: { kind: "filesystem", dir: resolve(base, config.snapshots.store.dir) } } : config.snapshots,
   };

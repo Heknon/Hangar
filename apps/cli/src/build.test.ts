@@ -50,7 +50,7 @@ describe.skipIf(!linuxX64)("the compiled linux-x64 CLI", () => {
   const binary = compileCli("linux-x64", out);
   const slim = compileCli("linux-x64", out, "environment");
   const run = (program: string, args: string[], env: Record<string, string> = {}) =>
-    spawnSync(program, args, { encoding: "utf8", cwd: tempDir(), env: { PATH: process.env.PATH ?? "", HOME: tempDir(), HANGAR_CONFIG: join(tempDir(), "config.json"), ...env } });
+    spawnSync(program, args, { encoding: "utf8", cwd: tempDir(), env: { PATH: process.env.PATH ?? "", HOME: tempDir(), ISLET_CONFIG: join(tempDir(), "config.json"), ...env } });
 
   it("runs on its own, and Bun's own options never reach its arguments", () => {
     for (const env of [{}, { BUN_OPTIONS: "--smol" }] as Record<string, string>[]) {
@@ -61,7 +61,7 @@ describe.skipIf(!linuxX64)("the compiled linux-x64 CLI", () => {
   });
 
   it("is its own provider: the conformance suite passes against hangar provider serve memory", () => {
-    const env = { HANGAR_MEMORY_STATE: join(tempDir(), "state.json") };
+    const env = { ISLET_MEMORY_STATE: join(tempDir(), "state.json") };
     const tested = run(binary, ["provider", "test", "--runtime", "echo", "--timeout", "30", "--", binary, "provider", "serve", "memory"], env);
     expect([tested.status, tested.stdout.trim().split("\n").at(-1)]).toEqual([0, "16 of 16 passed"]);
   });
@@ -79,7 +79,7 @@ describe.skipIf(!linuxX64)("the compiled linux-x64 CLI", () => {
     const version = run(slim, ["version"]);
     expect([version.status, version.stdout]).toEqual([0, "hangar 0.1.0 (environment build)\n"]);
     expect(run(slim, ["server", "start"]).status).toBe(2);
-    expect(run(slim, ["help"], { HANGAR_ENV_ID: "env-x" }).stdout).toMatch(/^Inside an environment\n {2}zone <verb>/m);
+    expect(run(slim, ["help"], { ISLET_ENV_ID: "env-x" }).stdout).toMatch(/^Inside an environment\n {2}zone <verb>/m);
     // The broker, PGlite, the providers and the console stay out of it.
     const { size: full } = Bun.file(binary);
     const { size: small } = Bun.file(slim);
@@ -94,7 +94,7 @@ describe.skipIf(!linuxX64)("the compiled linux-x64 CLI", () => {
     /** Starts --local and resolves with its stderr once it is serving, or with its exit when it stops first. */
     const start = (args: string[], config: string) =>
       new Promise<{ child: ChildProcess; err: string; code: number | null }>((done) => {
-        const child = spawn(binary, ["server", "start", "--local", ...args], { env: { PATH: process.env.PATH ?? "", HOME: tempDir(), USER: "builder", HANGAR_CONFIG: config }, stdio: ["ignore", "ignore", "pipe"] });
+        const child = spawn(binary, ["server", "start", "--local", ...args], { env: { PATH: process.env.PATH ?? "", HOME: tempDir(), USER: "builder", ISLET_CONFIG: config }, stdio: ["ignore", "ignore", "pipe"] });
         children.push(child);
         let err = "";
         child.stderr!.on("data", (chunk: Buffer) => {

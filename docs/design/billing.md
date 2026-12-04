@@ -6,7 +6,7 @@ Status: built in phase 8 (see "As built" at the end for what differs from the dr
 ## Principles
 
 - **Self-hosted is the whole product, free.** MIT, no license key, no seat limit, no feature gated,
-  and no call to any payment provider. Billing code is not even loaded unless `HANGAR_MODE=cloud`.
+  and no call to any payment provider. Billing code is not even loaded unless `ISLET_MODE=cloud`.
 - **The hosted service charges for teams, not for usage.** Nobody pays per session, per environment
   or per hour of compute. Compute runs in the customer's own cloud (BYOC) and they pay that provider
   directly. Hangar adds no markup.

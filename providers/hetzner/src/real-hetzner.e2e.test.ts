@@ -7,21 +7,21 @@ import { inProcessClient, runConformance, waitForState } from "@islet/provider-k
 import { hetznerProvider, LABEL } from "./index.ts";
 
 /**
- * Against a real Hetzner Cloud project: opt in with HANGAR_HETZNER_E2E=1 and the variables below. Use a project of
+ * Against a real Hetzner Cloud project: opt in with ISLET_HETZNER_E2E=1 and the variables below. Use a project of
  * its own: the token reaches the whole project. It creates real servers and Volumes and costs money (a few cents a
  * run, billed by the hour); everything it makes is labelled hangar-managed=true and hangar-provider=<prefix>, and
  * deleted at the end. Never part of `bun run check`: without the variables it is skipped.
  *
- *   HANGAR_HETZNER_E2E=1
+ *   ISLET_HETZNER_E2E=1
  *   HCLOUD_TOKEN                        a Read & Write API token of the project
- *   HANGAR_HETZNER_E2E_ALLOW_FROM       the CIDR this machine reaches the servers from (its public address, /32)
- *   HANGAR_HETZNER_E2E_BUNDLE_IMAGE     a bundle image the servers can pull
- *   HANGAR_HETZNER_E2E_LOCATIONS        default fsn1,nbg1,hel1
- *   HANGAR_HETZNER_E2E_ADDRESS          ipv4 (default), ipv6 or private
+ *   ISLET_HETZNER_E2E_ALLOW_FROM       the CIDR this machine reaches the servers from (its public address, /32)
+ *   ISLET_HETZNER_E2E_BUNDLE_IMAGE     a bundle image the servers can pull
+ *   ISLET_HETZNER_E2E_LOCATIONS        default fsn1,nbg1,hel1
+ *   ISLET_HETZNER_E2E_ADDRESS          ipv4 (default), ipv6 or private
  */
 const env = process.env;
-const needed = ["HCLOUD_TOKEN", "HANGAR_HETZNER_E2E_ALLOW_FROM", "HANGAR_HETZNER_E2E_BUNDLE_IMAGE"];
-const missing = env.HANGAR_HETZNER_E2E === "1" ? needed.filter((name) => !env[name]) : ["HANGAR_HETZNER_E2E=1"];
+const needed = ["HCLOUD_TOKEN", "ISLET_HETZNER_E2E_ALLOW_FROM", "ISLET_HETZNER_E2E_BUNDLE_IMAGE"];
+const missing = env.ISLET_HETZNER_E2E === "1" ? needed.filter((name) => !env[name]) : ["ISLET_HETZNER_E2E=1"];
 if (missing.length) console.warn(`skipping the real Hetzner e2e test: set ${missing.join(", ")} (it creates real servers in your project)`);
 
 describe.skipIf(missing.length > 0)("hetzner provider on a real Hetzner Cloud project", () => {
@@ -30,10 +30,10 @@ describe.skipIf(missing.length > 0)("hetzner provider on a real Hetzner Cloud pr
     ? undefined
     : hetznerProvider(
         {
-          allowFrom: [env.HANGAR_HETZNER_E2E_ALLOW_FROM!],
-          locations: (env.HANGAR_HETZNER_E2E_LOCATIONS ?? "fsn1,nbg1,hel1").split(",").filter(Boolean) as never,
-          address: (env.HANGAR_HETZNER_E2E_ADDRESS ?? "ipv4") as "ipv4" | "ipv6" | "private",
-          bundleImage: env.HANGAR_HETZNER_E2E_BUNDLE_IMAGE!,
+          allowFrom: [env.ISLET_HETZNER_E2E_ALLOW_FROM!],
+          locations: (env.ISLET_HETZNER_E2E_LOCATIONS ?? "fsn1,nbg1,hel1").split(",").filter(Boolean) as never,
+          address: (env.ISLET_HETZNER_E2E_ADDRESS ?? "ipv4") as "ipv4" | "ipv6" | "private",
+          bundleImage: env.ISLET_HETZNER_E2E_BUNDLE_IMAGE!,
           namePrefix: prefix,
           stateDir: mkdtempSync(join(tmpdir(), "hangar-hetzner-e2e-")),
           pollMs: 3000,

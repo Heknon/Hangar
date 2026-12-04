@@ -24,25 +24,25 @@ import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTempl
  * that brings the file back, and a fork that has the file and its own envId.
  *
  * Environments upload snapshots to the broker, so it listens where containers and pods reach this machine
- * (HANGAR_E2E_HOST_IP, default 192.0.2.2). docker and ssh (Docker over an ssh host) run whenever Docker does.
+ * (ISLET_E2E_HOST_IP, default 192.0.2.2). docker and ssh (Docker over an ssh host) run whenever Docker does.
  * Kubernetes runs restricted, on a real cluster with a bundle image of this branch:
- *   HANGAR_K8S_REAL_KUBECONFIG=/etc/rancher/k3s/k3s.yaml HANGAR_K8S_REAL_NAMESPACE=<ns> \
- *   HANGAR_TEST_BUNDLE_IMAGE=hangar-bundle:<tag> bun test --timeout 900000 test/snapshots.test.ts
- * With HANGAR_K8S_REAL_STORAGE_CLASS naming a CSI class that clones (csi-hostpath), the kubernetes fork copies
+ *   ISLET_K8S_REAL_KUBECONFIG=/etc/rancher/k3s/k3s.yaml ISLET_K8S_REAL_NAMESPACE=<ns> \
+ *   ISLET_TEST_BUNDLE_IMAGE=hangar-bundle:<tag> bun test --timeout 900000 test/snapshots.test.ts
+ * With ISLET_K8S_REAL_STORAGE_CLASS naming a CSI class that clones (csi-hostpath), the kubernetes fork copies
  * the whole disk by PVC clone instead, and a disk snapshot is saved and restored.
  */
 
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
-const kubeconfig = process.env.HANGAR_K8S_REAL_KUBECONFIG;
-const namespace = process.env.HANGAR_K8S_REAL_NAMESPACE ?? "hangar-test";
-const storageClass = process.env.HANGAR_K8S_REAL_STORAGE_CLASS;
-const hostIp = process.env.HANGAR_E2E_HOST_IP ?? "192.0.2.2";
+const kubeconfig = process.env.ISLET_K8S_REAL_KUBECONFIG;
+const namespace = process.env.ISLET_K8S_REAL_NAMESPACE ?? "hangar-test";
+const storageClass = process.env.ISLET_K8S_REAL_STORAGE_CLASS;
+const hostIp = process.env.ISLET_E2E_HOST_IP ?? "192.0.2.2";
 const ROOT = join(import.meta.dirname, "..");
 const CLI = join(ROOT, "apps", "cli", "src", "bin.ts");
 const prefix = `w5-3-${randomBytes(3).toString("hex")}`;
 const BASE_IMAGE = "hangar-test-ssh-host:dev";
 /** debian with a user dev, uid 1000 (kubernetes: import it into the cluster and name it here). */
-const IMAGE = process.env.HANGAR_TEST_USER_IMAGE ?? "hangar-w5-3-user:dev";
+const IMAGE = process.env.ISLET_TEST_USER_IMAGE ?? "hangar-w5-3-user:dev";
 const HOST_DOCKERFILE = `FROM mirror.gcr.io/library/debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-server docker.io && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd
 COPY --chmod=755 <<'EOF' /start.sh
@@ -123,7 +123,7 @@ async function system(client: ProviderClient): Promise<System> {
   return {
     broker,
     gateway,
-    cliEnv: { ...process.env, HANGAR_URL: broker.url, HANGAR_TOKEN: TOKENS.alice, HOME: dir, HANGAR_CONFIG: join(dir, "config.json") },
+    cliEnv: { ...process.env, ISLET_URL: broker.url, ISLET_TOKEN: TOKENS.alice, HOME: dir, ISLET_CONFIG: join(dir, "config.json") },
     async close() {
       const alice = api(broker.url, TOKENS.alice);
       const { body } = await alice<{ items: Environment[] }>("GET", "/v1/environments");
@@ -273,7 +273,7 @@ function kubernetesClient(): ProviderClient {
       config: {
         kubeconfig,
         namespace,
-        bundleImage: process.env.HANGAR_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev",
+        bundleImage: process.env.ISLET_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev",
         bundleImagePullPolicy: "IfNotPresent",
         imagePullPolicy: "IfNotPresent",
         networkProfiles: { e2e: { egress: ["0.0.0.0/0"] } },

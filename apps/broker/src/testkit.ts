@@ -103,7 +103,7 @@ export function fakeRepoReader(files: Record<string, string>): RepoReader & { cr
     async read({ url }, credential) {
       credentials.push(credential);
       const text = files[url];
-      return text === undefined ? undefined : { path: ".hangar/devcontainer.json", text };
+      return text === undefined ? undefined : { path: ".islet/devcontainer.json", text };
     },
   };
 }

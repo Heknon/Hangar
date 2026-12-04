@@ -33,11 +33,11 @@ const HOOK = [
   `f="$HOME/${REPORT}"`,
   `{ echo "user=$(id -un)"; echo "uid=$(id -u)"; echo "home=$HOME"; echo "pwd=$(pwd)"`,
   `touch "$HOME/.hangar-contract-w" && touch ./.hangar-contract-w && echo "writable=yes"`,
-  `env | grep -E '^(HANGAR_[A-Z_]+|TZ)=' | grep -vE '^HANGAR_(ASSERTION|ACTIVITY|ACCESS|HOME|NODE|T3|INPUTS|PKG)' | sort; } > "$f.tmp" && mv "$f.tmp" "$f"`,
+  `env | grep -E '^(ISLET_[A-Z_]+|TZ)=' | grep -vE '^ISLET_(ASSERTION|ACTIVITY|ACCESS|HOME|NODE|T3|INPUTS|PKG)' | sort; } > "$f.tmp" && mv "$f.tmp" "$f"`,
 ].join("; ");
 
 /** The contract's own variables: what a login shell and a runtime must see exactly as a hook does. */
-const CONTRACT_VARS = ["HANGAR_ENV_ID", "HANGAR_ENV_NAME", "HANGAR_OWNER", "HANGAR_URL", "HANGAR_REGION", "TZ"];
+const CONTRACT_VARS = ["ISLET_ENV_ID", "ISLET_ENV_NAME", "ISLET_OWNER", "ISLET_URL", "ISLET_REGION", "TZ"];
 
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
@@ -55,10 +55,10 @@ const asUser = (user: { name?: string; uid?: number } | undefined, command: stri
 };
 
 /**
- * The environment of the first process a runtime started (HANGAR_RUNTIME is set for runtimes only), read
+ * The environment of the first process a runtime started (ISLET_RUNTIME is set for runtimes only), read
  * as its user: root without CAP_SYS_PTRACE cannot read another uid's.
  */
-const RUNTIME_ENV = `for f in /proc/[0-9]*/environ; do if tr '\\0' '\\n' < "$f" 2>/dev/null | grep -qx 'HANGAR_RUNTIME=echo'; then tr '\\0' '\\n' < "$f"; exit 0; fi; done; exit 3`;
+const RUNTIME_ENV = `for f in /proc/[0-9]*/environ; do if tr '\\0' '\\n' < "$f" 2>/dev/null | grep -qx 'ISLET_RUNTIME=echo'; then tr '\\0' '\\n' < "$f"; exit 0; fi; done; exit 3`;
 
 const parseEnv = (text: string) =>
   Object.fromEntries(text.split("\n").filter((line) => line.includes("=")).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
@@ -175,11 +175,11 @@ export async function runContractConformance(client: ProviderClient, options: Co
     const seen = await report();
     const status = await client.call("status", { envId });
     const expected: Record<string, string> = {
-      HANGAR_ENV_ID: envId,
-      HANGAR_ENV_NAME: "contract-check",
-      HANGAR_OWNER: "conformance",
-      HANGAR_URL: "https://hangar.conformance.invalid",
-      HANGAR_REGION: status.placement?.region ?? "",
+      ISLET_ENV_ID: envId,
+      ISLET_ENV_NAME: "contract-check",
+      ISLET_OWNER: "conformance",
+      ISLET_URL: "https://hangar.conformance.invalid",
+      ISLET_REGION: status.placement?.region ?? "",
       TZ: "UTC",
       home,
       pwd: options.spec.workspaceFolder ?? "/workspace",
@@ -188,7 +188,7 @@ export async function runContractConformance(client: ProviderClient, options: Co
       ...(user?.uid === undefined ? {} : { uid: String(user.uid) }),
     };
     const wrong = Object.entries(expected).filter(([key, value]) => seen[key] !== value).map(([key, value]) => `${key} is ${seen[key] === undefined ? "unset" : JSON.stringify(seen[key])}, not ${JSON.stringify(value)}`);
-    const naming = Object.keys(seen).filter((key) => key.startsWith("HANGAR_") && !(key in expected) && /PROVIDER|DOCKER|KUBERNETES|SSH|DEVPOD|MEMORY/.test(key));
+    const naming = Object.keys(seen).filter((key) => key.startsWith("ISLET_") && !(key in expected) && /PROVIDER|DOCKER|KUBERNETES|SSH|DEVPOD|MEMORY/.test(key));
     if (naming.length) wrong.push(`variables name the provider: ${naming.join(", ")}`);
     if (wrong.length) throw new Error(`${when}: ${wrong.join("; ")}`);
     await sameEverywhere(when, seen);

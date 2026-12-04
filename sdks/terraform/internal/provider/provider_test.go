@@ -23,12 +23,12 @@ import (
 // make it again).
 //
 //	TF_ACC=1                    run them at all
-//	HANGAR_URL, HANGAR_TOKEN    the broker, and a token of the user who applies
-//	HANGAR_TEST_ENV             an environment of that user's, to share
-//	HANGAR_TEST_MEMBER          another user who has signed in, to add to an org and share with
-//	HANGAR_TEST_KUBE_SERVER     a Kubernetes API with namespace team-a, for hangar_provider
-//	HANGAR_TEST_KUBE_TOKEN      its token
-//	HANGAR_TEST_WEBHOOK_URL     somewhere webhooks may be sent
+//	ISLET_URL, ISLET_TOKEN    the broker, and a token of the user who applies
+//	ISLET_TEST_ENV             an environment of that user's, to share
+//	ISLET_TEST_MEMBER          another user who has signed in, to add to an org and share with
+//	ISLET_TEST_KUBE_SERVER     a Kubernetes API with namespace team-a, for hangar_provider
+//	ISLET_TEST_KUBE_TOKEN      its token
+//	ISLET_TEST_WEBHOOK_URL     somewhere webhooks may be sent
 
 var factories = map[string]func() (tfprotov6.ProviderServer, error){
 	"hangar": providerserver.NewProtocol6WithError(New("test")()),
@@ -40,7 +40,7 @@ func need(t *testing.T, names ...string) map[string]string {
 		t.Skip("acceptance tests run with TF_ACC=1 against a broker; see sdks/terraform/acceptance.test.ts")
 	}
 	values := map[string]string{}
-	for _, name := range append([]string{"HANGAR_URL", "HANGAR_TOKEN"}, names...) {
+	for _, name := range append([]string{"ISLET_URL", "ISLET_TOKEN"}, names...) {
 		values[name] = os.Getenv(name)
 		if values[name] == "" {
 			t.Fatalf("%s is not set", name)
@@ -52,7 +52,7 @@ func need(t *testing.T, names ...string) map[string]string {
 // api calls the broker as the test user, to change things behind Terraform's back.
 func api(t *testing.T, op string, params []string, body any) {
 	t.Helper()
-	c := client.New(os.Getenv("HANGAR_URL"), os.Getenv("HANGAR_TOKEN"), "test")
+	c := client.New(os.Getenv("ISLET_URL"), os.Getenv("ISLET_TOKEN"), "test")
 	if err := c.Do(context.Background(), op, params, body, nil); err != nil {
 		t.Fatalf("%s %v: %v", op, params, err)
 	}
@@ -152,7 +152,7 @@ resource "hangar_template" "t" {
 }
 
 func TestAccProvider(t *testing.T) {
-	env := need(t, "HANGAR_TEST_KUBE_SERVER", "HANGAR_TEST_KUBE_TOKEN")
+	env := need(t, "ISLET_TEST_KUBE_SERVER", "ISLET_TEST_KUBE_TOKEN")
 	name := "tf-" + suffix
 	// The token write-only: never in the state, so an import into this config plans nothing.
 	configAt := func(description, version string) string {
@@ -167,7 +167,7 @@ resource "hangar_provider" "p" {
   description              = %q
   %s
 }
-`, name, env["HANGAR_TEST_KUBE_SERVER"], env["HANGAR_TEST_KUBE_TOKEN"], description, version)
+`, name, env["ISLET_TEST_KUBE_SERVER"], env["ISLET_TEST_KUBE_TOKEN"], description, version)
 	}
 	config := func(description string) string { return configAt(description, "") }
 	check := resource.ComposeAggregateTestCheckFunc(
@@ -177,7 +177,7 @@ resource "hangar_provider" "p" {
 	)
 	steps := lifecycle(t, "hangar_provider.p", config("lab cluster"), check, []string{"token"},
 		func(id string) {
-			api(t, client.OpUpdateProvider, []string{id}, map[string]any{"kind": "kubernetes", "apiServer": env["HANGAR_TEST_KUBE_SERVER"], "namespace": "team-a", "insecureSkipTlsVerify": true, "description": "changed by hand"})
+			api(t, client.OpUpdateProvider, []string{id}, map[string]any{"kind": "kubernetes", "apiServer": env["ISLET_TEST_KUBE_SERVER"], "namespace": "team-a", "insecureSkipTlsVerify": true, "description": "changed by hand"})
 		},
 		func(id string) { api(t, client.OpDeleteProvider, []string{id}, nil) },
 	)
@@ -218,7 +218,7 @@ data "hangar_provider_probe" "p" {
 // The sensitive token, for Terraform before 1.11: kept in the state, and since Hangar never returns it, an imported
 // provider plans an update that sends it (as the docs say); applied, the next plan is empty.
 func TestAccProviderSensitiveToken(t *testing.T) {
-	env := need(t, "HANGAR_TEST_KUBE_SERVER", "HANGAR_TEST_KUBE_TOKEN")
+	env := need(t, "ISLET_TEST_KUBE_SERVER", "ISLET_TEST_KUBE_TOKEN")
 	config := header + fmt.Sprintf(`
 resource "hangar_provider" "p" {
   name                     = "tf-s-%s"
@@ -228,7 +228,7 @@ resource "hangar_provider" "p" {
   token                    = %q
   insecure_skip_tls_verify = true
 }
-`, suffix, env["HANGAR_TEST_KUBE_SERVER"], env["HANGAR_TEST_KUBE_TOKEN"])
+`, suffix, env["ISLET_TEST_KUBE_SERVER"], env["ISLET_TEST_KUBE_TOKEN"])
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: factories,
 		Steps: []resource.TestStep{
@@ -269,7 +269,7 @@ resource "hangar_token" "ci" {
 }
 
 func TestAccShare(t *testing.T) {
-	env := need(t, "HANGAR_TEST_ENV", "HANGAR_TEST_MEMBER")
+	env := need(t, "ISLET_TEST_ENV", "ISLET_TEST_MEMBER")
 	config := func(role string) string {
 		return header + fmt.Sprintf(`
 data "hangar_environment" "e" {
@@ -281,19 +281,19 @@ resource "hangar_share" "s" {
   with        = %q
   role        = %q
 }
-`, env["HANGAR_TEST_ENV"], env["HANGAR_TEST_MEMBER"], role)
+`, env["ISLET_TEST_ENV"], env["ISLET_TEST_MEMBER"], role)
 	}
 	check := resource.ComposeAggregateTestCheckFunc(
 		resource.TestCheckResourceAttr("hangar_share.s", "role", "viewer"),
-		resource.TestCheckResourceAttr("hangar_share.s", "id", env["HANGAR_TEST_ENV"]+"/"+env["HANGAR_TEST_MEMBER"]),
+		resource.TestCheckResourceAttr("hangar_share.s", "id", env["ISLET_TEST_ENV"]+"/"+env["ISLET_TEST_MEMBER"]),
 		resource.TestCheckResourceAttr("data.hangar_environment.e", "state", "ready"),
 	)
 	steps := lifecycle(t, "hangar_share.s", config("viewer"), check, nil,
 		func(string) {
-			api(t, client.OpShare, []string{env["HANGAR_TEST_ENV"]}, map[string]string{"with": env["HANGAR_TEST_MEMBER"], "role": "user"})
+			api(t, client.OpShare, []string{env["ISLET_TEST_ENV"]}, map[string]string{"with": env["ISLET_TEST_MEMBER"], "role": "user"})
 		},
 		func(string) {
-			api(t, client.OpUnshare, []string{env["HANGAR_TEST_ENV"], env["HANGAR_TEST_MEMBER"]}, nil)
+			api(t, client.OpUnshare, []string{env["ISLET_TEST_ENV"], env["ISLET_TEST_MEMBER"]}, nil)
 		},
 	)
 	steps = append(steps, resource.TestStep{Config: config("user"), Check: resource.TestCheckResourceAttr("hangar_share.s", "role", "user")})
@@ -301,7 +301,7 @@ resource "hangar_share" "s" {
 }
 
 func TestAccOrgAndMember(t *testing.T) {
-	env := need(t, "HANGAR_TEST_MEMBER")
+	env := need(t, "ISLET_TEST_MEMBER")
 	slug := "tf-" + suffix
 	config := func(name, role string) string {
 		return header + fmt.Sprintf(`
@@ -319,7 +319,7 @@ resource "hangar_org_member" "m" {
 data "hangar_user" "me" {
   depends_on = [hangar_org.o]
 }
-`, slug, name, env["HANGAR_TEST_MEMBER"], role)
+`, slug, name, env["ISLET_TEST_MEMBER"], role)
 	}
 	orgCheck := resource.ComposeAggregateTestCheckFunc(
 		resource.TestCheckResourceAttr("hangar_org.o", "id", slug),
@@ -327,7 +327,7 @@ data "hangar_user" "me" {
 		resource.TestCheckResourceAttr("data.hangar_user.me", "orgs."+slug, "owner"),
 	)
 	memberCheck := resource.ComposeAggregateTestCheckFunc(
-		resource.TestCheckResourceAttr("hangar_org_member.m", "id", slug+"/"+env["HANGAR_TEST_MEMBER"]),
+		resource.TestCheckResourceAttr("hangar_org_member.m", "id", slug+"/"+env["ISLET_TEST_MEMBER"]),
 		resource.TestCheckResourceAttr("hangar_org_member.m", "role", "member"),
 	)
 	org := lifecycle(t, "hangar_org.o", config("Terraform", "member"), resource.ComposeAggregateTestCheckFunc(orgCheck, memberCheck), nil,
@@ -338,9 +338,9 @@ data "hangar_user" "me" {
 	)
 	member := lifecycle(t, "hangar_org_member.m", config("Terraform", "member"), memberCheck, nil,
 		func(string) {
-			api(t, client.OpPutOrgMember, []string{slug}, map[string]string{"user": env["HANGAR_TEST_MEMBER"], "role": "admin"})
+			api(t, client.OpPutOrgMember, []string{slug}, map[string]string{"user": env["ISLET_TEST_MEMBER"], "role": "admin"})
 		},
-		func(string) { api(t, client.OpRemoveOrgMember, []string{slug, env["HANGAR_TEST_MEMBER"]}, nil) },
+		func(string) { api(t, client.OpRemoveOrgMember, []string{slug, env["ISLET_TEST_MEMBER"]}, nil) },
 	)
 	steps := append(org, member[1:]...)
 	steps = append(steps, resource.TestStep{
@@ -359,7 +359,7 @@ data "hangar_user" "me" {
 }
 
 func TestAccWebhook(t *testing.T) {
-	env := need(t, "HANGAR_TEST_WEBHOOK_URL")
+	env := need(t, "ISLET_TEST_WEBHOOK_URL")
 	config := func(events string) string {
 		return header + fmt.Sprintf(`
 resource "hangar_webhook" "w" {
@@ -367,7 +367,7 @@ resource "hangar_webhook" "w" {
   events      = %s
   description = "CI"
 }
-`, env["HANGAR_TEST_WEBHOOK_URL"], events)
+`, env["ISLET_TEST_WEBHOOK_URL"], events)
 	}
 	check := resource.ComposeAggregateTestCheckFunc(
 		resource.TestMatchResourceAttr("hangar_webhook.w", "id", regexpOf(`^wh-`)),
@@ -433,7 +433,7 @@ resource "hangar_gateway" "g" {
 // An optional string set to "" is refused when planning (leave it out instead), for every resource that has one:
 // the API keeps no empty values, so it would read back as null.
 func TestAccEmptyStrings(t *testing.T) {
-	env := need(t, "HANGAR_TEST_WEBHOOK_URL", "HANGAR_TEST_KUBE_SERVER")
+	env := need(t, "ISLET_TEST_WEBHOOK_URL", "ISLET_TEST_KUBE_SERVER")
 	cases := map[string]string{
 		"template description": `resource "hangar_template" "x" {
   name        = "empty"
@@ -456,12 +456,12 @@ func TestAccEmptyStrings(t *testing.T) {
   url         = %q
   events      = ["env.ready"]
   description = ""
-}`, env["HANGAR_TEST_WEBHOOK_URL"]),
+}`, env["ISLET_TEST_WEBHOOK_URL"]),
 		"webhook org": fmt.Sprintf(`resource "hangar_webhook" "x" {
   url    = %q
   events = ["env.ready"]
   org    = ""
-}`, env["HANGAR_TEST_WEBHOOK_URL"]),
+}`, env["ISLET_TEST_WEBHOOK_URL"]),
 		"gateway host_suffix": `resource "hangar_gateway" "x" {
   url         = "http://gw.example.test"
   host_suffix = ""
@@ -487,7 +487,7 @@ func TestAccEmptyStrings(t *testing.T) {
   api_server = %q
   namespace  = "team-a"
   %s = ""
-}`, env["HANGAR_TEST_KUBE_SERVER"], attribute)
+}`, env["ISLET_TEST_KUBE_SERVER"], attribute)
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -154,7 +154,7 @@ export interface ControlOptions {
   shell: string;
   /** `setsid`, so the shell gets the PTY as its controlling terminal; without it, no job control. */
   setsid?: string | undefined;
-  /** HANGAR_ACTIVITY_FILE: touched while a run runs, a shell is attached or a tcp channel moves bytes. */
+  /** ISLET_ACTIVITY_FILE: touched while a run runs, a shell is attached or a tcp channel moves bytes. */
   activityFile?: string | undefined;
   /** Where a rename pushed by the broker is written (`name`), for login shells started after it. */
   stateDir?: string | undefined;
@@ -192,7 +192,7 @@ const exitOf = (code: number | null, signal: NodeJS.Signals | string | number | 
   code !== null ? { code } : { code: 128 + signalNumber(String(signal).replace(/^SIG/, "")), ...(signal ? { signal: String(signal).replace(/^SIG/, "") } : {}) };
 
 /** Variables that are the control runtime's own, not the user's. */
-const OWN = ["PORT", "HOST", "HANGAR_RUNTIME", "HANGAR_ACTIVITY_FILE", "HANGAR_ASSERTION_KEYS"];
+const OWN = ["PORT", "HOST", "ISLET_RUNTIME", "ISLET_ACTIVITY_FILE", "ISLET_ASSERTION_KEYS"];
 /** Unanswered shell input past which Ctrl-C and Ctrl-Z skip the terminal's queue (a stuck paste ahead of them). */
 const BACKLOG_BYTES = 64 * 1024;
 /** termios c_lflag ISIG on Linux: the terminal turns its interrupt and suspend characters into signals. */
@@ -235,7 +235,7 @@ export function startControl(options: ControlOptions) {
     const env: Record<string, string> = { ...options.env };
     for (const name of OWN) delete env[name];
     const renamed = options.stateDir ? readName(options.stateDir) : undefined;
-    if (renamed) env.HANGAR_ENV_NAME = renamed;
+    if (renamed) env.ISLET_ENV_NAME = renamed;
     return { ...env, ...extra };
   };
 

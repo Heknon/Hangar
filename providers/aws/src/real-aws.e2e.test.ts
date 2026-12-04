@@ -4,20 +4,20 @@ import { inProcessClient, runConformance, waitForState } from "@islet/provider-k
 import { awsProvider, TAG } from "./index.ts";
 
 /**
- * Against a real AWS account: opt in with HANGAR_AWS_E2E=1 and the variables below, from the account the setup
+ * Against a real AWS account: opt in with ISLET_AWS_E2E=1 and the variables below, from the account the setup
  * template (deploy/terraform/hangar-aws, or the CloudFormation template) prepared. It launches real instances and
  * costs money (a few cents a run); everything it makes is tagged hangar-managed=true and hangar-provider=<prefix>,
  * and deleted at the end. Never part of `bun run check`: without the variables it is skipped.
  *
- *   HANGAR_AWS_E2E=1
+ *   ISLET_AWS_E2E=1
  *   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY (AWS_SESSION_TOKEN)   the base credentials
- *   HANGAR_AWS_E2E_REGION, HANGAR_AWS_E2E_ROLE_ARN, HANGAR_AWS_E2E_EXTERNAL_ID
- *   HANGAR_AWS_E2E_BUNDLE_IMAGE                                     a bundle image the instances can pull
- *   HANGAR_AWS_E2E_INSTANCE_PROFILE (default hangar-instance), HANGAR_AWS_E2E_SUBNETS, HANGAR_AWS_E2E_SECURITY_GROUPS
+ *   ISLET_AWS_E2E_REGION, ISLET_AWS_E2E_ROLE_ARN, ISLET_AWS_E2E_EXTERNAL_ID
+ *   ISLET_AWS_E2E_BUNDLE_IMAGE                                     a bundle image the instances can pull
+ *   ISLET_AWS_E2E_INSTANCE_PROFILE (default hangar-instance), ISLET_AWS_E2E_SUBNETS, ISLET_AWS_E2E_SECURITY_GROUPS
  */
 const env = process.env;
-const needed = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "HANGAR_AWS_E2E_REGION", "HANGAR_AWS_E2E_ROLE_ARN", "HANGAR_AWS_E2E_EXTERNAL_ID", "HANGAR_AWS_E2E_BUNDLE_IMAGE"];
-const missing = env.HANGAR_AWS_E2E === "1" ? needed.filter((name) => !env[name]) : ["HANGAR_AWS_E2E=1"];
+const needed = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "ISLET_AWS_E2E_REGION", "ISLET_AWS_E2E_ROLE_ARN", "ISLET_AWS_E2E_EXTERNAL_ID", "ISLET_AWS_E2E_BUNDLE_IMAGE"];
+const missing = env.ISLET_AWS_E2E === "1" ? needed.filter((name) => !env[name]) : ["ISLET_AWS_E2E=1"];
 if (missing.length) console.warn(`skipping the real AWS e2e test: set ${missing.join(", ")} (it launches real instances in your account)`);
 
 describe.skipIf(missing.length > 0)("aws provider on a real AWS account", () => {
@@ -25,13 +25,13 @@ describe.skipIf(missing.length > 0)("aws provider on a real AWS account", () => 
   const provider = () =>
     awsProvider(
       {
-        region: env.HANGAR_AWS_E2E_REGION!,
-        roleArn: env.HANGAR_AWS_E2E_ROLE_ARN!,
-        externalId: env.HANGAR_AWS_E2E_EXTERNAL_ID!,
-        instanceProfile: env.HANGAR_AWS_E2E_INSTANCE_PROFILE ?? "hangar-instance",
-        subnetIds: (env.HANGAR_AWS_E2E_SUBNETS ?? "").split(",").filter(Boolean),
-        securityGroupIds: (env.HANGAR_AWS_E2E_SECURITY_GROUPS ?? "").split(",").filter(Boolean),
-        bundleImage: env.HANGAR_AWS_E2E_BUNDLE_IMAGE!,
+        region: env.ISLET_AWS_E2E_REGION!,
+        roleArn: env.ISLET_AWS_E2E_ROLE_ARN!,
+        externalId: env.ISLET_AWS_E2E_EXTERNAL_ID!,
+        instanceProfile: env.ISLET_AWS_E2E_INSTANCE_PROFILE ?? "hangar-instance",
+        subnetIds: (env.ISLET_AWS_E2E_SUBNETS ?? "").split(",").filter(Boolean),
+        securityGroupIds: (env.ISLET_AWS_E2E_SECURITY_GROUPS ?? "").split(",").filter(Boolean),
+        bundleImage: env.ISLET_AWS_E2E_BUNDLE_IMAGE!,
         namePrefix: prefix,
         pollMs: 3000,
       },

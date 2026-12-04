@@ -183,7 +183,7 @@ export function mavenOverrides(userSettings: string): string[] {
 }
 
 /** deb822 source for the Artifactory Debian repository, signed by the operator's key or the system keyring. */
-export function aptSources(url: string, repo: string, suite: string, components: readonly string[], signedBy: string | undefined, comment = "the only apt source; the image's own are moved aside (*.hangar-disabled)"): string {
+export function aptSources(url: string, repo: string, suite: string, components: readonly string[], signedBy: string | undefined, comment = "the only apt source; the image's own are moved aside (*.islet-disabled)"): string {
   return `# Written by hangar package: ${comment}.
 Types: deb
 URIs: ${url}/${repo}
@@ -199,7 +199,7 @@ export function aptAuth(host: string, credentials: PkgCredentials | undefined): 
 export function yumRepo(url: string, repo: string, credentials: PkgCredentials | undefined, gpgKey: string | undefined, cacert: string | undefined, extra?: { id: string; includepkgs: readonly string[] }): string {
   const header = extra
     ? `# Written by hangar package install for one install, then removed: only ${extra.includepkgs.join(" ")} may come from ${repo}.\n[${extra.id}]\nname=Artifactory ${repo} (hangar package install)\nbaseurl=${url}/${repo}\nenabled=0\nincludepkgs=${extra.includepkgs.join(" ")}`
-    : `# Written by hangar package: the only yum/dnf repository; the image's own are moved aside (*.hangar-disabled).\n[hangar-${repo}]\nname=Artifactory ${repo}\nbaseurl=${url}/${repo}\nenabled=1`;
+    : `# Written by hangar package: the only yum/dnf repository; the image's own are moved aside (*.islet-disabled).\n[hangar-${repo}]\nname=Artifactory ${repo}\nbaseurl=${url}/${repo}\nenabled=1`;
   return `${header}
 ${gpgKey ? `gpgcheck=1\ngpgkey=file://${gpgKey}` : "gpgcheck=1"}
 ${credentials ? `username=${credentials.username ?? "token"}\npassword=${credentials.token}\n` : ""}${cacert ? `sslcacert=${cacert}\n` : ""}`;

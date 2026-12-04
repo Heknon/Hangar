@@ -198,8 +198,8 @@ export function podSpec(spec: ResolvedSpec, config: KubernetesConfig, options: P
     ...Object.entries(pod.containerEnv)
       .filter((entry): entry is [string, string] => entry[1] !== null && !entry[1].includes("${secret:"))
       .map(([name, value]) => ({ name, value })),
-    { name: "HANGAR_HOME", value: "/opt/hangar" },
-    ...(options.inputsSecret ? [{ name: "HANGAR_INPUTS", value: `${INPUTS_MOUNT}/inputs.json` }] : []),
+    { name: "ISLET_HOME", value: "/opt/hangar" },
+    ...(options.inputsSecret ? [{ name: "ISLET_INPUTS", value: `${INPUTS_MOUNT}/inputs.json` }] : []),
     ...(asRoot ? [] : [{ name: "HOME", value: home }]),
   ];
   const containerSecurity = asRoot
@@ -241,7 +241,7 @@ export function podSpec(spec: ResolvedSpec, config: KubernetesConfig, options: P
         image: pod.image,
         imagePullPolicy: config.imagePullPolicy,
         command: probeCommand(pod.components),
-        env: env.filter((entry) => entry.name !== "HANGAR_INPUTS"),
+        env: env.filter((entry) => entry.name !== "ISLET_INPUTS"),
         securityContext: containerSecurity,
         volumeMounts: [{ name: "hangar-bundle", mountPath: BUNDLE_MOUNT }],
       },

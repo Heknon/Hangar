@@ -2,8 +2,8 @@ import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
 import { HangarError, Spec } from "@islet/protocol";
 import type { z } from "zod";
 
-/** Paths of `.hangar/devcontainer.json` candidates, in the order the resolver looks for them. */
-export const REPO_SPEC_PATHS = [".hangar/devcontainer.json", ".devcontainer/devcontainer.json", ".devcontainer.json"] as const;
+/** Paths of `.islet/devcontainer.json` candidates, in the order the resolver looks for them. */
+export const REPO_SPEC_PATHS = [".islet/devcontainer.json", ".devcontainer/devcontainer.json", ".devcontainer.json"] as const;
 
 /** Parse JSONC text (comments, trailing commas) into a validated spec. */
 export function parseSpecText(text: string, source = "devcontainer.json"): Spec {

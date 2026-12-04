@@ -7,7 +7,7 @@ export async function main(argv: string[]): Promise<void> {
   const { config, positionals, serve } = configFromArgs(argv);
   const provider = dockerProvider(config);
   if (serve) {
-    if (!serve.token) throw new Error("--serve needs --token (or HANGAR_DOCKER_TOKEN)");
+    if (!serve.token) throw new Error("--serve needs --token (or ISLET_DOCKER_TOKEN)");
     await serveProvider(provider, serve.port, { token: serve.token }, serve.host);
     createLogger({ service: "hangar-provider-docker" }).info("Listening", { url: `http://${serve.host}:${serve.port}` });
   } else {

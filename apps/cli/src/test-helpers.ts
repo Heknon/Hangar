@@ -44,7 +44,7 @@ export async function cli(argv: string[], options: CliOptions = {}): Promise<Cap
   let err = "";
   const answers = [...(options.answers ?? [])];
   const ctx: Ctx = {
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, HANGAR_CONFIG: join(tempDir(), "config.json"), ...options.env },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, ISLET_CONFIG: join(tempDir(), "config.json"), ...options.env },
     cwd: options.cwd ?? process.cwd(),
     out: (s) => void (out += s),
     err: (s) => void (err += s),

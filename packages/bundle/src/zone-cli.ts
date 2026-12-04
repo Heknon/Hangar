@@ -31,7 +31,7 @@ exec and port-forward, but not write.
   logs ID APP [--tail 200]               the app's logs
   remove ID APP                          remove the app: exactly what Hangar deployed for it
   connect ID [--out DIR]                 how to reach the zone: writes its kubeconfig, keys or other files under DIR
-                                         (default ~/.hangar/zones/ID) and prints the variables to export; tokens
+                                         (default ~/.islet/zones/ID) and prints the variables to export; tokens
                                          expire, run it again (kubeconfig ID is the same command)
   resize ID --cpus N --memory SIZE --reason TEXT
   extend ID --by 4h --reason TEXT        answer the lifetime checkpoint (or move it ahead)
@@ -51,7 +51,7 @@ export class ZoneUsageError extends Error {
 }
 
 function access(): Access {
-  const file = process.env.HANGAR_ACCESS_FILE ?? "/run/hangar/hangar-access.json";
+  const file = process.env.ISLET_ACCESS_FILE ?? "/run/hangar/hangar-access.json";
   try {
     return JSON.parse(readFileSync(file, "utf8")) as Access;
   } catch {

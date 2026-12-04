@@ -101,7 +101,7 @@ export function runFailure(failure: ControlFailure | undefined, at: string, ref:
     return new HangarError("backend_unavailable", `the environment's control runtime did not answer the gateway (it said ${failure.status}); it may be stopping, restarting or crashed: see hangar status ${ref}`);
   }
   if (failure?.at === "runtime" && failure.verdict === "assertion-rejected") {
-    return new HangarError("backend_unavailable", `the environment's control runtime did not accept the broker's token: the signing keys it was given (HANGAR_ASSERTION_KEYS, or the broker's JWKS) do not hold the key the broker signs with now; it takes them when it starts, so hangar pause ${ref} and hangar resume ${ref} give it the current ones`);
+    return new HangarError("backend_unavailable", `the environment's control runtime did not accept the broker's token: the signing keys it was given (ISLET_ASSERTION_KEYS, or the broker's JWKS) do not hold the key the broker signs with now; it takes them when it starts, so hangar pause ${ref} and hangar resume ${ref} give it the current ones`);
   }
   if (failure?.at === "runtime") return new HangarError("backend_unavailable", `the environment's control runtime is busy (it said ${failure.status}); try again shortly`);
   const answered = failure?.status ? ` (something there that is not Hangar's gateway answered ${failure.status})` : "";

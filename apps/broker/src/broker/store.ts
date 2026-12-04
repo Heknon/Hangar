@@ -780,7 +780,7 @@ export class Store {
     try {
       ok = box.decrypt(rows[0]!.value) === KEY_CHECK;
     } catch {}
-    if (!ok) throw new Error("the encryption key does not match the one this database was written with (check encryptionKey / HANGAR_ENCRYPTION_KEY)");
+    if (!ok) throw new Error("the encryption key does not match the one this database was written with (check encryptionKey / ISLET_ENCRYPTION_KEY)");
     return store;
   }
 
@@ -811,7 +811,7 @@ export class Store {
     try {
       ok = !!rows[0] && this.#box.decrypt(rows[0].value) === KEY_CHECK;
     } catch {}
-    if (!ok) throw new Error("the encryption key does not match the one this database was written with (check encryptionKey / HANGAR_ENCRYPTION_KEY)");
+    if (!ok) throw new Error("the encryption key does not match the one this database was written with (check encryptionKey / ISLET_ENCRYPTION_KEY)");
   }
 
   /**

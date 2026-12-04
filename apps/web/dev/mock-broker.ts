@@ -953,7 +953,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     if (!to) return fail("invalid_spec", `no provider ${input.provider}`, "provider");
     if (to.name === e.provider) return fail("conflict", `${e.name} is already on ${e.provider}`, "provider");
     if (to.adoptsEnvId === false) return fail("invalid_spec", `${to.name} cannot start an environment under an id it did not choose, so nothing can be moved onto it`, "provider");
-    const result = { envId: e.envId, name: e.name, from: e.provider, to: to.name, fidelity: "workspace", notes: to.name === "ocp-lab" ? ["ocp-lab runs it as the user OpenShift assigns: peers' names go in HANGAR_PEERS, not /etc/hosts."] : [] };
+    const result = { envId: e.envId, name: e.name, from: e.provider, to: to.name, fidelity: "workspace", notes: to.name === "ocp-lab" ? ["ocp-lab runs it as the user OpenShift assigns: peers' names go in ISLET_PEERS, not /etc/hosts."] : [] };
     if (input.dryRun) return send(res, 200, { ...result, dryRun: true });
     e.provider = to.name;
     setPlan(e, BOOT);

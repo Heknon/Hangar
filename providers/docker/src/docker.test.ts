@@ -169,7 +169,7 @@ describe("createArgs", () => {
     expect(joined).not.toContain("::3000");
     expect(joined).toContain("-e PLAIN=1");
     const env = argv.filter((_, i) => argv[i - 1] === "-e");
-    expect(env).toEqual(["HANGAR_HOME=/opt/hangar", "HANGAR_ENV_ID=env-abc", "PLAIN=1"]);
+    expect(env).toEqual(["ISLET_HOME=/opt/hangar", "ISLET_ENV_ID=env-abc", "PLAIN=1"]);
     expect(joined).toContain("-v hangar-env-abc-home:/root");
   });
 
@@ -449,11 +449,11 @@ describe("docker provider with a fake runner", () => {
   });
 
   it("bind-mounts a disk under volumeRoot, and never removes it", async () => {
-    const { client, calls } = setup({ volumeRoot: "/var/lib/hangar/envs" });
+    const { client, calls } = setup({ volumeRoot: "/var/lib/islet/envs" });
     const { envId } = await client.call("create", createRequest);
     const argv = calls.find((c) => c.argv[0] === "create")!.argv;
-    expect(argv).toContain(`/var/lib/hangar/envs/${envId}/workspace:/workspaces/app`);
-    expect(argv).toContain(`/var/lib/hangar/envs/${envId}/home:/home/dev`);
+    expect(argv).toContain(`/var/lib/islet/envs/${envId}/workspace:/workspaces/app`);
+    expect(argv).toContain(`/var/lib/islet/envs/${envId}/home:/home/dev`);
     await client.call("delete", { envId });
     expect(calls.some((c) => c.argv[0] === "volume")).toBe(false);
   });
@@ -593,10 +593,10 @@ describe("docker provider with a fake runner", () => {
 describe("config", () => {
   it("reads flags over env and leaves the verb", () => {
     const { config, positionals, serve } = configFromArgs(["--bin", "podman", "status"], {
-      HANGAR_DOCKER_BIN: "docker",
-      HANGAR_DOCKER_BUNDLE_DIR: "/b",
-      HANGAR_DOCKER_NETWORKS: '{"none":"none"}',
-      HANGAR_DOCKER_ALLOW_RUN_ARGS: "--shm-size,--init",
+      ISLET_DOCKER_BIN: "docker",
+      ISLET_DOCKER_BUNDLE_DIR: "/b",
+      ISLET_DOCKER_NETWORKS: '{"none":"none"}',
+      ISLET_DOCKER_ALLOW_RUN_ARGS: "--shm-size,--init",
     });
     expect(config).toMatchObject({ bin: "podman", bundleDir: "/b", networks: { none: "none" }, allowRunArgs: ["--shm-size", "--init"], background: false });
     expect(positionals).toEqual(["status"]);

@@ -205,7 +205,7 @@ describe("zones", () => {
     const { access } = await t.perfEnv();
     const dir = mkdtempSync(join(tmpdir(), "hangar-zone-cli-"));
     writeFileSync(join(dir, "access.json"), JSON.stringify({ ...access, url: t.url }));
-    process.env.HANGAR_ACCESS_FILE = join(dir, "access.json");
+    process.env.ISLET_ACCESS_FILE = join(dir, "access.json");
     const run = async (...argv: string[]) => {
       const lines: string[] = [];
       const write = process.stdout.write.bind(process.stdout);
@@ -237,7 +237,7 @@ describe("zones", () => {
       // The API's own error, with its code: the CLI exits 3 for it.
       await expect(zoneCli(["get", "z-nope00"])).rejects.toMatchObject({ code: "not_found" });
     } finally {
-      delete process.env.HANGAR_ACCESS_FILE;
+      delete process.env.ISLET_ACCESS_FILE;
     }
   });
 });

@@ -6,7 +6,7 @@ import { UsageError } from "./io.ts";
 import { closest, exitCode, SECTIONS, WIDTH } from "./registry.ts";
 import { cli } from "./test-helpers.ts";
 
-const inside = { HANGAR_ENV_ID: "env-abc" };
+const inside = { ISLET_ENV_ID: "env-abc" };
 const words = (path: readonly string[]) => path.join(" ");
 
 describe("the command tree", () => {

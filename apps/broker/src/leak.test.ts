@@ -656,7 +656,7 @@ function start(db: Db) {
         leaky: {
           cli: [process.execPath, join(import.meta.dirname, "leak-fixtures", "provider.ts")],
           env: {
-            HANGAR_MEMORY_STATE: join(dir, "memory.json"),
+            ISLET_MEMORY_STATE: join(dir, "memory.json"),
             LEAK_LOG: providerLog,
             LEAK_NAMES: join(dir, "names.json"),
             LEAK_FAIL_STATUS: failStatus,
@@ -678,7 +678,7 @@ function start(db: Db) {
         leakyb: {
           cli: [process.execPath, join(import.meta.dirname, "leak-fixtures", "provider.ts")],
           env: {
-            HANGAR_MEMORY_STATE: join(dir, "memory-b.json"),
+            ISLET_MEMORY_STATE: join(dir, "memory-b.json"),
             LEAK_LOG: providerLog,
             LEAK_NAMES: join(dir, "names.json"),
             LEAK_FAIL_CREATE: failCreate,
@@ -711,7 +711,7 @@ function start(db: Db) {
       budgetNotifier: async (alert) => {
         throw new Error(`https://hooks.example.org/${alert.budget.subject} answered 400 to ${JSON.stringify(alert)}`);
       },
-      env: { ...process.env, AWS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, AWS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey, HANGAR_KMS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, HANGAR_KMS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey, CRON_SECRET },
+      env: { ...process.env, AWS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, AWS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey, ISLET_KMS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, ISLET_KMS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey, CRON_SECRET },
       repoReader: {
         async read({ url }) {
           throw new HangarError("backend_unavailable", `cannot read ${url} into ${homePath} for ${email} (${ldapDn}) with Bearer ${LEAK_SECRETS.githubToken}`);
@@ -1016,7 +1016,7 @@ async function phaseFour(): Promise<void> {
   remember("gatewayTokenMisplaced", misplaced.token);
   remember("gatewayToken", mine.token);
   registered = spawn(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), "gateway", "start", "--broker", broker.url, "--listen", `127.0.0.1:${port}`], {
-    env: { ...process.env, HANGAR_GATEWAY_TOKEN: String(mine.token), OTEL_EXPORTER_OTLP_ENDPOINT: collector.url },
+    env: { ...process.env, ISLET_GATEWAY_TOKEN: String(mine.token), OTEL_EXPORTER_OTLP_ENDPOINT: collector.url },
     stdio: ["ignore", "ignore", "pipe"],
   });
   registered.stderr!.on("data", (chunk: Buffer) => registeredLines.push(...String(chunk).split("\n").filter(Boolean)));
@@ -1493,7 +1493,7 @@ beforeAll(async () => {
     const localPort = await freePort();
     const cliConfig = join(dir, "local-cli.json");
     local = spawn(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), "server", "start", "--local", "--port", String(localPort), "--data", join(dir, homePath), "--bundle", join(ROOT, "providers/docker/test/fixture-bundle")], {
-      env: { ...process.env, USER: username, LOGNAME: username, HANGAR_CONFIG: cliConfig, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url },
+      env: { ...process.env, USER: username, LOGNAME: username, ISLET_CONFIG: cliConfig, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url },
       stdio: ["ignore", "ignore", "pipe"],
     });
     local.stderr!.on("data", (chunk: Buffer) => localLines.push(...String(chunk).split("\n").filter(Boolean)));

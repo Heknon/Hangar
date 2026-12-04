@@ -8,7 +8,7 @@ import { redactSecrets, scrubText } from "./redact.ts";
 export { SpanKind, SpanStatusCode, type Span, type Attributes, type Link };
 
 /** Hangar's version, reported as `service.version` and in every log line. */
-export const HANGAR_VERSION = "0.1.0";
+export const ISLET_VERSION = "0.1.0";
 
 // Context and W3C propagation are local and cheap, so they are always on: an incoming `traceparent`
 // passes through even when this process exports nothing. The SDK (exporters, processors) is only
@@ -91,7 +91,7 @@ export function capped(promise: Promise<unknown>, ms: number): Promise<void> {
   ]).finally(() => clearTimeout(timer));
 }
 
-const tracer = () => trace.getTracer("hangar", HANGAR_VERSION);
+const tracer = () => trace.getTracer("hangar", ISLET_VERSION);
 
 export interface SpanOptions {
   kind?: SpanKind;

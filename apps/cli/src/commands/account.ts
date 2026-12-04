@@ -69,7 +69,7 @@ async function login(argv: string[], ctx: Ctx): Promise<number> {
   let name = values.name;
   if (!url) {
     const config = loadConfig(path);
-    name ??= ctx.instance ?? ctx.env.HANGAR_INSTANCE ?? config.current;
+    name ??= ctx.instance ?? ctx.env.ISLET_INSTANCE ?? config.current;
     url = name ? config.instances[name]?.url : undefined;
     if (!url) throw new UsageError(name ? `this CLI knows no instance named ${name}` : "missing <url>: this CLI knows no instance yet", loginUsage);
   }
@@ -122,7 +122,7 @@ async function logout(argv: string[], ctx: Ctx): Promise<number> {
   const [given] = positionals(rest, ["instance"], logoutUsage, 1);
   const path = configPath(ctx.env);
   const { name, entry } = updateConfig(path, (config) => {
-    const name = given ?? ctx.instance ?? ctx.env.HANGAR_INSTANCE ?? config.current;
+    const name = given ?? ctx.instance ?? ctx.env.ISLET_INSTANCE ?? config.current;
     const entry = name ? config.instances[name] : undefined;
     if (!name || !entry) throw new HangarError("not_found", name ? `this CLI knows no instance named ${name}` : "not signed in to any instance");
     config.instances[name] = { url: entry.url };
@@ -266,7 +266,7 @@ async function tokenCreate(argv: string[], ctx: Ctx): Promise<number> {
   const body = { name, ...(days ? { expiresInDays: Number(days) } : {}), ...(scopes.length ? { scopes } : {}), ...(Object.keys(limits).length ? { limits } : {}) };
   const created = await clientFor(ctx).json(ApiToken.extend({ token: z.string() }).loose(), "POST", "/v1/me/tokens", { body });
   if (values.json) ctx.out(json(created));
-  else ctx.out(`${created.token}\n`), ctx.err(`token ${created.id} created${created.expiresAt ? `, works until ${created.expiresAt}` : ""}; it is not shown again\n${next("HANGAR_URL=<url> HANGAR_TOKEN=<token> hangar list, in your script")}`);
+  else ctx.out(`${created.token}\n`), ctx.err(`token ${created.id} created${created.expiresAt ? `, works until ${created.expiresAt}` : ""}; it is not shown again\n${next("ISLET_URL=<url> ISLET_TOKEN=<token> hangar list, in your script")}`);
   return 0;
 }
 

@@ -52,7 +52,7 @@ const crossHook = (keys: readonly string[]) =>
     `{ echo "user=$(id -un)"; echo "pwd=$(pwd)"`,
     `env | grep -E '^(${keys.map((k) => k.replace(/[^A-Za-z0-9_]/g, "")).join("|")})=' | sort; } > ${CROSS_REPORT}.tmp && mv ${CROSS_REPORT}.tmp ${CROSS_REPORT}`,
   ].join("; ");
-const CONTRACT_KEYS = ["HANGAR_ENV_ID", "HANGAR_OWNER"] as const;
+const CONTRACT_KEYS = ["ISLET_ENV_ID", "ISLET_OWNER"] as const;
 
 /** An `InsideProbe` that reads the suite's hook report and the cgroup's limits with `exec`. */
 export function insideByExec(exec: ContractExec): InsideProbe {
@@ -92,7 +92,7 @@ function unlike(spec: ResolvedSpec, envId: string, view: InsideView): string[] {
   const memory = spec.hostRequirements?.memory ? parseSize(spec.hostRequirements.memory) : undefined;
   // Allow a provider's rounding to MiB.
   if (memory !== undefined && view.memoryBytes !== undefined && view.memoryBytes + 2 ** 20 < memory) wrong.push(`has ${view.memoryBytes} bytes of memory, asked for ${memory}`);
-  const expected: Record<string, string> = { ...(spec.containerEnv ?? {}), HANGAR_ENV_ID: envId, HANGAR_OWNER: "conformance" };
+  const expected: Record<string, string> = { ...(spec.containerEnv ?? {}), ISLET_ENV_ID: envId, ISLET_OWNER: "conformance" };
   for (const [key, value] of Object.entries(expected)) if (view.env[key] !== value) wrong.push(`${key} is ${view.env[key] === undefined ? "unset" : JSON.stringify(view.env[key])}, not ${JSON.stringify(value)}`);
   return wrong;
 }

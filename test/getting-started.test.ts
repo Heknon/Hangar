@@ -11,13 +11,13 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
  * repository is a local one served by `git daemon` (a test does not reach GitHub), and the interactive commands
  * (`hangar shell`, `hangar port forward`) are left out.
  *
- * Needs Docker and a built bundle: the checkout's (`bun run build:local`), or HANGAR_SMOKE_BUNDLE=<dir of
+ * Needs Docker and a built bundle: the checkout's (`bun run build:local`), or ISLET_SMOKE_BUNDLE=<dir of
  * bin/hangar>. Skips without either.
  */
 
 const ROOT = resolve(import.meta.dirname, "..");
 const PAGE = readFileSync(join(ROOT, "docs/getting-started.md"), "utf8");
-const BUNDLE = [process.env.HANGAR_SMOKE_BUNDLE, join(ROOT, "packages/bundle/dist/opt/hangar")].find((dir) => dir && existsSync(join(dir, "bin/hangar")));
+const BUNDLE = [process.env.ISLET_SMOKE_BUNDLE, join(ROOT, "packages/bundle/dist/opt/hangar")].find((dir) => dir && existsSync(join(dir, "bin/hangar")));
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 const bridge = dockerOk ? spawnSync("docker", ["network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"], { encoding: "utf8" }).stdout.trim() : "";
 const PREFIX = `hangar-test-gs-${process.pid}`;
@@ -45,7 +45,7 @@ function hangar(args: string[]): { code: number; out: string } {
   const r = spawnSync(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), ...args], {
     cwd: ROOT,
     encoding: "utf8",
-    env: { ...process.env, HANGAR_CONFIG: join(dir, "cli.json") },
+    env: { ...process.env, ISLET_CONFIG: join(dir, "cli.json") },
     timeout: 5 * 60_000,
   });
   return { code: r.status ?? -1, out: `${r.stdout}${r.stderr}` };
@@ -85,7 +85,7 @@ describe.skipIf(!dockerOk || !BUNDLE || !bridge)("getting started, as the page s
     server = spawn(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), "server", "start", "--local", "--data", join(dir, "data"), "--port", String(port), "--bundle", BUNDLE!], {
       cwd: ROOT,
       stdio: "ignore",
-      env: { ...process.env, HANGAR_CONFIG: join(dir, "cli.json"), HANGAR_DOCKER_NAME_PREFIX: PREFIX },
+      env: { ...process.env, ISLET_CONFIG: join(dir, "cli.json"), ISLET_DOCKER_NAME_PREFIX: PREFIX },
     });
     for (let i = 0; i < 300 && !(await fetch(`http://127.0.0.1:${port}/healthz`).then((r) => r.ok, () => false)); i++) await Bun.sleep(100);
     // The server signs the CLI in once it is listening.

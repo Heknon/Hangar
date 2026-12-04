@@ -11,9 +11,9 @@ import { setup } from "./setup.ts";
 
 // Against a real JFrog Container Registry (docker repositories docker-official with busybox:1.36 and
 // docker-team with ml-runner:2.1, anonymous access off). Skipped when none is reachable.
-const BASE = process.env.HANGAR_TEST_JFROG_URL ?? "http://127.0.0.1:58082";
-const USER = process.env.HANGAR_TEST_JFROG_USER ?? "admin";
-const PASSWORD = process.env.HANGAR_TEST_JFROG_PASSWORD ?? "password";
+const BASE = process.env.ISLET_TEST_JFROG_URL ?? "http://127.0.0.1:58082";
+const USER = process.env.ISLET_TEST_JFROG_USER ?? "admin";
+const PASSWORD = process.env.ISLET_TEST_JFROG_PASSWORD ?? "password";
 
 async function jfrogToken(): Promise<string | undefined> {
   try {

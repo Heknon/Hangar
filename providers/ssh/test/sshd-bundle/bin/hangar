@@ -1,5 +1,5 @@
 #!/bin/sh
-# Test stand-in for the bundle's hangar environment boot that runs only the sshd runtime, trusting $HANGAR_SSH_USER_CA.
+# Test stand-in for the bundle's hangar environment boot that runs only the sshd runtime, trusting $ISLET_SSH_USER_CA.
 R=/run/hangar
 child=
 term() { [ -n "$child" ] && kill "$child" 2>/dev/null; exit 0; }
@@ -16,8 +16,8 @@ if [ "$user" != root ]; then
   id "$user" >/dev/null 2>&1 || useradd -M -d "/home/$user" -s /bin/sh "$user"
   usermod -p '*' "$user" && chown "$user" "/home/$user"
 fi
-[ -n "${HANGAR_SSH_USER_CA:-}" ] || { report failed "HANGAR_SSH_USER_CA is not set"; exit 1; }
-printf '%s\n' "$HANGAR_SSH_USER_CA" > /etc/ssh/hangar_user_ca.pub
+[ -n "${ISLET_SSH_USER_CA:-}" ] || { report failed "ISLET_SSH_USER_CA is not set"; exit 1; }
+printf '%s\n' "$ISLET_SSH_USER_CA" > /etc/ssh/hangar_user_ca.pub
 mkdir -p /run/sshd && ssh-keygen -A >/dev/null
 /usr/sbin/sshd -D -e -p 2222 -o TrustedUserCAKeys=/etc/ssh/hangar_user_ca.pub -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no &
 child=$!

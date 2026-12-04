@@ -38,11 +38,11 @@ func (p *hangarProvider) Schema(_ context.Context, _ provider.SchemaRequest, res
 		Description: "Manage a Hangar broker: templates, providers, tokens, shares, orgs, webhooks and gateways.",
 		Attributes: map[string]schema.Attribute{
 			"url": schema.StringAttribute{
-				Description: "The broker's URL, like https://hangar.example.com. Defaults to HANGAR_URL.",
+				Description: "The broker's URL, like https://hangar.example.com. Defaults to ISLET_URL.",
 				Optional:    true,
 			},
 			"token": schema.StringAttribute{
-				Description: "An API token (hangar token create, or Account in the console). Defaults to HANGAR_TOKEN.",
+				Description: "An API token (hangar token create, or Account in the console). Defaults to ISLET_TOKEN.",
 				Optional:    true,
 				Sensitive:   true,
 			},
@@ -56,7 +56,7 @@ func (p *hangarProvider) Configure(ctx context.Context, req provider.ConfigureRe
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	url, token := os.Getenv("HANGAR_URL"), os.Getenv("HANGAR_TOKEN")
+	url, token := os.Getenv("ISLET_URL"), os.Getenv("ISLET_TOKEN")
 	if !config.URL.IsNull() && !config.URL.IsUnknown() {
 		url = config.URL.ValueString()
 	}
@@ -64,10 +64,10 @@ func (p *hangarProvider) Configure(ctx context.Context, req provider.ConfigureRe
 		token = config.Token.ValueString()
 	}
 	if url == "" {
-		resp.Diagnostics.AddError("No broker URL", "Set url in the provider block, or HANGAR_URL.")
+		resp.Diagnostics.AddError("No broker URL", "Set url in the provider block, or ISLET_URL.")
 	}
 	if token == "" {
-		resp.Diagnostics.AddError("No API token", "Set token in the provider block, or HANGAR_TOKEN. Create one with hangar token create.")
+		resp.Diagnostics.AddError("No API token", "Set token in the provider block, or ISLET_TOKEN. Create one with hangar token create.")
 	}
 	if resp.Diagnostics.HasError() {
 		return

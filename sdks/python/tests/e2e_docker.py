@@ -1,6 +1,6 @@
 """The Python SDK's end-to-end story, run by test/sdk.test.ts against a broker on the docker provider.
 
-HANGAR_URL, HANGAR_TOKEN, and HANGAR_HOOK_URL (a receiver the test reads back, checking each delivery's signature).
+ISLET_URL, ISLET_TOKEN, and ISLET_HOOK_URL (a receiver the test reads back, checking each delivery's signature).
 """
 
 from __future__ import annotations
@@ -13,8 +13,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from hangar_sdk import Hangar  # noqa: E402
 
-hangar = Hangar(os.environ["HANGAR_URL"], os.environ["HANGAR_TOKEN"])
-hook = hangar.webhooks.create({"url": os.environ["HANGAR_HOOK_URL"], "events": ["env.ready", "env.paused", "env.resumed", "env.deleted"]})
+hangar = Hangar(os.environ["ISLET_URL"], os.environ["ISLET_TOKEN"])
+hook = hangar.webhooks.create({"url": os.environ["ISLET_HOOK_URL"], "events": ["env.ready", "env.paused", "env.resumed", "env.deleted"]})
 print("secret", hook["secret"], flush=True)
 
 env = hangar.environments.create({"name": "sdk-py", "template": "default", "runtimes": ["echo"]})

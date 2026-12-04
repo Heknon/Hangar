@@ -8,7 +8,7 @@ import { cli } from "../test-helpers.ts";
 /** share, token create with scopes and limits, and list and list --all, against a real broker. */
 
 let t: Awaited<ReturnType<typeof testBroker>>;
-const as = (token: string) => ({ env: { HANGAR_URL: t.url, HANGAR_TOKEN: token } });
+const as = (token: string) => ({ env: { ISLET_URL: t.url, ISLET_TOKEN: token } });
 
 beforeAll(async () => {
   t = await testBroker({ providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) } });

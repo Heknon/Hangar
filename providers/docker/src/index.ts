@@ -106,7 +106,7 @@ export interface DockerProviderOptions {
   logger?: Logger;
   /**
    * The envId the environment is known by outside this backend, when a provider wraps it (ssh puts the host
-   * in its ids): what HANGAR_ENV_ID and inputs.json say, so the environment sees the id its gateway tokens name.
+   * in its ids): what ISLET_ENV_ID and inputs.json say, so the environment sees the id its gateway tokens name.
    */
   publicId?: (envId: string) => string;
   /** The clock for caching what the daemon could not say (tests). */
@@ -246,7 +246,7 @@ export function checkSpec(spec: Spec, config: DockerConfig): void {
     throw new HangarError("unsupported_field", `network profile ${profile} is not configured on this docker provider`, { path: "customizations.hangar.network" });
   }
   if (!config.bundleDir && !config.bundleImage) {
-    throw new HangarError("internal", "docker provider has no bundle: set HANGAR_DOCKER_BUNDLE_DIR or HANGAR_DOCKER_BUNDLE_IMAGE");
+    throw new HangarError("internal", "docker provider has no bundle: set ISLET_DOCKER_BUNDLE_DIR or ISLET_DOCKER_BUNDLE_IMAGE");
   }
 }
 
@@ -279,7 +279,7 @@ export function createArgs(input: {
   bundleComponents: string[];
   network: string | undefined;
   published: Published[];
-  /** HANGAR_ENV_ID; defaults to envId. */
+  /** ISLET_ENV_ID; defaults to envId. */
   publicId?: string | undefined;
   config: DockerConfig;
 }): string[] {
@@ -321,8 +321,8 @@ export function createArgs(input: {
     ...unneededComponents(spec, input.runtimes, input.bundleComponents).flatMap((name) => ["--mount", `type=tmpfs,dst=/opt/hangar/components/${name},tmpfs-size=4096`]),
     "-v", `${config.volumeRoot ? `${config.volumeRoot}/${envId}/workspace` : workspace}:${workspaceOf(spec)}`,
     ...(homeOf(spec) === workspaceOf(spec) ? [] : ["-v", `${config.volumeRoot ? `${config.volumeRoot}/${envId}/home` : home}:${homeOf(spec)}`]),
-    "-e", "HANGAR_HOME=/opt/hangar",
-    "-e", `HANGAR_ENV_ID=${input.publicId ?? envId}`,
+    "-e", "ISLET_HOME=/opt/hangar",
+    "-e", `ISLET_ENV_ID=${input.publicId ?? envId}`,
     ...env.flatMap(([k, v]) => ["-e", `${k}=${v}`]),
     ...(spec.hostRequirements?.cpus ? ["--cpus", String(spec.hostRequirements.cpus)] : []),
     ...(spec.hostRequirements?.memory ? ["--memory", String(Math.floor(parseSize(spec.hostRequirements.memory)))] : []),

@@ -11,7 +11,7 @@ export * from "./config.ts";
 export * from "./ssh.ts";
 
 /** The env var the sshd runtime reads the operator's user CA public key from. */
-export const USER_CA_ENV = "HANGAR_SSH_USER_CA";
+export const USER_CA_ENV = "ISLET_SSH_USER_CA";
 
 const OUTER_ID = /^env-([a-z0-9]{1,20})-([a-z0-9]{1,32})$/;
 

@@ -300,12 +300,12 @@ export type EnvironmentTelemetry = z.infer<typeof EnvironmentTelemetry>;
 
 /**
  * What the environment is told about itself (the environment contract): its name and the Hangar URL it can
- * reach, as HANGAR_ENV_NAME and HANGAR_URL. Providers add the region they picked and pass it to inputs.json.
+ * reach, as ISLET_ENV_NAME and ISLET_URL. Providers add the region they picked and pass it to inputs.json.
  */
 export const EnvironmentContext = z.object({
   name: z.string().max(64).optional(),
   url: z.string().max(2048).optional(),
-  /** The networks it is in at start, by name (HANGAR_NETWORKS); the control runtime keeps the live list. */
+  /** The networks it is in at start, by name (ISLET_NETWORKS); the control runtime keeps the live list. */
   networks: z.array(z.string().max(64)).max(64).optional(),
 });
 export type EnvironmentContext = z.infer<typeof EnvironmentContext>;

@@ -23,7 +23,7 @@ let endpoint = "";
 let acceptedKey = "AKIAFIRSTKEY00000001";
 const objects = new Map<string, Buffer>();
 const tokens = new Map<string, string>();
-const as = (token: string) => ({ env: { HANGAR_URL: t.url, HANGAR_TOKEN: token } });
+const as = (token: string) => ({ env: { ISLET_URL: t.url, ISLET_TOKEN: token } });
 
 /** A kind with a switch whose default is on (S9). */
 const seen: Record<string, unknown>[] = [];
@@ -151,7 +151,7 @@ describe("hangar storage, a page at a time", () => {
     await new Promise<void>((resolve) => fake.listen(0, "127.0.0.1", resolve));
     try {
       const url = `http://127.0.0.1:${(fake.address() as { port: number }).port}`;
-      const listed = await cli(["storage", "--json"], { env: { HANGAR_URL: url, HANGAR_TOKEN: TOKENS.alice } });
+      const listed = await cli(["storage", "--json"], { env: { ISLET_URL: url, ISLET_TOKEN: TOKENS.alice } });
       expect(listed.err).toBe("");
       expect(listed.code).toBe(0);
       expect(JSON.parse(listed.out).items.map((i: { name: string }) => i.name)).toEqual(["first", "second", "third"]);

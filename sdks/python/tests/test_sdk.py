@@ -1,4 +1,4 @@
-"""The Python SDK against a running broker: HANGAR_URL and HANGAR_TOKEN (python.test.ts starts one, with the memory provider)."""
+"""The Python SDK against a running broker: ISLET_URL and ISLET_TOKEN (python.test.ts starts one, with the memory provider)."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ import unittest
 from hangar_sdk import AsyncHangar, Hangar, HangarError, WebhookVerificationError, sign_webhook, verify_webhook
 from hangar_sdk import types
 
-URL = os.environ.get("HANGAR_URL", "")
-TOKEN = os.environ.get("HANGAR_TOKEN", "")
+URL = os.environ.get("ISLET_URL", "")
+TOKEN = os.environ.get("ISLET_TOKEN", "")
 
 
 class Receiver(http.server.BaseHTTPRequestHandler):
@@ -29,7 +29,7 @@ class Receiver(http.server.BaseHTTPRequestHandler):
         pass
 
 
-@unittest.skipUnless(URL, "needs HANGAR_URL")
+@unittest.skipUnless(URL, "needs ISLET_URL")
 class AgainstABroker(unittest.TestCase):
     hangar: Hangar
 

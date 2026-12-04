@@ -12,7 +12,7 @@ import { age, fields, interactive, UsageError, type Ctx } from "../io.ts";
  */
 export async function envArg(ctx: Ctx, given: string | undefined, usage: string, api: Environments, what = "environment"): Promise<string> {
   if (given) return given;
-  if (ctx.env.HANGAR_ENV_ID) return ctx.env.HANGAR_ENV_ID;
+  if (ctx.env.ISLET_ENV_ID) return ctx.env.ISLET_ENV_ID;
   if (!interactive(ctx)) throw new UsageError(`missing <env>: name the ${what}`, usage);
   const { items } = await api.list({});
   if (!items.length) throw new HangarError("not_found", "you have no environments; create one with hangar new <name>");

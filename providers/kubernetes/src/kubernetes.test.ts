@@ -53,7 +53,7 @@ describe("manifests", () => {
           command: ["/bin/sh", "-c", componentsScript(), "hangar-components", "detect", "/mnt/hangar/.image", "node=node", "t3=t3", "claude-code=claude", "codex=codex", "opencode=opencode", "python=python3", "uv=uv"],
           env: [
             { name: "LANG", value: "C.UTF-8" },
-            { name: "HANGAR_HOME", value: "/opt/hangar" },
+            { name: "ISLET_HOME", value: "/opt/hangar" },
           ],
           securityContext: {
             runAsUser: 0,
@@ -79,8 +79,8 @@ describe("manifests", () => {
           command: ["/opt/hangar/bin/hangar", "environment", "boot"],
           env: [
             { name: "LANG", value: "C.UTF-8" },
-            { name: "HANGAR_HOME", value: "/opt/hangar" },
-            { name: "HANGAR_INPUTS", value: "/run/hangar/inputs/inputs.json" },
+            { name: "ISLET_HOME", value: "/opt/hangar" },
+            { name: "ISLET_INPUTS", value: "/run/hangar/inputs/inputs.json" },
           ],
           resources: { requests: { cpu: "2", memory: "4000M" }, limits: { cpu: "2", memory: "4000M" } },
           securityContext: {
@@ -182,7 +182,7 @@ describe("manifests", () => {
     expect(warm.metadata.labels).toEqual({ "hangar.dev/managed": "true", "hangar.dev/pool": "hangar-pool-python-123", "hangar.dev/shape": "123", "hangar.dev/role": "pool" });
     expect(p.volumes).toContainEqual({ name: DISK, persistentVolumeClaim: { claimName: diskName(name) } });
     expect(p.volumes.map((v) => v.name)).not.toContain("hangar-inputs");
-    expect(p.containers[0]!.env.map((e) => e.name)).not.toContain("HANGAR_INPUTS");
+    expect(p.containers[0]!.env.map((e) => e.name)).not.toContain("ISLET_INPUTS");
     expect(p.containers[0]!.readinessProbe.exec.command[2]).toMatch(/^test ! -e \/run\/hangar\/\.inputs-delivered \|\| grep/);
     expect((warmPod(name, "p", "123", "python", spec(), config, false).spec as unknown as PodSpec).volumes).toContainEqual({ name: DISK, emptyDir: {} });
   });

@@ -14,19 +14,19 @@ import { podSpec } from "../providers/kubernetes/src/manifests.ts";
  * Image first, bundle as fallback: which tools an environment takes from its image and which from the
  * bundle, with no network at all. Opt in, as the bundle is large to build:
  *
- *   HANGAR_E2E_COMPONENTS=1 [HANGAR_E2E_T3_ARCHIVE=/path/t3-<v>-linux-x64.tar.gz] bun test test/components.test.ts
+ *   ISLET_E2E_COMPONENTS=1 [ISLET_E2E_T3_ARCHIVE=/path/t3-<v>-linux-x64.tar.gz] bun test test/components.test.ts
  *
- * or with a bundle already built (`HANGAR_E2E_COMPONENTS_BUNDLE=<out>/opt/hangar`).
+ * or with a bundle already built (`ISLET_E2E_COMPONENTS_BUNDLE=<out>/opt/hangar`).
  */
 
-const PREBUILT = process.env.HANGAR_E2E_COMPONENTS_BUNDLE && resolve(process.env.HANGAR_E2E_COMPONENTS_BUNDLE);
-const ARCHIVE = process.env.HANGAR_E2E_T3_ARCHIVE;
+const PREBUILT = process.env.ISLET_E2E_COMPONENTS_BUNDLE && resolve(process.env.ISLET_E2E_COMPONENTS_BUNDLE);
+const ARCHIVE = process.env.ISLET_E2E_T3_ARCHIVE;
 const DEBIAN = "mirror.gcr.io/library/debian:bookworm-slim";
 const PYTHON_IMAGE = "mirror.gcr.io/library/python:3.12-slim";
 const DERIVED = "hangar-test-components-py:dev";
 const PREFIX = `hangar-test-components-${process.pid}`;
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
-const enabled = dockerOk && (!!PREBUILT || process.env.HANGAR_E2E_COMPONENTS === "1");
+const enabled = dockerOk && (!!PREBUILT || process.env.ISLET_E2E_COMPONENTS === "1");
 
 const containers: string[] = [];
 const volumes: string[] = [];

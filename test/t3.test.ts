@@ -14,14 +14,14 @@ import { assertFreshBundle } from "../packages/bundle/src/source.ts";
  * the bundle provides all of them. Opt in with a T3 Code linux-x64 archive (built from a checkout with
  * `node scripts/build-cli-archive.ts --platform linux --arch x64 ...`, or a release download):
  *
- *   HANGAR_E2E_T3_ARCHIVE=/path/t3-<v>-linux-x64.tar.gz bun test test/t3.test.ts
+ *   ISLET_E2E_T3_ARCHIVE=/path/t3-<v>-linux-x64.tar.gz bun test test/t3.test.ts
  *
- * or with a bundle already built with it (`HANGAR_E2E_T3_BUNDLE=packages/bundle/dist/opt/hangar`).
+ * or with a bundle already built with it (`ISLET_E2E_T3_BUNDLE=packages/bundle/dist/opt/hangar`).
  */
 
 const ROOT = resolve(import.meta.dirname, "..");
-const ARCHIVE = process.env.HANGAR_E2E_T3_ARCHIVE;
-const PREBUILT = process.env.HANGAR_E2E_T3_BUNDLE && resolve(process.env.HANGAR_E2E_T3_BUNDLE);
+const ARCHIVE = process.env.ISLET_E2E_T3_ARCHIVE;
+const PREBUILT = process.env.ISLET_E2E_T3_BUNDLE && resolve(process.env.ISLET_E2E_T3_BUNDLE);
 const IMAGE = "mirror.gcr.io/library/debian:bookworm-slim";
 const PREFIX = `hangar-test-t3-${process.pid}`;
 const POSTGRES = `hangar-test-t3-pg-${process.pid}`;
@@ -113,7 +113,7 @@ describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
         providers: {
           docker: {
             cli: [process.execPath, join(ROOT, "apps/cli/src/bin.ts"), "provider", "serve", "docker"],
-            env: { HANGAR_DOCKER_BUNDLE_DIR: bundle, HANGAR_DOCKER_NAME_PREFIX: PREFIX, HANGAR_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }), PATH: process.env.PATH ?? "" },
+            env: { ISLET_DOCKER_BUNDLE_DIR: bundle, ISLET_DOCKER_NAME_PREFIX: PREFIX, ISLET_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }), PATH: process.env.PATH ?? "" },
           },
         },
         templates: join(dir, "templates"),
@@ -214,7 +214,7 @@ describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
 
     // The busy signal: T3 Code gets the activity file (its environ is readable only by its own user), and a touch moves bootstrap.json's activeAt.
     const t3Env = dockerExec(container, ["sh", "-c", 'for p in /proc/[0-9]*; do [ "$p" = "/proc/$$" ] && continue; if grep -q "components/t3/t3" "$p/cmdline" 2>/dev/null; then tr "\\0" "\\n" < "$p/environ"; exit 0; fi; done; exit 1'], "dev");
-    expect(t3Env.stdout).toContain("HANGAR_ACTIVITY_FILE=/run/hangar/activity/t3-server");
+    expect(t3Env.stdout).toContain("ISLET_ACTIVITY_FILE=/run/hangar/activity/t3-server");
     const touchedAt = Date.now();
     expect(dockerExec(container, ["sh", "-c", "date -u +%FT%TZ > /run/hangar/activity/t3-server"], "dev").status).toBe(0);
     const activeAt = await waitFor("activeAt to advance", async () => {

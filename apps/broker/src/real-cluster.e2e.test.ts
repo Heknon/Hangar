@@ -9,16 +9,16 @@ import { assertFreshBundleImage } from "../../../packages/bundle/src/source.ts";
 /**
  * Everything together on a real cluster: the broker, the kubernetes provider as a namespace-only admin,
  * and the real bundle in the pods. Snapshots on stop and resume after delete; zones driven from inside an
- * environment with hangar zone; cost from the operator's rate card, its ledger following the states. Needs a cluster whose pods reach this machine at HANGAR_E2E_NODE_IP:
- *   HANGAR_K8S_REAL_KUBECONFIG=… HANGAR_E2E_NODE_IP=192.0.2.2 HANGAR_K8S_REAL_FIXED_NAMESPACE=team-perf \
- *   HANGAR_K8S_REAL_CA="$(cat ca.pem)" bun test apps/broker/src/real-cluster.e2e.test.ts
- * HANGAR_TEST_BUNDLE_IMAGE names another bundle image than hangar-bundle:dev, so a branch can test its own.
+ * environment with hangar zone; cost from the operator's rate card, its ledger following the states. Needs a cluster whose pods reach this machine at ISLET_E2E_NODE_IP:
+ *   ISLET_K8S_REAL_KUBECONFIG=… ISLET_E2E_NODE_IP=192.0.2.2 ISLET_K8S_REAL_FIXED_NAMESPACE=team-perf \
+ *   ISLET_K8S_REAL_CA="$(cat ca.pem)" bun test apps/broker/src/real-cluster.e2e.test.ts
+ * ISLET_TEST_BUNDLE_IMAGE names another bundle image than hangar-bundle:dev, so a branch can test its own.
  */
-const kubeconfig = process.env.HANGAR_K8S_REAL_KUBECONFIG;
-const nodeIp = process.env.HANGAR_E2E_NODE_IP;
-const fixed = process.env.HANGAR_K8S_REAL_FIXED_NAMESPACE ?? "team-perf";
-const namespace = process.env.HANGAR_K8S_REAL_NAMESPACE ?? "hangar-test";
-const bundleImage = process.env.HANGAR_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev";
+const kubeconfig = process.env.ISLET_K8S_REAL_KUBECONFIG;
+const nodeIp = process.env.ISLET_E2E_NODE_IP;
+const fixed = process.env.ISLET_K8S_REAL_FIXED_NAMESPACE ?? "team-perf";
+const namespace = process.env.ISLET_K8S_REAL_NAMESPACE ?? "hangar-test";
+const bundleImage = process.env.ISLET_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev";
 const PORT = 18765;
 
 describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", () => {
@@ -52,7 +52,7 @@ describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", ()
         defaultNetworkProfile: "open",
         gateway: { podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
         brokerEgress: [{ cidr: `${nodeIp}/32`, ports: [PORT] }],
-        zones: { fixedNamespaces: [fixed], apiServer: "https://kubernetes.default.svc", apiServerCa: process.env.HANGAR_K8S_REAL_CA!, apiServerEgress: [{ cidr: "10.0.0.0/8", ports: [443, 6443] }, { cidr: `${nodeIp}/32`, ports: [6443] }] },
+        zones: { fixedNamespaces: [fixed], apiServer: "https://kubernetes.default.svc", apiServerCa: process.env.ISLET_K8S_REAL_CA!, apiServerEgress: [{ cidr: "10.0.0.0/8", ports: [443, 6443] }, { cidr: `${nodeIp}/32`, ports: [6443] }] },
       },
       client: kube,
     });

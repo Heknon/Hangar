@@ -25,10 +25,10 @@ const BLOCKED = /^blocked \(wget: (download timed out|can't connect to remote ho
 const UBUNTU = "mirror.gcr.io/library/ubuntu:24.04";
 const ALPINE = "mirror.gcr.io/library/alpine:3.20";
 
-/** The part of user data that sets up the block: from making /etc/hangar to enabling the unit (no systemd here). */
+/** The part of user data that sets up the block: from making /etc/islet to enabling the unit (no systemd here). */
 const blockLines = () => {
   const text = userData();
-  const start = text.indexOf("mkdir -p /etc/hangar");
+  const start = text.indexOf("mkdir -p /etc/islet");
   const end = text.indexOf("systemctl daemon-reload");
   if (start < 0 || end < 0) throw new Error("user data no longer sets up the metadata-service block where this test looks");
   return text.slice(start, end);
@@ -58,8 +58,8 @@ try:
 except Exception as e:
     print('blocked', type(e).__name__)" "$URL"; }
 URL=http://169.254.169.254/; echo "before the rules, hangar v4: $(probe runuser -u hangar --)"
-nft -f /etc/hangar/imds.nft
-nft -f /etc/hangar/imds.nft
+nft -f /etc/islet/imds.nft
+nft -f /etc/islet/imds.nft
 echo "loaded twice: $(nft list table inet hangar_imds | grep -c reject) reject rules"
 URL=http://169.254.169.254/; echo "root v4: $(probe env)"; echo "hangar v4: $(probe runuser -u hangar --)"
 [ -z "$V6" ] || { URL='http://[fd00:ec2::254]/'; echo "root v6: $(probe env)"; echo "hangar v6: $(probe runuser -u hangar --)"; }
@@ -88,7 +88,7 @@ echo "pasta: $(fetchx '--network pasta' http://169.254.169.254/)"
 echo "host network: $(fetchx '--network host' http://169.254.169.254/)"
 echo "host network as user 1000: $(fetchx '--network host --user 1000' http://169.254.169.254/)"
 echo "host network as user 1000, elsewhere: $(fetchx '--network host --user 1000' http://169.254.10.10/)"
-echo "subuid range: $(grep -o 'skuid { [^}]* }' /etc/hangar/imds.nft | head -1)"
+echo "subuid range: $(grep -o 'skuid { [^}]* }' /etc/islet/imds.nft | head -1)"
 nft delete table inet hangar_imds
 echo "hangar-docker without the rules: $(hangar-docker run --rm ${ALPINE} true >/dev/null 2>&1 && echo ran || echo refused)"
 podman_direct() { runuser -u hangar -- env XDG_RUNTIME_DIR=/run/user/$uid HOME=/home/hangar sh -c "cd && podman run --rm $1 ${ALPINE} wget -q -T 3 -O /dev/null http://169.254.169.254/ >/dev/null 2>&1 && echo reached || echo blocked" 2>&1 | tail -1; }

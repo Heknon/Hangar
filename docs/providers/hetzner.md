@@ -26,7 +26,7 @@ connection test says how many servers, Volumes and primary IPs the project alrea
 empty.
 
 Hangar never touches a resource without its `hangar-managed=true` and `hangar-provider=<prefix>` labels, and
-each provider has a prefix of its own (from the broker's key for a provider you add, from `HANGAR_HETZNER_KEY` for a shared
+each provider has a prefix of its own (from the broker's key for a provider you add, from `ISLET_HETZNER_KEY` for a shared
 one), so two providers in one project never reap each other's servers. The project is still the boundary that
 holds: a label is not a permission.
 
@@ -84,18 +84,18 @@ providers:
   hetzner:
     cli: [hangar, provider, serve, hetzner]
     env:
-      HANGAR_HETZNER_API_TOKEN: ...        # or HCLOUD_TOKEN
-      HANGAR_HETZNER_KEY: ...              # a random secret, 16 characters or more, kept for this provider
-      HANGAR_HETZNER_ALLOW_FROM: 203.0.113.10/32,203.0.113.11/32
-      HANGAR_HETZNER_ZONE: eu-central
-      HANGAR_HETZNER_BUNDLE_IMAGE: ghcr.io/heknon/hangar-bundle:0.1.0
+      ISLET_HETZNER_API_TOKEN: ...        # or HCLOUD_TOKEN
+      ISLET_HETZNER_KEY: ...              # a random secret, 16 characters or more, kept for this provider
+      ISLET_HETZNER_ALLOW_FROM: 203.0.113.10/32,203.0.113.11/32
+      ISLET_HETZNER_ZONE: eu-central
+      ISLET_HETZNER_BUNDLE_IMAGE: ghcr.io/heknon/hangar-bundle:0.1.0
 ```
 
-`HANGAR_HETZNER_KEY` keys the owner labels (`hangar-owner` is a keyed hash, never a name), seals each
+`ISLET_HETZNER_KEY` keys the owner labels (`hangar-owner` is a keyed hash, never a name), seals each
 environment's definition and, unless `--name-prefix` is set, names the provider's prefix; the provider refuses
 to start without it. Keep it the same for the provider's life: a new key is a new provider, which does not see
 the environments the old one made. The API token can be rotated at any time (make a new one, update the
-variable, then delete the old one in the console): the prefix does not depend on it. Every flag has a `HANGAR_HETZNER_*` variable (`--locations`,
+variable, then delete the old one in the console): the prefix does not depend on it. Every flag has a `ISLET_HETZNER_*` variable (`--locations`,
 `--address`, `--image`, `--disk-gb`, `--name-prefix`); the token is a variable only, never a flag. Long verbs
 (create, pause, resume, delete) run in a detached worker, so the CLI call returns at once.
 
@@ -145,7 +145,7 @@ reports stay in dollars.
 - **The host key is pinned at create.** The server proves itself at first contact with a nonce the broker put
   in its user data (and the server scrubs), then its ed25519 host key is pinned; a changed key is refused.
 - **Local state.** The environments' SSH keys (derived, so any process of the provider makes the same) and pinned
-  host keys are written to `$XDG_STATE_HOME/hangar/hz-<hash>` (else `~/.local/state/hangar/…`), or the
+  host keys are written to `$XDG_STATE_HOME/hangar/hz-<hash>` (else `~/.local/state/islet/…`), or the
   `stateDir` given. The provider uses the directory only if it is a real directory the user running it owns with
   mode 0700, and writes each file as a new 0600 file renamed into place, never through a link.
 - **The firewall** admits SSH (22) and the published ports (32768-60999) from `allowFrom` alone. Environments
@@ -156,7 +156,7 @@ reports stay in dollars.
   its published ports (32768-60999) directly, whoever owns them; never its SSH. Environments of different owners
   can therefore reach each other's published ports over the Network: for a provider you add that is you and
   those you share with; for a shared provider in broker.yaml it is everyone's, so set
-  `HANGAR_HETZNER_DIRECT_NETWORK=false` (`--direct-network false`) there unless that is wanted, and environments
+  `ISLET_HETZNER_DIRECT_NETWORK=false` (`--direct-network false`) there unless that is wanted, and environments
   then reach each other only through the gateway.
 - **One Volume per environment**, in the server's location, attached without Hetzner's automount and mounted
   by Hangar's disk helper for the container's home and workspace.
@@ -184,8 +184,8 @@ reports stay in dollars.
   fallback, the rate limit, IPv6 with the NAT server, prices and the probe.
 - `providers/hetzner/src/server.test.ts`: the SSH lock-down on a real Ubuntu 24.04 container (needs Docker).
 - `apps/broker/src/broker/hetzner-kind.test.ts`: the kind through the broker's API.
-- `providers/hetzner/src/real-hetzner.e2e.test.ts`: against a real project, opt in with `HANGAR_HETZNER_E2E=1`,
-  `HCLOUD_TOKEN`, `HANGAR_HETZNER_E2E_ALLOW_FROM` and `HANGAR_HETZNER_E2E_BUNDLE_IMAGE`. It creates real servers
+- `providers/hetzner/src/real-hetzner.e2e.test.ts`: against a real project, opt in with `ISLET_HETZNER_E2E=1`,
+  `HCLOUD_TOKEN`, `ISLET_HETZNER_E2E_ALLOW_FROM` and `ISLET_HETZNER_E2E_BUNDLE_IMAGE`. It creates real servers
   (a few cents a run) and is never part of `bun run check`.
 
 ### What the build assumed

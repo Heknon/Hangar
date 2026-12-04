@@ -173,7 +173,7 @@ func (r *gatewayResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"host_suffix": schema.StringAttribute{Optional: true, Description: "The wildcard domain previews get names under.", PlanModifiers: replaceString, Validators: notEmpty},
 			"org":         schema.StringAttribute{Optional: true, Description: "Register it for this org.", PlanModifiers: replaceString, Validators: notEmpty},
 			"owner":       schema.StringAttribute{Computed: true, PlanModifiers: keepString},
-			"token":       schema.StringAttribute{Computed: true, Sensitive: true, Description: "HANGAR_GATEWAY_TOKEN for the gateway. Null after an import.", PlanModifiers: keepString},
+			"token":       schema.StringAttribute{Computed: true, Sensitive: true, Description: "ISLET_GATEWAY_TOKEN for the gateway. Null after an import.", PlanModifiers: keepString},
 			"command":     schema.StringAttribute{Computed: true, Description: "How to start the gateway.", PlanModifiers: keepString},
 		},
 	}

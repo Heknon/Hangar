@@ -119,9 +119,9 @@ describe("the environment contract's variables", () => {
   it("are the same on every provider: id, name, owner, URL, region, and TZ=UTC unless the spec sets it", async () => {
     const { contractEnv } = await import("./bootstrap.ts");
     const inputs = parseInputs(JSON.stringify({ ...base, context: { name: "my-app", url: "https://hangar.test", region: "eu-de" } }));
-    expect(contractEnv(inputs)).toEqual({ HANGAR_ENV_ID: "env-1", HANGAR_ENV_NAME: "my-app", HANGAR_OWNER: "alice", HANGAR_URL: "https://hangar.test", HANGAR_REGION: "eu-de", TZ: "UTC" });
+    expect(contractEnv(inputs)).toEqual({ ISLET_ENV_ID: "env-1", ISLET_ENV_NAME: "my-app", ISLET_OWNER: "alice", ISLET_URL: "https://hangar.test", ISLET_REGION: "eu-de", TZ: "UTC" });
     const ownTz = parseInputs(JSON.stringify({ ...base, spec: { image: "debian", containerEnv: { TZ: "Europe/Berlin" } } }));
-    expect(contractEnv(ownTz)).toEqual({ HANGAR_ENV_ID: "env-1", HANGAR_ENV_NAME: "env-1", HANGAR_OWNER: "alice", HANGAR_URL: "", HANGAR_REGION: "" });
+    expect(contractEnv(ownTz)).toEqual({ ISLET_ENV_ID: "env-1", ISLET_ENV_NAME: "env-1", ISLET_OWNER: "alice", ISLET_URL: "", ISLET_REGION: "" });
     expect(personalNames(parseInputs(JSON.stringify({ ...base, context: { name: "secret-project" } })))).toContain("secret-project");
   });
 
@@ -132,15 +132,15 @@ describe("the environment contract's variables", () => {
       JSON.stringify({
         ...base,
         context: { name: "my-app", url: "https://hangar.test", region: "eu-de" },
-        spec: { image: "debian", containerEnv: { HANGAR_ENV_ID: "spoofed", TZ: "Europe/Berlin" }, remoteEnv: { HANGAR_REGION: null, HANGAR_URL: "http://elsewhere" } },
+        spec: { image: "debian", containerEnv: { ISLET_ENV_ID: "spoofed", TZ: "Europe/Berlin" }, remoteEnv: { ISLET_REGION: null, ISLET_URL: "http://elsewhere" } },
       }),
     );
-    expect(baseEnv(inputs, { HANGAR_OWNER: "image", PATH: "/usr/bin" }, user)).toMatchObject({
-      HANGAR_ENV_ID: "env-1",
-      HANGAR_ENV_NAME: "my-app",
-      HANGAR_OWNER: "alice",
-      HANGAR_URL: "https://hangar.test",
-      HANGAR_REGION: "eu-de",
+    expect(baseEnv(inputs, { ISLET_OWNER: "image", PATH: "/usr/bin" }, user)).toMatchObject({
+      ISLET_ENV_ID: "env-1",
+      ISLET_ENV_NAME: "my-app",
+      ISLET_OWNER: "alice",
+      ISLET_URL: "https://hangar.test",
+      ISLET_REGION: "eu-de",
       TZ: "Europe/Berlin",
     });
     const plain = parseInputs(JSON.stringify(base));

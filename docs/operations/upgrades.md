@@ -14,7 +14,7 @@ Hangar is pre-alpha. Read the release notes before each upgrade, since the `hang
 Stop the broker, replace the binary, and start it again with the same configuration:
 
 ```sh
-hangar server start --config /etc/hangar/broker.yaml
+hangar server start --config /etc/islet/broker.yaml
 ```
 
 At startup the broker applies any new schema migrations, each once, in its own transaction, under a Postgres advisory lock. Several replicas can start together: one applies the migrations and the others wait. Migrations only add; a released one is never edited.
@@ -23,7 +23,7 @@ The console and these docs are built into the binary, so they upgrade with it. A
 
 ## Upgrade the bundle
 
-Environments mount the bundle read-only at `/opt/hangar`. Build the new one and point the providers at it, as a directory (`HANGAR_DOCKER_BUNDLE_DIR` and the like) or an image tag (`bundleImage`):
+Environments mount the bundle read-only at `/opt/hangar`. Build the new one and point the providers at it, as a directory (`ISLET_DOCKER_BUNDLE_DIR` and the like) or an image tag (`bundleImage`):
 
 ```sh
 bun packages/bundle/src/build.ts --image --tag registry.internal/hangar-bundle:0.2.0

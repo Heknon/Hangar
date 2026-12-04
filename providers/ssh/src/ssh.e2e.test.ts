@@ -99,7 +99,7 @@ describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", () => {
   it("passes conformance over the CLI transport", async () => {
     const configFile = join(dir, "config.json");
     writeFileSync(configFile, JSON.stringify(base));
-    const client = cliClient([process.execPath, join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts"), "provider", "serve", "ssh"], { env: { ...process.env, HANGAR_SSH_CONFIG: configFile }, timeoutMs: 120_000 });
+    const client = cliClient([process.execPath, join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts"), "provider", "serve", "ssh"], { env: { ...process.env, ISLET_SSH_CONFIG: configFile }, timeoutMs: 120_000 });
     const { spec } = resolveSpec({ defaults: { image: "mirror.gcr.io/library/busybox" } });
     const results = await runConformance(client, { spec, runtimes: [{ name: "echo" }], checkConnect, timeoutMs: 60_000 });
     expect(results.filter((r) => !r.ok)).toEqual([]);

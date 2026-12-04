@@ -255,7 +255,7 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
 
 async function loggedIn(options: FakeBrokerOptions = {}) {
   const broker = await fakeBroker(options);
-  const env = { HANGAR_CONFIG: join(tempDir(), "config.json") };
+  const env = { ISLET_CONFIG: join(tempDir(), "config.json") };
   const login = await cli(["login", broker.url, "--token", "good-token"], { env });
   expect(login).toMatchObject({ code: 0, err: "" });
   return { broker, env };
@@ -265,8 +265,8 @@ describe("signing in", () => {
   it("signs in with a token, stores it 0600, and whoami shows the user and quotas", async () => {
     const { broker, env } = await loggedIn();
     const host = new URL(broker.url).host;
-    expect(loadConfig(env.HANGAR_CONFIG)).toEqual({ current: host, instances: { [host]: { url: broker.url, token: "good-token" } } });
-    expect(statSync(env.HANGAR_CONFIG).mode & 0o777).toBe(0o600);
+    expect(loadConfig(env.ISLET_CONFIG)).toEqual({ current: host, instances: { [host]: { url: broker.url, token: "good-token" } } });
+    expect(statSync(env.ISLET_CONFIG).mode & 0o777).toBe(0o600);
 
     const whoami = await cli(["whoami"], { env });
     expect(whoami.out).toBe(`user      Alice (alice)\ninstance  ${host} (${broker.url})\nrunning   1 of 4\ntotal     2 of 20\n`);
@@ -276,27 +276,27 @@ describe("signing in", () => {
 
   it("reads the token from stdin and refuses a bad one without saving", async () => {
     const broker = await fakeBroker();
-    const env = { HANGAR_CONFIG: join(tempDir(), "config.json") };
+    const env = { ISLET_CONFIG: join(tempDir(), "config.json") };
     const bad = await cli(["login", broker.url], { env, stdin: "wrong\n" });
     expect(bad).toMatchObject({ code: 4, err: "error unauthorized: invalid token\nnext: hangar login, to sign in again\n" });
-    expect(existsSync(env.HANGAR_CONFIG)).toBe(false);
+    expect(existsSync(env.ISLET_CONFIG)).toBe(false);
     expect((await cli(["login", broker.url, "--name", "dev"], { env, stdin: "good-token\n" })).out).toBe("signed in to test broker as Alice (alice); this CLI calls it dev\nnext: hangar new <name>\n");
-    expect(loadConfig(env.HANGAR_CONFIG).current).toBe("dev");
+    expect(loadConfig(env.ISLET_CONFIG).current).toBe("dev");
     // Without a URL, login signs in to the current instance again.
     expect((await cli(["login"], { env, stdin: "good-token\n" })).code).toBe(0);
-    expect(await cli(["login"], { env: { HANGAR_CONFIG: join(tempDir(), "c.json") } })).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: missing <url>: this CLI knows no instance yet\n/) });
+    expect(await cli(["login"], { env: { ISLET_CONFIG: join(tempDir(), "c.json") } })).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: missing <url>: this CLI knows no instance yet\n/) });
   });
 
   it("signs in with a username and password and stores the session", async () => {
     const broker = await fakeBroker();
-    const env = { HANGAR_CONFIG: join(tempDir(), "config.json") };
+    const env = { ISLET_CONFIG: join(tempDir(), "config.json") };
     const bad = await cli(["login", broker.url, "--username", "alice", "--password-stdin"], { env, stdin: "nope\n" });
     expect(bad.err).toBe("error unauthorized: invalid username or password\nnext: hangar login, to sign in again\n");
     const ok = await cli(["login", broker.url, "--username", "alice", "--password-stdin"], { env, stdin: "s3cret\n" });
     expect(ok.code).toBe(0);
     expect(broker.requests.filter((r) => r.path === "/v1/auth/login").at(-1)?.body).toEqual({ username: "alice", password: "s3cret" });
     const host = new URL(broker.url).host;
-    expect(loadConfig(env.HANGAR_CONFIG).instances[host]).toEqual({ url: broker.url, token: "hgs_session", expiresAt: "2099-01-01T00:00:00.000Z" });
+    expect(loadConfig(env.ISLET_CONFIG).instances[host]).toEqual({ url: broker.url, token: "hgs_session", expiresAt: "2099-01-01T00:00:00.000Z" });
     // --provider names who checks the password (an LDAP directory, or Hangar's own accounts), and needs --username.
     expect((await cli(["login", broker.url, "--username", "alice", "--password-stdin", "--provider", "ldap"], { env, stdin: "s3cret\n" })).code).toBe(0);
     expect(broker.requests.filter((r) => r.path === "/v1/auth/login").at(-1)?.body).toEqual({ username: "alice", password: "s3cret", provider: "ldap" });
@@ -344,7 +344,7 @@ describe("environments", () => {
     expect(await cli(["new", "--image", "evil:1"], { env })).toMatchObject({ code: 4, out: "", err: "error policy_denied: image evil:1 is not allowed by policy (at image)\n" });
     expect(await cli(["new", "--provider", "down"], { env })).toMatchObject({ code: 5, err: "error backend_unavailable: provider down is not answering\n" });
     expect(await cli(["status", "nope"], { env })).toMatchObject({ code: 3, err: "error not_found: environment nope not found\nnext: hangar list --all, to see yours and the ones that can be brought back\n" });
-    const down = await cli(["list"], { env: { HANGAR_URL: "http://127.0.0.1:1", HANGAR_TOKEN: "x" } });
+    const down = await cli(["list"], { env: { ISLET_URL: "http://127.0.0.1:1", ISLET_TOKEN: "x" } });
     expect(down.code).toBe(5);
     expect(down.err).toMatch(/^error backend_unavailable: cannot reach the Hangar instance at http:\/\/127\.0\.0\.1:1 \(ECONNREFUSED\)\nnext: hangar instance list, to check the URL; or try again shortly\n$/);
     // --json errors are the API's error object.
@@ -499,7 +499,7 @@ describe("environments", () => {
     expect((await cli(["status"], { env, answers: ["one"] })).out).toMatch(/^name\s+one\n/);
     expect(await cli(["status"], { env, answers: ["7"] })).toMatchObject({ code: 2, err: expect.stringContaining("error usage: 7 is not one of the choices") });
     expect(await cli(["status"], { env })).toMatchObject({ code: 2, err: "error usage: missing <env>: name the environment\nusage: hangar status [<env>] [--watch] [--json]\nRun hangar status --help for more.\n" });
-    const inside = await cli(["status"], { env: { ...env, HANGAR_ENV_ID: "env-2" } });
+    const inside = await cli(["status"], { env: { ...env, ISLET_ENV_ID: "env-2" } });
     expect(inside.out).toMatch(/^name\s+two\n/);
     expect(broker.requests.filter((r) => r.path.startsWith("/v1/environments/")).at(-1)?.path).toBe("/v1/environments/env-2");
   });
@@ -581,8 +581,8 @@ describe("--json", () => {
     const spec = join(dir, "t.jsonc");
     writeFileSync(spec, `{ "image": "alpine:3.20" }`);
     const instances = { ...env };
-    saveConfig(env.HANGAR_CONFIG, { ...loadConfig(env.HANGAR_CONFIG), instances: { ...loadConfig(env.HANGAR_CONFIG).instances, spare: { url: "http://127.0.0.1:1", token: "x" } } });
-    const host = loadConfig(env.HANGAR_CONFIG).current!;
+    saveConfig(env.ISLET_CONFIG, { ...loadConfig(env.ISLET_CONFIG), instances: { ...loadConfig(env.ISLET_CONFIG).instances, spare: { url: "http://127.0.0.1:1", token: "x" } } });
+    const host = loadConfig(env.ISLET_CONFIG).current!;
     const runs: [string, string[], Record<string, string | undefined>?, string?][] = [
       ["new", ["new", "json-app", "--runtime", "t3-server"]],
       ["list", ["list", "--all"]],
@@ -658,8 +658,8 @@ describe("--json", () => {
     const missing = fullTree.commands.filter((c) => !c.planned && !covered.has(c.path.join(" "))).map((c) => c.path.join(" "));
     expect(missing, "every command's --json is run here, or the list says where").toEqual([]);
     // The zone verbs read the process's own environment, as they do inside an environment.
-    const before = process.env.HANGAR_ACCESS_FILE;
-    process.env.HANGAR_ACCESS_FILE = access;
+    const before = process.env.ISLET_ACCESS_FILE;
+    process.env.ISLET_ACCESS_FILE = access;
     try {
       for (const [name, argv, extra, stdin] of runs) {
         // A person at a terminal: --json still asks nothing. Every one of these succeeds against the fakes.
@@ -669,8 +669,8 @@ describe("--json", () => {
         expect(result.out, name).not.toMatch(/^next: /m);
       }
     } finally {
-      if (before === undefined) delete process.env.HANGAR_ACCESS_FILE;
-      else process.env.HANGAR_ACCESS_FILE = before;
+      if (before === undefined) delete process.env.ISLET_ACCESS_FILE;
+      else process.env.ISLET_ACCESS_FILE = before;
     }
   });
 
@@ -722,8 +722,8 @@ describe("next steps, names and suggestions", () => {
     const access = join(tempDir(), "access.json");
     writeFileSync(access, JSON.stringify({ url: server.url, token: "t" }));
     // The zone verbs read the process's own environment, as they do inside an environment.
-    const before = process.env.HANGAR_ACCESS_FILE;
-    process.env.HANGAR_ACCESS_FILE = access;
+    const before = process.env.ISLET_ACCESS_FILE;
+    process.env.ISLET_ACCESS_FILE = access;
     try {
       for (const [code, exit] of [[404, 3], [403, 4], [503, 5]] as const) {
         status = code;
@@ -731,11 +731,11 @@ describe("next steps, names and suggestions", () => {
       }
       expect(await cli(["zone", "get"])).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: get needs a zone id\nusage: hangar zone get <zone>\n/) });
       expect((await cli(["zone", "list", "--bogus"])).code).toBe(2);
-      process.env.HANGAR_ACCESS_FILE = join(tempDir(), "none.json");
+      process.env.ISLET_ACCESS_FILE = join(tempDir(), "none.json");
       expect(await cli(["zone", "list"])).toMatchObject({ code: 4, err: expect.stringMatching(/^error unauthorized: no broker credential at .*zones are not available in this environment\n$/) });
     } finally {
-      if (before === undefined) delete process.env.HANGAR_ACCESS_FILE;
-      else process.env.HANGAR_ACCESS_FILE = before;
+      if (before === undefined) delete process.env.ISLET_ACCESS_FILE;
+      else process.env.ISLET_ACCESS_FILE = before;
     }
   });
 });
@@ -791,7 +791,7 @@ describe("account and project", () => {
     expect(JSON.parse((await cli(["spec", "--json"], { env })).out).providers).toHaveLength(2);
   });
 
-  it("init writes .hangar/devcontainer.json, asking at a terminal", async () => {
+  it("init writes .islet/devcontainer.json, asking at a terminal", async () => {
     const dir = tempDir();
     const asked = await cli(["init"], { cwd: dir, answers: ["", "me"] });
     expect(asked.err).toBe("Image [mcr.microsoft.com/devcontainers/base:bookworm]: \nUser commands run as [dev]: me\n");
@@ -842,12 +842,12 @@ describe("OIDC", () => {
       tokens.forEach(realAdd);
       return originalPush(...tokens);
     };
-    const env = { HANGAR_CONFIG: join(tempDir(), "config.json") };
+    const env = { ISLET_CONFIG: join(tempDir(), "config.json") };
     const login = await cli(["login", broker.url], { env });
     expect(login.err).toBe(`To sign in, open ${oidc.url}/activate and enter the code ABCD-EFGH\n(or open ${oidc.url}/activate?code=ABCD-EFGH)\nwaiting for you to approve it in the browser…\n`);
     expect(login.code).toBe(0);
     expect(oidc.polls()).toBe(3);
-    const entry = Object.values(loadConfig(env.HANGAR_CONFIG).instances)[0]!;
+    const entry = Object.values(loadConfig(env.ISLET_CONFIG).instances)[0]!;
     expect(entry).toMatchObject({ url: broker.url, token: oidc.issued[0], refreshToken: "rt-1", issuer: oidc.url, clientId: "hangar-cli" });
     expect(Date.parse(entry.expiresAt!)).toBeGreaterThan(Date.now() + 3500_000);
   });
@@ -859,30 +859,30 @@ describe("OIDC", () => {
       tokens.forEach((t) => broker.tokens.add(t));
       return 0;
     };
-    const env = { HANGAR_CONFIG: join(tempDir(), "config.json") };
-    saveConfig(env.HANGAR_CONFIG, {
+    const env = { ISLET_CONFIG: join(tempDir(), "config.json") };
+    saveConfig(env.ISLET_CONFIG, {
       current: "b",
       instances: { b: { url: broker.url, token: "stale", refreshToken: "rt-1", expiresAt: new Date(Date.now() - 1000).toISOString(), issuer: oidc.url, clientId: "hangar-cli" } },
     });
     expect((await cli(["whoami", "--json"], { env })).code).toBe(0);
-    const refreshed = loadConfig(env.HANGAR_CONFIG).instances.b!;
+    const refreshed = loadConfig(env.ISLET_CONFIG).instances.b!;
     expect(refreshed.token).not.toBe("stale");
     expect(refreshed.refreshToken).toBe("rt-1");
     expect(broker.requests.filter((r) => r.path === "/v1/me").map((r) => r.headers.authorization)).toEqual([`Bearer ${refreshed.token}`]);
 
     // token not yet expired by the clock, but rejected: refresh once and retry
     broker.tokens.clear();
-    saveConfig(env.HANGAR_CONFIG, { current: "b", instances: { b: { ...refreshed, expiresAt: new Date(Date.now() + 3600_000).toISOString() } } });
+    saveConfig(env.ISLET_CONFIG, { current: "b", instances: { b: { ...refreshed, expiresAt: new Date(Date.now() + 3600_000).toISOString() } } });
     expect((await cli(["list"], { env })).code).toBe(0);
-    expect(loadConfig(env.HANGAR_CONFIG).instances.b!.token).not.toBe(refreshed.token);
+    expect(loadConfig(env.ISLET_CONFIG).instances.b!.token).not.toBe(refreshed.token);
   });
 
   it("reports a revoked refresh token", async () => {
     const oidc = await fakeOidc({ refreshOk: false });
     const broker = await fakeBroker({ auth: { kind: "oidc", issuer: oidc.url, clientId: "hangar-cli" }, tokens: [] });
-    const env = { HANGAR_CONFIG: join(tempDir(), "config.json") };
+    const env = { ISLET_CONFIG: join(tempDir(), "config.json") };
     // no issuer stored: the CLI rediscovers it from the broker's well-known document
-    saveConfig(env.HANGAR_CONFIG, { current: "b", instances: { b: { url: broker.url, token: "stale", refreshToken: "rt-x", expiresAt: "2000-01-01T00:00:00Z" } } });
+    saveConfig(env.ISLET_CONFIG, { current: "b", instances: { b: { url: broker.url, token: "stale", refreshToken: "rt-x", expiresAt: "2000-01-01T00:00:00Z" } } });
     const whoami = await cli(["whoami"], { env });
     expect(whoami.code).toBe(4);
     expect(whoami.err).toBe("error unauthorized: invalid_grant: refresh token revoked; run hangar login again\n");

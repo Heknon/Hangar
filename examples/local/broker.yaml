@@ -10,12 +10,12 @@ gatewayUrl: ws://localhost:8081
 gatewayHostSuffix: localhost
 listen: { host: 127.0.0.1, port: 8080 }
 alsoListen: [{ host: 172.17.0.1 }]
-dataDir: ./.hangar-dev/data
-# Postgres holds all broker state. HANGAR_DATABASE_URL overrides this.
+dataDir: ./.islet-dev/data
+# Postgres holds all broker state. ISLET_DATABASE_URL overrides this.
 database:
   url: postgres://hangar:hangar@127.0.0.1:5432/hangar
 # Secrets at rest (credentials, cluster logins, the signing key) are encrypted with this key.
-# Generate one with `openssl rand -base64 32` and set it (or HANGAR_ENCRYPTION_KEY) for anything
+# Generate one with `openssl rand -base64 32` and set it (or ISLET_ENCRYPTION_KEY) for anything
 # beyond a laptop; without it a key is generated into dataDir, which only works for one replica.
 # encryptionKey: "…"
 auth:
@@ -26,7 +26,7 @@ auth:
   # ldap:
   #   url: ldaps://ldap.example.com
   #   bindDN: cn=hangar,ou=services,dc=example,dc=com
-  #   bindPasswordEnv: HANGAR_LDAP_PASSWORD
+  #   bindPasswordEnv: ISLET_LDAP_PASSWORD
   #   userSearchBase: ou=people,dc=example,dc=com
   #   userFilter: "(uid={username})"
   #   requiredGroup: cn=hangar-users,ou=groups,dc=example,dc=com
@@ -37,8 +37,8 @@ providers:
     # Hangar's own docker provider: "hangar" here is the binary running the broker.
     cli: ["hangar", "provider", "serve", "docker"]
     env:
-      HANGAR_DOCKER_BUNDLE_DIR: ./packages/bundle/dist/opt/hangar
-      HANGAR_DOCKER_NETWORKS: '{"open": "bridge"}'
+      ISLET_DOCKER_BUNDLE_DIR: ./packages/bundle/dist/opt/hangar
+      ISLET_DOCKER_NETWORKS: '{"open": "bridge"}'
 # Zone plugins build zones (VMs, devices, clusters) for any environment; see docs/zone-plugins.md.
 # zoneProviders:
 #   sahara:
@@ -55,7 +55,7 @@ userProviders:
 # forges:
 #   - host: gitlab.com
 #     kind: gitlab
-#     oauth: { clientId: "…", clientSecretEnv: HANGAR_GITLAB_OAUTH_SECRET }
+#     oauth: { clientId: "…", clientSecretEnv: ISLET_GITLAB_OAUTH_SECRET }
 #   - { host: github.com, kind: github }
 # Where environments reach the broker (default publicUrl): for those tokens, and for the keys T3 Code checks
 # its Hangar sign-in against. Containers can't reach the host's 127.0.0.1, so the broker also listens on
@@ -79,7 +79,7 @@ audit:
 #   hashKey: "…"                                     # the pseudonym key; default: derived from the encryption key
 #   metrics:
 #     listen: { host: 127.0.0.1, port: 9464 }        # Prometheus GET /metrics, on its own port; off by default
-#     tokenEnv: HANGAR_METRICS_TOKEN                 # a bearer token /metrics (and /readyz details) then require
+#     tokenEnv: ISLET_METRICS_TOKEN                 # a bearer token /metrics (and /readyz details) then require
 templates: ./templates
 policy: ./policy.yaml
 gatewaySecret: "local-gateway-secret-change-me"

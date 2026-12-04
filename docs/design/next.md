@@ -180,7 +180,7 @@ environment are listed only there.
 
 | Command | Does |
 | --- | --- |
-| `hangar init` | write `.hangar/devcontainer.json` for the current repository, asking a few questions |
+| `hangar init` | write `.islet/devcontainer.json` for the current repository, asking a few questions |
 | `hangar spec [--repo URL] [--template T] [--provider P \| --portable]` | show the resolved spec, whether policy allows it, what a provider (or each one) cannot meet (section 19), and, where something prices environments, each provider's hourly estimate and the prices it comes from |
 | `hangar template list` / `show <name>` / `publish <file>` | templates |
 
@@ -470,7 +470,7 @@ phase 2d; [architecture.md](../architecture.md#runtimes) has the details.
 ## 8. Auth providers
 
 Sign-in becomes a list of configured providers rather than LDAP only. Set it in `broker.yaml` or
-through `HANGAR_AUTH_PROVIDERS`, with per-provider settings in env vars or files for secrets.
+through `ISLET_AUTH_PROVIDERS`, with per-provider settings in env vars or files for secrets.
 
 ```yaml
 auth:
@@ -756,7 +756,7 @@ keys.
 
 ## 11. Deployment modes and background work
 
-- `HANGAR_MODE=self-hosted` (default) or `cloud`. Section 14 covers what differs; the rest is in
+- `ISLET_MODE=self-hosted` (default) or `cloud`. Section 14 covers what differs; the rest is in
   billing.md.
 - **Background loops** (reaper, recovery, OAuth refresh, webhook delivery, pricing refresh, billing
   sync) become plain functions, each run under a Postgres advisory lock:
@@ -768,7 +768,7 @@ keys.
     claim row taken with the database's clock rather than an advisory lock, which is tied to one
     connection (PGlite has one). Webhook delivery, pricing refresh and billing sync join when they exist.
     The end-to-end suite runs with two brokers behind one URL and with external ticks
-    (`HANGAR_E2E_BROKERS=2`, `HANGAR_E2E_BACKGROUND=external`).
+    (`ISLET_E2E_BROKERS=2`, `ISLET_E2E_BACKGROUND=external`).
 - **Gateway on Vercel:** WebSockets are supported on Vercel Functions, with each connection ending at
   the function's max duration. That is acceptable because:
   - the gateway already gives clean reconnect signals (`X-Hangar-Gateway`);
@@ -1200,7 +1200,7 @@ that breaks one fails conformance (section 9).
 | Image | The devcontainer image, features and lifecycle hooks run as written. A provider that cannot run them (Boat cannot run a custom image) fails at `hangar spec` and in the New Environment form, with `unsupported_field`, not halfway through a create. |
 | User | `remoteUser`, uid 1000 unless the image says otherwise, home `/home/<user>`. Never root unless the template asks and policy allows. |
 | Paths | The workspace is `/workspaces/<repo>` (or `/workspace`); `$HOME` persists. The same paths survive pause, fork and move. |
-| Variables | `HANGAR_ENV_ID`, `HANGAR_ENV_NAME`, `HANGAR_OWNER`, `HANGAR_URL`, `HANGAR_REGION`, `HANGAR_NETWORKS`, and `TZ=UTC` unless the template sets it. No variable names the provider. |
+| Variables | `ISLET_ENV_ID`, `ISLET_ENV_NAME`, `ISLET_OWNER`, `ISLET_URL`, `ISLET_REGION`, `ISLET_NETWORKS`, and `TZ=UTC` unless the template sets it. No variable names the provider. |
 | Egress | Outbound traffic follows the policy's network profile. When a proxy is in use, `HTTPS_PROXY`, `NO_PROXY` and the CA bundle are set the same way on every provider. |
 | Runtimes | The control runtime and the template's runtimes listen on the same ports and get the same URLs. |
 | Lifecycle | The same states, the same pause enums (section 5), the same error codes, the same webhook events. |
@@ -1224,7 +1224,7 @@ database on AWS, a test runner on Kubernetes calls a service on Fly.io.
 - **Names.** Each member is `<env-name>.<network>.hangar` inside the others. Each peer gets its own
   loopback address (`127.77.x.y`), so ports keep their real numbers: `psql -h db.staging.hangar` works
   unchanged. Binding a loopback address needs no root. Writing the names to `/etc/hosts` does, so when
-  bootstrap is not root (OpenShift restricted), the names are in `HANGAR_PEERS` and
+  bootstrap is not root (OpenShift restricted), the names are in `ISLET_PEERS` and
   `hangar network hosts` instead. The environment's status says which applies, as data.
 - **Transport.** The control runtimes connect to each other with the `tcp` channel (section 3). The
   broker picks the path for each pair, best first:
@@ -1253,7 +1253,7 @@ Every environment gets a short-lived identity token that clouds accept directly,
 provider can call any cloud without a stored key.
 
 - The broker is an OIDC issuer (`/.well-known/openid-configuration` and a JWKS, with its own key,
-  not the gateway's). The control runtime keeps a fresh token at `$HANGAR_HOME/identity/token`
+  not the gateway's). The control runtime keeps a fresh token at `$ISLET_HOME/identity/token`
   (15 minutes, refreshed at 10), and `hangar identity token --audience <aud>` prints one for any
   audience.
 - Claims: `sub` = `env:<owner>/<envId>` (the envId moves with the environment, stays through a rename and is never reused, so a new environment with a deleted one's name is another subject), plus `env_id`, `env_name` (its name now), `owner`, `org`, `template` and `networks`.
@@ -1297,7 +1297,7 @@ token: the broker and the bundle do those, so `test/networks.e2e.test.ts` checks
 | memory × memory | labels; inside (the memory provider's own view: user, workspace, CPUs, memory, variables); move and back | anything a machine does: it has none |
 | docker × docker, real bundle (`packages/bundle/src/contract.test.ts`) | labels; inside by `exec`: user, workspace, CPU and memory limits (cgroup v1 or v2), the contract's and the spec's variables, the same on both and after the move | |
 | docker × docker, networks e2e | names; direct on a shared bridge and relayed otherwise; published ports answer, unpublished ones are refused (direct and relayed); a relayed connection across a gateway restart; identity token claims and a role assumed on the fake AWS; a move that carries what was written up to its pause | |
-| docker × kubernetes (k3s) | names (`/etc/hosts`, and `HANGAR_PEERS` in a restricted pod); relayed both ways; a move from docker to kubernetes keeping envId, shares, network ports and files; then direct inside the cluster | unpublished ports refused, a relay reconnect, the identity token from a pod, and the inside checks paired (the single-provider contract suite covers user and variables on a real cluster) |
+| docker × kubernetes (k3s) | names (`/etc/hosts`, and `ISLET_PEERS` in a restricted pod); relayed both ways; a move from docker to kubernetes keeping envId, shares, network ports and files; then direct inside the cluster | unpublished ports refused, a relay reconnect, the identity token from a pod, and the inside checks paired (the single-provider contract suite covers user and variables on a real cluster) |
 | docker × memory, ssh × memory | labels; move and back at the provider level | inside checks (not wired for these runs); ssh takes no moved environment (`adoptsEnvId: false`) and names no private network, so its members always relay and it is not in the networks e2e |
 | any pair, fork | a cross-provider fork runs the move's light path into a new environment | comparing the workspace before and after a cross-provider fork end to end (the move's file checks cover the same path) |
 
@@ -1343,7 +1343,7 @@ Found in review, not blocking, each owned by the phase named:
   requests are closed. The SDKs have no `shell()` or `forward()` (they need the control channel's
   WebSocket, which the CLI has).
 - Phase 5: the Terraform provider is not published to the registry, and `hangar airgap mirror` does not
-  carry it yet. Its acceptance tests are opt-in (`HANGAR_TF_ACC=1` with a Terraform binary; they fetch Go
+  carry it yet. Its acceptance tests are opt-in (`ISLET_TF_ACC=1` with a Terraform binary; they fetch Go
   modules) and run against the memory provider and a fake Kubernetes API, not a real cluster.
 - Phase 5: the console's Webhooks page has no edit form for a webhook's URL, events or description (pause,
   resume, rotate, test and remove are there); `hangar webhook` has none either. The API, the SDKs and
@@ -1462,7 +1462,7 @@ Found in review, not blocking, each owned by the phase named:
   `open` network profile is mapped: a spec asking for `restricted` is refused before create, not run open.
 - `hangar list --all` (from 2c) adds the deleted environments a snapshot can bring back and, since phase 4,
   environments shared with you; plain `list` asks for your own only (`scope=own`).
-- Phase 2b (from 2c review): inside an environment the user CLI cannot sign in by itself. HANGAR_URL is in
+- Phase 2b (from 2c review): inside an environment the user CLI cannot sign in by itself. ISLET_URL is in
   hooks', runtimes' and login shells' environments (not `docker exec`'s), and the environment credential
   only reaches `/v1/environment/*`; `hangar status` there needs `hangar login`, or a route that lets the
   environment read itself.
@@ -1526,13 +1526,13 @@ Found in review, not blocking, each owned by the phase named:
   fork"), where it differs from section 19:
   - The peer channel is Noise_KK_25519_AESGCM_SHA256, not ChaChaPoly: WebCrypto has AES-GCM, and the bundle adds
     no dependency for it.
-  - The identity token file is `/run/hangar/identity/token` (`HANGAR_IDENTITY_TOKEN_FILE`), not
-    `$HANGAR_HOME/identity/token` (`$HANGAR_HOME` is the read-only bundle), and is for the audience `hangar`,
+  - The identity token file is `/run/hangar/identity/token` (`ISLET_IDENTITY_TOKEN_FILE`), not
+    `$ISLET_HOME/identity/token` (`$ISLET_HOME` is the read-only bundle), and is for the audience `hangar`,
     refreshed when 5 minutes of it remain; other audiences come from the broker each time.
   - The identity subject is the owner and the envId (`env:<owner>/<envId>`), not the name, so a name reused after a
     delete does not inherit a trust policy written for the old environment, and a rename keeps it; the name is the
     `env_name` claim.
-  - `HANGAR_PEERS` is always set (the file is always written), whether or not `/etc/hosts` is too.
+  - `ISLET_PEERS` is always set (the file is always written), whether or not `/etc/hosts` is too.
   - A move to another region of the same provider is refused with a pointer at `hangar fork --region`: one
     provider cannot hold one envId twice while the target starts.
   - A move onto ssh from another provider is refused (`unsupported`): ssh envIds name their host. Fork there.

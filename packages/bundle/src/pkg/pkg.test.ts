@@ -225,11 +225,11 @@ describe("tool configs", () => {
     expect(readFileSync(paths.goEnv, "utf8")).toBe(`GOPROXY=${fake.url}/api/go/go-official\nGOSUMDB=off\n`);
     expect(readFileSync(paths.maven, "utf8")).toContain(`<url>${fake.url}/maven-official</url>`);
     expect(readFileSync(join(root, "etc/apt/sources.list.d/hangar.sources"), "utf8")).toBe(
-      `# Written by hangar package: the only apt source; the image's own are moved aside (*.hangar-disabled).\nTypes: deb\nURIs: ${fake.url}/debian-bookworm\nSuites: bookworm\nComponents: main\n`,
+      `# Written by hangar package: the only apt source; the image's own are moved aside (*.islet-disabled).\nTypes: deb\nURIs: ${fake.url}/debian-bookworm\nSuites: bookworm\nComponents: main\n`,
     );
     expect(readFileSync(join(root, "etc/apt/auth.conf.d/hangar.conf"), "utf8")).toBe(`machine ${new URL(fake.url).host} login alice password alice-token\n`);
     expect((statSync(join(root, "etc/apt/auth.conf.d/hangar.conf")).mode & 0o777).toString(8)).toBe("600");
-    expect(existsSync(join(root, "etc/apt/sources.list.d/debian.sources.hangar-disabled"))).toBe(true);
+    expect(existsSync(join(root, "etc/apt/sources.list.d/debian.sources.islet-disabled"))).toBe(true);
     expect((statSync(paths.netrc).mode & 0o777).toString(8)).toBe("600");
 
     const before = [paths.pipConf, paths.uvToml, paths.npmrc, paths.netrc, paths.dockerConfig, paths.goEnv].map((p) => readFileSync(p, "utf8"));
@@ -528,7 +528,7 @@ describe("hangar package mcp", () => {
     mkdirSync(paths.user, { recursive: true });
     writeFileSync(paths.config, JSON.stringify(configFor(temp())));
     writeFileSync(paths.credentials, JSON.stringify(alice));
-    const child = spawn(process.execPath, [join(import.meta.dirname, "..", "..", "..", "..", "apps", "cli", "src", "environment-bin.ts"), "package", "mcp"], { env: { ...process.env, HANGAR_PKG_DIR: paths.dir }, stdio: ["pipe", "pipe", "inherit"] });
+    const child = spawn(process.execPath, [join(import.meta.dirname, "..", "..", "..", "..", "apps", "cli", "src", "environment-bin.ts"), "package", "mcp"], { env: { ...process.env, ISLET_PKG_DIR: paths.dir }, stdio: ["pipe", "pipe", "inherit"] });
     const lines: string[] = [];
     let buffer = "";
     const next = () =>

@@ -3,7 +3,7 @@
 A team instance reads its settings from one YAML file, `broker.yaml`, and its rules from `policy.yaml`. This page walks through the sections of `broker.yaml` you set first. The repository's `examples/local` has a complete broker config, policy and templates to start from.
 
 ```sh
-hangar server start --config /etc/hangar/broker.yaml
+hangar server start --config /etc/islet/broker.yaml
 ```
 
 Paths in the file are relative to the file. The broker refuses a file with an unknown key, so a typo fails at startup instead of being ignored.
@@ -29,7 +29,7 @@ listen: { host: 0.0.0.0, port: 8080 }
 
 ```yaml
 # broker.yaml
-dataDir: /var/lib/hangar
+dataDir: /var/lib/islet
 database:
   url: postgres://hangar@db.acme.internal:5432/hangar
 ```
@@ -42,11 +42,11 @@ openssl rand -base64 32
 
 | Variable | Overrides |
 | --- | --- |
-| `HANGAR_ENCRYPTION_KEY` | `encryptionKey` |
-| `HANGAR_DATABASE_URL` | `database.url` |
-| `HANGAR_AUTH_PROVIDERS` | `auth.providers`, as a JSON list |
-| `HANGAR_MODE` | `mode`: `self-hosted` (the default) or `cloud` |
-| `HANGAR_LOG_LEVEL` | The log level, `info` by default |
+| `ISLET_ENCRYPTION_KEY` | `encryptionKey` |
+| `ISLET_DATABASE_URL` | `database.url` |
+| `ISLET_AUTH_PROVIDERS` | `auth.providers`, as a JSON list |
+| `ISLET_MODE` | `mode`: `self-hosted` (the default) or `cloud` |
+| `ISLET_LOG_LEVEL` | The log level, `info` by default |
 
 Without an encryption key the broker generates one into `dataDir`, which works for a single broker only. Every replica must share the same key; one with a different key fails at startup. [Backups](backups.md) explains why you keep a copy.
 
@@ -62,13 +62,13 @@ auth:
       label: Company SSO
       issuer: https://login.acme.example
       clientId: hangar
-      clientSecretEnv: HANGAR_OIDC_SECRET
+      clientSecretEnv: ISLET_OIDC_SECRET
       cliClientId: hangar-cli
     - kind: ldap
       id: directory
       url: ldaps://ldap.acme.internal
       bindDN: cn=hangar,ou=services,dc=acme,dc=internal
-      bindPasswordEnv: HANGAR_LDAP_PASSWORD
+      bindPasswordEnv: ISLET_LDAP_PASSWORD
       userSearchBase: ou=people,dc=acme,dc=internal
       adminGroup: cn=hangar-admins,ou=groups,dc=acme,dc=internal
     - kind: password
@@ -132,7 +132,7 @@ Without `snapshots`, they go to `<dataDir>/snapshots`. Policy turns snapshots on
 forges:
   - host: gitlab.acme.internal
     kind: gitlab
-    oauth: { clientId: "…", clientSecretEnv: HANGAR_GITLAB_OAUTH_SECRET }
+    oauth: { clientId: "…", clientSecretEnv: ISLET_GITLAB_OAUTH_SECRET }
   - { host: github.com, kind: github }
 ```
 

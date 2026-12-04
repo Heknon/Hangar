@@ -6,12 +6,12 @@ import { paddleSignature } from "./paddle-fake.ts";
 /**
  * Opt in: the Paddle adapter against Paddle's real sandbox (sandbox-api.paddle.com), with a sandbox account's API
  * key and the Team seat's two prices. Nothing is charged: a sandbox checkout is only made, never paid.
- *   HANGAR_PADDLE_SANDBOX_API_KEY=pdl_sdbx_apikey_… \
- *   HANGAR_PADDLE_SANDBOX_PRICE_MONTH=pri_… HANGAR_PADDLE_SANDBOX_PRICE_YEAR=pri_… \
+ *   ISLET_PADDLE_SANDBOX_API_KEY=pdl_sdbx_apikey_… \
+ *   ISLET_PADDLE_SANDBOX_PRICE_MONTH=pri_… ISLET_PADDLE_SANDBOX_PRICE_YEAR=pri_… \
  *   bun test apps/broker/src/billing/paddle.sandbox.e2e.test.ts
  */
 const env = process.env;
-const NEEDED = ["HANGAR_PADDLE_SANDBOX_API_KEY", "HANGAR_PADDLE_SANDBOX_PRICE_MONTH", "HANGAR_PADDLE_SANDBOX_PRICE_YEAR"];
+const NEEDED = ["ISLET_PADDLE_SANDBOX_API_KEY", "ISLET_PADDLE_SANDBOX_PRICE_MONTH", "ISLET_PADDLE_SANDBOX_PRICE_YEAR"];
 const missing = NEEDED.filter((name) => !env[name]);
 const skipped = missing.length ? ` [skipped: no Paddle sandbox account here; set ${missing.join(", ")} to run it]` : "";
 if (skipped) console.info(`paddle.sandbox.e2e:${skipped}`);
@@ -20,10 +20,10 @@ const SECRET = "pdl_ntfset_local0only0secret";
 const provider = () =>
   paddleProvider({
     apiUrl: PADDLE_API.sandbox,
-    apiKey: () => env.HANGAR_PADDLE_SANDBOX_API_KEY!,
-    apiKeyEnv: "HANGAR_PADDLE_SANDBOX_API_KEY",
+    apiKey: () => env.ISLET_PADDLE_SANDBOX_API_KEY!,
+    apiKeyEnv: "ISLET_PADDLE_SANDBOX_API_KEY",
     webhookSecret: () => SECRET,
-    prices: { month: env.HANGAR_PADDLE_SANDBOX_PRICE_MONTH!, year: env.HANGAR_PADDLE_SANDBOX_PRICE_YEAR! },
+    prices: { month: env.ISLET_PADDLE_SANDBOX_PRICE_MONTH!, year: env.ISLET_PADDLE_SANDBOX_PRICE_YEAR! },
     toleranceSeconds: 30,
     // Paddle is public: no private address is allowed.
     allow: new BlockList(),

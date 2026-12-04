@@ -145,7 +145,7 @@ function CreateNetworkDialog({ open, onClose, onCreated }: { open: boolean; onCl
 }
 
 /** How a member's names reach its programs. */
-const NAMES_TEXT = { hosts: "/etc/hosts", file: "HANGAR_PEERS only" } as const;
+const NAMES_TEXT = { hosts: "/etc/hosts", file: "ISLET_PEERS only" } as const;
 
 function NetworkDetail({ reference }: { reference: string }) {
   const network = useResource(() => api.networks.get(reference), [reference]);
@@ -226,7 +226,7 @@ function NetworkDetail({ reference }: { reference: string }) {
                       Not joined yet
                     </Badge>
                   )}
-                  {m.names === "file" && <span className="muted small">names in HANGAR_PEERS</span>}
+                  {m.names === "file" && <span className="muted small">names in ISLET_PEERS</span>}
                 </div>
                 <div className="net-member-ports">
                   <span className="muted small">Exposed</span>

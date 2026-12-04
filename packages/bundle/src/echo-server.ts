@@ -6,9 +6,9 @@ const port = Number(process.env.PORT ?? 8080);
 const host = process.env.HOST ?? "0.0.0.0";
 
 const CRASH_MARKER = "/tmp/hangar-echo-crash";
-// Test hook: fail at start, printing HANGAR_ECHO_FAIL (a runtime that dies with something sensitive in its output).
-if (process.env.HANGAR_ECHO_FAIL) {
-  process.stderr.write(`echo: ${process.env.HANGAR_ECHO_FAIL}\n`);
+// Test hook: fail at start, printing ISLET_ECHO_FAIL (a runtime that dies with something sensitive in its output).
+if (process.env.ISLET_ECHO_FAIL) {
+  process.stderr.write(`echo: ${process.env.ISLET_ECHO_FAIL}\n`);
   process.exit(3);
 }
 if (existsSync(CRASH_MARKER)) {
@@ -16,7 +16,7 @@ if (existsSync(CRASH_MARKER)) {
   process.exit(7);
 }
 
-const IDENTITY = ["HANGAR_ENV_ID", "HANGAR_OWNER", "HANGAR_ASSERTION_ISSUER", "HANGAR_ASSERTION_JWKS_URL"];
+const IDENTITY = ["ISLET_ENV_ID", "ISLET_OWNER", "ISLET_ASSERTION_ISSUER", "ISLET_ASSERTION_JWKS_URL"];
 
 const server = createServer((request, response) => {
   if (request.url === "/hangar-env") {
@@ -26,8 +26,8 @@ const server = createServer((request, response) => {
     return;
   }
   // Test hooks: act busy (the harness side of the activity contract), or crash to exercise degraded runtimes.
-  if (request.url === "/hangar-busy" && process.env.HANGAR_ACTIVITY_FILE) {
-    writeFileSync(process.env.HANGAR_ACTIVITY_FILE, `${new Date().toISOString()}\n`);
+  if (request.url === "/hangar-busy" && process.env.ISLET_ACTIVITY_FILE) {
+    writeFileSync(process.env.ISLET_ACTIVITY_FILE, `${new Date().toISOString()}\n`);
   }
   // Test hooks for previews: what the app was sent, and a body echoed back (bytes both ways).
   if (request.url === "/hangar-request") {

@@ -15,7 +15,7 @@ export interface RuntimeContext {
   user: Identity;
   bundleHome: string;
   logDir: string;
-  /** Busy runtimes touch `<activityDir>/<name>` (HANGAR_ACTIVITY_FILE) so the idle reaper keeps the environment. */
+  /** Busy runtimes touch `<activityDir>/<name>` (ISLET_ACTIVITY_FILE) so the idle reaper keeps the environment. */
   activityDir: string;
   onChange: () => void;
 }
@@ -29,9 +29,9 @@ export function runtimeEnv(entry: RuntimeEntry, context: Pick<RuntimeContext, "e
   const env: Record<string, string> = {
     ...context.env,
     HOST: "0.0.0.0",
-    HANGAR_HOME: context.bundleHome,
-    HANGAR_RUNTIME: manifest.name,
-    HANGAR_ACTIVITY_FILE: join(context.activityDir, manifest.name),
+    ISLET_HOME: context.bundleHome,
+    ISLET_RUNTIME: manifest.name,
+    ISLET_ACTIVITY_FILE: join(context.activityDir, manifest.name),
   };
   if (manifest.port !== undefined) env.PORT = String(manifest.port);
   for (const [key, value] of Object.entries(manifest.start?.env ?? {})) env[key] = substitute(value, env);

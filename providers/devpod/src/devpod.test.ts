@@ -141,15 +141,15 @@ describe("devpod provider with a fake devpod CLI", () => {
   });
 });
 
-/** HANGAR_DEVPOD_E2E_BINARY=/path/to/devpod (with its docker provider added) runs conformance for real. */
-const realBinary = process.env.HANGAR_DEVPOD_E2E_BINARY;
+/** ISLET_DEVPOD_E2E_BINARY=/path/to/devpod (with its docker provider added) runs conformance for real. */
+const realBinary = process.env.ISLET_DEVPOD_E2E_BINARY;
 describe.skipIf(!realBinary || !existsSync(realBinary))("devpod provider with the real devpod CLI", () => {
   it("passes conformance on the docker provider", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hangar-test-devpod-e2e-"));
     dirs.push(dir);
     const config = {
       binary: realBinary!,
-      ...(process.env.HANGAR_DEVPOD_E2E_HOME ? { devpodHome: process.env.HANGAR_DEVPOD_E2E_HOME } : {}),
+      ...(process.env.ISLET_DEVPOD_E2E_HOME ? { devpodHome: process.env.ISLET_DEVPOD_E2E_HOME } : {}),
       provider: "docker",
       bundleFeature: FEATURE,
       stateDir: join(dir, "state"),

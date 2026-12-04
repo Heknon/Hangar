@@ -9,7 +9,7 @@ import type { Owner } from "../materialize/fsutil.ts";
  * acts on (config, CA, the root copy of the credential) are root's, so remoteUser cannot steer
  * `sudo hangar package setup apt`; the tool configs in `user/` are remoteUser's, so `npm config set` works.
  */
-export function pkgPaths(dir = process.env.HANGAR_PKG_DIR ?? "/run/hangar/pkg") {
+export function pkgPaths(dir = process.env.ISLET_PKG_DIR ?? "/run/hangar/pkg") {
   const user = join(dir, "user");
   return {
     dir,
@@ -95,7 +95,7 @@ export function pkgEnv(paths: PkgPaths, config: { artifactory: boolean; ca: bool
   const env: Record<string, string> = {};
   if (config.artifactory) {
     Object.assign(env, {
-      HANGAR_PKG_DIR: paths.dir,
+      ISLET_PKG_DIR: paths.dir,
       NPM_CONFIG_USERCONFIG: paths.npmrc,
       PIP_CONFIG_FILE: paths.pipConf,
       UV_CONFIG_FILE: paths.uvToml,

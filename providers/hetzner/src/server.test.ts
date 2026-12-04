@@ -44,7 +44,7 @@ cp /work/env.pub /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_k
 cp /work/user-data /var/lib/cloud/instance/user-data.txt
 sh -eu /work/sshd.sh
 sh -eu /work/block.sh
-nft -f /etc/hangar/imds.nft
+nft -f /etc/islet/imds.nft
 sh -eu /work/helpers.sh
 ip addr add 169.254.169.254/32 dev lo
 python3 -m http.server --bind 169.254.169.254 80 >/dev/null 2>&1 &
@@ -91,7 +91,7 @@ describe.skipIf(!dockerOk)("a server's user data with a real sshd (a real Ubuntu
     const text = userData({ nonce });
     writeFileSync(join(dir, "user-data"), text, { mode: 0o644 });
     writeFileSync(join(dir, "sshd.sh"), between(text, "mkdir -p /etc/ssh/sshd_config.d", "systemctl reload ssh"), { mode: 0o644 });
-    writeFileSync(join(dir, "block.sh"), between(text, "mkdir -p /etc/hangar", "systemctl daemon-reload"), { mode: 0o644 });
+    writeFileSync(join(dir, "block.sh"), between(text, "mkdir -p /etc/islet", "systemctl daemon-reload"), { mode: 0o644 });
     writeFileSync(join(dir, "helpers.sh"), text.slice(text.indexOf(HELPERS_MARK)), { mode: 0o644 });
     writeFileSync(join(dir, "env.pub"), `${key.publicKey}\n`, { mode: 0o644 });
     writeFileSync(join(dir, "nonce"), nonce, { mode: 0o644 });

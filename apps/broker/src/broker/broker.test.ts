@@ -110,7 +110,7 @@ describe("broker over HTTP", () => {
   it("runs the full lifecycle against the memory provider CLI", () =>
     lifecycle(
       cliClient([process.execPath, fileURLToPath(new URL("../../../cli/src/bin.ts", import.meta.url)), "provider", "serve", "memory"], {
-        env: { ...process.env, HANGAR_MEMORY_STATE: join(tempDir(), "memory.json") },
+        env: { ...process.env, ISLET_MEMORY_STATE: join(tempDir(), "memory.json") },
       }),
     ));
 

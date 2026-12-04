@@ -113,7 +113,7 @@ afterAll(async () => {
   app.close();
 });
 
-const cliEnv = () => ({ ...process.env, HANGAR_URL: broker.url, HANGAR_TOKEN: TOKENS.alice, HOME: dir, HANGAR_CONFIG: join(dir, "config.json") });
+const cliEnv = () => ({ ...process.env, ISLET_URL: broker.url, ISLET_TOKEN: TOKENS.alice, HOME: dir, ISLET_CONFIG: join(dir, "config.json") });
 
 function hangar(args: string[]) {
   return new Promise<{ code: number | null; out: string; err: string }>((resolve) => {

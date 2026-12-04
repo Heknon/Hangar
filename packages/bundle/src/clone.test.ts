@@ -26,7 +26,7 @@ describe("clone", () => {
     const dir = temp();
     writeFileSync(join(dir, "askpass"), ASKPASS, { mode: 0o700 });
     writeFileSync(join(dir, "token"), "glpat-xyz", { mode: 0o400 });
-    const env = { ...process.env, HANGAR_GIT_USERNAME: "oauth2", HANGAR_GIT_SECRET_FILE: join(dir, "token") };
+    const env = { ...process.env, ISLET_GIT_USERNAME: "oauth2", ISLET_GIT_SECRET_FILE: join(dir, "token") };
     expect(execFileSync(join(dir, "askpass"), ["Username for 'https://gitlab.example.com': "], { env }).toString()).toBe("oauth2\n");
     expect(execFileSync(join(dir, "askpass"), ["Password for 'https://oauth2@gitlab.example.com': "], { env }).toString()).toBe("glpat-xyz");
   });

@@ -40,7 +40,7 @@ directory. It signs this CLI in as you, so hangar new works at once.
   --port <n>        --local: the API's port (default 7080; the gateway's is
                     the next one)
   --data <dir>      --local: where its data lives (default
-                    ~/.local/share/hangar/local)
+                    ~/.local/share/islet/local)
   --bundle <b>      --local: the environment bundle, a directory or an image
                     (default: this checkout's packages/bundle/dist, else the
                     published bundle image)
@@ -130,17 +130,17 @@ function bundleSource(ctx: Ctx, given: string | undefined): { env: Record<string
         throw new HangarError("backend_unavailable", `the bundle image ${ref} (${why}) is not on this machine and cannot be pulled (${tail}); pass --bundle <dir|image>, or ${BUILD_ONE}`);
       }
     }
-    return { env: { HANGAR_DOCKER_BUNDLE_IMAGE: ref }, says: `${ref} (image, ${why})` };
+    return { env: { ISLET_DOCKER_BUNDLE_IMAGE: ref }, says: `${ref} (image, ${why})` };
   };
   if (given) {
     const dir = resolve(ctx.cwd, given);
-    if (existsSync(join(dir, "bin", "hangar"))) return { env: { HANGAR_DOCKER_BUNDLE_DIR: dir }, says: `${dir} (--bundle)` };
+    if (existsSync(join(dir, "bin", "hangar"))) return { env: { ISLET_DOCKER_BUNDLE_DIR: dir }, says: `${dir} (--bundle)` };
     if (existsSync(dir) || given.startsWith(".") || given.startsWith("/")) throw new UsageError(`${dir} is not a bundle (it has no bin/hangar); ${BUILD_ONE}`, serverStartUsage);
     return image(given, "--bundle");
   }
   // The checkout this runs from (from source), or the one it is run in (the compiled binary, from the repository root).
   for (const dir of [resolve(import.meta.dirname, "../../../../packages/bundle/dist/opt/hangar"), resolve(ctx.cwd, "packages/bundle/dist/opt/hangar")]) {
-    if (existsSync(join(dir, "bin", "hangar"))) return { env: { HANGAR_DOCKER_BUNDLE_DIR: dir }, says: `${dir} (this checkout's)` };
+    if (existsSync(join(dir, "bin", "hangar"))) return { env: { ISLET_DOCKER_BUNDLE_DIR: dir }, says: `${dir} (this checkout's)` };
   }
   return image(PUBLISHED_BUNDLE, "the published one");
 }
@@ -162,12 +162,12 @@ function portFree(port: number): Promise<boolean> {
 /** What the provider child gets of this shell's environment: what docker needs, and nothing else (no tokens, no cloud keys). */
 const PROVIDER_ENV = new Set([
   "PATH", "HOME", "USER", "LOGNAME", "LANG", "TZ", "TMPDIR", "XDG_RUNTIME_DIR",
-  "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "HANGAR_LOG_LEVEL",
+  "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "ISLET_LOG_LEVEL",
   // A proxy and the CAs that trust it, as the docker CLI and the daemon's clients read them, in either case.
   "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
 ]);
 /** The docker provider's own settings (Podman's bin, the publish host, allowed runArgs, the pull policy); never its token, nor what --local sets itself (the bundle, the name prefix, the networks). */
-const DOCKER_SETTING = /^HANGAR_DOCKER_(?!TOKEN$|BUNDLE_|NAME_PREFIX$|NETWORKS$)[A-Z_]+$/;
+const DOCKER_SETTING = /^ISLET_DOCKER_(?!TOKEN$|BUNDLE_|NAME_PREFIX$|NETWORKS$)[A-Z_]+$/;
 /** The default template's image for --local: Debian with git, so `hangar new --repo` can clone. */
 export const LOCAL_DEFAULT_IMAGE = "mirror.gcr.io/library/buildpack-deps:bookworm-scm";
 
@@ -313,7 +313,7 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
       providers: {
         docker: {
           cli: [...selfCommand(), "provider", "serve", "docker"],
-          env: { ...providerEnv(process.env), ...bundle.env, HANGAR_DOCKER_NAME_PREFIX: ctx.env.HANGAR_DOCKER_NAME_PREFIX || "hangar-local", HANGAR_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }) },
+          env: { ...providerEnv(process.env), ...bundle.env, ISLET_DOCKER_NAME_PREFIX: ctx.env.ISLET_DOCKER_NAME_PREFIX || "hangar-local", ISLET_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }) },
           inheritEnv: false,
         },
       },
@@ -371,7 +371,7 @@ Run a gateway on its own: it checks the broker's tokens and carries traffic
 to environments. With --config it is the operator's: the file needs
 publicUrl, gatewaySecret and a gateway section; a broker.yaml works too.
 With --broker it is one you registered (the console's Gateways page): its
-token is read from HANGAR_GATEWAY_TOKEN, and it serves only the
+token is read from ISLET_GATEWAY_TOKEN, and it serves only the
 environments of the providers you attach it to.
 
 Options:
@@ -391,8 +391,8 @@ async function gatewayStart(argv: string[], ctx: Ctx): Promise<number> {
     if (!match || Number(match[2]) > 65535) throw new UsageError(`--listen wants host:port, not ${values.listen}`, gatewayStartUsage);
     listenAt = { host: match[1]!.replace(/^\[|\]$/g, "") || "0.0.0.0", port: Number(match[2]) };
   }
-  const token = ctx.env.HANGAR_GATEWAY_TOKEN;
-  if (values.broker && !token) throw new UsageError("set HANGAR_GATEWAY_TOKEN to the token shown when the gateway was registered", gatewayStartUsage);
+  const token = ctx.env.ISLET_GATEWAY_TOKEN;
+  if (values.broker && !token) throw new UsageError("set ISLET_GATEWAY_TOKEN to the token shown when the gateway was registered", gatewayStartUsage);
   const tracing = await initTracing({ service: "hangar-gateway" });
   const gateway = values.broker
     ? await startRegisteredGateway({ brokerUrl: values.broker, token: token!, listen: listenAt })

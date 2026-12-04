@@ -371,7 +371,7 @@ export async function createBroker(options: BrokerOptions): Promise<Broker> {
   metricsToken(config.telemetry.metrics.tokenEnv, env);
   let db = options.db;
   if (!db) {
-    if (!config.database.url) throw new Error("the broker needs a Postgres database: set database.url or HANGAR_DATABASE_URL");
+    if (!config.database.url) throw new Error("the broker needs a Postgres database: set database.url or ISLET_DATABASE_URL");
     db = postgresDb(config.database.url);
   }
   try {
@@ -4531,7 +4531,7 @@ export class Broker {
     };
   }
 
-  /** What an environment is told about itself (HANGAR_ENV_NAME, HANGAR_URL): its name, and the URL it reaches Hangar on. */
+  /** What an environment is told about itself (ISLET_ENV_NAME, ISLET_URL): its name, and the URL it reaches Hangar on. */
   #context(name: string): { name: string; url: string } {
     return { name, url: (this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, "") };
   }

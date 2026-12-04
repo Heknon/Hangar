@@ -9,7 +9,7 @@ import * as costCommand from "./cost.ts";
 /** hangar cost, hangar budget, and the hourly rate in new, status and pause, against a real broker priced from the bundled sheet. */
 
 let t: Awaited<ReturnType<typeof testBroker>>;
-const as = (token: string) => ({ env: { HANGAR_URL: t.url, HANGAR_TOKEN: token } });
+const as = (token: string) => ({ env: { ISLET_URL: t.url, ISLET_TOKEN: token } });
 const age = () => t.broker.store.db.query("update cost_ledger set started_at = started_at - interval '1 hour' where ended_at is null");
 const wide = (text: string) => text.split("\n").filter((line) => line.length > 80);
 
@@ -103,7 +103,7 @@ describe("hangar budget", () => {
 /** Review round 1: a broker with a priced provider (local) and one nothing prices (rack). */
 describe("review round 1", () => {
   let r: Awaited<ReturnType<typeof testBroker>>;
-  const on = (token: string) => ({ env: { HANGAR_URL: r.url, HANGAR_TOKEN: token } });
+  const on = (token: string) => ({ env: { ISLET_URL: r.url, ISLET_TOKEN: token } });
   beforeAll(async () => {
     r = await testBroker({
       providers: {
@@ -186,8 +186,8 @@ describe("review round 1", () => {
 describe("review round 2", () => {
   let r: Awaited<ReturnType<typeof testBroker>>;
   let euro: Awaited<ReturnType<typeof testBroker>>;
-  const on = (token: string) => ({ env: { HANGAR_URL: r.url, HANGAR_TOKEN: token } });
-  const inEuro = (token: string) => ({ env: { HANGAR_URL: euro.url, HANGAR_TOKEN: token } });
+  const on = (token: string) => ({ env: { ISLET_URL: r.url, ISLET_TOKEN: token } });
+  const inEuro = (token: string) => ({ env: { ISLET_URL: euro.url, ISLET_TOKEN: token } });
   beforeAll(async () => {
     // A create that names no provider goes to rack, which nothing prices, though local is listed first.
     r = await testBroker({
@@ -272,7 +272,7 @@ describe("hangar currency", () => {
       providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0, pricing: { cloud: "aws", region: "us-east-1" } })) },
     });
     try {
-      const env = { env: { HANGAR_URL: rated.url, HANGAR_TOKEN: TOKENS.alice } };
+      const env = { env: { ISLET_URL: rated.url, ISLET_TOKEN: TOKENS.alice } };
       expect((await cli(["new", "euro-view"], env)).code).toBe(0);
       const shown = await cli(["currency"], env);
       expect(shown.out).toMatch(/^shown in\s+USD \(the default\)\nkept in\s+USD\nrates\s+the operator's rates of 2026-12-01\nnext: hangar currency set EUR\n$/);

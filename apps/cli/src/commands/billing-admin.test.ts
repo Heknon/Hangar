@@ -12,7 +12,7 @@ describe("hangar admin billing", () => {
   it("lists a conflict, binds its subscription to an org and resolves another", async () => {
     const t = await setup();
     await acme(t);
-    const as = (token: string) => ({ env: { HANGAR_URL: t.url, HANGAR_TOKEN: token } });
+    const as = (token: string) => ({ env: { ISLET_URL: t.url, ISLET_TOKEN: token } });
     // Support makes two subscriptions in Paddle's dashboard, naming acme.
     const acmeId = (await t.query("select id from orgs where slug = 'acme'"))[0]!.id as string;
     const made = [];

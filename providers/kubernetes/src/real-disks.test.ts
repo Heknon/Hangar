@@ -10,17 +10,17 @@ import { diskName, objectName, paths } from "./manifests.ts";
 
 /**
  * Disk fork and snapshots against a real cluster (next.md section 6), as the phase 3 done-when asks:
- *   HANGAR_K8S_REAL_KUBECONFIG=/etc/rancher/k3s/k3s.yaml HANGAR_K8S_REAL_NAMESPACE=<ns> bun test providers/kubernetes/src/real-disks.test.ts
+ *   ISLET_K8S_REAL_KUBECONFIG=/etc/rancher/k3s/k3s.yaml ISLET_K8S_REAL_NAMESPACE=<ns> bun test providers/kubernetes/src/real-disks.test.ts
  * On the cluster's default class it checks what the probe says and that a copy it cannot make is refused as
- * `unsupported` with nothing made (k3s: local-path, no VolumeSnapshot API). With HANGAR_K8S_REAL_STORAGE_CLASS
+ * `unsupported` with nothing made (k3s: local-path, no VolumeSnapshot API). With ISLET_K8S_REAL_STORAGE_CLASS
  * naming a CSI class that clones and snapshots (csi-hostpath, with the external-snapshotter installed), it runs
  * as a service account that is admin of the namespace only (plus reading the storage classes): the probe finds
  * both methods, a fork by clone and one by snapshot make their disks, and after the account's RBAC on
  * volumesnapshots is revoked the probe says so and a fork by snapshot is `unsupported` with nothing made.
  */
-const kubeconfig = process.env.HANGAR_K8S_REAL_KUBECONFIG;
-const namespace = process.env.HANGAR_K8S_REAL_NAMESPACE ?? "hangar-test";
-const storageClass = process.env.HANGAR_K8S_REAL_STORAGE_CLASS;
+const kubeconfig = process.env.ISLET_K8S_REAL_KUBECONFIG;
+const namespace = process.env.ISLET_K8S_REAL_NAMESPACE ?? "hangar-test";
+const storageClass = process.env.ISLET_K8S_REAL_STORAGE_CLASS;
 const SA = "hangar-disks-e2e";
 
 const spec = () => resolveSpec({ defaults: { image: "mirror.gcr.io/library/debian:bookworm-slim", hostRequirements: { cpus: 0.25, memory: "256mb", storage: "1gb" } } }).spec;

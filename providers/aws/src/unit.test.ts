@@ -24,13 +24,13 @@ describe("the sealed SSM channel", () => {
   let dir: string;
   let pem: string;
   const exec = (...args: string[]) => {
-    const done = spawnSync("python3", [join(dir, "bin", "hangar-ssm-exec"), ...args], { env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, HANGAR_STATE: join(dir, "state") }, encoding: "utf8" });
+    const done = spawnSync("python3", [join(dir, "bin", "hangar-ssm-exec"), ...args], { env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, ISLET_STATE: join(dir, "state") }, encoding: "utf8" });
     return done.stdout.trim();
   };
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), "hangar-aws-seal-"));
     mkdirSync(join(dir, "bin"));
-    const done = spawnSync("sh", ["-c", helpersScript()], { env: { ...process.env, HANGAR_BIN: join(dir, "bin"), HANGAR_STATE: join(dir, "state") }, encoding: "utf8" });
+    const done = spawnSync("sh", ["-c", helpersScript()], { env: { ...process.env, ISLET_BIN: join(dir, "bin"), ISLET_STATE: join(dir, "state") }, encoding: "utf8" });
     expect(done.status).toBe(0);
     // hangar-disk stands in for a helper that echoes its input.
     writeFileSync(join(dir, "bin", "hangar-disk"), "#!/bin/sh\necho \"args:$*\"\ncat\n", { mode: 0o755 });
@@ -422,8 +422,8 @@ describe("keyless sign-in (AssumeRoleWithWebIdentity) on the fake AWS", () => {
 });
 
 describe("hangar provider serve aws", () => {
-  it("reads its options from flags, then HANGAR_AWS_* variables, and its credentials only from the environment", async () => {
-    const { config, positionals, serve } = configFromArgs(["--region", "eu-west-1", "--subnets", "subnet-a, subnet-b", "--serve", "9000", "status"], { HANGAR_AWS_ROLE_ARN: "arn:aws:iam::1:role/hangar", HANGAR_AWS_BUNDLE_IMAGE: "ghcr.io/x/bundle:1", HANGAR_AWS_TOKEN: "t" });
+  it("reads its options from flags, then ISLET_AWS_* variables, and its credentials only from the environment", async () => {
+    const { config, positionals, serve } = configFromArgs(["--region", "eu-west-1", "--subnets", "subnet-a, subnet-b", "--serve", "9000", "status"], { ISLET_AWS_ROLE_ARN: "arn:aws:iam::1:role/hangar", ISLET_AWS_BUNDLE_IMAGE: "ghcr.io/x/bundle:1", ISLET_AWS_TOKEN: "t" });
     expect(config).toMatchObject({ region: "eu-west-1", roleArn: "arn:aws:iam::1:role/hangar", subnetIds: ["subnet-a", "subnet-b"], bundleImage: "ghcr.io/x/bundle:1", instanceProfile: "hangar-instance" });
     expect(positionals).toEqual(["status"]);
     expect(serve).toEqual({ port: 9000, host: "127.0.0.1", token: "t" });
@@ -432,8 +432,8 @@ describe("hangar provider serve aws", () => {
 
   it("refuses to start without a tag key (the owner tag would be an unkeyed hash), and gives each provider its own prefix", async () => {
     const keys = { AWS_ACCESS_KEY_ID: "AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY: "example" };
-    await expect(main(["--region", "eu-west-1", "--bundle-image", "b", "capabilities"], { env: keys })).rejects.toThrow("set HANGAR_AWS_TAG_KEY");
-    await expect(main(["--region", "eu-west-1", "--bundle-image", "b", "capabilities"], { env: { ...keys, HANGAR_AWS_TAG_KEY: "short" } })).rejects.toThrow("too short");
+    await expect(main(["--region", "eu-west-1", "--bundle-image", "b", "capabilities"], { env: keys })).rejects.toThrow("set ISLET_AWS_TAG_KEY");
+    await expect(main(["--region", "eu-west-1", "--bundle-image", "b", "capabilities"], { env: { ...keys, ISLET_AWS_TAG_KEY: "short" } })).rejects.toThrow("too short");
     const a = configFromArgs(["--region", "eu-west-1", "--role-arn", "arn:aws:iam::1:role/a"], {}).config.namePrefix;
     const b = configFromArgs(["--region", "eu-west-1", "--role-arn", "arn:aws:iam::1:role/b"], {}).config.namePrefix;
     expect(a).toMatch(/^h[0-9a-f]{12}$/);
@@ -443,7 +443,7 @@ describe("hangar provider serve aws", () => {
   });
 
   it("refuses a region outside the aws partition, saying why", async () => {
-    const env = { AWS_ACCESS_KEY_ID: "AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY: "example", HANGAR_AWS_TAG_KEY: "a-tag-key-of-sixteen-or-more" };
+    const env = { AWS_ACCESS_KEY_ID: "AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY: "example", ISLET_AWS_TAG_KEY: "a-tag-key-of-sixteen-or-more" };
     await expect(main(["--region", "cn-north-1", "--bundle-image", "b", "capabilities"], { env })).rejects.toThrow("AWS China");
     await expect(main(["--region", "us-gov-west-1", "--bundle-image", "b", "capabilities"], { env })).rejects.toThrow("AWS GovCloud");
     expect(unsupportedPartition("us-iso-east-1")).toContain("isolated");
@@ -456,9 +456,9 @@ describe("hangar provider serve aws", () => {
     try {
       const marker = join(dir, "finished");
       // A worker that reads its request, answers, then keeps working (as a create's provisioning does).
-      const script = `const input = await new Response(Bun.stdin.stream()).text(); console.log(JSON.stringify({ result: { echoed: JSON.parse(input).envId, worker: process.env.HANGAR_AWS_WORKER } })); await Bun.sleep(1500); require("node:fs").writeFileSync(${JSON.stringify(marker)}, "done");`;
+      const script = `const input = await new Response(Bun.stdin.stream()).text(); console.log(JSON.stringify({ result: { echoed: JSON.parse(input).envId, worker: process.env.ISLET_AWS_WORKER } })); await Bun.sleep(1500); require("node:fs").writeFileSync(${JSON.stringify(marker)}, "done");`;
       const started = Date.now();
-      const line = await detached([process.execPath, "-e", script], JSON.stringify({ envId: "env-1" }), { ...process.env, HANGAR_AWS_WORKER: "1" }, join(dir, "worker.log"));
+      const line = await detached([process.execPath, "-e", script], JSON.stringify({ envId: "env-1" }), { ...process.env, ISLET_AWS_WORKER: "1" }, join(dir, "worker.log"));
       expect(Date.now() - started).toBeLessThan(1500);
       expect(JSON.parse(line)).toEqual({ result: { echoed: "env-1", worker: "1" } });
       expect(existsSync(marker)).toBe(false);
@@ -471,7 +471,7 @@ describe("hangar provider serve aws", () => {
   });
 
   it("logs its workers in the user's own state directory, never through a planted link", () => {
-    expect(workerLogPath({ HOME: "/home/someone" })).toBe("/home/someone/.local/state/hangar/provider-aws.log");
+    expect(workerLogPath({ HOME: "/home/someone" })).toBe("/home/someone/.local/state/islet/provider-aws.log");
     expect(workerLogPath({ XDG_STATE_HOME: "/var/state/me", HOME: "/home/someone" })).toBe("/var/state/me/hangar/provider-aws.log");
     const dir = mkdtempSync(join(tmpdir(), "hangar-aws-log-"));
     try {

@@ -13,7 +13,7 @@ import { cli } from "../test-helpers.ts";
 const KEY = "open-sesame-0123456789";
 let t: RunningBroker;
 const tokens = new Map<string, string>();
-const as = (token: string) => ({ env: { HANGAR_URL: t.url, HANGAR_TOKEN: token } });
+const as = (token: string) => ({ env: { ISLET_URL: t.url, ISLET_TOKEN: token } });
 
 beforeAll(async () => {
   const dir = tempDir();

@@ -115,23 +115,23 @@ const IMAGE_PLATFORMS: Record<Platform, string> = { "linux-x64": "linux/amd64", 
  * no Node or Bun in the image.
  */
 export const LAUNCHER = `#!/bin/sh
-HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
-export HANGAR_HOME
+ISLET_HOME="\${ISLET_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
+export ISLET_HOME
 case $(uname -m) in
   x86_64 | amd64) arch=x64 loader=/lib64/ld-linux-x86-64.so.2 ;;
   aarch64 | arm64) arch=arm64 loader=/lib/ld-linux-aarch64.so.1 ;;
   *) echo "hangar: the bundle has no program for this machine ($(uname -m)); it has linux x64 and arm64" >&2; exit 126 ;;
 esac
-program="$HANGAR_HOME/platform/linux-$arch/hangar"
+program="$ISLET_HOME/platform/linux-$arch/hangar"
 if [ ! -x "$program" ]; then
-  echo "hangar: this bundle has no program for linux-$arch (it has: $(ls "$HANGAR_HOME/platform" 2>/dev/null | tr '\\n' ' '))" >&2
+  echo "hangar: this bundle has no program for linux-$arch (it has: $(ls "$ISLET_HOME/platform" 2>/dev/null | tr '\\n' ' '))" >&2
   exit 126
 fi
 if [ ! -e "$loader" ]; then
   echo "hangar: this image has no glibc ($loader is missing; musl, as on Alpine?). The bundle needs glibc 2.17 or later" >&2
   exit 126
 fi
-${RUNTIME_VARIABLES.map((name) => `if [ -n "\${${name}+x}" ]; then HANGAR_IMAGE_${name}=$${name}; export HANGAR_IMAGE_${name}; unset ${name}; fi`).join("\n")}
+${RUNTIME_VARIABLES.map((name) => `if [ -n "\${${name}+x}" ]; then ISLET_IMAGE_${name}=$${name}; export ISLET_IMAGE_${name}; unset ${name}; fi`).join("\n")}
 exec "$program" "$@"
 `;
 
@@ -141,13 +141,13 @@ exec "$program" "$@"
  * init: wait in sh reaps orphaned processes (init cannot), and the trap forwards signals.
  */
 export const HANGAR = `#!/bin/sh
-HANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
-export HANGAR_HOME
+ISLET_HOME="\${ISLET_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
+export ISLET_HOME
 if [ "$$" != 1 ] || [ "$1 $2" != "environment boot" ]; then
-  exec /bin/sh "$HANGAR_HOME/lib/hangar" "$@"
+  exec /bin/sh "$ISLET_HOME/lib/hangar" "$@"
 fi
 trap 'kill -TERM "$child" 2>/dev/null' TERM INT
-/bin/sh "$HANGAR_HOME/lib/hangar" "$@" &
+/bin/sh "$ISLET_HOME/lib/hangar" "$@" &
 child=$!
 while :; do
   wait "$child"
@@ -306,9 +306,9 @@ function writeShims(dir: string, packageName: string): string {
   const pkgDir = join(dir, "node_modules", packageName);
   const pkg = readPackage(pkgDir);
   for (const [bin, target] of binEntries(pkg)) {
-    const path = `"$HANGAR_HOME/${relative(dirname(dirname(dir)), join(pkgDir, target))}"`;
-    const exec = isElf(join(pkgDir, target)) ? `exec ${path} "$@"` : `${pickNode("$HANGAR_HOME")}\nexec "$node" ${path} "$@"`;
-    const shim = `#!/bin/sh\nHANGAR_HOME="\${HANGAR_HOME:-$(cd "$(dirname "$0")/../../.." && pwd)}"\nexport HANGAR_HOME\n${exec}\n`;
+    const path = `"$ISLET_HOME/${relative(dirname(dirname(dir)), join(pkgDir, target))}"`;
+    const exec = isElf(join(pkgDir, target)) ? `exec ${path} "$@"` : `${pickNode("$ISLET_HOME")}\nexec "$node" ${path} "$@"`;
+    const shim = `#!/bin/sh\nHANGAR_HOME="\${ISLET_HOME:-$(cd "$(dirname "$0")/../../.." && pwd)}"\nexport ISLET_HOME\n${exec}\n`;
     writeFileSync(join(binDir, bin), shim, { mode: 0o755 });
   }
   return pkg.version;
@@ -598,7 +598,7 @@ export async function buildBundle(options: BuildOptions = {}) {
     await installCodeServer(component("code-server"), cacheDir);
     const manifestPath = join(root, "runtimes", "code-server", "runtime.json");
     writeFileSync(manifestPath, `${JSON.stringify({ ...JSON.parse(readFileSync(manifestPath, "utf8")), version: CODE_SERVER.version }, null, 2)}\n`);
-    // A runtime, not a tool: it stays off PATH, and bootstrap points HANGAR_CODE_SERVER at it.
+    // A runtime, not a tool: it stays off PATH, and bootstrap points ISLET_CODE_SERVER at it.
     record("code-server", CODE_SERVER.version, "bin/code-server", RANGES["code-server"]);
   }
 

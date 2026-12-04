@@ -84,7 +84,7 @@ const freePort = () =>
 /** Starts a receiver and answers what it printed so far, once it listens. */
 async function start(argv: string[], secret: string, port: number): Promise<{ output: () => string; child: ChildProcess }> {
   const child = spawn(argv[0]!, argv.slice(1), {
-    env: { ...process.env, ...goEnv, HANGAR_WEBHOOK_SECRET: secret, PORT: String(port) },
+    env: { ...process.env, ...goEnv, ISLET_WEBHOOK_SECRET: secret, PORT: String(port) },
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
   });

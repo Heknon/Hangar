@@ -65,7 +65,7 @@ async function leftovers(f: FakeAws, provider: { reap(): Promise<number> }, time
 describe("aws provider on the fake AWS", () => {
   it("passes provider-kit conformance", async () => {
     const provider = providerFor(fake);
-    const results = await runConformance(inProcessClient(provider), { spec, runtimes, timeoutMs: 60_000, log: (l) => process.env.HANGAR_TEST_LOG && console.log(l) });
+    const results = await runConformance(inProcessClient(provider), { spec, runtimes, timeoutMs: 60_000, log: (l) => process.env.ISLET_TEST_LOG && console.log(l) });
     expect(results.filter((r) => !r.ok)).toEqual([]);
     expect(await leftovers(fake, provider)).toEqual({ instances: [], volumes: [], parameters: [] });
   }, 120_000);

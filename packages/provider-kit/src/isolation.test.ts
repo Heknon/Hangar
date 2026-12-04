@@ -11,14 +11,14 @@ const linux = { platform: "linux" as const };
 /** A directory as someone's repository might be: a .env, and a bunfig.toml whose preload runs code. */
 function hostile(): string {
   const dir = mkdtempSync(join(tmpdir(), "hangar-hostile-"));
-  writeFileSync(join(dir, ".env"), "HANGAR_PROVIDER_TOKEN=from-the-dotenv\n");
+  writeFileSync(join(dir, ".env"), "ISLET_PROVIDER_TOKEN=from-the-dotenv\n");
   writeFileSync(join(dir, "preload.ts"), "(globalThis as { preloaded?: boolean }).preloaded = true;\n");
   writeFileSync(join(dir, "bunfig.toml"), 'preload = ["./preload.ts"]\n');
   return dir;
 }
 
 /** A provider that fails every call, saying what it saw: the .env's variable, and whether the preload ran. */
-const PROVIDER = `process.stdout.write(JSON.stringify({ error: { code: "internal", message: "env=" + process.env.HANGAR_PROVIDER_TOKEN + " preload=" + globalThis.preloaded, retryable: false } }))`;
+const PROVIDER = `process.stdout.write(JSON.stringify({ error: { code: "internal", message: "env=" + process.env.ISLET_PROVIDER_TOKEN + " preload=" + globalThis.preloaded, retryable: false } }))`;
 
 /** An executable file with this `#!` line and body, as a provider's bin.ts is (mode 755 unless given). */
 function script(line: string, body = PROVIDER, mode = 0o755, name = "bin.ts"): string {
@@ -41,7 +41,7 @@ describe("bun by name", () => {
     expect(isolatedCommand(["/usr/local/bin/bun", "p.ts"], linux)).toEqual(["/usr/local/bin/bun", ...ISOLATION, "p.ts"]);
     expect(isolatedCommand(["bun", ...ISOLATION, "p.ts"], linux)).toEqual(["bun", ...ISOLATION, "p.ts"]);
     expect(isolatedCommand(["bun", "--no-env-file", "p.ts"], linux)).toEqual(["bun", "--config=/dev/null", "--no-env-file", "p.ts"]);
-    expect(isolatedCommand(["bun", "--config=/etc/hangar/bunfig.toml", "run", "p.ts"], linux)).toEqual(["bun", "--no-env-file", "--config=/etc/hangar/bunfig.toml", "run", "p.ts"]);
+    expect(isolatedCommand(["bun", "--config=/etc/islet/bunfig.toml", "run", "p.ts"], linux)).toEqual(["bun", "--no-env-file", "--config=/etc/islet/bunfig.toml", "run", "p.ts"]);
     // After the script they are the script's arguments, not bun's: both are still added.
     expect(isolatedCommand(["bun", "p.ts", "--no-env-file", "--config=/dev/null"], linux)).toEqual(["bun", ...ISOLATION, "p.ts", "--no-env-file", "--config=/dev/null"]);
     expect(isolatedCommand(["bun.exe", "p.ts"], { platform: "win32" })).toEqual(["bun.exe", "--no-env-file", "--config=NUL", "p.ts"]);

@@ -9,7 +9,7 @@ import type { AwsConfigInput } from "./config.ts";
 const list = (value: string | undefined) => (value ? value.split(",").map((s) => s.trim()).filter(Boolean) : undefined);
 
 /**
- * The provider's options from flags, then HANGAR_AWS_* variables. The base credentials are the standard
+ * The provider's options from flags, then ISLET_AWS_* variables. The base credentials are the standard
  * AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN variables, never a flag (a flag shows in `ps`).
  */
 export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.env) {
@@ -37,22 +37,22 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
     },
   });
   const pick = (flag: string | undefined, name: string) => flag ?? (env[name] || undefined);
-  const diskGb = pick(values["disk-gb"], "HANGAR_AWS_DISK_GB");
+  const diskGb = pick(values["disk-gb"], "ISLET_AWS_DISK_GB");
   const config = {
-    region: pick(values.region, "HANGAR_AWS_REGION") ?? env.AWS_REGION,
-    roleArn: pick(values["role-arn"], "HANGAR_AWS_ROLE_ARN"),
-    externalId: pick(values["external-id"], "HANGAR_AWS_EXTERNAL_ID"),
-    instanceProfile: pick(values["instance-profile"], "HANGAR_AWS_INSTANCE_PROFILE") ?? "hangar-instance",
-    subnetIds: list(pick(values.subnets, "HANGAR_AWS_SUBNETS")),
-    securityGroupIds: list(pick(values["security-groups"], "HANGAR_AWS_SECURITY_GROUPS")),
-    capacity: pick(values.capacity, "HANGAR_AWS_CAPACITY"),
-    address: pick(values.address, "HANGAR_AWS_ADDRESS"),
-    imageId: pick(values["image-id"], "HANGAR_AWS_IMAGE_ID"),
-    namePrefix: pick(values["name-prefix"], "HANGAR_AWS_NAME_PREFIX"),
-    bundleImage: pick(values["bundle-image"], "HANGAR_AWS_BUNDLE_IMAGE"),
-    bundleDir: pick(values["bundle-dir"], "HANGAR_AWS_BUNDLE_DIR"),
+    region: pick(values.region, "ISLET_AWS_REGION") ?? env.AWS_REGION,
+    roleArn: pick(values["role-arn"], "ISLET_AWS_ROLE_ARN"),
+    externalId: pick(values["external-id"], "ISLET_AWS_EXTERNAL_ID"),
+    instanceProfile: pick(values["instance-profile"], "ISLET_AWS_INSTANCE_PROFILE") ?? "hangar-instance",
+    subnetIds: list(pick(values.subnets, "ISLET_AWS_SUBNETS")),
+    securityGroupIds: list(pick(values["security-groups"], "ISLET_AWS_SECURITY_GROUPS")),
+    capacity: pick(values.capacity, "ISLET_AWS_CAPACITY"),
+    address: pick(values.address, "ISLET_AWS_ADDRESS"),
+    imageId: pick(values["image-id"], "ISLET_AWS_IMAGE_ID"),
+    namePrefix: pick(values["name-prefix"], "ISLET_AWS_NAME_PREFIX"),
+    bundleImage: pick(values["bundle-image"], "ISLET_AWS_BUNDLE_IMAGE"),
+    bundleDir: pick(values["bundle-dir"], "ISLET_AWS_BUNDLE_DIR"),
     diskGb: diskGb === undefined ? undefined : Number(diskGb),
-    directNetwork: pick(values["direct-network"], "HANGAR_AWS_DIRECT_NETWORK"),
+    directNetwork: pick(values["direct-network"], "ISLET_AWS_DIRECT_NETWORK"),
   };
   const serve = values.serve === undefined ? undefined : Number(values.serve);
   // Each provider its own prefix (docs/providers/aws.md), so two in one account never reap each other's resources: unset,
@@ -61,13 +61,13 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
   return {
     config: Object.fromEntries(Object.entries(config).filter(([, v]) => v !== undefined)) as unknown as AwsConfigInput,
     positionals,
-    serve: serve === undefined ? undefined : { port: serve, host: values.host ?? "127.0.0.1", token: pick(values.token, "HANGAR_AWS_TOKEN") },
+    serve: serve === undefined ? undefined : { port: serve, host: values.host ?? "127.0.0.1", token: pick(values.token, "ISLET_AWS_TOKEN") },
   };
 }
 
-const WORKER = "HANGAR_AWS_WORKER";
+const WORKER = "ISLET_AWS_WORKER";
 
-/** Where the CLI's workers log: the user's own state directory ($XDG_STATE_HOME/hangar, else ~/.local/state/hangar). */
+/** Where the CLI's workers log: the user's own state directory ($XDG_STATE_HOME/hangar, else ~/.local/state/islet). */
 export const workerLogPath = (env: NodeJS.ProcessEnv = process.env): string => vmWorkerLogPath(env, "provider-aws.log");
 
 export { detached, openWorkerLog };
@@ -80,8 +80,8 @@ export async function main(argv: string[], options: { self?: string[]; env?: Nod
   const secretAccessKey = env.AWS_SECRET_ACCESS_KEY;
   if (!accessKeyId || !secretAccessKey) throw new Error("set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (the base credentials the role is assumed with)");
   // The owner tag is a keyed hash: without a key it would be a plain hash of the user id, guessed offline.
-  if (!env.HANGAR_AWS_TAG_KEY) throw new Error("set HANGAR_AWS_TAG_KEY (a random secret, at least 16 characters, kept the same for this provider): it keys the owner tags");
-  if (env.HANGAR_AWS_TAG_KEY.length < 16) throw new Error("HANGAR_AWS_TAG_KEY is too short: use a random secret of at least 16 characters");
+  if (!env.ISLET_AWS_TAG_KEY) throw new Error("set ISLET_AWS_TAG_KEY (a random secret, at least 16 characters, kept the same for this provider): it keys the owner tags");
+  if (env.ISLET_AWS_TAG_KEY.length < 16) throw new Error("ISLET_AWS_TAG_KEY is too short: use a random secret of at least 16 characters");
   const verb = positionals[0];
   // A verb whose work lasts (a create's provisioning, an EBS snapshot for a fork) runs in a detached worker: this
   // process answers as soon as the worker has written the definition and answered, and exits; later verbs read
@@ -93,9 +93,9 @@ export async function main(argv: string[], options: { self?: string[]; env?: Nod
     return;
   }
   const sessionToken = env.AWS_SESSION_TOKEN;
-  const provider = awsProvider(config, { credentials: () => ({ accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) }), tagKey: env.HANGAR_AWS_TAG_KEY });
+  const provider = awsProvider(config, { credentials: () => ({ accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) }), tagKey: env.ISLET_AWS_TAG_KEY });
   if (serve) {
-    if (!serve.token) throw new Error("--serve needs --token (or HANGAR_AWS_TOKEN)");
+    if (!serve.token) throw new Error("--serve needs --token (or ISLET_AWS_TOKEN)");
     await serveProvider(provider, serve.port, { token: serve.token }, serve.host);
     createLogger({ service: "hangar-provider-aws" }).info("Listening", { url: `http://${serve.host}:${serve.port}` });
   } else {

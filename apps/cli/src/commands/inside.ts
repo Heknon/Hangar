@@ -76,7 +76,7 @@ ${ZONE_NOTE}`,
     "<zone> [--out <dir>]",
     "credentials and variables to reach a zone",
     `How to reach the zone: writes its kubeconfig, keys or other files under
---out (default ~/.hangar/zones/<zone>) and prints the variables to export.
+--out (default ~/.islet/zones/<zone>) and prints the variables to export.
 They can read, follow logs, exec and port-forward, not write. They expire:
 run it again for fresh ones.
 
@@ -192,7 +192,7 @@ const networkInsideCommands: Command[] = [
     "[--json]",
     "peer names and addresses in this environment's networks",
     `The names and addresses of this environment's network peers, as /etc/hosts
-lines (also in the file HANGAR_PEERS names). Where the environment cannot
+lines (also in the file ISLET_PEERS names). Where the environment cannot
 write /etc/hosts (a restricted platform), resolve names from here.
 `,
   ),
@@ -209,7 +209,7 @@ rename; its env_name claim is the environment's name now.
   --audience <aud>   the audience the cloud expects (sts.amazonaws.com, a GCP
                      workload identity provider, api://AzureADTokenExchange);
                      default hangar, whose token is also kept fresh in the
-                     file HANGAR_IDENTITY_TOKEN_FILE names
+                     file ISLET_IDENTITY_TOKEN_FILE names
   --json             the token, its audience and when it expires
 `,
   ),

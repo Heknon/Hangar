@@ -44,12 +44,12 @@ For a shared provider, write its settings to a file and have the broker run it:
 # broker.yaml
 providers:
   cluster:
-    cli: ["hangar", "provider", "serve", "kubernetes", "--config", "/etc/hangar/kubernetes.yaml"]
+    cli: ["hangar", "provider", "serve", "kubernetes", "--config", "/etc/islet/kubernetes.yaml"]
 ```
 
 ```yaml
-# /etc/hangar/kubernetes.yaml
-kubeconfig: /etc/hangar/kubeconfig
+# /etc/islet/kubernetes.yaml
+kubeconfig: /etc/islet/kubeconfig
 namespace: hangar-envs
 bundleImage: registry.internal/hangar-bundle:0.1.0
 storageClass: ceph-rbd

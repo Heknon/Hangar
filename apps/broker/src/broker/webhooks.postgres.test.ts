@@ -15,7 +15,7 @@ import { Webhooks } from "./webhooks.ts";
  * creates racing across them, and a webhook's deliveries go one at a time, in order, whichever broker sends them.
  */
 
-const NAME = `${process.env.HANGAR_TEST_PREFIX ?? "hangar-test"}-webhooks-pg-${process.pid}`;
+const NAME = `${process.env.ISLET_TEST_PREFIX ?? "hangar-test"}-webhooks-pg-${process.pid}`;
 const dockerOk = spawnSync("docker", ["info"], { encoding: "utf8" }).status === 0;
 if (!dockerOk) console.warn("webhooks.postgres.test.ts: Docker is unavailable, skipping the real Postgres webhook tests (webhooks-delivery.test.ts runs on PGlite)");
 

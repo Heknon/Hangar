@@ -28,7 +28,7 @@ const move = mock(async (envId: string, provider: string, options: { dryRun?: bo
   from: "docker",
   to: provider,
   fidelity: "workspace",
-  notes: provider === "ocp" ? ["peers' names go in HANGAR_PEERS"] : [],
+  notes: provider === "ocp" ? ["peers' names go in ISLET_PEERS"] : [],
   ...(options.dryRun ? { dryRun: true } : {}),
 }));
 mock.module("../lib/api.ts", () => ({
@@ -130,7 +130,7 @@ describe("moving an environment", () => {
       select.dispatchEvent(new Event("change", { bubbles: true }));
       await wait(10);
     });
-    expect(text(host.querySelector(".fork-plan"))).toContain("peers' names go in HANGAR_PEERS");
+    expect(text(host.querySelector(".fork-plan"))).toContain("peers' names go in ISLET_PEERS");
     expect(move).toHaveBeenCalledTimes(2);
     // Like the CLI, it asks for the name: Move does nothing until it is typed.
     expect(button("Move").disabled).toBe(true);

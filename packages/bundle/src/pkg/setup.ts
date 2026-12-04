@@ -51,7 +51,7 @@ function disableOthers(ctx: SetupContext, dir: string, keep: string, match: RegE
   const targets = [...extra.map((path) => sys(ctx, path)), ...(existsSync(sys(ctx, dir)) ? readdirSync(sys(ctx, dir)).sort().filter((name) => match.test(name) && name !== keep).map((name) => join(sys(ctx, dir), name)) : [])];
   for (const path of targets) {
     if (!existsSync(path)) continue;
-    renameSync(path, `${path}.hangar-disabled`);
+    renameSync(path, `${path}.islet-disabled`);
     moved.push(path);
   }
   return moved;

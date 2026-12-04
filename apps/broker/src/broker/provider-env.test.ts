@@ -20,14 +20,14 @@ async function startedWith(inheritEnv: boolean | undefined): Promise<string[]> {
 
 describe("a CLI provider's environment", () => {
   it("is the broker's under its own env by default, and its own env alone with inheritEnv: false", async () => {
-    process.env.HANGAR_TEST_SHELL_SECRET = "s3cret";
+    process.env.ISLET_TEST_SHELL_SECRET = "s3cret";
     try {
-      expect(await startedWith(undefined)).toContain("HANGAR_TEST_SHELL_SECRET");
+      expect(await startedWith(undefined)).toContain("ISLET_TEST_SHELL_SECRET");
       const alone = await startedWith(false);
-      expect(alone).not.toContain("HANGAR_TEST_SHELL_SECRET");
+      expect(alone).not.toContain("ISLET_TEST_SHELL_SECRET");
       expect(alone).toEqual(expect.arrayContaining(["DUMP", "PATH"]));
     } finally {
-      delete process.env.HANGAR_TEST_SHELL_SECRET;
+      delete process.env.ISLET_TEST_SHELL_SECRET;
     }
   });
 });

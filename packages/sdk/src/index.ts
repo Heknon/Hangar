@@ -8,7 +8,7 @@ export * from "./webhooks.ts";
  * A client for the Hangar API. Every operation in the OpenAPI document is `call(operationId, ...)`, typed from the
  * generated code; the namespaces (`environments`, `webhooks`, ...) are the common ones by name.
  *
- *   const hangar = new Hangar({ url: "https://hangar.example.com", token: process.env.HANGAR_TOKEN });
+ *   const hangar = new Hangar({ url: "https://hangar.example.com", token: process.env.ISLET_TOKEN });
  *   const env = await hangar.environments.create({ name: "ci-42", template: "default" });
  *   await hangar.environments.waitFor(env.envId, "ready");
  *   const { exitCode, stdout } = await hangar.environments.run(env.envId, ["make", "test"]);

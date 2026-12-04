@@ -186,7 +186,7 @@ export async function recordDemo(): Promise<Demo> {
     GatewayFileConfig.parse({ publicUrl: "https://hangar.test", gatewaySecret: GATEWAY_SECRET, gateway: { listen: { host: "127.0.0.1", port: gatewayPort }, brokerUrl: broker.url } }),
     { logger: silentLogger },
   );
-  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, HANGAR_URL: broker.url, HANGAR_TOKEN: TOKENS.alice, HANGAR_CONFIG: join(dir, "config.json"), NO_COLOR: "1", COLUMNS: "80" };
+  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, ISLET_URL: broker.url, ISLET_TOKEN: TOKENS.alice, ISLET_CONFIG: join(dir, "config.json"), NO_COLOR: "1", COLUMNS: "80" };
   const known: Record<string, string> = { [`http://127.0.0.1:${gatewayPort}`]: "https://gateway.hangar.example.com", [broker.url]: "https://hangar.example.com", [dir]: "/home/you" };
   const alice = { id: "alice", admin: false, via: "token" } as never;
 

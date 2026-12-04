@@ -17,24 +17,24 @@ import { assertFreshBundle } from "../packages/bundle/src/source.ts";
  * provider's fixture bundle.
  *
  * Deployment modes (next.md section 11), the same tests each time:
- *   HANGAR_E2E_BROKERS=2          two brokers (each with its gateway) on one Postgres, behind a round-robin
+ *   ISLET_E2E_BROKERS=2          two brokers (each with its gateway) on one Postgres, behind a round-robin
  *                                 load balancer for the API and another for the gateway (test/load-balancer.ts):
  *                                 one URL each. Every request and every WebSocket may land on either.
- *   HANGAR_E2E_BACKGROUND=external no broker runs background work on its own; the load balancer is also the
+ *   ISLET_E2E_BACKGROUND=external no broker runs background work on its own; the load balancer is also the
  *                                 scheduler, calling POST /internal/tick/<job> through itself all the while.
  */
 
 const ROOT = resolve(import.meta.dirname, "..");
 const REAL_BUNDLE = join(ROOT, "packages/bundle/dist/opt/hangar");
 const FIXTURE_BUNDLE = join(ROOT, "providers/docker/test/fixture-bundle");
-const useRealBundle = process.env.HANGAR_E2E_BUNDLE !== "fixture" && existsSync(join(REAL_BUNDLE, "bin/hangar"));
+const useRealBundle = process.env.ISLET_E2E_BUNDLE !== "fixture" && existsSync(join(REAL_BUNDLE, "bin/hangar"));
 const BUNDLE = useRealBundle ? REAL_BUNDLE : FIXTURE_BUNDLE;
 const IMAGE = useRealBundle ? "mirror.gcr.io/library/debian:bookworm-slim" : "mirror.gcr.io/library/busybox:1.36";
 const PREFIX = `hangar-test-e2e-${process.pid}`;
 const TOKEN = "e2e-token-0123456789abcdef";
 const POSTGRES = `hangar-test-broker-e2e-pg-${process.pid}`;
-const BROKERS = Number(process.env.HANGAR_E2E_BROKERS ?? 1);
-const EXTERNAL_TICKS = process.env.HANGAR_E2E_BACKGROUND === "external";
+const BROKERS = Number(process.env.ISLET_E2E_BROKERS ?? 1);
+const EXTERNAL_TICKS = process.env.ISLET_E2E_BACKGROUND === "external";
 const CRON_SECRET = "e2e-cron-secret-0123456789abcdef";
 /** A load balancer in front: always with several brokers, and as the scheduler with external ticks. */
 const BALANCED = BROKERS > 1 || EXTERNAL_TICKS;
@@ -76,7 +76,7 @@ function hangar(...args: string[]): { code: number; out: string; err: string } {
   const r = spawnSync(process.execPath, [join(ROOT, "apps/cli/src/bin.ts"), ...args], {
     cwd: ROOT,
     encoding: "utf8",
-    env: { ...process.env, HANGAR_CONFIG: join(dir, "cli.json") },
+    env: { ...process.env, ISLET_CONFIG: join(dir, "cli.json") },
     timeout: 5 * 60_000,
   });
   return { code: r.status ?? -1, out: r.stdout, err: r.stderr };
@@ -134,7 +134,7 @@ describe.skipIf(!dockerOk)(`end to end (${useRealBundle ? "real bundle" : "fixtu
         providers: {
           docker: {
             cli: [process.execPath, join(ROOT, "apps/cli/src/bin.ts"), "provider", "serve", "docker"],
-            env: { HANGAR_DOCKER_BUNDLE_DIR: BUNDLE, HANGAR_DOCKER_NAME_PREFIX: PREFIX, HANGAR_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }), PATH: process.env.PATH ?? "" },
+            env: { ISLET_DOCKER_BUNDLE_DIR: BUNDLE, ISLET_DOCKER_NAME_PREFIX: PREFIX, ISLET_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }), PATH: process.env.PATH ?? "" },
           },
         },
         templates: join(dir, "templates"),

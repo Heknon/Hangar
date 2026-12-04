@@ -19,8 +19,8 @@ const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0
 if (!dockerOk) console.warn("skipping bundle Docker integration tests: `docker info` failed");
 
 const packageRoot = join(import.meta.dirname, "..");
-/** HANGAR_TEST_CODE_SERVER=1 builds the test bundle with code-server and runs its test. */
-const withCodeServer = process.env.HANGAR_TEST_CODE_SERVER === "1";
+/** ISLET_TEST_CODE_SERVER=1 builds the test bundle with code-server and runs its test. */
+const withCodeServer = process.env.ISLET_TEST_CODE_SERVER === "1";
 // Built apart from packages/bundle/dist, which a developer's own environments may be using.
 const bundleOut = mkdtempSync(join(tmpdir(), "hangar-test-bundle-"));
 const bundleRoot = join(bundleOut, "opt", "hangar");
@@ -179,7 +179,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     // A preload that would stop boot, and BUN_BE_BUN, which would turn init into Bun itself.
     const image = ["-e", "BUN_OPTIONS=--preload /nonexistent/preload.ts", "-e", "BUN_BE_BUN=1", "-e", "NODE_OPTIONS=--max-old-space-size=300"];
     const name = runContainer(`${prefix}-image-env`, image);
-    writeInputs(name, { ...inputs, spec: { ...inputs.spec, postStartCommand: 'printf "%s|%s|%s|%s" "$BUN_OPTIONS" "$BUN_BE_BUN" "$NODE_OPTIONS" "${HANGAR_IMAGE_BUN_OPTIONS-none}" > ~/image-env' } });
+    writeInputs(name, { ...inputs, spec: { ...inputs.spec, postStartCommand: 'printf "%s|%s|%s|%s" "$BUN_OPTIONS" "$BUN_BE_BUN" "$NODE_OPTIONS" "${ISLET_IMAGE_BUN_OPTIONS-none}" > ~/image-env' } });
     const report = await waitForReport(name);
     expect(report.state, JSON.stringify(report)).toBe("ready");
     expect(docker(["exec", name, "cat", "/home/dev/image-env"])).toBe("--preload /nonexistent/preload.ts|1|--max-old-space-size=300|none");
@@ -198,10 +198,10 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(await echo(`ws://${address}/`, "hello hangar")).toBe("hello hangar");
     const identity = (await (await fetch(`http://${address}/hangar-env`)).json()) as { env: Record<string, string> };
     expect(identity.env).toEqual({
-      HANGAR_ENV_ID: "env-e2e",
-      HANGAR_OWNER: "alice",
-      HANGAR_ASSERTION_ISSUER: "https://hangar.test",
-      HANGAR_ASSERTION_JWKS_URL: "https://hangar.test/.well-known/jwks.json",
+      ISLET_ENV_ID: "env-e2e",
+      ISLET_OWNER: "alice",
+      ISLET_ASSERTION_ISSUER: "https://hangar.test",
+      ISLET_ASSERTION_JWKS_URL: "https://hangar.test/.well-known/jwks.json",
     });
 
     const materialized = JSON.parse(docker(["exec", name, "cat", "/run/hangar/materialized.json"])) as MaterializedReport;
@@ -282,7 +282,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
       writeInputs(name, {
         ...inputs,
         secrets: { ...inputs.secrets, "db-password": secret },
-        spec: { ...inputs.spec, remoteEnv: { ...inputs.spec.remoteEnv, HANGAR_ECHO_FAIL: "password authentication failed (pw ${secret:db-password})" }, customizations: { hangar: { ...inputs.spec.customizations.hangar, secrets: ["llm-key", "db-password"] } } },
+        spec: { ...inputs.spec, remoteEnv: { ...inputs.spec.remoteEnv, ISLET_ECHO_FAIL: "password authentication failed (pw ${secret:db-password})" }, customizations: { hangar: { ...inputs.spec.customizations.hangar, secrets: ["llm-key", "db-password"] } } },
         telemetry: { traceparent: "00-5bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", otlpEndpoint: `http://${bridge}:${collector.port}` },
       });
       const report = await waitForReport(name, 60_000);
@@ -501,7 +501,7 @@ artifactory:
     const log = docker(["logs", server]);
     expect(log).toContain("request GET /artifactory/rocky9-extra/repodata/repomd.xml alice");
     expect(log).toContain("request GET /artifactory/rhel9-baseos/repodata/repomd.xml alice");
-    expect(sh("ls /etc/yum.repos.d").stdout.split("\n").filter(Boolean).filter((file) => !file.endsWith(".hangar-disabled"))).toEqual(["hangar.repo"]);
+    expect(sh("ls /etc/yum.repos.d").stdout.split("\n").filter(Boolean).filter((file) => !file.endsWith(".islet-disabled"))).toEqual(["hangar.repo"]);
     expect(sh("hangar package install rpm 'ripgrep;id' --repo rocky9-extra").stderr).toContain("is not a package name");
   }, 300_000);
 
@@ -608,7 +608,7 @@ artifactory:
 
   it("records a busy runtime's activity in bootstrap.json and the docker provider's lastActiveAt, and reports a crashed runtime as degraded", async () => {
     const client = inProcessClient(dockerProvider({ bundleDir: bundleRoot, namePrefix: `${prefix}-p` }, { logger: silentLogger }));
-    const spec = { image: IMAGE, containerEnv: { HANGAR_ACTIVITY_POLL_MS: "300" }, customizations: { hangar: {} } };
+    const spec = { image: IMAGE, containerEnv: { ISLET_ACTIVITY_POLL_MS: "300" }, customizations: { hangar: {} } };
     const { envId } = await client.call("create", { requestId: "activity", owner: "alice", spec, specHash: "h", runtimes: [{ name: "echo" }] });
     const name = `${prefix}-p-${envId}`;
     const ready = await waitForState(client, envId, ["ready"], { timeoutMs: 60_000 });

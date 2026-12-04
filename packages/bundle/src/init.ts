@@ -38,7 +38,7 @@ let snapshotter: Snapshotter | undefined;
 let inFlight: Promise<unknown> | undefined;
 let tracing: Tracing = TRACING_OFF;
 /** Enough for a snapshot within the providers' stop grace period. */
-const SNAPSHOT_ON_STOP_MS = Number(process.env.HANGAR_SNAPSHOT_TIMEOUT_MS ?? 20_000);
+const SNAPSHOT_ON_STOP_MS = Number(process.env.ISLET_SNAPSHOT_TIMEOUT_MS ?? 20_000);
 /** On tmpfs that survives a container restart in the same pod: the traceparent a boot already used. */
 const TRACE_MARKER = join(paths.run, ".traceparent-used");
 
@@ -144,7 +144,7 @@ function traceOf(inputs: Inputs) {
 
 async function main(): Promise<void> {
   for (const dir of [paths.run, paths.logs, paths.activity, paths.control, paths.network, paths.identity]) mkdirSync(dir, { recursive: true });
-  pollActivity({ dir: paths.activity, onActive: (at) => ((lastActive = at), reporter.activity(at)), intervalMs: Number(process.env.HANGAR_ACTIVITY_POLL_MS ?? ACTIVITY_POLL_MS) });
+  pollActivity({ dir: paths.activity, onActive: (at) => ((lastActive = at), reporter.activity(at)), intervalMs: Number(process.env.ISLET_ACTIVITY_POLL_MS ?? ACTIVITY_POLL_MS) });
   reporter.step("inputs");
   let inputs: Inputs;
   try {
@@ -174,7 +174,7 @@ async function main(): Promise<void> {
   tracing = await initTracing({ service: "hangar-bundle", endpoint, env: {}, headers: {}, exportTimeoutMs: TELEMETRY_FLUSH_MS });
   const metrics = await stepMetrics(endpoint);
 
-  const readyTimeoutMs = Number(process.env.HANGAR_READY_TIMEOUT ?? 300) * 1000;
+  const readyTimeoutMs = Number(process.env.ISLET_READY_TIMEOUT ?? 300) * 1000;
   try {
     snapshotter = await withSpan("bootstrap", { ...traceOf(inputs), attributes: { "hangar.env_id": inputs.envId } }, () =>
       bootstrap({ inputs, paths, reporter, logger, env: userProcessEnv, readyTimeoutMs, supervised, onStep: (step, seconds, result) => metrics?.record(seconds, { step, result }) }),

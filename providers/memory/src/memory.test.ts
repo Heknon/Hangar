@@ -100,7 +100,7 @@ describe("memory provider conformance", () => {
     await expectConformant(inProcessClient(memoryProvider({ readyAfterMs: 150, pricing: { cloud: "aws", region: "eu-west-1" } })));
     const stateFile = join(mkdtempSync(join(tmpdir(), "hangar-mem-")), "state.json");
     const bin = join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts");
-    const client = cliClient([process.execPath, bin, "provider", "serve", "memory"], { env: { ...process.env, HANGAR_MEMORY_STATE: stateFile, HANGAR_MEMORY_PRICING: "aws/eu-west-1" } });
+    const client = cliClient([process.execPath, bin, "provider", "serve", "memory"], { env: { ...process.env, ISLET_MEMORY_STATE: stateFile, ISLET_MEMORY_PRICING: "aws/eu-west-1" } });
     expect((await client.call("capabilities", {})).estimate).toEqual({ sources: ["bundled"] });
     const estimate = await client.call("estimate", { spec, sources: ["live", "bundled"] });
     expect(estimate).toMatchObject({ pricingSource: "bundled", label: "sample prices as of 2026-11-01", size: { region: "eu-west-1" } });
@@ -112,7 +112,7 @@ describe("memory provider conformance", () => {
   it("passes over the CLI stdio contract", async () => {
     const stateFile = join(mkdtempSync(join(tmpdir(), "hangar-mem-")), "state.json");
     const bin = join(import.meta.dirname, "..", "..", "..", "apps", "cli", "src", "bin.ts");
-    await expectConformant(cliClient([process.execPath, bin, "provider", "serve", "memory"], { env: { ...process.env, HANGAR_MEMORY_STATE: stateFile } }));
+    await expectConformant(cliClient([process.execPath, bin, "provider", "serve", "memory"], { env: { ...process.env, ISLET_MEMORY_STATE: stateFile } }));
   });
 });
 

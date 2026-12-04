@@ -86,7 +86,7 @@ if (remote.startsWith("hangar-docker ") && existsSync(join(root!, "refuses"))) {
   process.exit(1);
 }
 
-const env = { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, HANGAR_STATE: join(dir, "state"), HANGAR_FAKE_VOLUMES: join(root!, "volumes"), SSH_ORIGINAL_COMMAND: remote };
+const env = { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, ISLET_STATE: join(dir, "state"), ISLET_FAKE_VOLUMES: join(root!, "volumes"), SSH_ORIGINAL_COMMAND: remote };
 const child = forced ? spawn(forced, [], { env, stdio: ["pipe", "inherit", "inherit"], cwd: dir }) : spawn("sh", ["-c", remote], { env, stdio: ["pipe", "inherit", "inherit"], cwd: dir });
 process.stdin.pipe(child.stdin!);
 child.stdin!.on("error", () => undefined);

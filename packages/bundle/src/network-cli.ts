@@ -35,7 +35,7 @@ export function parseHosts(text: string): { address: string; names: string[] }[]
 function hosts(argv: string[], io: Io): number {
   const { values } = parseArgs({ args: argv, options: { json: { type: "boolean" } }, allowPositionals: false });
   const env = io.env ?? process.env;
-  const file = env.HANGAR_PEERS ?? join(bundlePaths(env).network, "hosts");
+  const file = env.ISLET_PEERS ?? join(bundlePaths(env).network, "hosts");
   let text: string;
   try {
     text = readFileSync(file, "utf8");
@@ -69,7 +69,7 @@ async function token(argv: string[], io: Io): Promise<number> {
   if (!parsed.success) throw new NetworkUsageError(`--audience: ${parsed.error.issues[0]!.message}`);
   // The default audience's token is kept fresh in a file by the control runtime; others come from the broker.
   if (audience === IDENTITY_DEFAULT_AUDIENCE && !values.json) {
-    const file = env.HANGAR_IDENTITY_TOKEN_FILE ?? join(bundlePaths(env).identity, "token");
+    const file = env.ISLET_IDENTITY_TOKEN_FILE ?? join(bundlePaths(env).identity, "token");
     try {
       const kept = readFileSync(file, "utf8").trim();
       // Only while it has a minute left: a runtime that stopped refreshing it leaves an expired one behind.
@@ -81,7 +81,7 @@ async function token(argv: string[], io: Io): Promise<number> {
       // Not written yet: ask the broker.
     }
   }
-  const accessFile = env.HANGAR_ACCESS_FILE ?? "/run/hangar/hangar-access.json";
+  const accessFile = env.ISLET_ACCESS_FILE ?? "/run/hangar/hangar-access.json";
   let access: { url: string; token: string };
   try {
     access = JSON.parse(readFileSync(accessFile, "utf8")) as { url: string; token: string };

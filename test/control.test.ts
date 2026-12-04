@@ -29,22 +29,22 @@ import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTempl
  * docker and ssh (Docker over ssh hosts) run whenever Docker does. Kubernetes runs restricted (no root, uid 1000)
  * on a real cluster with a bundle image of this branch, both with an image that has a passwd entry for the uid
  * (ssh needs one: sshd refuses a user it cannot look up) and with one that has none (run, shell and tcp):
- *   HANGAR_K8S_REAL_KUBECONFIG=/etc/rancher/k3s/k3s.yaml HANGAR_K8S_REAL_NAMESPACE=<ns> \
- *   HANGAR_TEST_BUNDLE_IMAGE=hangar-bundle:<tag> HANGAR_TEST_SSHD_IMAGE=<the image below, imported> \
+ *   ISLET_K8S_REAL_KUBECONFIG=/etc/rancher/k3s/k3s.yaml ISLET_K8S_REAL_NAMESPACE=<ns> \
+ *   ISLET_TEST_BUNDLE_IMAGE=hangar-bundle:<tag> ISLET_TEST_SSHD_IMAGE=<the image below, imported> \
  *   bun test --timeout 900000 test/control.test.ts
  * There the gateway runs on this machine, outside the cluster, so the test reaches each pod's control port with
  * kubectl port-forward (a deployment runs the gateway in the cluster and reaches the Service).
  */
 
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
-const kubeconfig = process.env.HANGAR_K8S_REAL_KUBECONFIG;
-const namespace = process.env.HANGAR_K8S_REAL_NAMESPACE ?? "hangar-test";
+const kubeconfig = process.env.ISLET_K8S_REAL_KUBECONFIG;
+const namespace = process.env.ISLET_K8S_REAL_NAMESPACE ?? "hangar-test";
 const ROOT = join(import.meta.dirname, "..");
 const CLI = join(ROOT, "apps", "cli", "src", "bin.ts");
 const prefix = `w4-2b-${randomBytes(3).toString("hex")}`;
 const BASE_IMAGE = "hangar-test-ssh-host:dev";
 /** debian with OpenSSH's server and a user dev with uid 1000. */
-const SSHD_IMAGE = process.env.HANGAR_TEST_SSHD_IMAGE ?? "hangar-w4-2b-sshd:dev";
+const SSHD_IMAGE = process.env.ISLET_TEST_SSHD_IMAGE ?? "hangar-w4-2b-sshd:dev";
 const PLAIN_IMAGE = "mirror.gcr.io/library/debian:bookworm-slim";
 const HOST_DOCKERFILE = `FROM mirror.gcr.io/library/debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-server docker.io && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd
@@ -133,7 +133,7 @@ async function system(client: ProviderClient, spec: object, runtimes: string[]):
       it.gateway = await startGateway(gatewayConfig, { logger: silentLogger });
     },
     env: undefined as unknown as Environment,
-    cliEnv: { ...process.env, HANGAR_URL: broker.url, HANGAR_TOKEN: TOKENS.alice, HOME: dir, HANGAR_CONFIG: join(dir, "config.json") },
+    cliEnv: { ...process.env, ISLET_URL: broker.url, ISLET_TOKEN: TOKENS.alice, HOME: dir, ISLET_CONFIG: join(dir, "config.json") },
     async close() {
       // The environment goes with the test: its container or pod, and its disk.
       if (it.env) await api(broker.url, TOKENS.alice)("DELETE", `/v1/environments/${it.env.envId}`).catch(() => undefined);
@@ -313,7 +313,7 @@ function checks(label: string, setup: () => Promise<System>, expected: Checks) {
       expect(readFileSync(config, "utf8")).toContain(`ProxyCommand ${process.execPath} ${CLI} ssh ${s.env.envId} --stdio`);
 
       // hangar ssh itself: the provider's own address when this machine reaches it, else the tunnel.
-      const direct = await hangar(s, ["ssh", name(), "--", "echo", "interactive-ok"], { env: { HANGAR_SSH: "ssh -v -o BatchMode=yes" } });
+      const direct = await hangar(s, ["ssh", name(), "--", "echo", "interactive-ok"], { env: { ISLET_SSH: "ssh -v -o BatchMode=yes" } });
       expect([direct.code, direct.out], direct.err).toEqual([0, "interactive-ok\n"]);
       if (expected.direct) expect(direct.err).not.toContain("Executing proxy command");
       else expect(direct.err).toContain("Executing proxy command");
@@ -387,7 +387,7 @@ function checks(label: string, setup: () => Promise<System>, expected: Checks) {
       const renamed = `${prefix}-r`.slice(0, 20);
       expect((await alice("PATCH", `/v1/environments/${s.env.envId}`, { name: renamed })).status).toBe(200);
       s.env = { ...s.env, name: renamed };
-      const result = await hangar(s, ["run", renamed, "--", "sh", "-c", 'echo "$HANGAR_ENV_NAME"; sh -lc \'echo "$HANGAR_ENV_NAME"\'']);
+      const result = await hangar(s, ["run", renamed, "--", "sh", "-c", 'echo "$ISLET_ENV_NAME"; sh -lc \'echo "$ISLET_ENV_NAME"\'']);
       expect(result.out).toBe(`${renamed}\n${renamed}\n`);
     }, 30_000);
   });
@@ -461,7 +461,7 @@ function kubernetesClient(): ProviderClient {
       config: {
         kubeconfig,
         namespace,
-        bundleImage: process.env.HANGAR_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev",
+        bundleImage: process.env.ISLET_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev",
         bundleImagePullPolicy: "IfNotPresent",
         imagePullPolicy: "IfNotPresent",
         networkProfiles: { e2e: { egress: ["0.0.0.0/0"] } },
@@ -505,7 +505,7 @@ function kubernetesClient(): ProviderClient {
   } as ProviderClient;
 }
 
-describe.skipIf(!kubeconfig || !process.env.HANGAR_TEST_SSHD_IMAGE)("on kubernetes, restricted", () => {
+describe.skipIf(!kubeconfig || !process.env.ISLET_TEST_SSHD_IMAGE)("on kubernetes, restricted", () => {
   checks("kubernetes restricted, uid 1000 in the image's passwd", () => system(kubernetesClient(), sshdSpec, ["control", "echo"]), { user: "dev", uid: "1000", sshd: "user" });
   checks(
     "kubernetes restricted, an assigned uid with no passwd entry",

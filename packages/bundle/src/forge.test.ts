@@ -88,7 +88,7 @@ describe("forge files", () => {
     const helper = helperIn(dir);
     const paths = forgePaths(join(dir, "forge"));
     writeForgeFiles(paths, items, helper, undefined);
-    const ask = (input: string, op = "get") => execFileSync(helper, [op], { input, env: { PATH: process.env.PATH ?? "", HANGAR_FORGE_CREDENTIALS: paths.credentials } }).toString();
+    const ask = (input: string, op = "get") => execFileSync(helper, [op], { input, env: { PATH: process.env.PATH ?? "", ISLET_FORGE_CREDENTIALS: paths.credentials } }).toString();
     expect(ask("protocol=https\nhost=github.test\n\n")).toBe("username=x-access-token\npassword=gho-one\n");
     expect(ask("protocol=https\nhost=gitlab.test\npath=a/b.git\n\n")).toBe("username=oauth2\npassword=glo-one\n");
     expect(ask("protocol=http\nhost=gitlab.test\n\n")).toBe("");
@@ -101,7 +101,7 @@ describe("forge files", () => {
     const helper = helperIn(dir);
     const paths = forgePaths(join(dir, "forge"));
     writeForgeFiles(paths, items, helper, undefined);
-    const env = { PATH: process.env.PATH ?? "", HOME: dir, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", HANGAR_FORGE_CREDENTIALS: paths.credentials, ...forgeEnv({}, paths, helper, ["gitlab.test"]) };
+    const env = { PATH: process.env.PATH ?? "", HOME: dir, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", ISLET_FORGE_CREDENTIALS: paths.credentials, ...forgeEnv({}, paths, helper, ["gitlab.test"]) };
     const fill = (host: string) => execFileSync("git", ["credential", "fill"], { input: `protocol=https\nhost=${host}\n\n`, env, cwd: dir }).toString();
     expect(fill("gitlab.test")).toContain("username=oauth2\npassword=glo-one\n");
     expect(fill("github.test")).toContain("username=x-access-token\npassword=gho-one\n");

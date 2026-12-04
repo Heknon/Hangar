@@ -223,7 +223,7 @@ function reachable(host: string, port: number, ms = 2000): Promise<boolean> {
 }
 
 function spawnSsh(ctx: Ctx, args: string[]): Promise<number> {
-  const command = ctx.env.HANGAR_SSH ? splitCommand(ctx.env.HANGAR_SSH) : ["ssh"];
+  const command = ctx.env.ISLET_SSH ? splitCommand(ctx.env.ISLET_SSH) : ["ssh"];
   return new Promise((resolve, reject) => {
     const child = spawn(command[0]!, [...command.slice(1), ...args], { stdio: "inherit", env: ctx.env as NodeJS.ProcessEnv });
     child.on("error", () => reject(new HangarError("not_found", `could not run ${command[0]}; install OpenSSH's client`)));

@@ -8,26 +8,26 @@ import { loginShell, onPath } from "./shell.ts";
 
 /**
  * `hangar control`: the control runtime, started by bootstrap like any runtime (as the environment's user,
- * with HANGAR_ACTIVITY_FILE, the identity variables and PORT). Its own lines go to its runtime log.
+ * with ISLET_ACTIVITY_FILE, the identity variables and PORT). Its own lines go to its runtime log.
  */
 
 const log = (line: string) => process.stdout.write(`${line}\n`);
 const env = process.env;
-const issuer = env.HANGAR_ASSERTION_ISSUER;
-const envId = env.HANGAR_ENV_ID;
+const issuer = env.ISLET_ASSERTION_ISSUER;
+const envId = env.ISLET_ENV_ID;
 if (!issuer || !envId) {
   // Without a broker there is no gateway to come through, so nothing could connect.
-  log("hangar: the control runtime needs the broker's assertion settings (HANGAR_ASSERTION_ISSUER, HANGAR_ENV_ID); it accepts no connections without them");
+  log("hangar: the control runtime needs the broker's assertion settings (ISLET_ASSERTION_ISSUER, ISLET_ENV_ID); it accepts no connections without them");
 }
 let keys: JWK[] | undefined;
 try {
-  keys = env.HANGAR_ASSERTION_KEYS ? (JSON.parse(env.HANGAR_ASSERTION_KEYS) as JWK[]) : undefined;
+  keys = env.ISLET_ASSERTION_KEYS ? (JSON.parse(env.ISLET_ASSERTION_KEYS) as JWK[]) : undefined;
 } catch {
-  log("hangar: HANGAR_ASSERTION_KEYS is not JSON; the control runtime asks the broker's JWKS instead");
+  log("hangar: ISLET_ASSERTION_KEYS is not JSON; the control runtime asks the broker's JWKS instead");
 }
 const verify =
   issuer && envId
-    ? assertionVerifier({ issuer, audience: envId, jwksUrl: env.HANGAR_ASSERTION_JWKS_URL, keys })
+    ? assertionVerifier({ issuer, audience: envId, jwksUrl: env.ISLET_ASSERTION_JWKS_URL, keys })
     : async () => {
         throw new Error("no assertion settings");
       };
@@ -41,7 +41,7 @@ const network = issuer && envId
   ? startNetworkAgent({
       access: () => {
         try {
-          return JSON.parse(readFileSync(env.HANGAR_ACCESS_FILE ?? paths.access, "utf8")) as BrokerAccess;
+          return JSON.parse(readFileSync(env.ISLET_ACCESS_FILE ?? paths.access, "utf8")) as BrokerAccess;
         } catch {
           return undefined;
         }
@@ -61,7 +61,7 @@ const server = startControl({
   cwd: process.cwd(),
   shell,
   setsid,
-  activityFile: env.HANGAR_ACTIVITY_FILE,
+  activityFile: env.ISLET_ACTIVITY_FILE,
   stateDir: `${paths.run}/control`,
   peers: network?.directory,
   log,

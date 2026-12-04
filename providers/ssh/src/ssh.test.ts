@@ -151,7 +151,7 @@ describe("config", () => {
     try {
       const file = join(dir, "ssh.yaml");
       writeFileSync(file, "hosts:\n  - { name: a, address: 10.0.0.1, user: hangar, publishHost: 10.0.0.1, bin: docker, maxEnvs: 3 }\nbundleDir: /opt/b\nknownHostsFile: /kh\n");
-      const { config, positionals, serve } = configFromArgs(["--config", file, "--ca-key", "/ca", "status", "--serve", "7400"], { HANGAR_SSH_KNOWN_HOSTS: "/env-kh" });
+      const { config, positionals, serve } = configFromArgs(["--config", file, "--ca-key", "/ca", "status", "--serve", "7400"], { ISLET_SSH_KNOWN_HOSTS: "/env-kh" });
       expect(config).toMatchObject({ bundleDir: "/opt/b", knownHostsFile: "/env-kh", caKey: "/ca", background: true, hosts: [{ name: "a", bin: "docker", maxEnvs: 3 }] });
       expect(positionals).toEqual(["status"]);
       expect(serve).toMatchObject({ port: 7400 });

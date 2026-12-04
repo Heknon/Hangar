@@ -341,7 +341,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
           workspace: spec.workspaceFolder ?? "/workspace",
           ...(spec.hostRequirements?.cpus !== undefined ? { cpus: spec.hostRequirements.cpus } : {}),
           ...(spec.hostRequirements?.memory !== undefined ? { memoryBytes: parseSize(spec.hostRequirements.memory) } : {}),
-          env: { ...Object.fromEntries(Object.entries(spec.containerEnv ?? {}).map(([k, v]) => [k, String(v)])), HANGAR_ENV_ID: envId, HANGAR_OWNER: owner },
+          env: { ...Object.fromEntries(Object.entries(spec.containerEnv ?? {}).map(([k, v]) => [k, String(v)])), ISLET_ENV_ID: envId, ISLET_OWNER: owner },
         },
       };
       save(store);

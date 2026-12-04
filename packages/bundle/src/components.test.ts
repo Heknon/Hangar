@@ -90,8 +90,8 @@ describe("component selection", () => {
   it("writes components.txt for the sh side and a login profile with the same PATH order", () => {
     const { components } = bundle([]);
     expect(componentsText(components.slice(0, 2))).toBe("node >=22.18\nt3 =0.1.13-dev.abc\n");
-    const profile = profileScript(bundlePaths({ HANGAR_HOME: "/opt/hangar" }), { head: ["/opt/hangar/components/python/bin"], tail: ["/opt/hangar/components/uv/bin"], forge: false });
+    const profile = profileScript(bundlePaths({ ISLET_HOME: "/opt/hangar" }), { head: ["/opt/hangar/components/python/bin"], tail: ["/opt/hangar/components/uv/bin"], forge: false });
     expect(profile).toContain(`PATH='/opt/hangar/components/python/bin:'"$PATH"':/opt/hangar/components/uv/bin'`);
-    expect(profileScript(bundlePaths({ HANGAR_HOME: "/opt/hangar" }), { head: [], tail: [], forge: false })).not.toContain("PATH");
+    expect(profileScript(bundlePaths({ ISLET_HOME: "/opt/hangar" }), { head: [], tail: [], forge: false })).not.toContain("PATH");
   });
 });

@@ -62,7 +62,7 @@ const withControl = {
         port: 0,
         hostname: "127.0.0.1",
         verify: assertionVerifier({ issuer: "https://hangar.test", audience: request.envId, keys: broker.broker.signer.jwks.keys }),
-        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, HANGAR_ENV_NAME: "before" },
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, ISLET_ENV_NAME: "before" },
         cwd: dir,
         shell: "/bin/sh",
         stateDir: join(dir, request.envId),
@@ -339,7 +339,7 @@ describe("rename, drift and gone environments", () => {
     await broker.broker.connect(alice, envId, { runtime: "control" });
     await broker.broker.rename(alice, envId, { name: "renamed-live" });
     expect(readFileSync(join(dir, envId, "name"), "utf8")).toBe("renamed-live\n");
-    expect((await runOver(envId, { argv: ["sh", "-c", "echo $HANGAR_ENV_NAME"] })).stdout).toBe("renamed-live\n");
+    expect((await runOver(envId, { argv: ["sh", "-c", "echo $ISLET_ENV_NAME"] })).stdout).toBe("renamed-live\n");
   });
 
   it("pauses again an environment its provider runs while the user wants it paused and its last lease ran out", async () => {

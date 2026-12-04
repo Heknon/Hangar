@@ -16,7 +16,7 @@ export interface DiskDevice {
 
 export const diskHelper = (cloud: DiskDevice) => `#!/usr/bin/env python3
 import glob, json, os, re, subprocess, sys, time
-STATE = os.environ.get("HANGAR_STATE", "${cloud.stateDir}")
+STATE = os.environ.get("ISLET_STATE", "${cloud.stateDir}")
 ENVS = os.path.join(STATE, "envs")
 ID = re.compile(r"^env-[a-z0-9-]{1,60}$")
 VOL = re.compile(r"${cloud.volume}")
@@ -47,7 +47,7 @@ def attach(volume, env):
 def fake_attach(volume, env):
     # Tests only (a fake cloud): the volume is a directory, linked where a real one is mounted.
     mount = os.path.join(ENVS, env)
-    source = os.path.join(os.environ["HANGAR_FAKE_VOLUMES"], volume)
+    source = os.path.join(os.environ["ISLET_FAKE_VOLUMES"], volume)
     if not os.path.isdir(source):
         raise SystemExit("the volume did not appear on the instance")
     if os.path.islink(mount) and os.readlink(mount) != source:
@@ -60,7 +60,7 @@ def fake_attach(volume, env):
 def main(args):
     os.makedirs(ENVS, exist_ok=True)
     if len(args) == 3 and args[0] == "attach" and VOL.match(args[1]) and ID.match(args[2]):
-        (fake_attach if os.environ.get("HANGAR_FAKE_VOLUMES") else attach)(args[1], args[2])
+        (fake_attach if os.environ.get("ISLET_FAKE_VOLUMES") else attach)(args[1], args[2])
         print(ENVS)
     elif len(args) == 2 and args[0] == "write-env" and ID.match(args[1]):
         definition = json.loads(sys.stdin.read())

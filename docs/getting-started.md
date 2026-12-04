@@ -33,7 +33,7 @@ hangar --version
 hangar server start --local
 ```
 
-This runs the broker and the gateway on localhost, with the Docker provider and an embedded Postgres in `~/.local/share/hangar/local`. It serves the console at `http://127.0.0.1:7080` and signs your CLI in as you. Run it from the checkout so it finds the bundle you built; from anywhere else, pass `--bundle <dir>`.
+This runs the broker and the gateway on localhost, with the Docker provider and an embedded Postgres in `~/.local/share/islet/local`. It serves the console at `http://127.0.0.1:7080` and signs your CLI in as you. Run it from the checkout so it finds the bundle you built; from anywhere else, pass `--bundle <dir>`.
 
 Leave it running and open a second terminal.
 
@@ -133,5 +133,5 @@ Change that token before anyone else can reach the broker. [Configuration](opera
 ## Next steps
 
 - Read [Concepts](concepts.md) for how environments, providers and templates fit together.
-- Write `.hangar/devcontainer.json` for your repository with `hangar init`.
+- Write `.islet/devcontainer.json` for your repository with `hangar init`.
 - Run your tests in a fresh environment per CI job with the [CI recipes](ci.md).

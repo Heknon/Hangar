@@ -41,8 +41,8 @@ describe("login shells", () => {
     const dir = mkdtempSync(join(tmpdir(), "hangar-test-profile-"));
     const nasty = `a $HOME \`touch ${dir}/pwned\` 'b' "c" \\d $(touch ${dir}/pwned2)`;
     const script = join(dir, "profile.sh");
-    writeFileSync(script, profileScript(bundlePaths({ HANGAR_HOME: "/opt/it's" }), { head: ["/opt/it's/bin"], tail: [], forge: false, env: { NASTY: nasty, "bad-key": "x", "1X": "y", OK_1: "z" } }));
-    const out = sh(script, 'printf "%s\\n%s\\n%s\\n%s" "$NASTY" "$HANGAR_HOME" "$OK_1" "$PATH"');
+    writeFileSync(script, profileScript(bundlePaths({ ISLET_HOME: "/opt/it's" }), { head: ["/opt/it's/bin"], tail: [], forge: false, env: { NASTY: nasty, "bad-key": "x", "1X": "y", OK_1: "z" } }));
+    const out = sh(script, 'printf "%s\\n%s\\n%s\\n%s" "$NASTY" "$ISLET_HOME" "$OK_1" "$PATH"');
     expect(out.stderr).toBe("");
     expect(out.stdout.split("\n")).toEqual([nasty, "/opt/it's", "z", "/opt/it's/bin:/usr/bin:/bin"]);
     expect([existsSync(join(dir, "pwned")), existsSync(join(dir, "pwned2"))]).toEqual([false, false]);

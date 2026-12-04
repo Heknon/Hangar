@@ -13,18 +13,18 @@ import { assertFreshBundleImage } from "../../../packages/bundle/src/source.ts";
 /**
  * The provider against a real cluster, with the real bundle (`bun packages/bundle/src/build.ts --image`,
  * loaded into the cluster as hangar-bundle:dev), as an identity that is admin of one namespace only:
- *   HANGAR_K8S_REAL_KUBECONFIG=… HANGAR_K8S_REAL_NAMESPACE=hangar-test bun test providers/kubernetes/src/real-cluster.test.ts
- * (HANGAR_K8S_REAL_BUNDLE_IMAGE names another bundle image, so a branch can test its own)
+ *   ISLET_K8S_REAL_KUBECONFIG=… ISLET_K8S_REAL_NAMESPACE=hangar-test bun test providers/kubernetes/src/real-cluster.test.ts
+ * (ISLET_K8S_REAL_BUNDLE_IMAGE names another bundle image, so a branch can test its own)
  */
-const kubeconfig = process.env.HANGAR_K8S_REAL_KUBECONFIG;
-const namespace = process.env.HANGAR_K8S_REAL_NAMESPACE ?? "hangar-test";
-const image = process.env.HANGAR_K8S_REAL_IMAGE ?? "mirror.gcr.io/library/debian:bookworm-slim";
+const kubeconfig = process.env.ISLET_K8S_REAL_KUBECONFIG;
+const namespace = process.env.ISLET_K8S_REAL_NAMESPACE ?? "hangar-test";
+const image = process.env.ISLET_K8S_REAL_IMAGE ?? "mirror.gcr.io/library/debian:bookworm-slim";
 
 const config = {
   kubeconfig,
   namespace,
   // Another tag lets a branch test its own bundle without replacing the shared hangar-bundle:dev.
-  bundleImage: process.env.HANGAR_K8S_REAL_BUNDLE_IMAGE ?? "hangar-bundle:dev",
+  bundleImage: process.env.ISLET_K8S_REAL_BUNDLE_IMAGE ?? "hangar-bundle:dev",
   bundleImagePullPolicy: "IfNotPresent" as const,
   networkProfiles: { open: { egress: ["0.0.0.0/0"] } },
   defaultNetworkProfile: "open",
@@ -129,11 +129,11 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
   }, 600_000);
 
   /** A namespace the provider is admin of (and nothing else), shared with a team's own objects. */
-  const fixed = process.env.HANGAR_K8S_REAL_FIXED_NAMESPACE;
+  const fixed = process.env.ISLET_K8S_REAL_FIXED_NAMESPACE;
   it.if(!!fixed)("zones: apps deployed through Hangar, read-and-debug credentials, and release removes exactly the apps", async () => {
     const zoneConfig = {
       ...config,
-      zones: { fixedNamespaces: [fixed!], apiServer: "https://127.0.0.1:6443", apiServerCa: process.env.HANGAR_K8S_REAL_CA!, apiServerEgress: [{ cidr: "10.0.0.0/8", ports: [6443] }] },
+      zones: { fixedNamespaces: [fixed!], apiServer: "https://127.0.0.1:6443", apiServerCa: process.env.ISLET_K8S_REAL_CA!, apiServerEgress: [{ cidr: "10.0.0.0/8", ports: [6443] }] },
     };
     const zones = inProcessClient(kubernetesProvider({ config: zoneConfig, client: kube }));
     const size = { cpus: 1, memory: "512mb" };
@@ -202,13 +202,13 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
    * admin, or a ClusterRole for namespaces). For an environment that runs somewhere else (SSH, Docker), so
    * the zone is reached through the API server from outside the cluster.
    */
-  const admin = process.env.HANGAR_K8S_REAL_ADMIN_KUBECONFIG;
+  const admin = process.env.ISLET_K8S_REAL_ADMIN_KUBECONFIG;
   it.if(!!admin)("dynamic zones: a namespace of its own, isolated, reached from outside the cluster, and deleted whole", async () => {
     const adminKube = kubeClient(() => loadKubeAuth({ kubeconfig: admin! }));
     const zoneConfig = {
       ...config,
       kubeconfig: admin,
-      zones: { dynamic: "namespace" as const, namespacePrefix: "hz-", apiServer: "https://127.0.0.1:6443", apiServerCa: process.env.HANGAR_K8S_REAL_CA!, containerDefaults: { cpu: "100m", memory: "64Mi" } },
+      zones: { dynamic: "namespace" as const, namespacePrefix: "hz-", apiServer: "https://127.0.0.1:6443", apiServerCa: process.env.ISLET_K8S_REAL_CA!, containerDefaults: { cpu: "100m", memory: "64Mi" } },
     };
     const zones = inProcessClient(kubernetesProvider({ config: zoneConfig, client: adminKube }));
     const zoneId = `z-dyn${Date.now().toString(36)}`;

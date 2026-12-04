@@ -17,9 +17,9 @@ import type { Environment } from "../../packages/protocol/src/index.ts";
  * real broker: the memory provider for environments, a fake Kubernetes API for hangar_provider, and a receiver for
  * webhooks. They need Go and a Terraform binary, and fetch Go modules, so they are opt-in:
  *
- *   HANGAR_TF_ACC=1 TF_ACC_TERRAFORM_PATH=/path/to/terraform bun test sdks/terraform
+ *   ISLET_TF_ACC=1 TF_ACC_TERRAFORM_PATH=/path/to/terraform bun test sdks/terraform
  *
- * HANGAR_TF_ACC_RUN=TestAccWebhook runs only those; HANGAR_TF_ACC_LOG=<file> keeps go test's output.
+ * ISLET_TF_ACC_RUN=TestAccWebhook runs only those; ISLET_TF_ACC_LOG=<file> keeps go test's output.
  *
  * Go's build and module caches go to a temporary directory, removed afterwards, unless GOCACHE / GOMODCACHE are set.
  * The same run also has the client's unit tests (internal/client).
@@ -27,10 +27,10 @@ import type { Environment } from "../../packages/protocol/src/index.ts";
 
 const go = [process.env.GO, "go", "/usr/local/go/bin/go"].find((bin) => bin && spawnSync(bin, ["version"], { stdio: "ignore" }).status === 0);
 const terraform = process.env.TF_ACC_TERRAFORM_PATH ?? (spawnSync("terraform", ["version"], { stdio: "ignore" }).status === 0 ? "terraform" : undefined);
-const acceptance = !!process.env.HANGAR_TF_ACC && !!go && !!terraform;
+const acceptance = !!process.env.ISLET_TF_ACC && !!go && !!terraform;
 const dir = import.meta.dir;
-/** HANGAR_TF_ACC_RUN: only the Go tests matching this (go test -run). */
-const only = process.env.HANGAR_TF_ACC_RUN;
+/** ISLET_TF_ACC_RUN: only the Go tests matching this (go test -run). */
+const only = process.env.ISLET_TF_ACC_RUN;
 const scratch = mkdtempSync(join(tmpdir(), "hangar-tf-"));
 
 let broker: Awaited<ReturnType<typeof testBroker>>;
@@ -93,13 +93,13 @@ beforeAll(async () => {
     TF_ACC_TERRAFORM_PATH: terraform!,
     TF_IN_AUTOMATION: "1",
     CHECKPOINT_DISABLE: "1",
-    HANGAR_URL: broker.url,
-    HANGAR_TOKEN: TOKENS.alice,
-    HANGAR_TEST_ENV: made.body.envId,
-    HANGAR_TEST_MEMBER: "bob",
-    HANGAR_TEST_KUBE_SERVER: server,
-    HANGAR_TEST_KUBE_TOKEN: fake.token,
-    HANGAR_TEST_WEBHOOK_URL: `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/hangar`,
+    ISLET_URL: broker.url,
+    ISLET_TOKEN: TOKENS.alice,
+    ISLET_TEST_ENV: made.body.envId,
+    ISLET_TEST_MEMBER: "bob",
+    ISLET_TEST_KUBE_SERVER: server,
+    ISLET_TEST_KUBE_TOKEN: fake.token,
+    ISLET_TEST_WEBHOOK_URL: `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/hangar`,
   });
 }, 120_000);
 
@@ -117,7 +117,7 @@ describe("the hangar/hangar Terraform provider", () => {
     "creates, imports and drift-checks every resource against a broker",
     async () => {
       const { code, out } = await run(["test", "-count=1", "-v", "-timeout=20m", `-run=${only ?? "."}`, "./..."], { ...goEnv(), ...vars });
-      if (process.env.HANGAR_TF_ACC_LOG) await Bun.write(process.env.HANGAR_TF_ACC_LOG, out);
+      if (process.env.ISLET_TF_ACC_LOG) await Bun.write(process.env.ISLET_TF_ACC_LOG, out);
       expect(code, out.slice(-6000)).toBe(0);
       if (only) return;
       // Every acceptance test ran: none skipped for want of a variable.

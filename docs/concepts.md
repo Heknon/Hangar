@@ -31,7 +31,7 @@ What an environment needs is its spec: a standard `devcontainer.json`, with Hang
 
 1. The operator's defaults.
 2. A template, which an operator or a person publishes (`hangar template list`).
-3. The repository's own `.hangar/devcontainer.json`, or the usual `.devcontainer/` locations.
+3. The repository's own `.islet/devcontainer.json`, or the usual `.devcontainer/` locations.
 4. Your overrides and the options you pass to `hangar new`.
 
 A template can lock fields so later layers cannot change them. The operator's `policy.yaml` then decides what is allowed: images, network egress, MCP servers, secrets, sizes and zones all default to deny.

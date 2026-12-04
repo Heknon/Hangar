@@ -14,7 +14,7 @@ import {
 } from "@opentelemetry/sdk-trace-base";
 import { currentScope, withScopes, type Scope } from "./context.ts";
 import { scrubText, telemetryFields } from "./redact.ts";
-import { capped, HANGAR_VERSION, type Tracing, type TracingOptions } from "./tracing.ts";
+import { capped, ISLET_VERSION, type Tracing, type TracingOptions } from "./tracing.ts";
 
 const scrubAttributes = (attributes: Attributes): Attributes => telemetryFields(attributes).kept as Attributes;
 
@@ -82,7 +82,7 @@ export function registerTracing(options: TracingOptions, url: string | undefined
   const timeoutMillis = options.exportTimeoutMs ?? 10_000;
   const target = exporter ?? new OTLPTraceExporter({ url: url!, timeoutMillis, ...(options.headers ? { headers: options.headers } : {}) });
   const provider = new BasicTracerProvider({
-    resource: resourceFromAttributes({ "service.name": options.service, "service.version": options.version ?? HANGAR_VERSION }),
+    resource: resourceFromAttributes({ "service.name": options.service, "service.version": options.version ?? ISLET_VERSION }),
     sampler: new ParentBasedSampler({ root: options.rootSampled === false ? new AlwaysOffSampler() : new AlwaysOnSampler() }),
     spanProcessors: [
       new ScrubbingSpanProcessor(

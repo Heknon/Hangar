@@ -190,7 +190,7 @@ export type HetznerProvider = Provider & { reap(): Promise<number>; settled(): P
 
 export function hetznerProvider(configInput: HetznerConfigInput, options: HetznerProviderOptions): HetznerProvider {
   const config = parseConfig(configInput);
-  if (!options.key || options.key.length < 16) throw new HangarError("invalid_spec", "the Hetzner provider needs a key of at least 16 characters (HANGAR_HETZNER_KEY): it keys the owner labels and derives the SSH keys", { path: "key" });
+  if (!options.key || options.key.length < 16) throw new HangarError("invalid_spec", "the Hetzner provider needs a key of at least 16 characters (ISLET_HETZNER_KEY): it keys the owner labels and derives the SSH keys", { path: "key" });
   const secret = options.key;
   const name = options.name ?? "hetzner";
   const prefix = config.namePrefix;

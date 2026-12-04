@@ -13,7 +13,7 @@ import { DOCKER, diskHelper, engineSetup, heredoc, metadataRules } from "@islet/
 export { DOCKER };
 
 /** Where the helpers keep their state on the instance. */
-export const STATE_DIR = "/var/lib/hangar";
+export const STATE_DIR = "/var/lib/islet";
 /** The most of a sealed request one SSM command carries; a larger one is staged in parts (an assumption: SSM's
  *  documented limits are on the whole SendCommand request, and this keeps each well under them). */
 export const COMMAND_CHUNK = 12_000;
@@ -27,7 +27,7 @@ export const OUTPUT_CHUNK = 20_000;
  */
 export const SSM_EXEC = `#!/usr/bin/env python3
 import base64, gzip, hashlib, hmac, json, os, re, subprocess, sys, tempfile, time
-STATE = os.environ.get("HANGAR_STATE", "${STATE_DIR}")
+STATE = os.environ.get("ISLET_STATE", "${STATE_DIR}")
 SPOOL = os.path.join(STATE, "spool")
 SEEN = os.path.join(STATE, "seen")
 CHUNK = ${OUTPUT_CHUNK}
@@ -178,8 +178,8 @@ export const imdsRules = (uids: string): string => metadataRules(uids, METADATA)
 /** The part of user data that installs the helpers and makes the sealing key; the fake runs this part too. */
 export function helpersScript(): string {
   return [
-    `BIN="\${HANGAR_BIN:-/usr/local/bin}"`,
-    `STATE="\${HANGAR_STATE:-${STATE_DIR}}"`,
+    `BIN="\${ISLET_BIN:-/usr/local/bin}"`,
+    `STATE="\${ISLET_STATE:-${STATE_DIR}}"`,
     `install -d -m 0700 "$STATE" "$STATE/spool"`,
     `install -d -m 0755 "$STATE/envs"`,
     heredoc("$BIN/hangar-ssm-exec", SSM_EXEC, "0755"),

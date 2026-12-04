@@ -81,11 +81,11 @@ describe("server start's providers", () => {
       HOME: "/home/a",
       DOCKER_HOST: "unix:///x.sock",
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel",
-      HANGAR_LOG_LEVEL: "debug",
-      HANGAR_DOCKER_BIN: "podman",
-      HANGAR_DOCKER_PUBLISH_HOST: "0.0.0.0",
-      HANGAR_DOCKER_ALLOW_RUN_ARGS: "--shm-size",
-      HANGAR_DOCKER_PULL_POLICY: "always",
+      ISLET_LOG_LEVEL: "debug",
+      ISLET_DOCKER_BIN: "podman",
+      ISLET_DOCKER_PUBLISH_HOST: "0.0.0.0",
+      ISLET_DOCKER_ALLOW_RUN_ARGS: "--shm-size",
+      ISLET_DOCKER_PULL_POLICY: "always",
       HTTPS_PROXY: "http://proxy:3128",
       http_proxy: "http://proxy:3128",
       NO_PROXY: "localhost",
@@ -93,7 +93,7 @@ describe("server start's providers", () => {
       SSL_CERT_FILE: "/etc/ssl/ca.pem",
       NODE_EXTRA_CA_CERTS: "/etc/ssl/ca.pem",
     };
-    const dropped = { HANGAR_TOKEN: "hgt_x", HANGAR_DOCKER_TOKEN: "t", AWS_SECRET_ACCESS_KEY: "k", GITHUB_TOKEN: "g", HANGAR_DOCKER_BUNDLE_IMAGE: "x:1", HANGAR_DOCKER_NAME_PREFIX: "p", HANGAR_DOCKER_NETWORKS: "{}", NO_PROXY_LIST: "x" };
+    const dropped = { ISLET_TOKEN: "hgt_x", ISLET_DOCKER_TOKEN: "t", AWS_SECRET_ACCESS_KEY: "k", GITHUB_TOKEN: "g", ISLET_DOCKER_BUNDLE_IMAGE: "x:1", ISLET_DOCKER_NAME_PREFIX: "p", ISLET_DOCKER_NETWORKS: "{}", NO_PROXY_LIST: "x" };
     expect(providerEnv({ ...kept, ...dropped })).toEqual(kept);
   });
 
@@ -145,7 +145,7 @@ describe("server start's providers", () => {
 
 describe("hangar provider test", () => {
   it("passes the memory provider, run as hangar provider serve memory, and prints a table", async () => {
-    const env = { HANGAR_MEMORY_STATE: join(tempDir(), "state.json") };
+    const env = { ISLET_MEMORY_STATE: join(tempDir(), "state.json") };
     const result = await cli(["provider", "test", "--runtime", "echo", "--timeout", "30", "--", ...memory], { env });
     expect(result.code).toBe(0);
     expect(result.out).toMatch(/^RESULT\s+STEP\s+MS\s+ERROR\npass\s+capabilities speaks hangar\/1/);
@@ -168,7 +168,7 @@ if (process.argv[2] === "status") out = out.replace('"owner":"conformance"', '"o
 process.stdout.write(out);
 `,
     );
-    const env = { HANGAR_MEMORY_STATE: join(dir, "state.json") };
+    const env = { ISLET_MEMORY_STATE: join(dir, "state.json") };
     const result = await cli(["provider", "test", "--json", "--", process.execPath, wrapper], { env });
     expect(result.code).toBe(1);
     const report = JSON.parse(result.out);

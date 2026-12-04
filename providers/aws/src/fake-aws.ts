@@ -191,7 +191,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
     const bin = join(instance.dir, "bin");
     const state = join(instance.dir, "state");
     mkdirSync(bin, { recursive: true });
-    const done = spawnSync("sh", ["-c", helpersScript()], { env: { ...process.env, HANGAR_BIN: bin, HANGAR_STATE: state }, encoding: "utf8" });
+    const done = spawnSync("sh", ["-c", helpersScript()], { env: { ...process.env, ISLET_BIN: bin, ISLET_STATE: state }, encoding: "utf8" });
     if (done.status !== 0) throw new Error(`the fake instance's user data failed: ${done.stderr}`);
     // The engine: the machine's docker, or the fake CLI; rootless Podman's wrapper is for real instances.
     writeFileSync(join(bin, "hangar-docker"), realDocker ? `#!/bin/sh\nexec docker "$@"\n` : `#!/bin/sh\nexec "${process.execPath}" "${fakeDockerCli}" "$@"\n`);
@@ -486,7 +486,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
     }
     const child = spawn("sh", ["-c", line], {
       cwd: instance.dir,
-      env: { ...process.env, PATH: `${join(instance.dir, "bin")}:${process.env.PATH}`, HANGAR_STATE: join(instance.dir, "state"), HANGAR_FAKE_VOLUMES: join(root, "volumes") },
+      env: { ...process.env, PATH: `${join(instance.dir, "bin")}:${process.env.PATH}`, ISLET_STATE: join(instance.dir, "state"), ISLET_FAKE_VOLUMES: join(root, "volumes") },
     });
     child.stdout.setEncoding("utf8").on("data", (c: string) => (invocation.stdout += c));
     child.stderr.setEncoding("utf8").on("data", (c: string) => (invocation.stderr += c));

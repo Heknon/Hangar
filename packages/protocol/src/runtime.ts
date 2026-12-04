@@ -17,7 +17,7 @@ export type ComponentStatus = z.infer<typeof ComponentStatus>;
 
 /**
  * A runtime bundle's manifest, at `/opt/hangar/runtimes/<name>/runtime.json` inside an environment.
- * Paths in `start.command` may use `${HANGAR_HOME}` (the bundle root) and `${PORT}`.
+ * Paths in `start.command` may use `${ISLET_HOME}` (the bundle root) and `${PORT}`.
  */
 export const RuntimeManifest = z.object({
   /** Never `p` followed by digits: those names are previews' (`p3000` is port 3000's, ports.ts). */

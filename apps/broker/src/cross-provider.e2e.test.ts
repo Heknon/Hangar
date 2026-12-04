@@ -16,23 +16,23 @@ import { assertFreshBundle, assertFreshBundleImage } from "../../../packages/bun
  * A Docker environment with a Kubernetes zone: the environment runs on one provider, its zone on another.
  * The agent asks with hangar zone, deploys through Hangar, and reaches the zone through the API server from
  * outside the cluster. Needs Docker, and a cluster the provider may make namespaces in, reachable from
- * containers at HANGAR_E2E_DOCKER_HOST_IP (an address of this machine the API server has as a SAN, e.g. the
+ * containers at ISLET_E2E_DOCKER_HOST_IP (an address of this machine the API server has as a SAN, e.g. the
  * node's IP, or the bridge gateway given to k3s as a --tls-san), on a bridge network (the docker provider
  * refuses the host network: it could not publish the control runtime's port):
- *   HANGAR_K8S_REAL_ADMIN_KUBECONFIG=/etc/rancher/k3s/k3s.yaml HANGAR_E2E_DOCKER_NETWORK=bridge \
- *   HANGAR_E2E_DOCKER_HOST_IP=192.0.2.2 HANGAR_K8S_REAL_CA="$(cat ca.pem)" bun test apps/broker/src/cross-provider.e2e.test.ts
- * The environment runs packages/bundle/dist (build it first); HANGAR_TEST_BUNDLE_IMAGE names the kubernetes
+ *   ISLET_K8S_REAL_ADMIN_KUBECONFIG=/etc/rancher/k3s/k3s.yaml ISLET_E2E_DOCKER_NETWORK=bridge \
+ *   ISLET_E2E_DOCKER_HOST_IP=192.0.2.2 ISLET_K8S_REAL_CA="$(cat ca.pem)" bun test apps/broker/src/cross-provider.e2e.test.ts
+ * The environment runs packages/bundle/dist (build it first); ISLET_TEST_BUNDLE_IMAGE names the kubernetes
  * provider's bundle image instead of hangar-bundle:dev.
  */
-const admin = process.env.HANGAR_K8S_REAL_ADMIN_KUBECONFIG;
+const admin = process.env.ISLET_K8S_REAL_ADMIN_KUBECONFIG;
 /**
  * Where containers reach this machine: the broker and the cluster's API server (which must have it as a SAN).
  */
-const network = process.env.HANGAR_E2E_DOCKER_NETWORK;
-const nodeIp = process.env.HANGAR_E2E_DOCKER_HOST_IP;
+const network = process.env.ISLET_E2E_DOCKER_NETWORK;
+const nodeIp = process.env.ISLET_E2E_DOCKER_HOST_IP;
 const exec = promisify(execFile);
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
-const bundleImage = process.env.HANGAR_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev";
+const bundleImage = process.env.ISLET_TEST_BUNDLE_IMAGE ?? "hangar-bundle:dev";
 const PORT = 18766;
 const prefix = `hangar-xp-${randomBytes(3).toString("hex")}`;
 
@@ -63,7 +63,7 @@ describe.skipIf(!admin || !nodeIp || !dockerOk)("a Docker environment with a Kub
         bundleImage,
         gateway: { podSelector: { "app.kubernetes.io/name": "hangar-gateway" } },
         // The environment is outside the cluster: it reaches zones at the API server's address on the node.
-        zones: { dynamic: "namespace", namespacePrefix: "hz-", apiServer: `https://${nodeIp}:6443`, apiServerCa: process.env.HANGAR_K8S_REAL_CA! },
+        zones: { dynamic: "namespace", namespacePrefix: "hz-", apiServer: `https://${nodeIp}:6443`, apiServerCa: process.env.ISLET_K8S_REAL_CA! },
       },
       client: kube,
     });

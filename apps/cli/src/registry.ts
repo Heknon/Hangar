@@ -155,7 +155,7 @@ const runnable = (tree: Tree, ctx: Ctx) => tree.commands.filter((c) => !c.planne
 
 /** Inside an environment: the contract's variables are set (next.md section 19). */
 export function insideEnvironment(ctx: Ctx): boolean {
-  return !!ctx.env.HANGAR_ENV_ID;
+  return !!ctx.env.ISLET_ENV_ID;
 }
 
 /** The commands of a group, in the order they were registered. */

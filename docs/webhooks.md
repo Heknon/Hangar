@@ -76,13 +76,13 @@ The SDKs do all three:
 ```ts
 import { verifyWebhook } from "@islet/sdk";
 
-const event = verifyWebhook({ secret: process.env.HANGAR_WEBHOOK_SECRET!, signature: request.headers.get("x-hangar-signature"), body: await request.text() });
+const event = verifyWebhook({ secret: process.env.ISLET_WEBHOOK_SECRET!, signature: request.headers.get("x-hangar-signature"), body: await request.text() });
 ```
 
 ```python
 from hangar_sdk import verify_webhook
 
-event = verify_webhook(os.environ["HANGAR_WEBHOOK_SECRET"], request.headers.get("X-Hangar-Signature"), request.body)
+event = verify_webhook(os.environ["ISLET_WEBHOOK_SECRET"], request.headers.get("X-Hangar-Signature"), request.body)
 ```
 
 Both raise an error when the signature does not match or is too old. The repository has complete receivers with nothing but the standard library in TypeScript, Python and Go, in `examples/webhooks`.

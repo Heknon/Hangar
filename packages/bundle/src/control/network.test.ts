@@ -248,7 +248,7 @@ describe("environment networks between two control runtimes", () => {
     socket.destroy();
     await until("the path to be reported", () => reports.some((report) => report.envId === A));
     expect(sides.get(A)!.agent.paths()[B]).toBe("direct");
-    // Names: the hosts file HANGAR_PEERS names, and /etc/hosts' managed block when it may be written.
+    // Names: the hosts file ISLET_PEERS names, and /etc/hosts' managed block when it may be written.
     expect(readFileSync(sides.get(A)!.agent.hostsFile, "utf8")).toBe(`${peer.address}\t${B}.staging.hangar\n`);
     expect(readFileSync(sides.get(A)!.hosts, "utf8")).toContain(`${peer.address}\t${B}.staging.hangar`);
     expect(readFileSync(sides.get(A)!.hosts, "utf8")).toStartWith("127.0.0.1\tlocalhost\n");

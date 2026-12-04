@@ -17,7 +17,7 @@ Create a client with your broker's URL and an API token from `hangar token creat
 ```ts
 import { Hangar } from "@islet/sdk";
 
-const hangar = new Hangar({ url: "https://hangar.example.com", token: process.env.HANGAR_TOKEN });
+const hangar = new Hangar({ url: "https://hangar.example.com", token: process.env.ISLET_TOKEN });
 
 const env = await hangar.environments.create({ name: "ci-42", template: "ci", repo: { url: "https://github.com/acme/api", ref: "main" } });
 await hangar.environments.waitFor(env.envId, "ready");
@@ -57,7 +57,7 @@ pip install /path/to/Hangar/sdks/python
 import os
 from hangar_sdk import Hangar
 
-hangar = Hangar("https://hangar.example.com", token=os.environ["HANGAR_TOKEN"])
+hangar = Hangar("https://hangar.example.com", token=os.environ["ISLET_TOKEN"])
 
 env = hangar.environments.create({"name": "ci-42", "template": "ci", "repo": {"url": "https://github.com/acme/api", "ref": "main"}})
 hangar.environments.wait_for(env["envId"], "ready")
@@ -74,7 +74,7 @@ The methods have the same names in snake case: `wait_for`, `run_stream`, `close_
 from hangar_sdk import AsyncHangar
 
 async def main():
-    hangar = AsyncHangar("https://hangar.example.com", token=os.environ["HANGAR_TOKEN"])
+    hangar = AsyncHangar("https://hangar.example.com", token=os.environ["ISLET_TOKEN"])
     me = await hangar.me()
 ```
 

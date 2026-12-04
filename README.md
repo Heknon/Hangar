@@ -169,7 +169,7 @@ Every environment provider passes the same conformance suite (create → ready �
 
 ### The environment spec
 
-A repository opts in with a standard devcontainer file at `.hangar/devcontainer.json` (or the usual `.devcontainer/` locations). `{ "image": "…" }` on its own is valid; everything else comes from the operator's default template, and unknown keys under `customizations.hangar` fail loudly.
+A repository opts in with a standard devcontainer file at `.islet/devcontainer.json` (or the usual `.devcontainer/` locations). `{ "image": "…" }` on its own is valid; everything else comes from the operator's default template, and unknown keys under `customizations.hangar` fail loudly.
 
 ```jsonc
 {
@@ -290,7 +290,7 @@ hangar server start --local
 ```
 
 `hangar server start --local` runs the broker and the gateway on localhost with the Docker provider and an
-embedded Postgres (PGlite) in `~/.local/share/hangar/local`, serves the console at the same address, and signs
+embedded Postgres (PGlite) in `~/.local/share/islet/local`, serves the console at the same address, and signs
 this CLI in as you. Run in the repository, it mounts the bundle step 1 built; elsewhere `--bundle <dir|image>`
 names one. In another terminal:
 

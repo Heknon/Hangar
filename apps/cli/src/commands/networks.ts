@@ -127,7 +127,7 @@ const exposeCommand = (verb: "expose" | "unexpose", usage: string) => async (arg
   const { values, positionals: rest } = parse(argv, { json: { type: "boolean" }, network: { type: "string" } }, usage);
   const { env: given, port } = envAndPort(rest, usage);
   const api = environments(clientFor(ctx));
-  const env = await envArg(ctx, given ?? ctx.env.HANGAR_ENV_ID, usage, api);
+  const env = await envArg(ctx, given ?? ctx.env.ISLET_ENV_ID, usage, api);
   const network = values.network;
   const ports =
     verb === "expose"
@@ -148,8 +148,8 @@ over a private network both providers share or relayed through Hangar's
 gateway, and the round trip it measured.
 `;
 
-/** How a member's names reach its programs: /etc/hosts, or only the HANGAR_PEERS file (restricted platforms). */
-const namesText = (member: NetworkMember) => (member.names === "file" ? "HANGAR_PEERS" : member.names === "hosts" ? "/etc/hosts" : "-");
+/** How a member's names reach its programs: /etc/hosts, or only the ISLET_PEERS file (restricted platforms). */
+const namesText = (member: NetworkMember) => (member.names === "file" ? "ISLET_PEERS" : member.names === "hosts" ? "/etc/hosts" : "-");
 
 function pairRows(network: Network, pairs: readonly NetworkPair[]): string[][] {
   const name = (envId: string) => network.members.find((m) => m.envId === envId)?.ref ?? envId;
@@ -203,7 +203,7 @@ async function moveCommand(argv: string[], ctx: Ctx): Promise<number> {
   if (!values.provider) throw new UsageError("--provider names the provider to move it to", moveUsage);
   const timeoutMs = parseSeconds(values.timeout, 900, "timeout");
   const api = environments(clientFor(ctx));
-  const ref = await envArg(ctx, given ?? ctx.env.HANGAR_ENV_ID, moveUsage, api);
+  const ref = await envArg(ctx, given ?? ctx.env.ISLET_ENV_ID, moveUsage, api);
   const body = { provider: values.provider, ...(values.region ? { overrides: { region: values.region } } : {}) };
   const path = `/v1/environments/${encodeURIComponent(ref)}:move`;
   const plan = await api.client.json(MoveResult, "POST", path, { body: { ...body, dryRun: true } });

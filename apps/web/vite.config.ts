@@ -2,7 +2,7 @@ import { defineConfig } from "vite";
 
 // The console is served by the broker on the same origin as the API, so the bundle only ever uses
 // relative URLs. In dev, Vite proxies the API paths to a broker (or the mock broker).
-const broker = process.env.HANGAR_BROKER_URL ?? "http://127.0.0.1:8080";
+const broker = process.env.ISLET_BROKER_URL ?? "http://127.0.0.1:8080";
 const proxy = Object.fromEntries(["/v1", "/.well-known", "/healthz"].map((path) => [path, { target: broker, changeOrigin: true }]));
 
 export default defineConfig({

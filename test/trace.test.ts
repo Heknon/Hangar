@@ -71,7 +71,7 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
     const [databaseUrl] = await Promise.all([startPostgresContainer(POSTGRES), buildBundle({ agents: [], t3: false, python: false, forgeClis: false, outDir: join(dir, "bundle") })]);
     const [port, providerPort] = [await freePort(), await freePort()];
     brokerUrl = `http://127.0.0.1:${port}`;
-    const dockerEnv = { HANGAR_DOCKER_BUNDLE_DIR: join(dir, "bundle", "opt", "hangar"), HANGAR_DOCKER_NAME_PREFIX: PREFIX, HANGAR_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }), PATH: process.env.PATH ?? "" };
+    const dockerEnv = { ISLET_DOCKER_BUNDLE_DIR: join(dir, "bundle", "opt", "hangar"), ISLET_DOCKER_NAME_PREFIX: PREFIX, ISLET_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }), PATH: process.env.PATH ?? "" };
     writeFileSync(
       join(dir, "broker.yaml"),
       JSON.stringify({
@@ -99,7 +99,7 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
     const otel = { OTEL_EXPORTER_OTLP_ENDPOINT: collector.url };
     // The CLI provider inherits the broker's environment, endpoint included; the HTTP provider is a server of its own.
     start([join(ROOT, "apps/cli/src/bin.ts"), "server", "start", "--config", join(dir, "broker.yaml")], { ...process.env, ...otel });
-    start([join(ROOT, "apps/cli/src/bin.ts"), "provider", "serve", "docker", "--serve", String(providerPort), "--token", PROVIDER_TOKEN], { ...process.env, ...dockerEnv, HANGAR_DOCKER_NAME_PREFIX: `${PREFIX}-http`, ...otel });
+    start([join(ROOT, "apps/cli/src/bin.ts"), "provider", "serve", "docker", "--serve", String(providerPort), "--token", PROVIDER_TOKEN], { ...process.env, ...dockerEnv, ISLET_DOCKER_NAME_PREFIX: `${PREFIX}-http`, ...otel });
     await until("the broker", async () => ((await fetch(`${brokerUrl}/readyz`).then((r) => r.ok, () => false)) ? true : undefined), 60_000);
   }, 300_000);
 

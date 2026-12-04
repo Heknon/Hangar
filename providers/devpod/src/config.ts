@@ -37,17 +37,17 @@ export function parseConfig(value: unknown, source = "devpod provider config"): 
   return parsed.data;
 }
 
-/** A JSON file; `HANGAR_DEVPOD_*` env vars fill in the common fields. */
+/** A JSON file; `ISLET_DEVPOD_*` env vars fill in the common fields. */
 export function loadConfig(path: string | undefined, env: NodeJS.ProcessEnv = process.env): DevpodConfig {
   const file = path ? (JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>) : {};
   const fromEnv = Object.fromEntries(
     (
       [
-        ["binary", env.HANGAR_DEVPOD_BINARY],
-        ["devpodHome", env.HANGAR_DEVPOD_HOME],
-        ["provider", env.HANGAR_DEVPOD_PROVIDER],
-        ["bundleFeature", env.HANGAR_DEVPOD_BUNDLE_FEATURE],
-        ["stateDir", env.HANGAR_DEVPOD_STATE_DIR],
+        ["binary", env.ISLET_DEVPOD_BINARY],
+        ["devpodHome", env.ISLET_DEVPOD_HOME],
+        ["provider", env.ISLET_DEVPOD_PROVIDER],
+        ["bundleFeature", env.ISLET_DEVPOD_BUNDLE_FEATURE],
+        ["stateDir", env.ISLET_DEVPOD_STATE_DIR],
       ] as const
     ).filter(([, v]) => v),
   );

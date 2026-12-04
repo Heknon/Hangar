@@ -48,7 +48,7 @@ export const Config = z
 export type Config = z.infer<typeof Config>;
 
 export function configPath(env: Record<string, string | undefined>): string {
-  if (env.HANGAR_CONFIG) return env.HANGAR_CONFIG;
+  if (env.ISLET_CONFIG) return env.ISLET_CONFIG;
   const base = env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config");
   return join(base, "hangar", "config.json");
 }
@@ -133,18 +133,18 @@ export interface SelectedInstance {
 }
 
 /**
- * `--instance` names an instance from the config file and always wins. Without it, `HANGAR_URL` and
- * `HANGAR_TOKEN`, both set, bypass the file (CI); otherwise `HANGAR_INSTANCE`, then `current`.
- * `HANGAR_URL` alone does not: every environment sets it (the contract), and a user signed in there
+ * `--instance` names an instance from the config file and always wins. Without it, `ISLET_URL` and
+ * `ISLET_TOKEN`, both set, bypass the file (CI); otherwise `ISLET_INSTANCE`, then `current`.
+ * `ISLET_URL` alone does not: every environment sets it (the contract), and a user signed in there
  * keeps their config.
  */
 export function selectInstance(env: Record<string, string | undefined>, name: string | undefined): SelectedInstance {
-  if (name === undefined && env.HANGAR_URL && env.HANGAR_TOKEN) {
-    return { name: "env", entry: { url: env.HANGAR_URL, token: env.HANGAR_TOKEN }, save: () => {} };
+  if (name === undefined && env.ISLET_URL && env.ISLET_TOKEN) {
+    return { name: "env", entry: { url: env.ISLET_URL, token: env.ISLET_TOKEN }, save: () => {} };
   }
   const path = configPath(env);
   const config = loadConfig(path);
-  const selected = name ?? env.HANGAR_INSTANCE ?? config.current;
+  const selected = name ?? env.ISLET_INSTANCE ?? config.current;
   const entry = selected === undefined ? undefined : config.instances[selected];
   if (!selected || !entry) {
     throw new HangarError(

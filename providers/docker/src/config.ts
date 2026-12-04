@@ -97,23 +97,23 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
   const pick = (flag: string | undefined, name: string) => flag ?? (env[name] || undefined);
   const serve = values.serve === undefined ? undefined : Number(values.serve);
   const config = parseConfig({
-    bin: pick(values.bin, "HANGAR_DOCKER_BIN"),
-    namePrefix: pick(values["name-prefix"], "HANGAR_DOCKER_NAME_PREFIX"),
-    bundleDir: pick(values["bundle-dir"], "HANGAR_DOCKER_BUNDLE_DIR") ?? (pick(values["bundle-image"], "HANGAR_DOCKER_BUNDLE_IMAGE") ? undefined : localBundle()),
-    bundleImage: pick(values["bundle-image"], "HANGAR_DOCKER_BUNDLE_IMAGE"),
-    publishHost: pick(values["publish-host"], "HANGAR_DOCKER_PUBLISH_HOST"),
-    networks: json("networks", pick(values.networks, "HANGAR_DOCKER_NETWORKS")),
-    pullPolicy: pick(values["pull-policy"], "HANGAR_DOCKER_PULL_POLICY"),
-    buildRoot: pick(values["build-root"], "HANGAR_DOCKER_BUILD_ROOT"),
-    allowRunArgs: list(pick(values["allow-run-args"], "HANGAR_DOCKER_ALLOW_RUN_ARGS")),
-    region: pick(values.region, "HANGAR_DOCKER_REGION"),
-    directNetwork: pick(values["direct-network"], "HANGAR_DOCKER_DIRECT_NETWORK"),
+    bin: pick(values.bin, "ISLET_DOCKER_BIN"),
+    namePrefix: pick(values["name-prefix"], "ISLET_DOCKER_NAME_PREFIX"),
+    bundleDir: pick(values["bundle-dir"], "ISLET_DOCKER_BUNDLE_DIR") ?? (pick(values["bundle-image"], "ISLET_DOCKER_BUNDLE_IMAGE") ? undefined : localBundle()),
+    bundleImage: pick(values["bundle-image"], "ISLET_DOCKER_BUNDLE_IMAGE"),
+    publishHost: pick(values["publish-host"], "ISLET_DOCKER_PUBLISH_HOST"),
+    networks: json("networks", pick(values.networks, "ISLET_DOCKER_NETWORKS")),
+    pullPolicy: pick(values["pull-policy"], "ISLET_DOCKER_PULL_POLICY"),
+    buildRoot: pick(values["build-root"], "ISLET_DOCKER_BUILD_ROOT"),
+    allowRunArgs: list(pick(values["allow-run-args"], "ISLET_DOCKER_ALLOW_RUN_ARGS")),
+    region: pick(values.region, "ISLET_DOCKER_REGION"),
+    directNetwork: pick(values["direct-network"], "ISLET_DOCKER_DIRECT_NETWORK"),
     background: serve !== undefined,
   });
   return {
     config,
     positionals,
-    serve: serve === undefined ? undefined : { port: serve, host: values.host ?? "127.0.0.1", token: pick(values.token, "HANGAR_DOCKER_TOKEN") },
+    serve: serve === undefined ? undefined : { port: serve, host: values.host ?? "127.0.0.1", token: pick(values.token, "ISLET_DOCKER_TOKEN") },
   };
 }
 

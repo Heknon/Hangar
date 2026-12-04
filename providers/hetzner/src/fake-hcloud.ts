@@ -205,7 +205,7 @@ export async function startFakeHcloud(options: FakeHcloudOptions = {}): Promise<
       s.booted = true;
       return;
     }
-    const done = spawnSync("sh", ["-c", `set -eu\n${s.userData.slice(at)}`], { env: { ...process.env, HANGAR_BIN: bin, HANGAR_STATE: join(s.dir, "state"), HANGAR_SSHD: sshd, HANGAR_AUTH: join(s.dir, "auth") }, encoding: "utf8" });
+    const done = spawnSync("sh", ["-c", `set -eu\n${s.userData.slice(at)}`], { env: { ...process.env, ISLET_BIN: bin, ISLET_STATE: join(s.dir, "state"), ISLET_SSHD: sshd, ISLET_AUTH: join(s.dir, "auth") }, encoding: "utf8" });
     if (done.status !== 0) throw new Error(`the fake server's user data failed: ${done.stderr}`);
     if (fake.swapHostKey) {
       fake.swapHostKey = false;

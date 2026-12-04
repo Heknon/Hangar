@@ -6,7 +6,7 @@
  */
 
 /** A shell heredoc that writes `body` to `path` with `mode`. `body` must end in a newline. */
-export const heredoc = (path: string, body: string, mode: string) => `cat > "${path}" <<'HANGAR_EOF'\n${body}HANGAR_EOF\nchmod ${mode} "${path}"\n`;
+export const heredoc = (path: string, body: string, mode: string) => `cat > "${path}" <<'ISLET_EOF'\n${body}ISLET_EOF\nchmod ${mode} "${path}"\n`;
 
 /** hangar-docker: rootless Podman as the unprivileged `hangar` user, with the docker CLI's words. */
 export const DOCKER = `#!/bin/sh
@@ -60,7 +60,7 @@ Wants=network-pre.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/sbin/nft -f /etc/hangar/imds.nft
+ExecStart=/usr/sbin/nft -f /etc/islet/imds.nft
 
 [Install]
 WantedBy=sysinit.target
@@ -83,11 +83,11 @@ export function engineSetup(addresses: MetadataAddresses, packages: readonly str
     `apt-get install -y -q podman uidmap passt slirp4netns fuse-overlayfs ${["openssl", "python3", "nftables", ...packages].join(" ")}`,
     "id hangar >/dev/null 2>&1 || useradd --create-home --shell /usr/sbin/nologin hangar",
     // Before anything runs as hangar: its packets to the metadata service are rejected, now and at every boot.
-    "mkdir -p /etc/hangar",
-    heredoc("/etc/hangar/imds.nft.in", metadataRules("HANGAR_UIDS", addresses), "0644"),
+    "mkdir -p /etc/islet",
+    heredoc("/etc/islet/imds.nft.in", metadataRules("ISLET_UIDS", addresses), "0644"),
     // hangar's uid and every subordinate range of its in /etc/subuid (useradd gives it one).
     `uids="$(id -u hangar)$(awk -F: '$1 == "hangar" { printf ", %d-%d", $2, $2 + $3 - 1 }' /etc/subuid)"`,
-    `sed "s/HANGAR_UIDS/$uids/" /etc/hangar/imds.nft.in > /etc/hangar/imds.nft`,
+    `sed "s/ISLET_UIDS/$uids/" /etc/islet/imds.nft.in > /etc/islet/imds.nft`,
     heredoc("/etc/systemd/system/hangar-imds.service", METADATA_UNIT, "0644"),
     "mkdir -p /etc/systemd/system/user@.service.d",
     heredoc("/etc/systemd/system/user@.service.d/hangar-imds.conf", METADATA_REQUIRED, "0644"),

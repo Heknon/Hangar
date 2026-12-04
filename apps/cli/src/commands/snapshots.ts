@@ -68,7 +68,7 @@ the environment first for a clean one.
 async function snapshotSave(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { disk: { type: "boolean" }, json: { type: "boolean" } }, snapshotSaveUsage);
   // One argument is the name: of this environment inside one.
-  if (rest.length === 1 && ctx.env.HANGAR_ENV_ID) rest.unshift(ctx.env.HANGAR_ENV_ID);
+  if (rest.length === 1 && ctx.env.ISLET_ENV_ID) rest.unshift(ctx.env.ISLET_ENV_ID);
   const [ref, name] = positionals(rest, ["env", "name"], snapshotSaveUsage);
   checkSnapshotName(name!, snapshotSaveUsage);
   const api = environments(clientFor(ctx));
@@ -94,7 +94,7 @@ type the environment's name first.
 
 async function snapshotRestore(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { "no-wait": { type: "boolean" }, timeout: { type: "string" }, yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, snapshotRestoreUsage);
-  if (rest.length === 1 && ctx.env.HANGAR_ENV_ID) rest.unshift(ctx.env.HANGAR_ENV_ID);
+  if (rest.length === 1 && ctx.env.ISLET_ENV_ID) rest.unshift(ctx.env.ISLET_ENV_ID);
   const [ref, wanted] = positionals(rest, ["env", "snapshot"], snapshotRestoreUsage);
   const timeoutMs = parseSeconds(values.timeout, 600, "timeout");
   const api = environments(clientFor(ctx));
@@ -132,7 +132,7 @@ the snapshot's name first.
 
 async function snapshotDelete(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { forget: { type: "boolean" }, yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, snapshotDeleteUsage);
-  if (rest.length === 1 && ctx.env.HANGAR_ENV_ID) rest.unshift(ctx.env.HANGAR_ENV_ID);
+  if (rest.length === 1 && ctx.env.ISLET_ENV_ID) rest.unshift(ctx.env.ISLET_ENV_ID);
   const [ref, wanted] = positionals(rest, ["env", "snapshot"], snapshotDeleteUsage);
   const api = environments(clientFor(ctx));
   const snapshot = await findSnapshot(api, ref!, wanted!);
@@ -193,7 +193,7 @@ async function forkCommand(argv: string[], ctx: Ctx): Promise<number> {
     { from: { type: "string" }, personal: { type: "boolean" }, provider: { type: "string" }, region: { type: "string" }, "no-wait": { type: "boolean" }, timeout: { type: "string" }, json: { type: "boolean" } },
     forkUsage,
   );
-  if (rest.length === 1 && ctx.env.HANGAR_ENV_ID) rest.unshift(ctx.env.HANGAR_ENV_ID);
+  if (rest.length === 1 && ctx.env.ISLET_ENV_ID) rest.unshift(ctx.env.ISLET_ENV_ID);
   const [ref, name] = positionals(rest, ["env", "new-name"], forkUsage);
   const timeoutMs = parseSeconds(values.timeout, 600, "timeout");
   const api = environments(clientFor(ctx));

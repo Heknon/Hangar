@@ -10,7 +10,7 @@ import { cli, tempDir } from "../test-helpers.ts";
 /** hangar network, move and fork --provider against a real broker; network hosts and identity token inside. */
 
 let t: Awaited<ReturnType<typeof testBroker>>;
-const as = (token: string) => ({ env: { HANGAR_URL: t.url, HANGAR_TOKEN: token } });
+const as = (token: string) => ({ env: { ISLET_URL: t.url, ISLET_TOKEN: token } });
 const alice = () => as(TOKENS.alice);
 const credentials: Record<string, string> = {};
 
@@ -110,7 +110,7 @@ describe("hangar fork --provider", () => {
 
 describe("inside an environment", () => {
   const dir = tempDir();
-  const inside = (extra: Record<string, string> = {}) => ({ env: { HANGAR_ENV_ID: "env-x", HANGAR_RUN_DIR: dir, HANGAR_PEERS: join(dir, "hosts"), HANGAR_IDENTITY_TOKEN_FILE: join(dir, "token"), HANGAR_ACCESS_FILE: join(dir, "access.json"), ...extra } });
+  const inside = (extra: Record<string, string> = {}) => ({ env: { ISLET_ENV_ID: "env-x", ISLET_RUN_DIR: dir, ISLET_PEERS: join(dir, "hosts"), ISLET_IDENTITY_TOKEN_FILE: join(dir, "token"), ISLET_ACCESS_FILE: join(dir, "access.json"), ...extra } });
 
   it("network hosts prints the peers' names, or says there are none", async () => {
     expect((await cli(["network", "hosts"], inside())).code).toBe(3);

@@ -125,7 +125,7 @@ container's entrypoint, as root when the backend allows it.
 **Core and components.** The core (the program, about 105 MB, plus a few MB) is what every environment
 needs. The program reads no `.env` or `bunfig.toml` from where it runs, and lib/hangar starts it without
 the image's `BUN_OPTIONS`, `BUN_BE_BUN` and `NODE_OPTIONS` (a preload, or Bun itself instead of init), which
-it hands back as `HANGAR_IMAGE_<name>` for the program to put back for the hooks, runtimes and shells it
+it hands back as `ISLET_IMAGE_<name>` for the program to put back for the hooks, runtimes and shells it
 starts. x64 is Bun's baseline build, so CPUs without AVX2 run it. The program needs glibc 2.17 or later
 (`libc`, `libpthread`, `libdl`, `libm`); lib/hangar says so when the loader is missing (musl images, such
 as Alpine, are not supported yet). The bundle tree (`bundleDir`) carries both programs; the bundle image is
@@ -165,7 +165,7 @@ its `--version` fits the component's range: node `>=22.18`, python `>=3.10`,
 t3 the runtime request's version or else the bundle's, anything else at any version. Otherwise it takes
 the bundle's. The choice per component (`source: image | bundle | missing`, version, path) is in
 bootstrap.json's `components`, which `hangar package doctor` prints. PATH is the image's own dirs first, then the bundle bins it lacks, then
-`tools/bin` and the core's `bin` (`hangar package`); t3 and code-server stay off PATH (their runtimes get `HANGAR_T3` and `HANGAR_CODE_SERVER`). An image copy at an incompatible version
+`tools/bin` and the core's `bin` (`hangar package`); t3 and code-server stay off PATH (their runtimes get `ISLET_T3` and `ISLET_CODE_SERVER`). An image copy at an incompatible version
 stays first on PATH for the user's shell (it is their image) while init and the runtimes use the bundle's
 by absolute path; the component's `note` says so. A template can force one side with
 `customizations.hangar.tools: { python: "bundle" }` (the bundle's goes ahead of the image's on PATH) or
@@ -186,7 +186,7 @@ reason (phase `bundle`): init, hooks and the readiness probe need a shell anyway
 runs Docker on each host with the same `bundleDir` or `bundleImage`, so the Docker rule applies; devpod
 installs the bundle as a Dev Container Feature at image build, so there is nothing to copy at start.
 
-**Inputs.** init (`hangar environment boot`) waits for `/run/hangar/inputs.json` (or the path in `HANGAR_INPUTS`):
+**Inputs.** init (`hangar environment boot`) waits for `/run/hangar/inputs.json` (or the path in `ISLET_INPUTS`):
 
 ```jsonc
 {
@@ -216,7 +216,7 @@ etcd) remains the platform's copy; protect it with RBAC and etcd encryption like
 4. Packages: trust the operator's CA, write the OS-package sudo rule when policy allows it, and hangar package's config (see [Artifactory](#artifactory-and-package-sources)).
 5. Start the credential agent when inputs carry `hangar` (see [Forge credentials](#forge-credentials)); it never fails bootstrap. Then write every package manager's config.
 6. Clone `repo` at `ref` into `workspaceFolder` unless the disk already has it: with the agent's git helper when it has a token for the repo's host, otherwise with `git` (askpass).
-7. `onCreateCommand`, then `postCreateCommand` (first start only; marked in `~/.local/state/hangar/created`).
+7. `onCreateCommand`, then `postCreateCommand` (first start only; marked in `~/.local/state/islet/created`).
 8. Run the materializer (agent configs, MCP, skills, instructions); write `/run/hangar/materialized.json`.
 9. `postStartCommand` (every start).
 10. Start control, then each requested runtime (and the ones it `requires`), binding `0.0.0.0:<port>` inside the environment.
@@ -250,7 +250,7 @@ stays `ready` so connect keeps working for the healthy ones. Providers read the 
 
 **Busy signal.** The idle reaper must not pause an environment while an agent works for a user who has
 closed their laptop. Init creates `/run/hangar/activity/` (owned by `remoteUser`) and gives every
-runtime `HANGAR_ACTIVITY_FILE=/run/hangar/activity/<runtime>`. A runtime doing work on a user's behalf
+runtime `ISLET_ACTIVITY_FILE=/run/hangar/activity/<runtime>`. A runtime doing work on a user's behalf
 touches that file at least every 60 s; init stats the directory every 30 s and records the newest
 mtime as `activeAt` in bootstrap.json. Providers report `lastActiveAt` as the later of the container's
 start and `activeAt`. Runtimes that never touch the file count only client traffic, as before.
@@ -297,8 +297,8 @@ app's header then passes through untouched.
 its issuer and JWKS URL (`assertion` in create/start, then in inputs; the JWKS is on
 `environmentBrokerUrl`, which environments can reach, while the issuer stays `publicUrl`), so an app
 inside can verify the assertion itself and trust the gateway's user without a shared secret. Init
-passes them to runtimes as `HANGAR_ENV_ID`, `HANGAR_OWNER`, `HANGAR_ASSERTION_ISSUER` and
-`HANGAR_ASSERTION_JWKS_URL`; T3 Code's `POST /api/auth/hangar` checks the assertion's issuer,
+passes them to runtimes as `ISLET_ENV_ID`, `ISLET_OWNER`, `ISLET_ASSERTION_ISSUER` and
+`ISLET_ASSERTION_JWKS_URL`; T3 Code's `POST /api/auth/hangar` checks the assertion's issuer,
 audience (envId) and subject (owner) against them and returns a one-time pairing credential. It reports activity to
 the broker so the idle reaper knows the environment is in use (see the busy signal for work that
 continues after the client leaves).
@@ -331,7 +331,7 @@ the whole host suffix by a page on a sibling host cannot shadow the gateway's.
 **Bring your own gateway.** Someone whose cluster the operator's gateway cannot reach runs a gateway of
 their own: `POST /v1/gateways {url, hostSuffix?, org?}` registers it to them (or to an org, by its admins)
 and answers once with an `hgw_` token (stored as SHA-256) and the command to run,
-`HANGAR_GATEWAY_TOKEN=… hangar gateway start --broker <publicUrl>`. That gateway asks
+`ISLET_GATEWAY_TOKEN=… hangar gateway start --broker <publicUrl>`. That gateway asks
 `GET /v1/gateway/self` who it is, trusts the broker's JWKS and issuer like any gateway, and reports
 activity with its token; the broker counts that activity only for environments of providers attached
 to it. A user provider names it in `gateway`: the user's own gateways, or an org's they are an owner or
@@ -374,7 +374,7 @@ out unless asked for it by name (`{ "runtime": "control" }`).
 **Who may connect.** The port takes only connections that carry the gateway's assertion
 (`X-Hangar-Assertion`, which the gateway sets after verifying the client's token): an ES256 JWT the broker
 signed, issued by it, for this envId and for runtime `control`. The broker hands environments its public
-keys with the assertion settings (`assertion.keys`, then `HANGAR_ASSERTION_KEYS`), so the runtime verifies
+keys with the assertion settings (`assertion.keys`, then `ISLET_ASSERTION_KEYS`), so the runtime verifies
 without reaching the broker; a key it does not have is looked up at the JWKS URL. A token may be scoped by
 its `control` claim: `run` opens only runs (the broker's `:run` route mints these), `context` only sets the
 name (the broker's rename push), `port` only a tcp channel to the port its runtime names (a preview's token,
@@ -441,7 +441,7 @@ pidfd to hold). So no client can make the runtime hold more than a bounded amoun
 shell, a few MiB otherwise).
 
 **Activity.** While a command runs, a shell has a client or a tcp channel moved bytes in the last minute, the
-runtime touches `HANGAR_ACTIVITY_FILE` every 30 s (and when a session opens), so the busy signal keeps the
+runtime touches `ISLET_ACTIVITY_FILE` every 30 s (and when a session opens), so the busy signal keeps the
 idle reaper away even when no bytes cross the gateway; the gateway also counts the bytes it carries as client
 traffic.
 
@@ -487,7 +487,7 @@ provider it came from; anyone else it is shared with gets a note in `:connect`'s
 use shell, run and tcp, but not ssh.
 
 **Renames.** A rename is pushed into a running environment at once (a `context` session): commands and login
-shells started after it see the new `HANGAR_ENV_NAME` (the profile reads `/run/hangar/control/name`). The
+shells started after it see the new `ISLET_ENV_NAME` (the profile reads `/run/hangar/control/name`). The
 broker pushes the name the row has after its rename with the row's `rename_version`, which the rename's own
 update sets to `greatest(rename_version + 1, now in microseconds)`: it only grows, across broker restarts,
 replicas and clocks set back, and stays near the clock so a database restored to an older state still pushes
@@ -830,14 +830,14 @@ is listed with what it last said and not waited for again for 30 s; its late ans
 
 **Inside.** create and resume carry `context` (the environment's name and the Hangar URL it can reach);
 providers add the region they picked and write it to inputs.json. Bootstrap gives hooks, runtimes and login
-shells `HANGAR_ENV_ID`, `HANGAR_ENV_NAME`, `HANGAR_OWNER`, `HANGAR_URL`, `HANGAR_REGION` (empty when the
+shells `ISLET_ENV_ID`, `ISLET_ENV_NAME`, `ISLET_OWNER`, `ISLET_URL`, `ISLET_REGION` (empty when the
 provider names none) and `TZ=UTC` unless the spec or the image's own `ENV TZ` sets `TZ`; nothing names the
 provider. They go over the spec's env layers: `TZ` is the only one a template may choose. Login shells read
 them from `/etc/profile.d/hangar.sh` when init is root, else from `/run/hangar/profile.sh`, which the user's
 `~/.profile` (and bash's `~/.bash_profile` or `~/.bash_login` when there) includes; every value is
 single-quoted and a key sh cannot export is left out. Without root and without a passwd entry for its uid
 (a platform-assigned uid), init takes the uid, `$HOME` (or `/tmp`) and the spec's `remoteUser` as the name.
-`HANGAR_NETWORKS` comes with environment networks (phase 4b). A rename reaches `HANGAR_ENV_NAME` at the next
+`ISLET_NETWORKS` comes with environment networks (phase 4b). A rename reaches `ISLET_ENV_NAME` at the next
 resume; a resume keeps every context field it is not given (docker keeps the create's in a container label,
 since `/run/hangar` is a tmpfs; kubernetes merges into its inputs Secret). A provider that wraps another (ssh over docker) tells the environment its
 own envId, the one gateway tokens name. User and paths: `remoteUser` (uid 1000 when bootstrap creates it),
@@ -914,7 +914,7 @@ the same for any of the user's snapshots. Bootstrap's `restore` step runs on a f
 the clone and before hooks, the materializer and runtimes: state paths still declared are put back,
 then the branch is set to the snapshot's commit and the working tree restored, changes left
 uncommitted. If the snapshot's base commit is gone from the remote (a force-push), the git bundle is
-kept at `~/.local/state/hangar/unrestored-wip.bundle` instead.
+kept at `~/.local/state/islet/unrestored-wip.bundle` instead.
 
 ### Snapshot stores and storage usage
 
@@ -1089,9 +1089,9 @@ out, or deleting a network, revokes the pairs that no longer share a network at 
 (`/v1/internal/revocations`), which cut their relayed connections at once.
 
 **Names.** The control runtime listens on each peer's address and each port the peer publishes, and writes the
-names to the file in `HANGAR_PEERS` (`/run/hangar/network/hosts`, always) and to `/etc/hosts` when it may: bootstrap,
+names to the file in `ISLET_PEERS` (`/run/hangar/network/hosts`, always) and to `/etc/hosts` when it may: bootstrap,
 when it runs as root, gives the environment's user the file (Docker, ssh). A restricted pod (Kubernetes, OpenShift)
-cannot, so names are in `HANGAR_PEERS` and `hangar network hosts` only, and the member's `names` says which (`hosts`
+cannot, so names are in `ISLET_PEERS` and `hangar network hosts` only, and the member's `names` says which (`hosts`
 or `file`). Binding `127.77.x.y` needs no root.
 
 **The channel.** Each accepted connection is carried to the peer's control runtime over a peer channel:
@@ -1113,7 +1113,7 @@ and a direct path see only ciphertext.
 
 **Providers.** Docker names its private network with `directNetwork` (the daemon's bridge, flag
 `--direct-network`): its control endpoint lists the container's bridge address as `direct`. Kubernetes names it with
-`directNetwork` (`HANGAR_K8S_DIRECT_NETWORK`): the control Service's address, and a NetworkPolicy rule that lets
+`directNetwork` (`ISLET_K8S_DIRECT_NETWORK`): the control Service's address, and a NetworkPolicy rule that lets
 environment pods reach each other's control port. ssh and the memory provider's default name none, so their
 members relay.
 
@@ -1128,7 +1128,7 @@ only in `env_name`, which a rename changes). The envId is never reused, so a new
 name is another subject. A trust policy names one environment by its whole `sub` (`StringEquals`, e.g.
 `"<issuer host>:sub": "env:alice/env-3f9a2c"`), or all of an owner's with `StringLike` `env:<owner>/*`; a name is
 never part of what it matches. The control runtime keeps one for the audience
-`hangar` at `HANGAR_IDENTITY_TOKEN_FILE` (`/run/hangar/identity/token`), refreshed when 5 minutes of it remain;
+`hangar` at `ISLET_IDENTITY_TOKEN_FILE` (`/run/hangar/identity/token`), refreshed when 5 minutes of it remain;
 `hangar identity token` prints it while it has a minute left, else asks the broker, and `--audience
 sts.amazonaws.com` asks the broker for another audience. `policy.identity.enabled` turns it off. The fake STS
 (`@islet/aws/testing`, re-exported by `apps/broker/src/fake-aws-sts.ts`) is AWS STS's
@@ -1287,7 +1287,7 @@ kubeconfig (`kubectl port-forward` for services). Kinds are open names a provide
 units, and the template ceiling, target quota and rule budget hold each one. A provider that answers
 `zoneCreate` with `provisioning` is followed with `zoneStatus` (on each look and each reaper pass) until
 it is ready, failed or gone. Plugin credentials are `{ kind: "env", env, files }`, which `hangar zone
-connect` writes under `~/.hangar/zones/<id>/`. Kinds without apps have no app verbs; releasing gives the
+connect` writes under `~/.islet/zones/<id>/`. Kinds without apps have no app verbs; releasing gives the
 zone back, and that is the promise. Writing one: [zone-plugins.md](zone-plugins.md).
 
 ## Broker state, accounts and tokens
@@ -1554,7 +1554,7 @@ remoteUser, so remoteUser cannot steer what `sudo hangar package setup apt` writ
 rewrites them all at every token refresh. apt and dnf need fixed paths on the root filesystem
 (`/etc/apt/sources.list.d/hangar.sources` with `Signed-By`, `/etc/apt/auth.conf.d/hangar.conf`,
 `/etc/yum.repos.d/hangar.repo`): those files hold the token too, mode 0600, but never on the persistent
-disk. The image's own sources are moved aside as `*.hangar-disabled`.
+disk. The image's own sources are moved aside as `*.islet-disabled`.
 
 **Limited sudo.** OS packages need root. With `osPackages: allow` and init running as root, bootstrap
 writes `/etc/sudoers.d/hangar` for remoteUser, NOPASSWD, naming only wrappers in `/usr/local/sbin`
@@ -1698,7 +1698,7 @@ group help and usage within 80 columns.
   builds a backend replaces its line with the command (2b: `shell`, `run`, `ssh`, `logs`, `port`; 3:
   `snapshot save|restore|delete`, `fork`).
 - **Commands that only work inside an environment** (`zone`, `package`) are listed only there (the
-  contract's `HANGAR_ENV_ID` is set) and still run anywhere; `environment boot` (the entrypoint) and
+  contract's `ISLET_ENV_ID` is set) and still run anywhere; `environment boot` (the entrypoint) and
   `environment echo` (the test runtime) are hidden. Inside, `<env>` defaults to the environment itself.
 - **`<env>`** is a name, `owner/name` or an envId, passed to the broker, which resolves it. Missing, a
   terminal (stdin and stderr both) gets a numbered pick list; without one it is a usage error.
@@ -1720,8 +1720,8 @@ group help and usage within 80 columns.
   its command's code.
 - **Typos** are matched by Damerau-Levenshtein distance against what this build lists, plus the names
   section 16 renamed (`create` suggests `new`, `connect` `open`, `mirror` `airgap mirror`).
-- **Instances.** The config file (`$HANGAR_CONFIG`, else `$XDG_CONFIG_HOME/hangar/config.json`, mode 0600)
-  holds `instances` and `current`. `--instance` picks one per command; `HANGAR_URL` with `HANGAR_TOKEN`
+- **Instances.** The config file (`$ISLET_CONFIG`, else `$XDG_CONFIG_HOME/hangar/config.json`, mode 0600)
+  holds `instances` and `current`. `--instance` picks one per command; `ISLET_URL` with `ISLET_TOKEN`
   bypasses the file (CI). `logout` forgets the tokens and keeps the instance; `instance remove` forgets it.
 
 **One binary, three roles.**
@@ -1729,7 +1729,7 @@ group help and usage within 80 columns.
 | Command | Runs |
 | --- | --- |
 | `hangar server start --config broker.yaml` | the broker, and the gateway in the same process when the file has a `gateway` section (`--no-gateway` leaves it out) |
-| `hangar server start --local` | the broker and gateway on localhost, the Docker provider, and PGlite with its data in `~/.local/share/hangar/local`; it signs the CLI in as the local user |
+| `hangar server start --local` | the broker and gateway on localhost, the Docker provider, and PGlite with its data in `~/.local/share/islet/local`; it signs the CLI in as the local user |
 | `hangar gateway start --config gateway.yaml` | a gateway on its own |
 | `hangar provider serve <kind> [options] <verb>` | a built-in provider (`docker`, `kubernetes`, `ssh`, `devpod`, `memory`) over the CLI transport, or with `--serve` over HTTP; broker.yaml names it as a provider's `cli` |
 | `hangar environment boot` | init, as the container's entrypoint (the bundle's slim build) |
@@ -1745,7 +1745,7 @@ which one it uses. A failure while starting closes what started and exits non-ze
 instance's token and gateway secret are generated once into `local.json`; the default template is
 Debian with git, curl and ssh (`buildpack-deps:bookworm-scm`) with user `dev`, so `hangar new --repo` can
 clone. Its policy allows everything, as with no policy file, and turns snapshots on, kept in
-`<data>/snapshots`, so fork and resuming a deleted environment work. `HANGAR_DOCKER_NAME_PREFIX` replaces the
+`<data>/snapshots`, so fork and resuming a deleted environment work. `ISLET_DOCKER_NAME_PREFIX` replaces the
 containers' `hangar-local` prefix, for a second local server on one Docker. The CLI's instance is `local` for the default port and data directory, `local-<port>`
 otherwise, and the banner says when the current instance changed. The provider child gets an allowlist of
 the shell's environment (PATH, HOME, the Docker and OTLP variables; `inheritEnv: false` in its provider
@@ -1939,7 +1939,7 @@ block (the plan must be the import alone), a change made through the API that th
 apply that puts it right, a deletion made through the API that the next plan must make again, and an
 update in place where there is one. `sdks/terraform/acceptance.test.ts` starts the broker they run
 against (memory provider, a fake Kubernetes API for `hangar_provider` and its probe, a local webhook
-receiver) when `HANGAR_TF_ACC=1` and a Terraform binary are given.
+receiver) when `ISLET_TF_ACC=1` and a Terraform binary are given.
 
 ## Plans and billing (cloud mode)
 
@@ -1960,8 +1960,8 @@ before a gated action: sharing through an org and zone requests and approvals so
   seats, invoices, webhook verification into provider-neutral events, and `listChangedSince` for the
   reconcile. `billing/paddle.ts` is Paddle Billing v2 over the SSRF-guarded HTTP client;
   `billing/paddle-fake.ts` is a fake of its API (signed webhooks, failures on demand) that the tests,
-  the leak test and `dev-real` (`HANGAR_DEV_BILLING=beta|notice|paddle`) use. The sandbox e2e runs
-  only with `HANGAR_PADDLE_SANDBOX_*` set.
+  the leak test and `dev-real` (`ISLET_DEV_BILLING=beta|notice|paddle`) use. The sandbox e2e runs
+  only with `ISLET_PADDLE_SANDBOX_*` set.
 - **Webhooks** (`POST /v1/billing/paddle`) carry no session: the HMAC, compared in constant time
   within a timestamp tolerance (5 s), is the only check. Each event is recorded by id and applied in
   one transaction, under the subscription row's lock, in `occurred_at` order per subscription. A
@@ -2094,7 +2094,7 @@ malformed trace context in a request or in inputs is dropped, not refused.
 `trace_id` and `span_id`, and the caller's fields. `msg` is a fixed sentence; anything that varies is a field.
 The context comes from `AsyncLocalStorage`: `request_id`, `env_id`, `user_id`, `org_id`, `provider` and
 `zone_id`, set where each becomes known (an API request, sign-in, a provider call, a gateway token). The level
-is `HANGAR_LOG_LEVEL` (default `info`). What the CLI prints, `hangar package` and `hangar zone` output and
+is `ISLET_LOG_LEVEL` (default `info`). What the CLI prints, `hangar package` and `hangar zone` output and
 bootstrap's step logs inside the environment are for people and stay plain text. init's own lines on stdout
 (`hangar: [step] message: error`) are collected by platform log shipping too (docker logs, kubectl logs into
 Loki or Fluentd), so they carry only the message, the step and the error, with secrets and home paths
@@ -2307,7 +2307,7 @@ a function cannot, none of it built yet:
   so it can run as its own process anywhere (`hangar gateway start`).
 - CLI providers are child processes (`docker`, `ssh`, a provider's own executable). A function can reach
   HTTP providers and the in-process kubernetes provider only.
-- It writes to `dataDir`: the encryption key file (unless `HANGAR_ENCRYPTION_KEY` is set), the filesystem
+- It writes to `dataDir`: the encryption key file (unless `ISLET_ENCRYPTION_KEY` is set), the filesystem
   snapshot store, and the default audit file. A function has only an ephemeral `/tmp`, so it needs the key
   in the environment, the S3 snapshot store, and an audit sink that is not a file.
 - State held in memory (login rate limits, caches) differs between instances; next.md section 11 moves it

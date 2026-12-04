@@ -72,7 +72,7 @@ export class Gateways {
         createdBy: user.id,
       });
       const broker = this.#o.publicUrl.replace(/\/$/, "");
-      return { ...view(row), token, command: `HANGAR_GATEWAY_TOKEN=<token> hangar gateway start --broker ${broker} --listen 0.0.0.0:8081` };
+      return { ...view(row), token, command: `ISLET_GATEWAY_TOKEN=<token> hangar gateway start --broker ${broker} --listen 0.0.0.0:8081` };
     }, () => owner);
   }
 

@@ -72,12 +72,12 @@ export function contractEnv(inputs: Inputs, imageEnv: Record<string, string | un
   const spec = inputs.spec;
   const setsTz = imageEnv.TZ !== undefined || [spec.containerEnv, spec.remoteEnv, spec.customizations?.hangar?.env].some((layer) => layer && Object.hasOwn(layer, "TZ"));
   return {
-    HANGAR_ENV_ID: inputs.envId,
+    ISLET_ENV_ID: inputs.envId,
     // A provider driven directly (no broker, no name) is told no name: the envId is the name then.
-    HANGAR_ENV_NAME: inputs.context?.name || inputs.envId,
-    HANGAR_OWNER: inputs.owner,
-    HANGAR_URL: inputs.context?.url ?? inputs.hangar?.url ?? "",
-    HANGAR_REGION: inputs.context?.region ?? "",
+    ISLET_ENV_NAME: inputs.context?.name || inputs.envId,
+    ISLET_OWNER: inputs.owner,
+    ISLET_URL: inputs.context?.url ?? inputs.hangar?.url ?? "",
+    ISLET_REGION: inputs.context?.region ?? "",
     ...(setsTz ? {} : { TZ: "UTC" }),
   };
 }
@@ -89,9 +89,9 @@ export function contractEnv(inputs: Inputs, imageEnv: Record<string, string | un
  */
 export function networkEnv(inputs: Inputs, paths: { network: string; identity: string }): Record<string, string> {
   return {
-    HANGAR_NETWORKS: (inputs.context?.networks ?? []).join(","),
-    HANGAR_PEERS: join(paths.network, "hosts"),
-    HANGAR_IDENTITY_TOKEN_FILE: join(paths.identity, "token"),
+    ISLET_NETWORKS: (inputs.context?.networks ?? []).join(","),
+    ISLET_PEERS: join(paths.network, "hosts"),
+    ISLET_IDENTITY_TOKEN_FILE: join(paths.identity, "token"),
   };
 }
 
@@ -111,10 +111,10 @@ export function baseEnv(inputs: Inputs, imageEnv: Record<string, string | undefi
 export function identityEnv(inputs: Inputs): Record<string, string> {
   const assertion = inputs.assertion;
   return {
-    HANGAR_ENV_ID: inputs.envId,
-    HANGAR_OWNER: inputs.owner,
-    ...(assertion ? { HANGAR_ASSERTION_ISSUER: assertion.issuer, HANGAR_ASSERTION_JWKS_URL: assertion.jwksUrl } : {}),
-    ...(assertion?.keys?.length ? { HANGAR_ASSERTION_KEYS: JSON.stringify(assertion.keys) } : {}),
+    ISLET_ENV_ID: inputs.envId,
+    ISLET_OWNER: inputs.owner,
+    ...(assertion ? { ISLET_ASSERTION_ISSUER: assertion.issuer, ISLET_ASSERTION_JWKS_URL: assertion.jwksUrl } : {}),
+    ...(assertion?.keys?.length ? { ISLET_ASSERTION_KEYS: JSON.stringify(assertion.keys) } : {}),
   };
 }
 
@@ -158,20 +158,20 @@ export PATH
 `
     : "";
   return `# Written by Hangar: CLIs bundled with Hangar${options.forge ? " and forge credentials" : ""}${options.env && Object.keys(options.env).length ? ", package sources and trusted CAs" : ""}.
-export HANGAR_HOME=${shellQuote(paths.home)}
+export ISLET_HOME=${shellQuote(paths.home)}
 ${path}${options.forge ? `export GH_CONFIG_DIR=${shellQuote(forge.gh)}
 export GLAB_CONFIG_DIR=${shellQuote(forge.glab)}
-export HANGAR_ACCESS_FILE=${shellQuote(paths.access)}
+export ISLET_ACCESS_FILE=${shellQuote(paths.access)}
 ` : ""}${Object.entries(options.env ?? {})
     .filter(([key]) => SHELL_NAME.test(key))
     .map(([key, value]) => `export ${key}=${shellQuote(value)}\n`)
-    .join("")}${options.env?.HANGAR_ENV_NAME === undefined ? "" : renamedScript(paths)}`;
+    .join("")}${options.env?.ISLET_ENV_NAME === undefined ? "" : renamedScript(paths)}`;
 }
 
 /** A rename the broker pushed into the running environment (the control runtime writes it) wins over the name it started with. */
 const renamedScript = (paths: BundlePaths) => {
   const file = shellQuote(join(paths.control, "name"));
-  return `if [ -r ${file} ]; then HANGAR_ENV_NAME=$(cat ${file}); export HANGAR_ENV_NAME; fi\n`;
+  return `if [ -r ${file} ]; then ISLET_ENV_NAME=$(cat ${file}); export ISLET_ENV_NAME; fi\n`;
 };
 
 const INCLUDE_MARK = "# hangar: the environment's variables for login shells";
@@ -264,11 +264,11 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
       if (existsSync(paths.control)) chownSync(paths.control, user.uid, user.gid);
       for (const dir of [paths.network, paths.identity]) if (existsSync(dir)) chownSync(dir, user.uid, user.gid);
       // The control runtime (as the user) keeps its network peers' names in /etc/hosts; without root it cannot, and
-      // they are in HANGAR_PEERS only (next.md section 19). Only the file, rewritten in place: it is often a bind mount.
+      // they are in ISLET_PEERS only (next.md section 19). Only the file, rewritten in place: it is often a bind mount.
       try {
         if (existsSync("/etc/hosts")) chownSync("/etc/hosts", user.uid, user.gid);
       } catch (error) {
-        log(`could not let ${user.name} write /etc/hosts, so network peers' names are in HANGAR_PEERS only: ${(error as NodeJS.ErrnoException).code ?? "error"}`);
+        log(`could not let ${user.name} write /etc/hosts, so network peers' names are in ISLET_PEERS only: ${(error as NodeJS.ErrnoException).code ?? "error"}`);
       }
       chownSync(paths.secrets, user.uid, user.gid);
       for (const name of Object.keys(inputs.secrets)) chownSync(join(paths.secrets, name), user.uid, user.gid);
@@ -305,11 +305,11 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   });
   // The core's bin (hangar package) always, after gh and glab.
   const dirs = componentDirs(components, [...(tools ? [paths.toolsBin] : []), join(paths.home, "bin")]);
-  let env: Record<string, string> = { ...base, PATH: componentPath(base.PATH, paths.home, dirs), HANGAR_HOME: paths.home };
+  let env: Record<string, string> = { ...base, PATH: componentPath(base.PATH, paths.home, dirs), ISLET_HOME: paths.home };
   const t3 = components.find((choice) => choice.name === "t3" && choice.path);
-  if (t3?.path) env.HANGAR_T3 = t3.path;
+  if (t3?.path) env.ISLET_T3 = t3.path;
   const codeServer = components.find((choice) => choice.name === "code-server" && choice.path);
-  if (codeServer?.path) env.HANGAR_CODE_SERVER = codeServer.path;
+  if (codeServer?.path) env.ISLET_CODE_SERVER = codeServer.path;
   const cwd = workspace;
 
   const pkg = pkgPaths(join(paths.run, "pkg"));
@@ -375,7 +375,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     // For hangar zone: the agent manages this environment's zones with the environment's own credential.
     writeFileSync(paths.access, `${JSON.stringify(inputs.hangar)}\n`, { mode: 0o600 });
     if (isRoot) chownSync(paths.access, user.uid, user.gid);
-    env.HANGAR_ACCESS_FILE = paths.access;
+    env.ISLET_ACCESS_FILE = paths.access;
   }
 
   await step("clone", async (log, logPath) => {
@@ -449,7 +449,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
       spec,
       secrets: inputs.secrets,
       instructions: text ? `${INSTRUCTIONS_TITLE}\n\n${fillPlaceholders(text, values)}` : undefined,
-      ...(packages.config ? { extraMcp: { artifactory: { type: "stdio" as const, command: join(paths.home, "bin", "hangar"), args: ["package", "mcp"], env: { HANGAR_PKG_DIR: pkg.dir } } } } : {}),
+      ...(packages.config ? { extraMcp: { artifactory: { type: "stdio" as const, command: join(paths.home, "bin", "hangar"), args: ["package", "mcp"], env: { ISLET_PKG_DIR: pkg.dir } } } } : {}),
       home: user.home,
       owner: user,
       bundleHome: paths.home,

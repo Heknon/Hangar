@@ -220,7 +220,7 @@ const noCredentials: CredentialSource = () => {
 
 export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOptions): Provider & { reap(): Promise<number>; settled(): Promise<void>; api: AwsApi } {
   const config: AwsConfig = parseConfig(configInput);
-  if (!options.tagKey || !options.tagKey.length) throw new HangarError("invalid_spec", "the AWS provider needs a tag key (HANGAR_AWS_TAG_KEY) to key its owner tags", { path: "tagKey" });
+  if (!options.tagKey || !options.tagKey.length) throw new HangarError("invalid_spec", "the AWS provider needs a tag key (ISLET_AWS_TAG_KEY) to key its owner tags", { path: "tagKey" });
   const tagKey = options.tagKey;
   const name = options.name ?? "aws";
   const logger = options.logger ?? createLogger({ service: `hangar-provider-${name}` });

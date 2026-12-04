@@ -12,7 +12,7 @@ import { join } from "node:path";
 describe("a self-hosted broker", () => {
   it("works fully offline: no billing loaded, every feature allowed, nothing leaves the machine", () => {
     const env = { ...process.env };
-    delete env.HANGAR_MODE;
+    delete env.ISLET_MODE;
     const child = spawnSync(process.execPath, [join(import.meta.dir, "offline-fixture.ts")], { encoding: "utf8", timeout: 90_000, env });
     expect(child.status, child.stderr).toBe(0);
     const results = JSON.parse(child.stdout.trim().split("\n").at(-1)!);

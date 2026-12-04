@@ -71,19 +71,19 @@ and refuses the environment verbs (it builds zones, not environments).
 ## Credentials
 
 Return `{ kind: "env", env, files, message }`. In the environment, `hangar zone connect <zone>` writes each
-file under the zone's directory (`~/.hangar/zones/<zone>/` by default, owner-only), writes `env.sh` with the
+file under the zone's directory (`~/.islet/zones/<zone>/` by default, owner-only), writes `env.sh` with the
 variables, and prints how to use them. `${dir}` in a file or a value is that directory, so a file can
 point at another:
 
 ```ts
 return {
   kind: "env",
-  env: { HANGAR_SSH_CONFIG: "${dir}/ssh_config", HANGAR_VMS: "vm0 vm1" },
+  env: { ISLET_SSH_CONFIG: "${dir}/ssh_config", ISLET_VMS: "vm0 vm1" },
   files: [
     { path: "keys/vm0", content: privateKey, mode: 0o600 },
     { path: "ssh_config", content: "Host vm0\n  HostName 10.20.0.10\n  IdentityFile ${dir}/keys/vm0\n" },
   ],
-  message: 'ssh -F "$HANGAR_SSH_CONFIG" vm0',
+  message: 'ssh -F "$ISLET_SSH_CONFIG" vm0',
   expiresAt: lease.expiresAt,
 };
 ```
@@ -126,7 +126,7 @@ Add it to `broker.yaml` as a CLI or an HTTP service:
 zoneProviders:
   sahara:
     cli: [node, /opt/hangar-zone-sahara/bin.js]     # its bin calls runCli(plugin) from @islet/provider-kit
-    env: { SAHARA_URL: https://sahara.internal, SAHARA_TOKEN_FILE: /etc/hangar/sahara-token }
+    env: { SAHARA_URL: https://sahara.internal, SAHARA_TOKEN_FILE: /etc/islet/sahara-token }
   # or: sahara: { http: https://hangar-sahara.internal, token: ... }   # serveProvider(plugin, port)
 ```
 

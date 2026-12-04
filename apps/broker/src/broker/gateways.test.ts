@@ -105,7 +105,7 @@ describe("gateways people run", () => {
     // Registered at the address it will listen on: start it first on a port of its own choosing.
     const placeholder = (await t.alice<GatewayCreated>("POST", "/v1/gateways", { url: "http://127.0.0.1:9" })).body;
     expect(placeholder.token).toStartWith("hgw_");
-    expect(placeholder.command).toBe("HANGAR_GATEWAY_TOKEN=<token> hangar gateway start --broker https://hangar.test --listen 0.0.0.0:8081");
+    expect(placeholder.command).toBe("ISLET_GATEWAY_TOKEN=<token> hangar gateway start --broker https://hangar.test --listen 0.0.0.0:8081");
     const gateway = await registered(t, placeholder.token);
     const real = (await t.alice<GatewayCreated>("POST", "/v1/gateways", { url: gateway.url })).body;
 

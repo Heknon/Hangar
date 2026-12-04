@@ -5,7 +5,7 @@
 #                                       <dst>/.image). A bundle image is per platform, so its core carries
 #                                       one program: nothing here asks uname, which lies under emulation.
 set -f
-home=${HANGAR_HOME:-/opt/hangar}
+home=${ISLET_HOME:-/opt/hangar}
 
 vge() {
   a=${1%%[-+]*} b=${2%%[-+]*}
@@ -40,7 +40,7 @@ lookup() {
 
 search_path() {
   login=$(sh -lc 'printf "\nHANGAR_PATH=%s\n" "$PATH"' < /dev/null 2> /dev/null | while IFS= read -r line; do
-    case $line in HANGAR_PATH=*) printf '%s' "${line#HANGAR_PATH=}" ;; esac
+    case $line in ISLET_PATH=*) printf '%s' "${line#ISLET_PATH=}" ;; esac
   done)
   found= IFS=:
   for dir in $PATH $login; do

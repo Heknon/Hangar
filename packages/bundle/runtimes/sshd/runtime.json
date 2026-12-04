@@ -4,6 +4,6 @@
   "description": "The image's OpenSSH server, for hangar ssh and editors' Remote-SSH.",
   "kind": "ssh",
   "port": 2222,
-  "start": { "command": ["/bin/sh", "${HANGAR_HOME}/runtimes/sshd/start.sh"], "root": true },
+  "start": { "command": ["/bin/sh", "${ISLET_HOME}/runtimes/sshd/start.sh"], "root": true },
   "health": { "tcp": true }
 }

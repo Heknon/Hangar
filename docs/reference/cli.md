@@ -867,12 +867,12 @@ Remove your overrides. Environments that exist keep what they got.
 
 ### hangar init
 
-Write .hangar/devcontainer.json for this repository.
+Write .islet/devcontainer.json for this repository.
 
 ```text
 usage: hangar init [--image <image>] [--user <name>] [-y]
 
-Write .hangar/devcontainer.json for the repository you are in, asking a few
+Write .islet/devcontainer.json for the repository you are in, asking a few
 questions. hangar new --repo then uses it, as does every environment made
 for this repository once you commit it.
 
@@ -1209,7 +1209,7 @@ directory. It signs this CLI in as you, so hangar new works at once.
   --port <n>        --local: the API's port (default 7080; the gateway's is
                     the next one)
   --data <dir>      --local: where its data lives (default
-                    ~/.local/share/hangar/local)
+                    ~/.local/share/islet/local)
   --bundle <b>      --local: the environment bundle, a directory or an image
                     (default: this checkout's packages/bundle/dist, else the
                     published bundle image)
@@ -1227,7 +1227,7 @@ Run a gateway on its own: it checks the broker's tokens and carries traffic
 to environments. With --config it is the operator's: the file needs
 publicUrl, gatewaySecret and a gateway section; a broker.yaml works too.
 With --broker it is one you registered (the console's Gateways page): its
-token is read from HANGAR_GATEWAY_TOKEN, and it serves only the
+token is read from ISLET_GATEWAY_TOKEN, and it serves only the
 environments of the providers you attach it to.
 
 Options:
@@ -1395,7 +1395,7 @@ Credentials and variables to reach a zone. Part of `hangar zone`: places to depl
 usage: hangar zone connect <zone> [--out <dir>]
 
 How to reach the zone: writes its kubeconfig, keys or other files under
---out (default ~/.hangar/zones/<zone>) and prints the variables to export.
+--out (default ~/.islet/zones/<zone>) and prints the variables to export.
 They can read, follow logs, exec and port-forward, not write. They expire:
 run it again for fresh ones.
 
@@ -1570,7 +1570,7 @@ Peer names and addresses in this environment's networks. Part of `hangar network
 usage: hangar network hosts [--json]
 
 The names and addresses of this environment's network peers, as /etc/hosts
-lines (also in the file HANGAR_PEERS names). Where the environment cannot
+lines (also in the file ISLET_PEERS names). Where the environment cannot
 write /etc/hosts (a restricted platform), resolve names from here.
 ```
 
@@ -1589,7 +1589,7 @@ rename; its env_name claim is the environment's name now.
   --audience <aud>   the audience the cloud expects (sts.amazonaws.com, a GCP
                      workload identity provider, api://AzureADTokenExchange);
                      default hangar, whose token is also kept fresh in the
-                     file HANGAR_IDENTITY_TOKEN_FILE names
+                     file ISLET_IDENTITY_TOKEN_FILE names
   --json             the token, its audience and when it expires
 ```
 
