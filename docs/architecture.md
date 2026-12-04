@@ -1742,8 +1742,11 @@ while that process lives), and that the bundle is usable: `--bundle` (a director
 checkout's `packages/bundle/dist`, else the published image, which must be present or pullable; it prints
 which one it uses. A failure while starting closes what started and exits non-zero. The data directory is
 0700 under umask 077, and what PGlite writes is made owner-only (its file system writes 0666). The local
-instance's token and gateway secret are generated once into `local.json`; the default template is plain
-Debian with user `dev`. The CLI's instance is `local` for the default port and data directory, `local-<port>`
+instance's token and gateway secret are generated once into `local.json`; the default template is
+Debian with git, curl and ssh (`buildpack-deps:bookworm-scm`) with user `dev`, so `hangar new --repo` can
+clone. Its policy allows everything, as with no policy file, and turns snapshots on, kept in
+`<data>/snapshots`, so fork and resuming a deleted environment work. `HANGAR_DOCKER_NAME_PREFIX` replaces the
+containers' `hangar-local` prefix, for a second local server on one Docker. The CLI's instance is `local` for the default port and data directory, `local-<port>`
 otherwise, and the banner says when the current instance changed. The provider child gets an allowlist of
 the shell's environment (PATH, HOME, the Docker and OTLP variables; `inheritEnv: false` in its provider
 config), never its tokens or cloud keys. Only the `open` network profile is mapped, to Docker's bridge:

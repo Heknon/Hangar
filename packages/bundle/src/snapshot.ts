@@ -227,7 +227,7 @@ export async function takeSnapshot(ctx: SnapshotContext): Promise<{ archive: Buf
     declared.push({ path, present });
     if (present) collect(source, archivePath(path), budget, entries);
   }
-  mkdirSync(ctx.scratch, { recursive: true, mode: 0o700 });
+  scratchDir(ctx.scratch, ctx.owner);
   let wip: Awaited<ReturnType<typeof captureWip>>;
   if (ctx.git) {
     const scratch = mkdtempSync(join(ctx.scratch, "git-"));
@@ -254,6 +254,15 @@ export async function takeSnapshot(ctx: SnapshotContext): Promise<{ archive: Buf
   return { archive: gzipSync(writeTar([{ name: SNAPSHOT_MANIFEST, type: "file", mode: 0o644, mtime: Date.now(), body: manifestBody }, ...entries])), manifest };
 }
 
+/**
+ * The scratch directory, private to the environment's user: git runs as that user and writes its temporary index
+ * below it, which it cannot do through a directory only root may enter.
+ */
+function scratchDir(path: string, owner: { uid: number; gid: number } | undefined): void {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  if (owner) chownSync(path, owner.uid, owner.gid);
+}
+
 function chownTree(path: string, uid: number, gid: number): void {
   const stat = lstatSync(path);
   if (stat.isSymbolicLink()) return;
@@ -273,7 +282,7 @@ export interface ApplyOptions {
 
 /** Restore a snapshot onto a fresh disk. Returns what was restored, for the log. */
 export async function applySnapshot(archive: Buffer, options: ApplyOptions): Promise<{ paths: string[]; wip: boolean }> {
-  mkdirSync(options.scratch, { recursive: true, mode: 0o700 });
+  scratchDir(options.scratch, options.owner);
   const dir = mkdtempSync(join(options.scratch, "restore-"));
   try {
     extractTar(archive, dir);

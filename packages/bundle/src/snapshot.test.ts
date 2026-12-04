@@ -150,6 +150,32 @@ describe("take and apply", () => {
     expect(git(clone, "for-each-ref", "refs/hangar")).toBe("");
   });
 
+  it.skipIf(process.getuid?.() !== 0)("as root, takes uncommitted work with git run as the environment's user", async () => {
+    // As in an environment: the agent is root, the home and the repository are the user's, git runs as the user.
+    const user = { uid: 65534, gid: 65534 };
+    const home = temp("owned");
+    execFileSync("chmod", ["755", home]);
+    const work = join(home, "work");
+    mkdirSync(work);
+    git(work, "init", "-q");
+    writeFileSync(join(work, "a.txt"), "a\n");
+    git(work, "add", "a.txt");
+    git(work, "commit", "-q", "-m", "a");
+    writeFileSync(join(work, "wip.txt"), "not committed\n");
+    mkdirSync(join(home, ".local", "state", "hangar"), { recursive: true });
+    execFileSync("chown", ["-R", `${user.uid}:${user.gid}`, work, join(home, ".local")]);
+    const { manifest } = await takeSnapshot({
+      envId: "env-owned",
+      home,
+      paths: [],
+      maxSize: "10mb",
+      git: { dir: work, env, ...user },
+      scratch: join(home, ".local", "state", "hangar", "snapshots"),
+      owner: user,
+    });
+    expect(manifest.git).toMatchObject({ wip: true });
+  });
+
   it("skips paths no longer declared, and refuses snapshots over maxSize", async () => {
     const home = temp("limits");
     mkdirSync(join(home, ".t3"));

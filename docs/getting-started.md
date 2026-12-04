@@ -43,7 +43,9 @@ Leave it running and open a second terminal.
 hangar new my-app --repo https://github.com/Heknon/Hangar
 ```
 
-Hangar resolves the spec (the operator's defaults, a template, the repository's own `devcontainer.json` if it has one, and your options), checks it against policy, prints what it is estimated to cost an hour, and waits until the environment is ready. Without `--repo` you get an empty workspace.
+Hangar resolves the spec (the operator's defaults, a template, the repository's own `devcontainer.json` if it has one, and your options), checks it against policy, and waits until the environment is ready. Without `--repo` you get an empty workspace.
+
+On AWS and Hetzner, `hangar new` also prints what the environment is estimated to cost an hour. Docker, Kubernetes and SSH have no price list, so they print one only when the operator's policy has a rate card for them; the local server has none. [Pricing](pricing.md#cost-estimates) explains where estimates come from.
 
 Run a command in it, or open a shell:
 
@@ -76,7 +78,7 @@ hangar resume my-app
 hangar fork my-app my-app-try
 ```
 
-A pause keeps the disk and stops the compute; `hangar status my-app` shows the pause levels the provider offers. A fork is a new environment with the same files and agent history, to try something without touching the original.
+A pause keeps the disk and stops the compute; `hangar status my-app` shows the pause levels the provider offers. A fork is a new environment from the same repository, with its uncommitted changes and the agents' history, to try something without touching the original. The local server keeps these snapshots in its data directory.
 
 ## Delete it
 
@@ -84,7 +86,14 @@ A pause keeps the disk and stops the compute; `hangar status my-app` shows the p
 hangar delete my-app-try
 ```
 
-Hangar shows what goes and asks you to type the name. Automatic snapshots stay for a while, so `hangar resume` can bring a deleted environment back; `hangar list --all` shows the ones it can.
+Hangar shows what goes and asks you to type the name. In a script, or anywhere it cannot ask, add `--yes`.
+
+Snapshots stay for a while after a delete. `hangar list --all` shows the deleted environments a snapshot can bring back, and `hangar resume` brings one back:
+
+```sh
+hangar list --all
+hangar resume my-app-try
+```
 
 ## Add a provider of your own
 
