@@ -201,7 +201,9 @@ await b.create(alice, { requestId: "seed-plain", template: "default" });
 // Control alone: nothing to connect to, reached with hangar shell.
 await b.create(alice, { requestId: "seed-bare", name: "shell-only", template: "default", runtimes: ["control"] });
 // VS Code in the browser, beside the agent CLIs.
-await b.create(alice, { requestId: "seed-code", name: "vscode-box", template: "default", runtimes: ["code-server", "agents"] });
+// code-server only when the bundle built here has it (an offline build leaves it out).
+const codeServer = b.runtimes.some((r) => r.name === "code-server");
+await b.create(alice, { requestId: "seed-code", name: "vscode-box", template: "default", runtimes: codeServer ? ["code-server", "agents"] : ["agents"] });
 // Named snapshots on checkout-cache: a disk one (the provider's), and a light one as the bundle would upload it.
 await b.saveSnapshot(alice, perf.envId, { name: "before-cache", kind: "disk" });
 {
