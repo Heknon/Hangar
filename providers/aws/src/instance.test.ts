@@ -15,6 +15,13 @@ import { DOCKER, userData } from "./scripts.ts";
 const dockerOk = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
 if (!dockerOk) console.warn("skipping the instance's metadata-service block test: `docker info` failed (no docker daemon)");
 
+/**
+ * A container's request the rules stopped: refused on the host's network, or, through slirp4netns and pasta (which
+ * accept the connection inside the container and then get the rejection on the host), wget's timeout. Anything else
+ * (a podman error, DNS) is not the block at work.
+ */
+const BLOCKED = /^blocked \(wget: (download timed out|can't connect to remote host \(.+\): Connection refused)\)$/;
+
 const UBUNTU = "mirror.gcr.io/library/ubuntu:24.04";
 const ALPINE = "mirror.gcr.io/library/alpine:3.20";
 
@@ -63,12 +70,18 @@ mount --make-rshared /
 mkdir -p /run/user/$uid && chown hangar:hangar /run/user/$uid && chmod 700 /run/user/$uid
 cp /work/hangar-docker /usr/local/bin/hangar-docker && chmod 755 /usr/local/bin/hangar-docker
 hangar-docker load -q -i /work/alpine.tar >/dev/null
-fetch() { hangar-docker run --rm ${ALPINE} sh -c "wget -q -T 3 -O /dev/null '$1' && echo reached || echo blocked" 2>&1 | tail -1; }
+# One verdict per check: "reached", or "blocked (<wget's reason>)". wget's own message is caught inside the container:
+# podman forwards a container's stdout and stderr on separate streams, so a message left on stderr can arrive after
+# the verdict, and under load it did ("container v4: wget: download timed out"). Through slirp4netns or pasta a
+# rejected connection is accepted inside the container and then hangs, so "blocked" there is wget's own -T timeout.
+WGET='out=$(wget -q -T 5 -O /dev/null "$0" 2>&1) && echo reached || echo "blocked ($out)"'
+verdict() { out=$("$@" 2>&1); v=$(printf '%s\\n' "$out" | grep -E '^(reached|blocked)' | tail -1); if [ -n "$v" ]; then echo "$v"; else echo "error: $(printf '%s\\n' "$out" | tail -1)"; fi; }
+fetch() { verdict hangar-docker run --rm ${ALPINE} sh -c "$WGET" "$1"; }
 echo "container v4: $(fetch http://169.254.169.254/)"
 [ -z "$V6" ] || echo "container v6: $(fetch 'http://[fd00:ec2::254]/')"
 echo "container elsewhere: $(fetch http://169.254.10.10/)"
 # The ways out a rootless container has: another user inside (a subordinate uid), the host's network, either networking.
-fetchx() { opts="$1"; shift; hangar-docker run --rm $opts ${ALPINE} sh -c "wget -q -T 3 -O /dev/null '$1' && echo reached || echo blocked" 2>&1 | tail -1; }
+fetchx() { opts="$1"; shift; verdict hangar-docker run --rm $opts ${ALPINE} sh -c "$WGET" "$1"; }
 echo "as user 1000: $(fetchx '--user 1000' http://169.254.169.254/)"
 echo "slirp4netns: $(fetchx '--network slirp4netns' http://169.254.169.254/)"
 echo "pasta: $(fetchx '--network pasta' http://169.254.169.254/)"
@@ -117,10 +130,10 @@ describe.skipIf(!dockerOk)("the instance keeps environments off the metadata ser
     expect(line("root v4")).toBe("reached");
     expect(line("hangar v4")).toMatch(/^blocked /);
     expect(line("hangar elsewhere")).toBe("reached");
-    expect(line("container v4")).toBe("blocked");
+    expect(line("container v4")).toMatch(BLOCKED);
     expect(line("container elsewhere")).toBe("reached");
     // A subordinate uid and the host's network do not get around it (review round 3: the subuid range).
-    for (const way of ["as user 1000", "slirp4netns", "pasta", "host network", "host network as user 1000"]) expect([way, line(way)]).toEqual([way, "blocked"]);
+    for (const way of ["as user 1000", "slirp4netns", "pasta", "host network", "host network as user 1000"]) expect([way, line(way)]).toEqual([way, expect.stringMatching(BLOCKED)]);
     expect(line("host network as user 1000, elsewhere")).toBe("reached");
     expect(line("subuid range")).toMatch(/^skuid \{ \d+, \d+-\d+ \}$/);
     expect(line("host network as user 1000 without the rules")).toBe("reached");
@@ -129,7 +142,7 @@ describe.skipIf(!dockerOk)("the instance keeps environments off the metadata ser
     if (line("v6") === undefined) {
       expect(line("root v6")).toBe("reached");
       expect(line("hangar v6")).toMatch(/^blocked /);
-      expect(line("container v6")).toBe("blocked");
+      expect(line("container v6")).toMatch(BLOCKED);
     }
   }, 600_000);
 });
