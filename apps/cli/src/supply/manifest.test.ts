@@ -36,7 +36,7 @@ describe("release manifest", () => {
 
   it("accepts pinned artifacts of every kind", () => {
     const parsed = parseManifest(
-      manifest(`  - { name: hangar/bundle, kind: image, ref: "reg.example/hangar/bundle:0.1.0", digest: "${digest}" }
+      manifest(`  - { name: islet/bundle, kind: image, ref: "reg.example/islet/bundle:0.1.0", digest: "${digest}" }
   - { name: skills/conventions, kind: oci-artifact, ref: "oci://reg.example/skills/conventions@${digest}", digest: "${digest}" }
   - { name: is-number, kind: npm, ref: "is-number@7.0.0", digest: "${digest}" }
   - { name: "@scope/pkg", kind: npm, ref: "@scope/pkg@1.2.3-rc.1", digest: "${digest}" }

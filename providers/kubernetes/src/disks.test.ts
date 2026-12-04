@@ -47,7 +47,7 @@ beforeAll(async () => {
     if (path.startsWith(VS_API) && !cluster.snapshotApi) return { status: 404, body: { message: "the server could not find the requested resource" } };
     if (method === "GET" && path === VS_API) return { status: 200, body: { kind: "APIResourceList", groupVersion: "snapshot.storage.k8s.io/v1" } };
     if (method === "GET" && (path === VSC || path === SC)) return { status: 200, body: { items: fake.list(path) } };
-    if (method === "POST" && cluster.forbidPost.has(path)) return { status: 403, body: { message: `volumesnapshots.snapshot.storage.k8s.io is forbidden: User "system:serviceaccount:${NS}:hangar" cannot create resource "volumesnapshots"` } };
+    if (method === "POST" && cluster.forbidPost.has(path)) return { status: 403, body: { message: `volumesnapshots.snapshot.storage.k8s.io is forbidden: User "system:serviceaccount:${NS}:islet" cannot create resource "volumesnapshots"` } };
     return undefined;
   });
   // The cluster's controllers: claims of an immediate CSI class bind, and their snapshots become ready.

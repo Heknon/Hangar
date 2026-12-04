@@ -68,7 +68,7 @@ const SUPPORTED: string[] = [...REQUIRED_FIELDS];
 const SLOW_MS = 20_000;
 /**
  * The envIds it takes: its own, and the ssh provider's `env-<host>-<id>` (a move from ssh keeps one), up to 48
- * characters, so `hangar-<envId>-cleanup` stays within a label's 63.
+ * characters, so `islet-<envId>-cleanup` stays within a label's 63.
  */
 const ENV_IDS = { hosted: true, maxLength: 48 } as const;
 /** Diagnostics are a handful of API calls; reuse them across the console's once-a-second polls. */
@@ -512,12 +512,12 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       return { state: (await status(envId)).state };
     },
 
-    async create({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, secrets, assertion, git, hangar, telemetry, context, source }) {
+    async create({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, secrets, assertion, git, islet, telemetry, context, source }) {
       for (const field of OPTIONAL_FIELDS) {
         if (spec[field] !== undefined) throw new IsletError("unsupported_field", `the kubernetes provider does not support ${field}`, { path: field });
       }
       const requested = spec as ResolvedSpec;
-      if (!requested.customizations?.hangar) throw new IsletError("invalid_spec", "create needs a resolved spec with customizations.hangar");
+      if (!requested.customizations?.islet) throw new IsletError("invalid_spec", "create needs a resolved spec with customizations.islet");
       refuseUnmet(requested, capabilities());
       const placement = placementFor(requested, capabilities());
       // The pod ships only the components of the runtimes this request names, and is held (a node selector)
@@ -526,7 +526,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
         ...requested,
         customizations: {
           ...requested.customizations,
-          hangar: { ...requested.customizations.hangar, runtimes: runtimes.map((r) => r.name), ...(placement.arch ? { arch: placement.arch } : {}) },
+          islet: { ...requested.customizations.islet, runtimes: runtimes.map((r) => r.name), ...(placement.arch ? { arch: placement.arch } : {}) },
         },
       };
       if (reuse !== undefined && !envIdAdoptable(ENV_IDS, reuse)) throw new IsletError("invalid_spec", `envId ${reuse} is not one this provider gives`, { path: "envId" });
@@ -554,12 +554,12 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       const childLabels = envLabels(envId, owner);
       const trace = inputsTelemetry(telemetry);
       const about = inputsContext(context, placement);
-      const inputs: InputsFile = { envId, owner, spec: resolved, runtimes, secrets, ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}), ...(trace ? { telemetry: trace } : {}), ...(about ? { context: about } : {}) };
+      const inputs: InputsFile = { envId, owner, spec: resolved, runtimes, secrets, ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(islet ? { islet } : {}), ...(trace ? { telemetry: trace } : {}), ...(about ? { context: about } : {}) };
 
       // The policy comes first: a claimed warm pod leaves its pool's policy the moment it is relabelled.
       await createOrKeep(paths.networkPolicies(ns), networkPolicy(envId, resolved, config, { labels: childLabels }));
 
-      const template = resolved.customizations.hangar.template;
+      const template = resolved.customizations.islet.template;
       const pool = template === undefined ? undefined : config.warmPools[template];
       const shape = shapeHash(resolved, config);
       // Warm pods bring a disk of their own: a template on a shared volume always starts cold.
@@ -594,12 +594,12 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       return { envId, state: "pending" };
     },
 
-    async resume({ envId, secrets, assertion, git, hangar, telemetry, context }) {
+    async resume({ envId, secrets, assertion, git, islet, telemetry, context }) {
       const env = await mustFind(envId);
       const about = context ? inputsContext(context, placementOf(env).placement) : undefined;
       const inputs = JSON.parse(Buffer.from(env.anchor.data?.["inputs.json"] ?? "", "base64").toString("utf8") || "{}") as InputsFile;
       // A context keeps each field this resume does not give (a rename changes only the name).
-      const fresh = { ...(secrets ? { secrets } : {}), ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(hangar ? { hangar } : {}), ...(about ? { context: { ...inputs.context, ...about } } : {}) };
+      const fresh = { ...(secrets ? { secrets } : {}), ...(assertion ? { assertion } : {}), ...(git ? { git } : {}), ...(islet ? { islet } : {}), ...(about ? { context: { ...inputs.context, ...about } } : {}) };
       const path = `${paths.secrets(ns)}/${inputsSecretName(envId)}`;
       // This start's trace replaces the create's; none at all when this call has none.
       const trace = inputsTelemetry(telemetry);
@@ -615,7 +615,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
         const owner = identity(env).owner;
         const prefix = env.anchor.metadata.annotations?.[ANNOTATION.diskPrefix];
         const spec = specOf(env);
-        if (env.disk && prefix && spec.customizations.hangar.volume?.access === "exclusive") await assertVolumeFree(env.disk, envId);
+        if (env.disk && prefix && spec.customizations.islet.volume?.access === "exclusive") await assertVolumeFree(env.disk, envId);
         await annotate(envId, { [ANNOTATION.pod]: objectName(envId), [ANNOTATION.desired]: "running", [ANNOTATION.delivery]: null, [ANNOTATION.podError]: null });
         await createEnvPod(envId, owner, spec, env.disk ? { claimName: env.disk, ...(prefix ? { subPathPrefix: prefix } : {}) } : undefined);
       }
@@ -638,7 +638,7 @@ export function kubernetesProvider(options: KubernetesProviderOptions): Provider
       // A shared volume is never the environment's to delete: only its directory goes, unless the disk is kept.
       const kept = keepDisk && !sharedDisk ? env?.disk : undefined;
       if (kept) {
-        // Kept disks leave the environment: no env-id label, so nothing sweeps them, but still marked as Hangar's.
+        // Kept disks leave the environment: no env-id label, so nothing sweeps them, but still marked as Islet's.
         await kube.request("PATCH", `${paths.pvcs(ns)}/${kept}`, { metadata: { labels: { [LABEL.envId]: null, "islet.dev/kept-from": envId } } }, MERGE).catch((error: unknown) => {
           if (!(error instanceof IsletError && error.code === "not_found")) throw error;
         });

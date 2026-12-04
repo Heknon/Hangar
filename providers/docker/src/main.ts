@@ -2,7 +2,7 @@ import { runCli, serveProvider } from "@islet/provider-kit";
 import { createLogger } from "@islet/telemetry";
 import { configFromArgs, dockerProvider } from "./index.ts";
 
-/** `hangar provider serve docker [options] <verb>`: one verb over the CLI transport, or `--serve <port>` for HTTP. */
+/** `islet provider serve docker [options] <verb>`: one verb over the CLI transport, or `--serve <port>` for HTTP. */
 export async function main(argv: string[]): Promise<void> {
   const { config, positionals, serve } = configFromArgs(argv);
   const provider = dockerProvider(config);

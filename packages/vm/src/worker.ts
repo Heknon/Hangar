@@ -10,10 +10,10 @@ import { join } from "node:path";
  */
 export const LASTING = new Set(["create", "resume", "pause", "delete"]);
 
-/** Where the CLI's workers log: the user's own state directory ($XDG_STATE_HOME/hangar, else ~/.local/state/islet). */
+/** Where the CLI's workers log: the user's own state directory ($XDG_STATE_HOME/islet, else ~/.local/state/islet). */
 export function workerLogPath(env: NodeJS.ProcessEnv, file: string): string {
   const base = env.XDG_STATE_HOME || join(env.HOME || homedir(), ".local", "state");
-  return join(base, "hangar", file);
+  return join(base, "islet", file);
 }
 
 /**
@@ -70,7 +70,7 @@ export function writePrivateFile(path: string, content: string): void {
   }
 }
 
-/** The default private state directory of a provider: under the user's own state directory ($XDG_STATE_HOME/hangar). */
+/** The default private state directory of a provider: under the user's own state directory ($XDG_STATE_HOME/islet). */
 export const stateDirPath = (env: NodeJS.ProcessEnv, name: string): string => workerLogPath(env, name);
 
 /**

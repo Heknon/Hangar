@@ -19,10 +19,10 @@ export const Inputs = z
     assertion: z.object({ issuer: z.string().min(1), jwksUrl: z.url(), keys: z.array(z.record(z.string(), z.unknown())).max(8).optional() }).optional(),
     /** Where the credential agent fetches the owner's forge tokens, with this environment's own credential. */
     /** `restore`: it starts from a snapshot, which its restore step waits for (a bounded time). */
-    hangar: z.object({ url: z.url(), token: z.string().min(1), restore: z.boolean().optional() }).optional(),
+    islet: z.object({ url: z.url(), token: z.string().min(1), restore: z.boolean().optional() }).optional(),
     /** The trace this bootstrap continues, and where to send its spans; absent, bootstrap exports nothing. */
     telemetry: EnvironmentTelemetry.optional(),
-    /** What the environment is told about itself: its name, the Hangar URL, the region its provider picked. */
+    /** What the environment is told about itself: its name, the Islet URL, the region its provider picked. */
     context: z.object({ name: z.string().optional(), url: z.string().optional(), region: z.string().optional(), networks: z.array(z.string()).optional() }).optional(),
   })
   .superRefine((inputs, ctx) => {
@@ -42,10 +42,10 @@ export function parseInputs(text: string): Inputs {
  * it runs as, the repository (its URL, every path segment, its name) and the ref checked out.
  */
 export function personalNames(inputs: Inputs): string[] {
-  const spec = inputs.spec as { remoteUser?: string; workspaceFolder?: string; customizations?: { hangar?: { repo?: { url?: string; ref?: string }; template?: string } } };
-  const repo = spec.customizations?.hangar?.repo;
+  const spec = inputs.spec as { remoteUser?: string; workspaceFolder?: string; customizations?: { islet?: { repo?: { url?: string; ref?: string }; template?: string } } };
+  const repo = spec.customizations?.islet?.repo;
   // A user's or the catalog's template (owner/name); an operator's shared one (a bare name) is not a person's.
-  const template = spec.customizations?.hangar?.template;
+  const template = spec.customizations?.islet?.template;
   const names = [inputs.owner, inputs.context?.name, spec.remoteUser, repo?.ref, ...(repo?.ref ? repo.ref.split("/") : []), ...(template?.includes("/") ? [template, ...template.split("/")] : [])];
   if (repo?.url) {
     names.push(repo.url);

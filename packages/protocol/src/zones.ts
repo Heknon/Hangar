@@ -45,7 +45,7 @@ export function computeSize(size: ZoneSize, kind: string): ComputeSize {
 export const ZoneKindInfo = z.object({
   /** One line, e.g. "Android device from the Sahara lab". */
   description: z.string().optional(),
-  /** Whether the zone holds apps deployed through Hangar (namespace, compose). Without apps, releasing the zone is the whole promise. */
+  /** Whether the zone holds apps deployed through Islet (namespace, compose). Without apps, releasing the zone is the whole promise. */
   apps: z.boolean().default(false),
   /** What an app is deployed from, e.g. "Kubernetes manifests (YAML)". */
   format: z.string().optional(),
@@ -63,7 +63,7 @@ export const ZoneTarget = z.discriminatedUnion("mode", [
 ]);
 export type ZoneTarget = z.infer<typeof ZoneTarget>;
 
-/** In a template (customizations.hangar.zones): the most this kind of environment may ask for. Later layers can only narrow it. */
+/** In a template (customizations.islet.zones): the most this kind of environment may ask for. Later layers can only narrow it. */
 export const ZoneCeiling = z.strictObject({
   /** Omitted: any kind policy allows. */
   kinds: z.array(ZoneKind).min(1).optional(),
@@ -182,7 +182,7 @@ export const Zone = z.object({
   checkpoint: z.object({ respondBy: z.string(), waitingFor: z.enum(["agent", "approver"]) }).optional(),
   /** Requests waiting for an approver. */
   pending: z.array(ZoneApproval).default([]),
-  /** Fixed namespaces are shared: Hangar only tracks (and cleans up) objects carrying these labels. */
+  /** Fixed namespaces are shared: Islet only tracks (and cleans up) objects carrying these labels. */
   labels: z.record(z.string(), z.string()).default({}),
   warnings: z.array(z.string()).default([]),
   message: z.string().optional(),
@@ -206,7 +206,7 @@ export type ZoneRequest = z.input<typeof ZoneRequest>;
 
 /**
  * How to look inside a zone. `namespace`: a kubeconfig that can read, follow logs, exec and port-forward,
- * but not write (deploys go through Hangar); its token expires, fetch another. `compose`: nothing to hold,
+ * but not write (deploys go through Islet); its token expires, fetch another. `compose`: nothing to hold,
  * the zone's services answer by name on its network.
  */
 export const ZoneCredentials = z.discriminatedUnion("kind", [
@@ -214,7 +214,7 @@ export const ZoneCredentials = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("network"), network: z.string(), message: z.string() }),
   /**
    * Anything else, for plugins: environment variables and files that reach the zone (an SSH key and host,
-   * an ADB server address, a VNC URL). `hangar zone connect` writes the files under the zone's directory
+   * an ADB server address, a VNC URL). `islet zone connect` writes the files under the zone's directory
    * (paths are relative to it) and prints the variables to export; `${dir}` in a value or a file is that directory.
    */
   z.object({
@@ -230,7 +230,7 @@ export type ZoneCredentials = z.infer<typeof ZoneCredentials>;
 /** The labels every object in a zone should carry: they group it as one app, and they are how a fixed zone is cleaned up. */
 export function zoneLabels(zoneId: string, envId: string): Record<string, string> {
   return {
-    "app.kubernetes.io/managed-by": "hangar",
+    "app.kubernetes.io/managed-by": "islet",
     "app.kubernetes.io/part-of": `zone-${zoneId}`,
     "app.kubernetes.io/instance": `zone-${zoneId}`,
     "islet.dev/zone": zoneId,
@@ -238,7 +238,7 @@ export function zoneLabels(zoneId: string, envId: string): Record<string, string
   };
 }
 
-/** An app's name in a zone: the handle Hangar deploys, lists and removes it by. */
+/** An app's name in a zone: the handle Islet deploys, lists and removes it by. */
 export const ZoneAppName = z.string().regex(/^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$/, "app names are lowercase letters, digits and dashes, at most 32");
 
 /** One thing an app deployed: a Kubernetes object, or a compose service. */
@@ -251,7 +251,7 @@ export const ZoneAppObject = z.object({
 });
 
 /**
- * An app in a zone: what Hangar deployed under one name, and nothing else. Hangar is the only writer in a
+ * An app in a zone: what Islet deployed under one name, and nothing else. Islet is the only writer in a
  * zone, so this inventory is complete, and removing the app (or the zone) removes exactly it.
  */
 export const ZoneApp = z.object({

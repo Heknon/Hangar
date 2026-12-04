@@ -147,7 +147,7 @@ async function setup(options: { policy?: Policy } = {}) {
     const response = await fetch(`${t.url}/v1/environment/forge-tokens`, { headers: { authorization: `Bearer ${token}` } });
     return { status: response.status, body: (await response.json()) as Items<EnvironmentForgeToken> & { error?: { code: string } } };
   };
-  const isletOf = (verb: "create" | "resume", index = -1) => (provider.calls.filter((c) => c.verb === verb).at(index)!.request as VerbRequest<"create">).hangar!;
+  const isletOf = (verb: "create" | "resume", index = -1) => (provider.calls.filter((c) => c.verb === verb).at(index)!.request as VerbRequest<"create">).islet!;
   return { ...t, gitlab, github, clock, provider, repoReader, alice, bob, start, callback, connect, forges, envTokens, isletOf };
 }
 
@@ -309,7 +309,7 @@ describe("environment forge tokens", () => {
     expect((await t.as(created.token)("GET", "/v1/environments")).status).toBe(401);
 
     await t.alice("POST", `/v1/environments/${env.envId}:resume`);
-    expect(t.provider.calls.filter((c) => c.verb === "resume").at(-1)!.request).not.toHaveProperty("hangar");
+    expect(t.provider.calls.filter((c) => c.verb === "resume").at(-1)!.request).not.toHaveProperty("islet");
     expect((await t.envTokens(created.token)).status).toBe(200);
 
     await t.alice("POST", `/v1/environments/${env.envId}:pause`);
@@ -336,8 +336,8 @@ describe("environment forge tokens", () => {
     const byPolicy = await t.envTokens(t.isletOf("create").token);
     expect(byPolicy.body.items.map((i) => i.host)).toEqual(["gitlab.test"]);
 
-    const denied = await t.alice("POST", "/v1/environments", { requestId: "p2", spec: { customizations: { hangar: { forges: ["github.test"] } } } });
-    expect([denied.status, denied.body.error?.code, denied.body.error?.path]).toEqual([403, "policy_denied", "customizations.hangar.forges"]);
+    const denied = await t.alice("POST", "/v1/environments", { requestId: "p2", spec: { customizations: { islet: { forges: ["github.test"] } } } });
+    expect([denied.status, denied.body.error?.code, denied.body.error?.path]).toEqual([403, "policy_denied", "customizations.islet.forges"]);
 
     let last = 0;
     for (let i = 0; i < 31; i++) last = (await t.envTokens(t.isletOf("create").token)).status;
@@ -348,9 +348,9 @@ describe("environment forge tokens", () => {
     const t = await setup();
     await t.alice("PUT", "/v1/forges/gitlab.test/token", { token: "pat-alice-gl" });
     await t.alice("PUT", "/v1/forges/github.test/token", { token: "pat-alice-gh" });
-    await t.alice("POST", "/v1/environments", { requestId: "s1", spec: { customizations: { hangar: { forges: ["github.test"] } } } });
+    await t.alice("POST", "/v1/environments", { requestId: "s1", spec: { customizations: { islet: { forges: ["github.test"] } } } });
     expect((await t.envTokens(t.isletOf("create").token)).body.items.map((i) => i.host)).toEqual(["github.test"]);
-    await t.alice("POST", "/v1/environments", { requestId: "s2", spec: { customizations: { hangar: { forges: [] } } } });
+    await t.alice("POST", "/v1/environments", { requestId: "s2", spec: { customizations: { islet: { forges: [] } } } });
     expect((await t.envTokens(t.isletOf("create").token)).body.items).toEqual([]);
   });
 

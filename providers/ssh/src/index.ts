@@ -156,7 +156,7 @@ export function sshProvider(configInput: SshConfigInput, options: SshProviderOpt
         const able = new Set((await hostCapabilities()).filter((h) => !unmetFields(request.spec, h.capabilities).length).map((h) => h.member));
         if (!able.size) {
           refuseUnmet(request.spec, await capabilities());
-          throw new IsletError("unsupported_field", "no single ssh host meets everything this spec asks for", { path: "customizations.hangar" });
+          throw new IsletError("unsupported_field", "no single ssh host meets everything this spec asks for", { path: "customizations.islet" });
         }
         target = hosts
           .filter((s) => able.has(s.member) && (s.member.host.maxEnvs === undefined || s.count < s.member.host.maxEnvs))

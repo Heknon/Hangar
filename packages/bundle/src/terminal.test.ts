@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "bun:test";
 
 /**
- * What `hangar shell` (phase 2) needs from the runtime the bundle's program is compiled with: a PTY for the
+ * What `islet shell` (phase 2) needs from the runtime the bundle's program is compiled with: a PTY for the
  * user's shell, sized and resized from the client's window, Ctrl-C reaching the foreground job as SIGINT, and
  * the shell's own exit status. Bun's Terminal gives the first and the last. It does not make the PTY the
  * child's controlling terminal, so on its own the shell has no job control and Ctrl-C is only a byte; started

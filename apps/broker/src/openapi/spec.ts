@@ -177,7 +177,7 @@ const SECURITY_SCHEMES: JsonObject = {
     type: "http",
     scheme: "bearer",
     description:
-      "An API token (`hangar token create`, POST /v1/me/tokens), a session token from POST /v1/auth/login, a static token, or an OIDC access token. An API token does only what its scopes allow: each operation lists the scope it needs (also as `x-islet-scope`); `admin` covers everything its user can do.",
+      "An API token (`islet token create`, POST /v1/me/tokens), a session token from POST /v1/auth/login, a static token, or an OIDC access token. An API token does only what its scopes allow: each operation lists the scope it needs (also as `x-islet-scope`); `admin` covers everything its user can do.",
   },
   consoleSession: {
     type: "apiKey",
@@ -360,10 +360,10 @@ export function openApiDocument(routes: Iterable<string>, options: OpenApiOption
   return sorted({
     openapi: "3.1.1",
     info: {
-      title: "Hangar API",
+      title: "Islet API",
       version: options.version ?? brokerPackage.version,
       description:
-        "The Hangar broker's API. Generated from the broker's routes and the protocol's schemas: `bun run generate` writes this file and the SDKs' generated code, and `bun run check` fails when either is stale.",
+        "The Islet broker's API. Generated from the broker's routes and the protocol's schemas: `bun run generate` writes this file and the SDKs' generated code, and `bun run check` fails when either is stale.",
     },
     jsonSchemaDialect: "https://json-schema.org/draft/2020-12/schema",
     servers: [{ url: "/", description: "The broker's public URL (GET /.well-known/islet answers its apiBase)." }],

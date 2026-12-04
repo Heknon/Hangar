@@ -5,7 +5,6 @@ import (
 	"math"
 	"time"
 
-	"github.com/hangar/terraform-provider-hangar/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -18,6 +17,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/islet/terraform-provider-islet/internal/client"
 )
 
 // tokenResource is islet_token: an API token of the user's, for CI or a harness. Tokens cannot be changed,

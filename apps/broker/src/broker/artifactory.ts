@@ -59,7 +59,7 @@ export class Artifactory {
 
   #configured(): string {
     const url = this.url;
-    if (!url) throw new IsletError("not_found", "this Hangar has no Artifactory configured");
+    if (!url) throw new IsletError("not_found", "this Islet has no Artifactory configured");
     return url;
   }
 
@@ -152,7 +152,7 @@ export class Artifactory {
   /** The owner's token for an environment created with Artifactory, when it is connected and unexpired. */
   async forEnvironment(row: EnvRow): Promise<EnvironmentArtifactory | undefined> {
     const url = this.url;
-    if (!url || !row.spec.customizations.hangar.operator?.artifactory) return undefined;
+    if (!url || !row.spec.customizations.islet.operator?.artifactory) return undefined;
     const account = await this.#store.getArtifactoryAccount(row.owner);
     if (!account || (account.expiresAt && Date.parse(account.expiresAt) <= this.#now())) return undefined;
     return { url, token: account.token, ...(account.username ? { username: account.username } : {}), ...(account.expiresAt ? { expiresAt: account.expiresAt } : {}) };

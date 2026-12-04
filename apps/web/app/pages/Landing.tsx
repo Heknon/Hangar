@@ -19,12 +19,12 @@ function Frame({ children }: { children: ReactNode }) {
       <header className="landing-top">
         <span className="brand">
           <Logo size={20} />
-          <span className="brand-name">Hangar</span>
+          <span className="brand-name">Islet</span>
         </span>
       </header>
       <main className="landing-main">{children}</main>
       <footer className="landing-footer">
-        <span>Hangar, open source (MIT)</span>
+        <span>Islet, open source (MIT)</span>
         {protocols.length > 0 && <span className="mono">{protocols.join(" ")}</span>}
       </footer>
     </div>
@@ -37,7 +37,7 @@ function useInstance(title: string): string | undefined {
     api.wellKnown().then((w) => setInstance(w.instanceName), () => {});
   }, []);
   useEffect(() => {
-    document.title = instance ? `${title} · ${instance} · Hangar` : `${title} · Hangar`;
+    document.title = instance ? `${title} · ${instance} · Islet` : `${title} · Islet`;
   }, [instance, title]);
   return instance;
 }
@@ -115,7 +115,7 @@ function SignIn({ onSignedIn, instance }: { onSignedIn: SignedIn; instance?: str
         </>
       )}
       <p className="signin-foot muted">
-        Using the <code>hangar</code> CLI, T3 Code or CI? Sign in here once, then create an API token under Account.
+        Using the <code>islet</code> CLI, T3 Code or CI? Sign in here once, then create an API token under Account.
       </p>
     </section>
   );
@@ -165,7 +165,7 @@ function PasswordForm({ providers, remember, onSignedIn, formId }: { providers: 
         setNow(Date.now());
         setError({ title: "Too many attempts", body: "Sign-in is paused for this account to protect it." });
       } else if (cause.code === "backend_unavailable") setError({ title: "The directory is unavailable", body: `The broker can't reach ${chosen.label} right now${cause.message ? ` (${cause.message})` : ""}. This is not your password; try again in a minute or contact your operator.` });
-      else if (cause.code === "network") setError({ title: "Can't reach Hangar", body: "The broker did not answer. Check your connection or VPN." });
+      else if (cause.code === "network") setError({ title: "Can't reach Islet", body: "The broker did not answer. Check your connection or VPN." });
       else setError({ title: "Sign-in failed", body: cause.message });
     } finally {
       setBusy(false);
@@ -257,7 +257,7 @@ export function InvitePage({ onSignedIn }: { onSignedIn: SignedIn }) {
           </Callout>
         ) : (
           <form onSubmit={submit} noValidate>
-            <p className="signin-lede">You were invited to a Hangar account. Choose the password you will sign in with.</p>
+            <p className="signin-lede">You were invited to an Islet account. Choose the password you will sign in with.</p>
             <Field label="Password" htmlFor={`${formId}-pass`} hint="At least 12 characters." error={error?.field === "password" ? error.title : undefined}>
               <TextInput id={`${formId}-pass`} type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} invalid={error?.field === "password"} autoFocus />
             </Field>

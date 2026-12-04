@@ -39,13 +39,13 @@ const S3_SECRET = "s3-secret-key-0123456789abcdef";
 const inputFor = (extra: Record<string, unknown> = {}) => ({ name: "hz", kind: "hetzner", allowFrom: ["127.0.0.1/32"], auth: { token: TOKEN }, ...extra });
 
 describe("the hetzner provider kind", () => {
-  it("asks for a token, the addresses to allow and a region, and says to use a project of Hangar's own", async () => {
+  it("asks for a token, the addresses to allow and a region, and says to use a project of Islet's own", async () => {
     const t = await setup();
     const view = await t.view();
     expect(view.fields.map((f) => f.key)).toEqual(expect.arrayContaining(["auth.token", "networkZone", "locations", "allowFrom", "address", "snapshotBucket", "auth.s3AccessKeyId", "auth.s3SecretAccessKey"]));
     expect(view.fields.find((f) => f.key === "auth.token")!.type).toBe("secret");
     expect(view.permissions.map((p) => p.name)).toEqual(HETZNER_PERMISSIONS.map((p) => p.name));
-    expect(view.setup!.steps.map((s) => s.text).join("\n")).toContain("for Hangar alone");
+    expect(view.setup!.steps.map((s) => s.text).join("\n")).toContain("for Islet alone");
   });
 
   it("refuses a location outside the region, a bucket without S3 keys, a bucket to make with no name, and private addresses", async () => {

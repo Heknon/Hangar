@@ -3,7 +3,7 @@ import { UsageError, type Ctx } from "./io.ts";
 
 /**
  * The command tree (next.md section 2). Every command is one `Command` value; a tree is a list of them, and
- * `hangar help` is drawn from that list alone. To add a command, write it in a file of its own under
+ * `islet help` is drawn from that list alone. To add a command, write it in a file of its own under
  * commands/, export a `Command`, and add it to the list in commands/index.ts (or, for what the slim
  * environment build leaves out, commands/server.ts). A command that is designed but has no backend yet is a
  * `planned(...)` entry: replacing that one line with the real command is the whole change.
@@ -12,10 +12,10 @@ import { UsageError, type Ctx } from "./io.ts";
  * - the environment's verbs are top level (`new`, `pause`); everything else is a group, a noun followed by
  *   a verb (`snapshot save`), and a group never acts without its verb;
  * - whole words only, in lower case;
- * - every summary fits `hangar help` at 80 columns, and so does every usage text.
+ * - every summary fits `islet help` at 80 columns, and so does every usage text.
  */
 
-/** The sections of `hangar help`, in the order section 2 gives them. */
+/** The sections of `islet help`, in the order section 2 gives them. */
 export const SECTIONS = [
   "Environments",
   "Work inside",
@@ -32,9 +32,9 @@ export const SECTIONS = [
 export type Section = (typeof SECTIONS)[number];
 
 export interface Command {
-  /** The words after `hangar`: `["new"]`, or a group and its verb, `["snapshot", "save"]`. */
+  /** The words after `islet`: `["new"]`, or a group and its verb, `["snapshot", "save"]`. */
   path: readonly string[];
-  /** What `hangar help` shows after the command: its arguments, as in the usage line (`<env> <label>`). */
+  /** What `islet help` shows after the command: its arguments, as in the usage line (`<env> <label>`). */
   args?: string;
   /** One line, lower case, no full stop. */
   summary: string;
@@ -56,10 +56,10 @@ export function planned(path: readonly string[], section: Section, phase: string
     path,
     section,
     summary: what,
-    usage: `usage: hangar ${path.join(" ")}\n\nNot available yet (phase ${phase}: ${what}).\n`,
+    usage: `usage: islet ${path.join(" ")}\n\nNot available yet (phase ${phase}: ${what}).\n`,
     planned: { phase, what },
     run: async () => {
-      throw new NotAvailable(`hangar ${path.join(" ")} is not available yet (phase ${phase}: ${what})`);
+      throw new NotAvailable(`islet ${path.join(" ")} is not available yet (phase ${phase}: ${what})`);
     },
   };
 }
@@ -71,7 +71,7 @@ export class NotAvailable extends Error {
 
 /**
  * Exit codes (section 2): 0 success, 1 failure, 2 usage, 3 not found, 4 permission or plan, 5 provider or
- * broker unavailable. `hangar run` exits with its command's own code, which its `run` returns.
+ * broker unavailable. `islet run` exits with its command's own code, which its `run` returns.
  */
 export const EXIT = { ok: 0, failure: 1, usage: 2, notFound: 3, denied: 4, unavailable: 5 } as const;
 
@@ -143,9 +143,9 @@ export function closest(word: string, candidates: readonly string[]): string | u
 
 export interface Tree {
   commands: readonly Command[];
-  /** Each group's one-line summary for `hangar help`, by noun. */
+  /** Each group's one-line summary for `islet help`, by noun. */
   groups: Readonly<Record<string, string>>;
-  /** What `hangar version` prints after `hangar`. */
+  /** What `islet version` prints after `islet`. */
   version: string;
   /** The tree's name in help: the slim environment build says so. */
   variant: "full" | "environment";
@@ -173,7 +173,7 @@ export function find(tree: Tree, words: readonly string[]): { command: Command; 
   return { group: first, verb: second };
 }
 
-/** `Did you mean "hangar snapshot"?` for an unknown first word, from what this tree lists. */
+/** `Did you mean "islet snapshot"?` for an unknown first word, from what this tree lists. */
 /** What can be suggested: every command this build runs, inside-only ones too (they run anywhere). */
 const suggestible = (tree: Tree) => tree.commands.filter((c) => !c.planned && !c.hidden);
 
@@ -204,7 +204,7 @@ export function suggestVerb(tree: Tree, ctx: Ctx, noun: string, word: string): s
   return closest(word, verbs);
 }
 
-/** Help lines are cut at this width: `hangar help` must read in an 80-column terminal. */
+/** Help lines are cut at this width: `islet help` must read in an 80-column terminal. */
 export const WIDTH = 80;
 const NAME_WIDTH = 28;
 
@@ -234,15 +234,15 @@ function entry(name: string, summary: string): string {
 }
 
 /**
- * `hangar help`: the sections of section 2, in order, each with what this build can run. A group with one
+ * `islet help`: the sections of section 2, in order, each with what this build can run. A group with one
  * listed verb shows it (`server start`); a group with several shows the group's summary and its verbs.
  */
 export function renderHelp(tree: Tree, ctx: Ctx): string {
   const groupSummaries = tree.groups;
   const listed = runnable(tree, ctx);
   const inside = insideEnvironment(ctx);
-  const out: string[] = ["usage: hangar <command> [options]", ""];
-  if (tree.variant === "environment") out.push("The environment build of hangar: no server, gateway, provider or airgap.", "");
+  const out: string[] = ["usage: islet <command> [options]", ""];
+  if (tree.variant === "environment") out.push("The environment build of islet: no server, gateway, provider or airgap.", "");
   for (const section of SECTIONS) {
     const commands = listed.filter((c) => c.section === section);
     if (!commands.length) continue;
@@ -267,8 +267,8 @@ export function renderHelp(tree: Tree, ctx: Ctx): string {
     "",
     "Options for every command:",
     entry("--json", "print the API's own object, for scripts"),
-    entry("--instance <name>", "use this Hangar instance (default: the current one)"),
-    entry("-h, --help", "help for a command, as does hangar help <command>"),
+    entry("--instance <name>", "use this Islet instance (default: the current one)"),
+    entry("-h, --help", "help for a command, as does islet help <command>"),
     "",
     "Exit codes: 0 done, 1 failed, 2 usage, 3 not found, 4 denied, 5 unavailable.",
   );
@@ -280,11 +280,11 @@ export function renderGroupHelp(tree: Tree, noun: string): string {
   const summary = tree.groups[noun];
   const verbs = groupVerbs(tree, noun).filter((c) => !c.planned && !c.hidden);
   const later = groupVerbs(tree, noun).filter((c) => c.planned);
-  const blocks: string[][] = [[`usage: hangar ${noun} <verb> [options]`]];
+  const blocks: string[][] = [[`usage: islet ${noun} <verb> [options]`]];
   if (summary) blocks.push(wrap(`${summary[0]!.toUpperCase()}${summary.slice(1)}.`, WIDTH, 0));
   if (verbs.length) blocks.push(verbs.map((verb) => entry(`${verb.path[1]}${verb.args ? ` ${verb.args}` : ""}`, verb.summary)));
   if (later.length) blocks.push(wrap(`Not available yet: ${later.map((c) => `${c.path[1]} (phase ${c.planned!.phase})`).join(", ")}.`, WIDTH, 0));
-  if (verbs.length) blocks.push([`Run hangar ${noun} <verb> --help for a verb's options.`]);
-  else if (!later.length) blocks.push(["Hangar runs these itself: the entrypoint and a test runtime."]);
+  if (verbs.length) blocks.push([`Run islet ${noun} <verb> --help for a verb's options.`]);
+  else if (!later.length) blocks.push(["Islet runs these itself: the entrypoint and a test runtime."]);
   return `${blocks.map((block) => block.join("\n")).join("\n\n")}\n`;
 }

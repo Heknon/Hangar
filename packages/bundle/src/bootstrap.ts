@@ -31,7 +31,7 @@ export class StepFailed extends Error {}
 
 /**
  * A step error with what a runtime or command printed (`output`): that goes to the step log and
- * bootstrap.json, which the user reads, and never into Hangar's own log lines or spans.
+ * bootstrap.json, which the user reads, and never into Islet's own log lines or spans.
  */
 export class StepError extends IsletError {
   readonly output: string;
@@ -45,7 +45,7 @@ export interface BootstrapOptions {
   inputs: Inputs;
   paths: BundlePaths;
   reporter: Reporter;
-  /** Hangar's own process log (stdout); what steps print goes to their step logs. */
+  /** Islet's own process log (stdout); what steps print goes to their step logs. */
   logger: Logger;
   readyTimeoutMs: number;
   /** Supervised runtimes are pushed here as they start, so a shutdown can stop them mid-bootstrap. */
@@ -57,26 +57,26 @@ export interface BootstrapOptions {
 }
 
 export function defaultWorkspace(inputs: Inputs): string {
-  const repo = inputs.spec.customizations?.hangar?.repo?.url;
+  const repo = inputs.spec.customizations?.islet?.repo?.url;
   const name = repo ? basename(repo.replace(/\/+$/, "")).replace(/\.git$/, "") : "workspace";
   return inputs.spec.workspaceFolder ?? `/workspaces/${name || "workspace"}`;
 }
 
 /**
  * The environment contract's variables (next.md section 19), the same on every provider: its id, name and
- * owner, the Hangar URL it can reach, and the region its provider picked (empty when the provider names
+ * owner, the Islet URL it can reach, and the region its provider picked (empty when the provider names
  * none). TZ is UTC unless the spec or the image (its own `ENV TZ`) sets it. Hooks, runtimes and login
  * shells all get them, over anything the spec sets: TZ is the only one a template may choose.
  */
 export function contractEnv(inputs: Inputs, imageEnv: Record<string, string | undefined> = {}): Record<string, string> {
   const spec = inputs.spec;
-  const setsTz = imageEnv.TZ !== undefined || [spec.containerEnv, spec.remoteEnv, spec.customizations?.hangar?.env].some((layer) => layer && Object.hasOwn(layer, "TZ"));
+  const setsTz = imageEnv.TZ !== undefined || [spec.containerEnv, spec.remoteEnv, spec.customizations?.islet?.env].some((layer) => layer && Object.hasOwn(layer, "TZ"));
   return {
     ISLET_ENV_ID: inputs.envId,
     // A provider driven directly (no broker, no name) is told no name: the envId is the name then.
     ISLET_ENV_NAME: inputs.context?.name || inputs.envId,
     ISLET_OWNER: inputs.owner,
-    ISLET_URL: inputs.context?.url ?? inputs.hangar?.url ?? "",
+    ISLET_URL: inputs.context?.url ?? inputs.islet?.url ?? "",
     ISLET_REGION: inputs.context?.region ?? "",
     ...(setsTz ? {} : { TZ: "UTC" }),
   };
@@ -157,7 +157,7 @@ esac
 export PATH
 `
     : "";
-  return `# Written by Hangar: CLIs bundled with Hangar${options.forge ? " and forge credentials" : ""}${options.env && Object.keys(options.env).length ? ", package sources and trusted CAs" : ""}.
+  return `# Written by Islet: CLIs bundled with Islet${options.forge ? " and forge credentials" : ""}${options.env && Object.keys(options.env).length ? ", package sources and trusted CAs" : ""}.
 export ISLET_HOME=${shellQuote(paths.home)}
 ${path}${options.forge ? `export GH_CONFIG_DIR=${shellQuote(forge.gh)}
 export GLAB_CONFIG_DIR=${shellQuote(forge.glab)}
@@ -174,7 +174,7 @@ const renamedScript = (paths: BundlePaths) => {
   return `if [ -r ${file} ]; then ISLET_ENV_NAME=$(cat ${file}); export ISLET_ENV_NAME; fi\n`;
 };
 
-const INCLUDE_MARK = "# hangar: the environment's variables for login shells";
+const INCLUDE_MARK = "# islet: the environment's variables for login shells";
 
 /**
  * Without root there is no /etc/profile.d to write: the profile goes next to init's other files and the
@@ -196,7 +196,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   const { inputs, paths, reporter, logger } = options;
   const imageEnv = options.env ?? process.env;
   const spec = inputs.spec;
-  const hangar = spec.customizations?.hangar ?? {};
+  const islet = spec.customizations?.islet ?? {};
   const isRoot = process.getuid?.() === 0;
 
   // Each step is a span under the trace that created or started the environment (inputs' telemetry).
@@ -215,7 +215,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
         const error = IsletError.wrap(cause);
         const full = cause instanceof StepError && cause.output ? `${error.message}: ${cause.output}` : error.message;
         options.onStep?.(name, (performance.now() - started) / 1000, "failed");
-        log(`hangar: ${full}`);
+        log(`islet: ${full}`);
         reporter.fail(name, full, tailLines(logPath, 200));
         logger.error("Bootstrap step failed; its log is in /run/islet/logs", { step: name, error: error.message });
         throw new StepFailed(error.message);
@@ -280,7 +280,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   const contract = { ...contractEnv(inputs, imageEnv), ...networkEnv(inputs, paths) };
   const base = { ...baseEnv(inputs, imageEnv, user), ...networkEnv(inputs, paths) };
   const components = await step("components", async (log) => {
-    const needed = neededComponents(hangar, runtimes.map((entry) => entry.manifest.name));
+    const needed = neededComponents(islet, runtimes.map((entry) => entry.manifest.name));
     let image = new Map<string, Found>();
     try {
       image = await detectImage(paths.home, needed, { ...identity, env: { ...base, PATH: componentPath(base.PATH, paths.home, { head: [], tail: [] }) } });
@@ -288,7 +288,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
       log(`detecting the image's tools failed, so the bundle's are used: ${IsletError.wrap(error).message}`);
     }
     const t3Request = inputs.runtimes.find((request) => request.name === "t3-server")?.version;
-    const choices = selectComponents({ home: paths.home, needed, bundle: loadComponents(paths.home), image, tools: hangar.tools, ranges: t3Request ? { t3: t3Request } : {} });
+    const choices = selectComponents({ home: paths.home, needed, bundle: loadComponents(paths.home), image, tools: islet.tools, ranges: t3Request ? { t3: t3Request } : {} });
     for (const choice of choices) log(`${choice.name}: ${choice.source}${choice.version ? ` ${choice.version}` : ""}${choice.path ? ` at ${choice.path}` : ""}${choice.note ? ` (${choice.note})` : ""}`);
     reporter.components(choices.map(componentStatus));
     const t3 = choices.find((choice) => choice.name === "t3");
@@ -303,7 +303,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     }
     return choices;
   });
-  // The core's bin (hangar package) always, after gh and glab.
+  // The core's bin (islet package) always, after gh and glab.
   const dirs = componentDirs(components, [...(tools ? [paths.toolsBin] : []), join(paths.home, "bin")]);
   let env: Record<string, string> = { ...base, PATH: componentPath(base.PATH, paths.home, dirs), ISLET_HOME: paths.home };
   const t3 = components.find((choice) => choice.name === "t3" && choice.path);
@@ -314,13 +314,13 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
 
   const pkg = pkgPaths(join(paths.run, "pkg"));
   const packages = await step("packages", (log) => {
-    const prepared = preparePackages({ operator: hangar.operator, user, isRoot, bundleHome: paths.home, paths: pkg, log });
+    const prepared = preparePackages({ operator: islet.operator, user, isRoot, bundleHome: paths.home, paths: pkg, log });
     // Login shells (an ssh session, a terminal) get the contract's variables too, whatever the image's profile sets.
     const login = { ...contract, ...(base.TZ === undefined ? {} : { TZ: base.TZ }), ...prepared.env };
-    const script = profileScript(paths, { ...dirs, forge: !!inputs.hangar, env: login });
+    const script = profileScript(paths, { ...dirs, forge: !!inputs.islet, env: login });
     if (isRoot && existsSync("/etc")) {
       mkdirSync("/etc/profile.d", { recursive: true });
-      writeFileSync("/etc/profile.d/hangar.sh", script, { mode: 0o644 });
+      writeFileSync("/etc/profile.d/islet.sh", script, { mode: 0o644 });
     } else if (!isRoot) {
       const profile = join(paths.run, "profile.sh");
       writeFileSync(profile, script, { mode: 0o644 });
@@ -337,7 +337,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
 
   const forge = forgePaths(paths.forge);
   const forgeState = await step("forge", async (log) => {
-    const access = inputs.hangar;
+    const access = inputs.islet;
     if (!access) {
       log("no broker credential: forge tokens are not configured");
       return { hosts: [], artifactory: undefined };
@@ -370,25 +370,25 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     for (const result of await configure(config, pkg, forgeState.artifactory, { isRoot, log })) log(`${result.ecosystem}: ${result.ok ? "" : "not set up: "}${result.message}`);
     reconfigure = true;
   });
-  if (inputs.hangar) env = { ...env, ...forgeEnv(env, forge, paths.gitHelper, forgeHosts) };
-  if (inputs.hangar) {
-    // For hangar zone: the agent manages this environment's zones with the environment's own credential.
-    writeFileSync(paths.access, `${JSON.stringify(inputs.hangar)}\n`, { mode: 0o600 });
+  if (inputs.islet) env = { ...env, ...forgeEnv(env, forge, paths.gitHelper, forgeHosts) };
+  if (inputs.islet) {
+    // For islet zone: the agent manages this environment's zones with the environment's own credential.
+    writeFileSync(paths.access, `${JSON.stringify(inputs.islet)}\n`, { mode: 0o600 });
     if (isRoot) chownSync(paths.access, user.uid, user.gid);
     env.ISLET_ACCESS_FILE = paths.access;
   }
 
   await step("clone", async (log, logPath) => {
-    if (!hangar.repo) return log("no repo to clone");
-    const repoHost = URL.canParse(hangar.repo.url) ? new URL(hangar.repo.url).host : undefined;
+    if (!islet.repo) return log("no repo to clone");
+    const repoHost = URL.canParse(islet.repo.url) ? new URL(islet.repo.url).host : undefined;
     if (repoHost && forgeHosts.includes(repoHost) && existsSync(paths.gitHelper)) {
       log(`cloning with the forge credential for ${repoHost}`);
-      return void (await cloneRepo({ url: hangar.repo.url, ...(hangar.repo.ref ? { ref: hangar.repo.ref } : {}), dir: workspace, env, logPath, runDir: paths.run, ...identity, helper: paths.gitHelper }));
+      return void (await cloneRepo({ url: islet.repo.url, ...(islet.repo.ref ? { ref: islet.repo.ref } : {}), dir: workspace, env, logPath, runDir: paths.run, ...identity, helper: paths.gitHelper }));
     }
     const credential = inputs.git ? { username: inputs.git.username, secretFile: join(paths.secrets, inputs.git.secret) } : undefined;
     await cloneRepo({
-      url: hangar.repo.url,
-      ...(hangar.repo.ref ? { ref: hangar.repo.ref } : {}),
+      url: islet.repo.url,
+      ...(islet.repo.ref ? { ref: islet.repo.ref } : {}),
       dir: workspace,
       env,
       logPath,
@@ -398,22 +398,22 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
     });
   });
 
-  const marker = join(user.home, ".local", "state", "hangar", "created");
+  const marker = join(user.home, ".local", "state", "islet", "created");
   const firstStart = !existsSync(marker);
-  const snapshots = hangar.snapshots;
+  const snapshots = islet.snapshots;
   const snapshotPaths = statePaths({ spec, runtimes: runtimes.map((entry) => entry.manifest) });
-  const gitContext = hangar.repo ? { dir: workspace, env, ...identity } : undefined;
-  const scratch = join(user.home, ".local", "state", "hangar", "snapshots");
+  const gitContext = islet.repo ? { dir: workspace, env, ...identity } : undefined;
+  const scratch = join(user.home, ".local", "state", "islet", "snapshots");
   const owner = isRoot ? { uid: user.uid, gid: user.gid } : undefined;
 
   // A fresh disk of an environment resumed from a snapshot: state comes back before hooks, config and runtimes.
   // Best effort: an environment that cannot restore still starts, and says so; it never fails over a snapshot.
   let restoreNote: string | undefined;
   await step("restore", async (log) => {
-    if (!snapshots || !inputs.hangar) return log("snapshots are not enabled");
+    if (!snapshots || !inputs.islet) return log("snapshots are not enabled");
     if (!firstStart) return log("not a fresh disk; nothing to restore");
     try {
-      const archive = await downloadSnapshot(inputs.hangar);
+      const archive = await downloadSnapshot(inputs.islet);
       if (!archive) return log("no snapshot to restore");
       if (isRoot) ensureOwnedDir(dirname(scratch), user);
       const restored = await applySnapshot(archive, { home: user.home, paths: snapshotPaths, ...(gitContext ? { git: gitContext } : {}), scratch, owner, log });
@@ -443,13 +443,13 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
 
   await step("materialize", async (log, logPath) => {
     mkdirSync(paths.tmp, { recursive: true, mode: 0o700 });
-    const values = await placeholderValues({ config: packages.config, osPackages: packages.osPackages, paths: pkg, network: hangar.network, forges: forgeHosts, workspace, ca: hangar.operator?.ca });
-    const text = typeof hangar.instructions === "string" ? hangar.instructions : joinInstructions(undefined, hangar.instructions);
+    const values = await placeholderValues({ config: packages.config, osPackages: packages.osPackages, paths: pkg, network: islet.network, forges: forgeHosts, workspace, ca: islet.operator?.ca });
+    const text = typeof islet.instructions === "string" ? islet.instructions : joinInstructions(undefined, islet.instructions);
     const report = await materialize({
       spec,
       secrets: inputs.secrets,
       instructions: text ? `${INSTRUCTIONS_TITLE}\n\n${fillPlaceholders(text, values)}` : undefined,
-      ...(packages.config ? { extraMcp: { artifactory: { type: "stdio" as const, command: join(paths.home, "bin", "hangar"), args: ["package", "mcp"], env: { ISLET_PKG_DIR: pkg.dir } } } } : {}),
+      ...(packages.config ? { extraMcp: { artifactory: { type: "stdio" as const, command: join(paths.home, "bin", "islet"), args: ["package", "mcp"], env: { ISLET_PKG_DIR: pkg.dir } } } } : {}),
       home: user.home,
       owner: user,
       bundleHome: paths.home,
@@ -503,7 +503,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
       } catch (error) {
         const lines = tailLines(runtime.logPath, 200);
         for (const line of lines) log(line);
-        const cause = lines.filter((line) => !/^hangar: (starting|.* exited with)/.test(line)).at(-1);
+        const cause = lines.filter((line) => !/^islet: (starting|.* exited with)/.test(line)).at(-1);
         throw new StepError(IsletError.wrap(error).message, cause ?? "");
       }
       log(`${entry.manifest.name} is healthy`);
@@ -513,7 +513,7 @@ export async function bootstrap(options: BootstrapOptions): Promise<Snapshotter 
   reporter.ready(statuses(), notes.length ? notes.join("; ") : undefined, skipped);
   logger.info("Environment is ready");
 
-  const access = inputs.hangar;
+  const access = inputs.islet;
   if (!snapshots || !access) return undefined;
   return async (reason) => {
     if (isRoot) ensureOwnedDir(dirname(scratch), user);

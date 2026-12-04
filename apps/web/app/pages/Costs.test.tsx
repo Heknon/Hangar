@@ -51,7 +51,7 @@ describe("costs", () => {
     const html = render(report);
     expect(html).toContain("$41.20");
     expect(html).toContain("by the end of the month, if what runs now keeps running");
-    expect(html).toContain("Prices shipped with Hangar");
+    expect(html).toContain("Prices shipped with Islet");
     expect(html).toContain("checkout-cache");
     expect(html).toContain("$0.0427/hr");
     // Not priced is said in words, not shown as a zero rate.

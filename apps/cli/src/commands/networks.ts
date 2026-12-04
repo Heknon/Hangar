@@ -7,7 +7,7 @@ import type { Command } from "../registry.ts";
 import { confirmByName, describe, envArg, waitFor, workNext } from "./common.ts";
 
 /**
- * `hangar network` and `hangar move` (next.md sections 2 and 19): environments on any providers that reach
+ * `islet network` and `islet move` (next.md sections 2 and 19): environments on any providers that reach
  * each other by name, and moving an environment to another provider with its envId, name, shares and networks.
  */
 
@@ -15,10 +15,10 @@ const networkPath = (ref: string, suffix = "") => `/v1/networks/${encodeURICompo
 const portsPath = (env: string, port?: number, network?: string) =>
   `/v1/environments/${encodeURIComponent(env)}/network-ports${port === undefined ? "" : `/${port}`}${network === undefined ? "" : `?network=${encodeURIComponent(network)}`}`;
 
-const createUsage = `usage: hangar network create <name> [--org <slug>] [--json]
+const createUsage = `usage: islet network create <name> [--org <slug>] [--json]
 
 Make an environment network: its members, on any providers, reach each other
-by name (<env>.<network>.hangar), only on the ports each one exposes.
+by name (<env>.<network>.islet), only on the ports each one exposes.
 
   --org <slug>   make it the org's (needs the org's admin role); only the
                  org's environments may join it
@@ -29,11 +29,11 @@ async function networkCreate(argv: string[], ctx: Ctx): Promise<number> {
   const [name] = positionals(rest, ["name"], createUsage);
   const network = await clientFor(ctx).json(Network, "POST", "/v1/networks", { body: { name, ...(values.org ? { org: values.org } : {}) } });
   if (values.json) ctx.out(json(network));
-  else ctx.out(`made network ${network.name}${network.org ? ` (org ${network.org})` : ""}\n${next(`hangar network add ${network.name} <env>`)}`);
+  else ctx.out(`made network ${network.name}${network.org ? ` (org ${network.org})` : ""}\n${next(`islet network add ${network.name} <env>`)}`);
   return 0;
 }
 
-const listUsage = `usage: hangar network list [--json]
+const listUsage = `usage: islet network list [--json]
 
 The networks you can see: yours, your orgs', and those your environments are in.
 `;
@@ -42,12 +42,12 @@ async function networkList(argv: string[], ctx: Ctx): Promise<number> {
   const { values } = parse(argv, { json: { type: "boolean" } }, listUsage);
   const list = await clientFor(ctx).json(NetworkList, "GET", "/v1/networks");
   if (values.json) ctx.out(json(list));
-  else if (!list.items.length) ctx.err(`no networks yet\n${next("hangar network create <name>")}`);
+  else if (!list.items.length) ctx.err(`no networks yet\n${next("islet network create <name>")}`);
   else ctx.out(table(["network", "owner", "members", "since"], list.items.map((n) => [n.name, n.org ? `org:${n.org}` : n.owner, String(n.members.length), `${age(n.createdAt)} ago`])));
   return 0;
 }
 
-const deleteUsage = `usage: hangar network delete <network> [-y] [--json]
+const deleteUsage = `usage: islet network delete <network> [-y] [--json]
 
 Delete a network. Its members stop reaching each other by name; the
 environments themselves are not touched.
@@ -59,17 +59,17 @@ async function networkDelete(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, deleteUsage);
   const [ref] = positionals(rest, ["network"], deleteUsage);
   if (!values.yes && interactive(ctx)) ctx.err(`This deletes network ${ref}; its members stop reaching each other.\n`);
-  await confirmByName(ctx, ref!, values.yes, deleteUsage, `hangar network delete ${ref}`);
+  await confirmByName(ctx, ref!, values.yes, deleteUsage, `islet network delete ${ref}`);
   await clientFor(ctx).json(z.unknown(), "DELETE", networkPath(ref!));
   ctx.out(values.json ? json({ network: ref, deleted: true }) : `deleted network ${ref}\n`);
   return 0;
 }
 
-const addUsage = `usage: hangar network add <network> <env> [--json]
+const addUsage = `usage: islet network add <network> <env> [--json]
 
 Put an environment in a network. It needs the admin role on the environment
 (owner/name for someone else's). Its peers can reach it by name within a few
-seconds, on the ports it exposes (hangar network expose).
+seconds, on the ports it exposes (islet network expose).
 `;
 
 async function networkAdd(argv: string[], ctx: Ctx): Promise<number> {
@@ -78,11 +78,11 @@ async function networkAdd(argv: string[], ctx: Ctx): Promise<number> {
   const network = await clientFor(ctx).json(Network, "POST", networkPath(ref!, "/members"), { body: { env } });
   const member = network.members.find((m) => m.ref === env || m.name === env || m.envId === env);
   if (values.json) ctx.out(json(network));
-  else ctx.out(`${env} is in network ${network.name}${member ? ` as ${member.host}` : ""}\n${next(member && !member.ports.length ? `hangar network expose ${env} <port>, so its peers can reach a port` : undefined, `hangar network status ${network.name}`)}`);
+  else ctx.out(`${env} is in network ${network.name}${member ? ` as ${member.host}` : ""}\n${next(member && !member.ports.length ? `islet network expose ${env} <port>, so its peers can reach a port` : undefined, `islet network status ${network.name}`)}`);
   return 0;
 }
 
-const removeUsage = `usage: hangar network remove <network> <env> [-y] [--json]
+const removeUsage = `usage: islet network remove <network> <env> [-y] [--json]
 
 Take an environment out of a network. Relayed connections to and from it end
 at once; its peers forget its name within a few seconds.
@@ -94,13 +94,13 @@ async function networkRemove(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, removeUsage);
   const [ref, env] = positionals(rest, ["network", "env"], removeUsage);
   if (!values.yes && interactive(ctx)) ctx.err(`This takes ${env} out of network ${ref}.\n`);
-  await confirmByName(ctx, env!, values.yes, removeUsage, `hangar network remove ${ref} ${env}`);
+  await confirmByName(ctx, env!, values.yes, removeUsage, `islet network remove ${ref} ${env}`);
   await clientFor(ctx).json(z.unknown(), "DELETE", networkPath(ref!, `/members/${encodeURIComponent(env!)}`));
   ctx.out(values.json ? json({ network: ref, env, removed: true }) : `${env} is no longer in network ${ref}\n`);
   return 0;
 }
 
-const exposeUsage = `usage: hangar network expose [<env>] <port> [--network <network>] [--json]
+const exposeUsage = `usage: islet network expose [<env>] <port> [--network <network>] [--json]
 
 Let the other members of one of the environment's networks reach <port> on
 it, by its name. Members of its other networks cannot: a port is exposed to
@@ -109,7 +109,7 @@ one network only. Nothing is made public: only members can reach it, and
 only exposed ports.
 `;
 
-const unexposeUsage = `usage: hangar network unexpose [<env>] <port> [--network <network>] [--json]
+const unexposeUsage = `usage: islet network unexpose [<env>] <port> [--network <network>] [--json]
 
 Stop letting the members of <network> (without --network: of every network)
 reach <port>. New connections are refused, and open ones are cut.
@@ -140,11 +140,11 @@ const exposeCommand = (verb: "expose" | "unexpose", usage: string) => async (arg
   return 0;
 };
 
-const statusUsage = `usage: hangar network status <network> [--json]
+const statusUsage = `usage: islet network status <network> [--json]
 
 A network's members (their names inside it, exposed ports, provider, and
 whether each has joined), and each pair that has talked: its path, direct
-over a private network both providers share or relayed through Hangar's
+over a private network both providers share or relayed through Islet's
 gateway, and the round trip it measured.
 `;
 
@@ -166,7 +166,7 @@ async function networkStatus(argv: string[], ctx: Ctx): Promise<number> {
   }
   ctx.out(fields([["network", network.name], ["owner", network.org ? `org:${network.org}` : network.owner], ["since", `${age(network.createdAt)} ago`]]));
   if (!network.members.length) {
-    ctx.out(`\nno members yet\n${next(`hangar network add ${network.name} <env>`)}`);
+    ctx.out(`\nno members yet\n${next(`islet network add ${network.name} <env>`)}`);
     return 0;
   }
   ctx.out(`\n${table(["member", "name inside", "ports", "provider", "joined", "names in"], network.members.map((m) => [m.ref, m.host, m.ports.join(",") || "-", m.provider, m.joined ? "yes" : "not yet", namesText(m)]))}`);
@@ -175,10 +175,10 @@ async function networkStatus(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-const moveUsage = `usage: hangar move [<env>] --provider <name> [--region <region>] [options]
+const moveUsage = `usage: islet move [<env>] --provider <name> [--region <region>] [options]
 
 Move an environment to another provider: it keeps its envId,
-name, shares, exposed ports, networks and identity subject. Hangar takes a
+name, shares, exposed ports, networks and identity subject. Islet takes a
 light snapshot (the repository's files, uncommitted work included, and agent
 history), starts the environment from it on the target, and deletes it from
 the source once the target is ready. If the target fails, it stays where it
@@ -208,12 +208,12 @@ async function moveCommand(argv: string[], ctx: Ctx): Promise<number> {
   const path = `/v1/environments/${encodeURIComponent(ref)}:move`;
   const plan = await api.client.json(MoveResult, "POST", path, { body: { ...body, dryRun: true } });
   if (values["dry-run"]) {
-    ctx.out(values.json ? json(plan) : `${planText(plan)}${next(`hangar move ${ref} --provider ${values.provider}${values.region ? ` --region ${values.region}` : ""}`)}`);
+    ctx.out(values.json ? json(plan) : `${planText(plan)}${next(`islet move ${ref} --provider ${values.provider}${values.region ? ` --region ${values.region}` : ""}`)}`);
     return 0;
   }
   if (!values.json) ctx.err(planText(plan));
   if (!values.yes && interactive(ctx)) ctx.err("Programs running in it stop; it starts again on the target.\n");
-  await confirmByName(ctx, plan.name, values.yes, moveUsage, `hangar move ${ref} --provider ${values.provider}`);
+  await confirmByName(ctx, plan.name, values.yes, moveUsage, `islet move ${ref} --provider ${values.provider}`);
   const moved = await api.client.json(MoveResult, "POST", path, { body });
   let env = await api.get(moved.envId);
   if (env.state !== "ready") env = await waitFor(ctx, api, moved.envId, ["ready"], `moving ${moved.name} to ${moved.to}`, timeoutMs);
@@ -222,7 +222,7 @@ async function moveCommand(argv: string[], ctx: Ctx): Promise<number> {
     return 0;
   }
   const head = env.state === "ready" ? `${moved.name} is ready on ${moved.to} (it was on ${moved.from}), with the same envId ${moved.envId}` : describe(env);
-  ctx.out(`${head}\n${next(env.state === "ready" ? await workNext(env, api.client) : `hangar status ${moved.name} --watch`)}`);
+  ctx.out(`${head}\n${next(env.state === "ready" ? await workNext(env, api.client) : `islet status ${moved.name} --watch`)}`);
   return 0;
 }
 

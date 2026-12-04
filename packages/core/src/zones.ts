@@ -13,7 +13,7 @@ export interface CountedZone {
 export interface ZoneContext {
   user: string;
   template: string | undefined;
-  /** The resolved spec's `customizations.hangar.zones`. */
+  /** The resolved spec's `customizations.islet.zones`. */
   ceiling: ZoneCeiling | undefined;
   /** The environment's live zones, the one being changed excluded. */
   envZones: CountedZone[];
@@ -118,7 +118,7 @@ const sameTarget = (a: ZoneTarget, b: ZoneTarget) => a.mode === b.mode && (a.mod
  * approver, or is denied. The template is a hard ceiling; policy's limits are where approval starts.
  */
 export function decideZone(policy: Policy, ctx: ZoneContext, ask: ZoneAsk): ZoneDecision {
-  const path = "customizations.hangar.zones";
+  const path = "customizations.islet.zones";
   if (!ctx.ceiling) return { decision: "deny", code: "policy_denied", reason: `this environment's template${ctx.template ? ` (${ctx.template})` : ""} does not allow zones`, path };
   const kinds = ctx.ceiling.kinds;
   if (kinds && !kinds.includes(ask.kind)) return { decision: "deny", code: "policy_denied", reason: `the template allows zones of kind ${kinds.join(", ")}, not ${ask.kind}`, path };
@@ -204,7 +204,7 @@ export function canApprove(policy: Policy, ruleName: string, user: string, admin
  */
 export function checkZoneNarrowing(templateCeiling: ZoneCeiling | undefined, resolved: ZoneCeiling | undefined): ZoneCeiling | undefined {
   if (!resolved) return undefined;
-  const path = "customizations.hangar.zones";
+  const path = "customizations.islet.zones";
   if (!templateCeiling) throw new IsletError("locked_field", "zones come from the template: this one allows none, and another layer cannot add them", { path });
   const outer = sizeDims(templateCeiling.max);
   const inner = sizeDims(resolved.max);

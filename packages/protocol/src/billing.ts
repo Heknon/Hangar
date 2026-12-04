@@ -9,7 +9,7 @@ import { z } from "zod";
 export const PlanName = z.enum(["personal", "team", "enterprise"]);
 export type PlanName = z.infer<typeof PlanName>;
 
-/** What Hangar gates on a plan: each is checked at the action, never only in a client. */
+/** What Islet gates on a plan: each is checked at the action, never only in a client. */
 export const PlanFeature = z.enum(["shared_envs", "shared_templates", "zones", "team_costs", "budgets", "webhooks", "sso", "audit_export", "scim", "siem", "custom_zone_plugins"]);
 export type PlanFeature = z.infer<typeof PlanFeature>;
 
@@ -89,7 +89,7 @@ export const BillingInvoice = z.object({
 export type BillingInvoice = z.infer<typeof BillingInvoice>;
 
 /**
- * GET /v1/billing/conflicts (operator admins): what a payment provider said that Hangar's records refused, for an
+ * GET /v1/billing/conflicts (operator admins): what a payment provider said that Islet's records refused, for an
  * operator to look into. `org` is the slug when the org is known and still exists.
  */
 export const BillingConflict = z.object({
@@ -106,6 +106,6 @@ export const BillingConflict = z.object({
 });
 export type BillingConflict = z.infer<typeof BillingConflict>;
 
-/** POST /v1/billing/subscriptions/{id}:bind (operator admins): the org a subscription made outside Hangar's checkout is for. */
+/** POST /v1/billing/subscriptions/{id}:bind (operator admins): the org a subscription made outside Islet's checkout is for. */
 export const BindSubscriptionRequest = z.object({ org: z.string().min(1).max(39) });
 export type BindSubscriptionRequest = z.input<typeof BindSubscriptionRequest>;

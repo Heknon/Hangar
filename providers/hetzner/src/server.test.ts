@@ -36,7 +36,7 @@ set -eu
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q >/dev/null
 apt-get install -y -q openssh-server python3 nftables iproute2 >/dev/null 2>&1
-id hangar >/dev/null 2>&1 || useradd --create-home --shell /usr/sbin/nologin hangar
+id islet >/dev/null 2>&1 || useradd --create-home --shell /usr/sbin/nologin islet
 ssh-keygen -A >/dev/null
 mkdir -p /run/sshd /root/.ssh /var/lib/cloud/instance
 # What cloud-init does before user data: the project keys given at create, and its own copy of the user data.
@@ -55,11 +55,11 @@ try:
 except Exception as e:
     print('blocked')"; }
 echo "root metadata: $(probe env)"
-echo "hangar metadata: $(probe runuser -u hangar --)"
+echo "islet metadata: $(probe runuser -u islet --)"
 echo "nonce left: $(grep -c "$(cat /work/nonce)" /var/lib/cloud/instance/user-data.txt || true)"
 /usr/sbin/sshd -T | grep -E '^(permitrootlogin|passwordauthentication|allowtcpforwarding|x11forwarding) ' | sed 's/^/sshd /'
 /usr/sbin/sshd -e -p 2222
-# The private Network filter (networkRules), with 10.88.0.6 as Hangar and 10.88.0.5 as another environment.
+# The private Network filter (networkRules), with 10.88.0.6 as Islet and 10.88.0.5 as another environment.
 ip addr add 10.88.0.5/32 dev lo && ip addr add 10.88.0.6/32 dev lo
 nft -f /work/net.nft
 (cd / && python3 -m http.server --bind 0.0.0.0 40000 >/dev/null 2>&1 &)
@@ -71,7 +71,7 @@ try:
 except Exception:
     print('blocked')" "$@"; }
 echo "env to ssh: $(reach 10.88.0.5 10.88.0.6 2222)"
-echo "hangar to ssh: $(reach 10.88.0.6 10.88.0.5 2222)"
+echo "islet to ssh: $(reach 10.88.0.6 10.88.0.5 2222)"
 echo "env to published: $(reach 10.88.0.5 10.88.0.6 40000)"
 echo READY
 sleep infinity
@@ -118,20 +118,20 @@ describe.skipIf(!dockerOk)("a server's user data with a real sshd (a real Ubuntu
   it("locks sshd down, blocks the metadata service for the environment's user, and scrubs the nonce", () => {
     expect(out).toContain("READY");
     expect(line("root metadata")).toBe("reached");
-    expect(line("hangar metadata")).toBe("blocked");
+    expect(line("islet metadata")).toBe("blocked");
     expect(line("nonce left")).toBe("0");
     expect(out).toContain("sshd permitrootlogin forced-commands-only");
     expect(out).toContain("sshd passwordauthentication no");
     expect(out).toContain("sshd allowtcpforwarding no");
   });
 
-  it("takes only Hangar's addresses and the gateway from the private Network, and other environments only on published ports", () => {
+  it("takes only Islet's addresses and the gateway from the private Network, and other environments only on published ports", () => {
     expect(line("env to ssh")).toBe("blocked");
-    expect(line("hangar to ssh")).toBe("reached");
+    expect(line("islet to ssh")).toBe("reached");
     expect(line("env to published")).toBe("reached");
   });
 
-  it("enrolls the host key only with the server's proof, then pins it and runs only Hangar's helpers", async () => {
+  it("enrolls the host key only with the server's proof, then pins it and runs only Islet's helpers", async () => {
     const stateDir = mkdtempSync(join(tmpdir(), "w7-hz-ssh-"));
     try {
       const runners = sshRunners({ stateDir, sshBin: "ssh", timeoutMs: 30_000 });
@@ -153,7 +153,7 @@ describe.skipIf(!dockerOk)("a server's user data with a real sshd (a real Ubuntu
       const known = join(stateDir, `${SERVER}.known`);
       const raw = (remote: string[], identity = join(dir, "id")) => spawnSync("ssh", sshArgv({ name: SERVER, address: "127.0.0.1", port, user: "root", identityFile: identity, bin: "x", publishHost: "x" } as never, { knownHostsFile: known, connectTimeoutSec: 10, controlDir: stateDir, controlPersistSec: 0, sshBin: "ssh" } as never, remote), { encoding: "utf8" });
       const shell = raw(["sh", "-c", "id"]);
-      expect({ code: shell.status, stderr: shell.stderr.trim() }).toEqual({ code: 126, stderr: "hangar: refused" });
+      expect({ code: shell.status, stderr: shell.stderr.trim() }).toEqual({ code: 126, stderr: "islet: refused" });
       // A key that is not the environment's is refused by sshd.
       const other = envSshKey(KEY, PREFIX, ENV, "req-2");
       writeFileSync(join(stateDir, "other"), other.privateKey, { mode: 0o600 });

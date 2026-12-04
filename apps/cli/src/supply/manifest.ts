@@ -45,7 +45,7 @@ export const ReleaseArtifact = z
   .superRefine((artifact, ctx) => {
     const issue = (path: "name" | "ref", message: string) => ctx.addIssue({ code: "custom", path: [path], message });
     if (artifact.kind === "image" || artifact.kind === "oci-artifact") {
-      if (!REPOSITORY.test(artifact.name)) issue("name", "must be a lower-case repository path such as hangar/bundle");
+      if (!REPOSITORY.test(artifact.name)) issue("name", "must be a lower-case repository path such as islet/bundle");
       const ref = parseImageRef(artifact.ref);
       if (!ref.repository) issue("ref", "is missing a repository");
       if (ref.tag === "latest") issue("ref", "must not use the latest tag; pin a version tag and the digest");

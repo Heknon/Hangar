@@ -10,7 +10,7 @@ import { buildBundle } from "../packages/bundle/src/build.ts";
 import { assertFreshBundle } from "../packages/bundle/src/source.ts";
 
 /**
- * T3 Code inside a real Hangar environment, from an image that has no Node, T3 Code or agent CLIs:
+ * T3 Code inside a real Islet environment, from an image that has no Node, T3 Code or agent CLIs:
  * the bundle provides all of them. Opt in with a T3 Code linux-x64 archive (built from a checkout with
  * `node scripts/build-cli-archive.ts --platform linux --arch x64 ...`, or a release download):
  *
@@ -84,7 +84,7 @@ async function createReady(body: unknown): Promise<Env> {
 const dockerExec = (container: string, args: string[], user?: string) =>
   spawnSync("docker", ["exec", ...(user ? ["-u", user] : []), container, ...args], { encoding: "utf8" });
 
-describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
+describe.skipIf(!enabled)("T3 Code in an Islet environment", () => {
   let bundle = "";
 
   beforeAll(async () => {
@@ -161,7 +161,7 @@ describe.skipIf(!enabled)("T3 Code in a Hangar environment", () => {
     const gateway = { "x-islet-token": t3.token };
 
     // The gateway forwards its verified assertion (replacing any the client sends); T3 Code checks it against the broker's keys.
-    const signIn = await fetch(`${http}api/auth/hangar`, { method: "POST", headers: { ...gateway, "x-islet-assertion": "forged" } });
+    const signIn = await fetch(`${http}api/auth/islet`, { method: "POST", headers: { ...gateway, "x-islet-assertion": "forged" } });
     expect(signIn.status, await signIn.clone().text()).toBe(200);
     const { credential } = (await signIn.json()) as { credential: string };
     expect(credential).toEqual(expect.any(String));

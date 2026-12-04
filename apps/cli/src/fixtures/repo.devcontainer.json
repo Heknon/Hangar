@@ -3,7 +3,7 @@
   "postCreateCommand": "uv sync",
   "hostRequirements": { "cpus": 16, "memory": "64gb" },
   "customizations": {
-    "hangar": {
+    "islet": {
       "mcp": { "docs": { "type": "http", "url": "https://mcp.internal/docs" } },
       "env": { "LLM_KEY": "${secret:llm-key}" },
     },

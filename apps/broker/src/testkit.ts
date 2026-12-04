@@ -84,13 +84,13 @@ export const testPolicy = (limits = { running: 2, total: 3 }): Policy =>
 
 export const testTemplates = (): Map<string, Template> =>
   new Map([
-    ["default", { name: "default", spec: { image: "registry.internal/base:1", customizations: { hangar: { lifecycle: { idleTimeout: "1h" } } } } }],
+    ["default", { name: "default", spec: { image: "registry.internal/base:1", customizations: { islet: { lifecycle: { idleTimeout: "1h" } } } } }],
     [
       "python",
       {
         name: "python",
         description: "Python 3.12",
-        spec: { image: "registry.internal/python:3.12", postCreateCommand: "uv sync", customizations: { hangar: { secrets: ["gitlab-token"] } } },
+        spec: { image: "registry.internal/python:3.12", postCreateCommand: "uv sync", customizations: { islet: { secrets: ["gitlab-token"] } } },
       },
     ],
   ]);
@@ -215,9 +215,9 @@ export function removeContainers(...names: string[]): void {
 export async function startPostgresContainer(name: string): Promise<string> {
   const docker = (...args: string[]) => spawnSync("docker", args, { encoding: "utf8" });
   removeContainers(name);
-  const run = docker("run", "-d", "--name", name, "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=hangar", "-e", "POSTGRES_DB=hangar", "mirror.gcr.io/library/postgres:16");
+  const run = docker("run", "-d", "--name", name, "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=islet", "-e", "POSTGRES_DB=islet", "mirror.gcr.io/library/postgres:16");
   if (run.status !== 0) throw new Error(`could not start postgres: ${run.stderr}`);
-  const url = `postgres://postgres:hangar@${docker("port", name, "5432").stdout.trim().split("\n")[0]}/hangar`;
+  const url = `postgres://postgres:islet@${docker("port", name, "5432").stdout.trim().split("\n")[0]}/islet`;
   for (let i = 0; i < 120; i++) {
     // The image runs a temporary server while it initializes; wait for the real one.
     const logs = docker("logs", name);
@@ -275,7 +275,7 @@ export function sandboxKind(
         ...memory,
         async create(request) {
           const out = await memory.create(request);
-          options.onCreate?.(out.envId, request.hangar?.token);
+          options.onCreate?.(out.envId, request.islet?.token);
           return out;
         },
       };

@@ -20,7 +20,7 @@ export function checkNewPassword(username: string, password: string): void {
 }
 
 /**
- * Local accounts (the `password` sign-in provider): the username is the Hangar user id, the hash is in
+ * Local accounts (the `password` sign-in provider): the username is the Islet user id, the hash is in
  * `passwords`. Every wrong credential fails the same way, after the same work.
  */
 export function localPasswordBackend(store: Store): PasswordBackend {

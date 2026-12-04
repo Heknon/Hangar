@@ -17,7 +17,7 @@ let usage: StorageUsage = {
   quotas: [{ owner: "alice", usedBytes: 850 * 1024 ** 2, limitBytes: 1024 ** 3, level: "warning" }],
   defaultStore: "Hosted",
 };
-const STORE: StoreView = { name: "team", kind: "s3", owner: "org:lab", ref: "bucket:org:lab/team", endpoint: "https://minio.lab:9000", region: "us-east-1", bucket: "team-snaps", prefix: "hangar/", forcePathStyle: true, createdAt: at(30), snapshots: 1, bytes: 120 * 1024 ** 2 };
+const STORE: StoreView = { name: "team", kind: "s3", owner: "org:lab", ref: "bucket:org:lab/team", endpoint: "https://minio.lab:9000", region: "us-east-1", bucket: "team-snaps", prefix: "islet/", forcePathStyle: true, createdAt: at(30), snapshots: 1, bytes: 120 * 1024 ** 2 };
 
 const loads = mock(async () => usage);
 const removeSnapshot = mock(async (_id: string) => ({}));
@@ -143,7 +143,7 @@ describe("the Storage page", () => {
 
   it("adds a bucket: test shows each step's result, and an org admin can add one for the org", async () => {
     const { host, button, unmount } = await mount();
-    expect(host.textContent).toContain("team-snaps/hangar/");
+    expect(host.textContent).toContain("team-snaps/islet/");
     await click(button("Add bucket"));
     const field = (label: string) => {
       const element = [...document.querySelectorAll("label")].find((l) => l.textContent?.startsWith(label));
@@ -158,7 +158,7 @@ describe("the Storage page", () => {
     expect(field("Secret access key").type).toBe("password");
     expect([...field("For").querySelectorAll("option")].map((o) => o.textContent)).toEqual(["You", "Lab"]);
     await click(button("Test"));
-    expect(testStore.mock.calls[0]![0]).toEqual({ name: "mine", endpoint: "https://s3.eu-west-1.amazonaws.com", region: "us-east-1", bucket: "alice-snaps", prefix: "hangar/", forcePathStyle: true, accessKeyId: "AKIAEXAMPLE", secretAccessKey: "secret-value" });
+    expect(testStore.mock.calls[0]![0]).toEqual({ name: "mine", endpoint: "https://s3.eu-west-1.amazonaws.com", region: "us-east-1", bucket: "alice-snaps", prefix: "islet/", forcePathStyle: true, accessKeyId: "AKIAEXAMPLE", secretAccessKey: "secret-value" });
     const checks = [...document.querySelectorAll(".checklist li")].map((li) => [li.className, li.textContent]);
     expect(checks).toEqual([
       ["check-bad", "writethe snapshot store's PUT failed: 403 AccessDenied"],

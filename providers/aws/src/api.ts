@@ -100,7 +100,7 @@ export interface CommandResult {
 
 export type CredentialSource = () => AwsCredentials | Promise<AwsCredentials>;
 
-/** The audience Hangar's tokens carry for AWS: the client ID the role's IAM OIDC provider lists. */
+/** The audience Islet's tokens carry for AWS: the client ID the role's IAM OIDC provider lists. */
 export const WEB_IDENTITY_AUDIENCE = "sts.amazonaws.com";
 
 /**
@@ -130,7 +130,7 @@ export function webIdentityCredentials(options: { token: () => Promise<string>; 
     if (held && now() < held.until) return held.credentials;
     asking ??= (async () => {
       try {
-        const answer = await sts.query("sts", "AssumeRoleWithWebIdentity", { RoleArn: options.roleArn, RoleSessionName: options.sessionName ?? "hangar", DurationSeconds: 3600, WebIdentityToken: await options.token() }, { unsigned: true });
+        const answer = await sts.query("sts", "AssumeRoleWithWebIdentity", { RoleArn: options.roleArn, RoleSessionName: options.sessionName ?? "islet", DurationSeconds: 3600, WebIdentityToken: await options.token() }, { unsigned: true });
         const at = "AssumeRoleWithWebIdentityResult.Credentials";
         const c = { accessKeyId: text(answer, `${at}.AccessKeyId`) ?? "", secretAccessKey: text(answer, `${at}.SecretAccessKey`) ?? "", sessionToken: text(answer, `${at}.SessionToken`) };
         const expires = Date.parse(text(answer, `${at}.Expiration`) ?? "") || now() + 3600_000;
@@ -160,7 +160,7 @@ export function roleCredentials(options: { base: CredentialSource; region: strin
       try {
         const answer = await sts.query("sts", "AssumeRole", {
           RoleArn: options.roleArn,
-          RoleSessionName: options.sessionName ?? "hangar",
+          RoleSessionName: options.sessionName ?? "islet",
           DurationSeconds: 3600,
           ...(options.externalId ? { ExternalId: options.externalId } : {}),
         });
@@ -288,7 +288,7 @@ export function awsApi(client: AwsClient) {
      * request and looks for that tag before trying again (and the reaper removes a request's duplicates).
      */
     async createSnapshot(volumeId: string, tagsOn: Record<string, string>): Promise<Snapshot> {
-      return snapshotOf(await client.query("ec2", "CreateSnapshot", { VolumeId: volumeId, Description: "hangar", ...tagSpecifications(["snapshot"], tagsOn) }, { once: true }));
+      return snapshotOf(await client.query("ec2", "CreateSnapshot", { VolumeId: volumeId, Description: "islet", ...tagSpecifications(["snapshot"], tagsOn) }, { once: true }));
     },
     async snapshot(snapshotId: string): Promise<Snapshot | undefined> {
       try {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import {
   declareSecrets,
   getIn,
-  HANGAR,
+  ISLET,
   insertSecretRef,
   lineOfPath,
   parseSource,
@@ -26,7 +26,7 @@ const SOURCE = `// Python with uv
   },
   "customizations": {
     "vscode": { "extensions": ["ms-python.python"] },
-    "hangar": {
+    "islet": {
       "schemaVersion": 1,
       "agents": ["claude-code", "aider"]
     }
@@ -54,12 +54,12 @@ describe("form ⇄ JSONC sync", () => {
   });
 
   it("creates missing parents and prunes them again when the last field is cleared", () => {
-    const withIdle = setIn(SOURCE, [...HANGAR, "lifecycle", "idleTimeout"], "2h");
-    expect(getIn(value(withIdle), [...HANGAR, "lifecycle"])).toEqual({ idleTimeout: "2h" });
-    const cleared = setIn(withIdle, [...HANGAR, "lifecycle", "idleTimeout"], undefined);
-    expect(getIn(value(cleared), [...HANGAR, "lifecycle"])).toBeUndefined();
-    // The hangar block still has other fields, so it stays.
-    expect(getIn(value(cleared), [...HANGAR, "schemaVersion"])).toBe(1);
+    const withIdle = setIn(SOURCE, [...ISLET, "lifecycle", "idleTimeout"], "2h");
+    expect(getIn(value(withIdle), [...ISLET, "lifecycle"])).toEqual({ idleTimeout: "2h" });
+    const cleared = setIn(withIdle, [...ISLET, "lifecycle", "idleTimeout"], undefined);
+    expect(getIn(value(cleared), [...ISLET, "lifecycle"])).toBeUndefined();
+    // The islet block still has other fields, so it stays.
+    expect(getIn(value(cleared), [...ISLET, "schemaVersion"])).toBe(1);
     expect(value(cleared)).toEqual(value(SOURCE));
   });
 
@@ -74,10 +74,10 @@ describe("form ⇄ JSONC sync", () => {
   });
 
   it("toggles list items while keeping entries the form doesn't know", () => {
-    const on = toggleInList(SOURCE, [...HANGAR, "agents"], "codex", true);
-    expect(getIn(value(on), [...HANGAR, "agents"])).toEqual(["claude-code", "aider", "codex"]);
-    const off = toggleInList(on, [...HANGAR, "agents"], "claude-code", false);
-    expect(getIn(value(off), [...HANGAR, "agents"])).toEqual(["aider", "codex"]);
+    const on = toggleInList(SOURCE, [...ISLET, "agents"], "codex", true);
+    expect(getIn(value(on), [...ISLET, "agents"])).toEqual(["claude-code", "aider", "codex"]);
+    const off = toggleInList(on, [...ISLET, "agents"], "claude-code", false);
+    expect(getIn(value(off), [...ISLET, "agents"])).toEqual(["aider", "codex"]);
   });
 
   it("edits map values in place (keeping comments), renames by rewriting in order", () => {
@@ -113,21 +113,21 @@ describe("secret references", () => {
     expect(result.value).toBe("Bearer ${secret:gitlab-token}");
     expect(result.caret).toBe(result.value.length);
     expect(getIn(value(result.text), ["containerEnv", "TOKEN"])).toBe("Bearer ${secret:gitlab-token}");
-    expect(getIn(value(result.text), [...HANGAR, "secrets"])).toEqual(["gitlab-token"]);
+    expect(getIn(value(result.text), [...ISLET, "secrets"])).toEqual(["gitlab-token"]);
     expect(result.text).toContain("// build cache");
   });
 
   it("replaces a selection and does not declare a secret twice", () => {
-    const first = insertSecretRef(SOURCE, [...HANGAR, "mcp", "gitlab", "env"], "GITLAB_TOKEN", "xxxx", { start: 0, end: 4 }, "gitlab-token");
+    const first = insertSecretRef(SOURCE, [...ISLET, "mcp", "gitlab", "env"], "GITLAB_TOKEN", "xxxx", { start: 0, end: 4 }, "gitlab-token");
     expect(first.value).toBe("${secret:gitlab-token}");
     const second = insertSecretRef(first.text, ["remoteEnv"], "T", "", { start: 0, end: 0 }, "gitlab-token");
-    expect(getIn(value(second.text), [...HANGAR, "secrets"])).toEqual(["gitlab-token"]);
+    expect(getIn(value(second.text), [...ISLET, "secrets"])).toEqual(["gitlab-token"]);
   });
 
   it("appends to an existing secrets list in place", () => {
-    const text = `{ "customizations": { "hangar": { "secrets": ["a"] /* keep */ } } }`;
+    const text = `{ "customizations": { "islet": { "secrets": ["a"] /* keep */ } } }`;
     const out = declareSecrets(text, ["b", "a", "c"]);
-    expect(getIn(value(out), [...HANGAR, "secrets"])).toEqual(["a", "b", "c"]);
+    expect(getIn(value(out), [...ISLET, "secrets"])).toEqual(["a", "b", "c"]);
     expect(out).toContain("/* keep */");
   });
 
@@ -138,19 +138,19 @@ describe("secret references", () => {
 
 describe("error paths", () => {
   it("maps dotted paths onto JSON paths and form fields", () => {
-    expect(pathFromDotted("customizations.hangar.agents.1")).toEqual(["customizations", "hangar", "agents", 1]);
-    expect(pathMatches("customizations.hangar.lifecycle.idleTimeout", "customizations.hangar.lifecycle")).toBe(true);
-    expect(pathMatches("customizations.hangar.lifecycleX", "customizations.hangar.lifecycle")).toBe(false);
+    expect(pathFromDotted("customizations.islet.agents.1")).toEqual(["customizations", "islet", "agents", 1]);
+    expect(pathMatches("customizations.islet.lifecycle.idleTimeout", "customizations.islet.lifecycle")).toBe(true);
+    expect(pathMatches("customizations.islet.lifecycleX", "customizations.islet.lifecycle")).toBe(false);
   });
 
   it("finds the line of a path (or its nearest existing parent)", () => {
     expect(lineOfPath(SOURCE, ["containerEnv", "TZ"])).toBe(8);
-    expect(lineOfPath(SOURCE, ["customizations", "hangar", "missing"])).toBe(12);
+    expect(lineOfPath(SOURCE, ["customizations", "islet", "missing"])).toBe(12);
   });
 
-  it("validates with the protocol schema, reporting unknown hangar keys", () => {
+  it("validates with the protocol schema, reporting unknown islet keys", () => {
     expect(validateLocally(value(SOURCE)!)).toBeUndefined();
-    expect(validateLocally({ customizations: { hangar: { agnets: [] } } })).toEqual({ path: "customizations.hangar.agnets", message: "unknown key agnets" });
+    expect(validateLocally({ customizations: { islet: { agnets: [] } } })).toEqual({ path: "customizations.islet.agnets", message: "unknown key agnets" });
     expect(validateLocally({ hostRequirements: { memory: "lots" } })?.path).toBe("hostRequirements.memory");
   });
 });

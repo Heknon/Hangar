@@ -26,8 +26,8 @@ export interface Discovery {
 /** GET /.well-known/islet. `apiBase` may be absolute or relative, and may or may not include `/v1`. */
 export async function discover(url: string): Promise<Discovery> {
   const base = trim(url);
-  const parsed = WellKnown.safeParse(await getJson(`${base}/.well-known/islet`, "Hangar discovery"));
-  if (!parsed.success) throw new IsletError("backend_unavailable", `${base} is not a Hangar broker (invalid /.well-known/islet)`);
+  const parsed = WellKnown.safeParse(await getJson(`${base}/.well-known/islet`, "Islet discovery"));
+  if (!parsed.success) throw new IsletError("backend_unavailable", `${base} is not an Islet broker (invalid /.well-known/islet)`);
   const apiRoot = trim(new URL(parsed.data.apiBase || "/", `${base}/`).toString()).replace(/\/v1$/, "");
   return { wellKnown: parsed.data, apiRoot };
 }
@@ -144,7 +144,7 @@ export async function deviceLogin(issuer: string, clientId: string, options: Dev
     const code = error.success ? error.data.error : undefined;
     if (code === "slow_down") interval += 5000;
     else if (code !== "authorization_pending") throw oauthError(polled.body, `token request failed with HTTP ${polled.status}`);
-    if (Date.now() > deadline) throw new IsletError("unauthorized", "the device code expired before it was approved; run hangar login again");
+    if (Date.now() > deadline) throw new IsletError("unauthorized", "the device code expired before it was approved; run islet login again");
   }
 }
 
@@ -155,7 +155,7 @@ export async function refreshTokens(issuer: string, clientId: string, refreshTok
   const tokens = TokenResponse.safeParse(response.body);
   if (response.status !== 200 || !tokens.success) {
     const error = oauthError(response.body, `token refresh failed with HTTP ${response.status}`);
-    throw new IsletError("unauthorized", `${error.message}; run hangar login again`);
+    throw new IsletError("unauthorized", `${error.message}; run islet login again`);
   }
   return toTokens(tokens.data, Date.now(), refreshToken);
 }

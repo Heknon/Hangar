@@ -1,6 +1,6 @@
 /**
  * `bun run --filter @islet/web dev:mock`: the mock broker plus Vite, proxying the API to it.
- * Open the printed URL and sign in as alice / hangar.
+ * Open the printed URL and sign in as alice / islet.
  */
 import { createServer } from "vite";
 import { startMockBroker } from "./mock-broker.ts";
@@ -8,7 +8,7 @@ import { startMockBroker } from "./mock-broker.ts";
 const brokerPort = Number(process.env.MOCK_BROKER_PORT ?? 8787);
 const broker = await startMockBroker(brokerPort);
 process.env.ISLET_BROKER_URL = `http://127.0.0.1:${brokerPort}`;
-console.log(`mock broker on ${process.env.ISLET_BROKER_URL} (sign in as alice / hangar)`);
+console.log(`mock broker on ${process.env.ISLET_BROKER_URL} (sign in as alice / islet)`);
 
 const vite = await createServer({
   configFile: new URL("../vite.config.ts", import.meta.url).pathname,

@@ -57,12 +57,12 @@ describe("component selection", () => {
     expect(choices[1]!.note).toBe("neither the image nor the bundle has codex");
   });
 
-  it("follows customizations.hangar.tools: bundle goes ahead of the image on PATH, image wins at any version", () => {
+  it("follows customizations.islet.tools: bundle goes ahead of the image on PATH, image wins at any version", () => {
     const { home, components } = bundle(ALL);
     const choices = selectComponents({ home, needed: ["node", "python", "uv"], bundle: components, image, tools: { node: "image", python: "bundle" } });
     expect(choices.map(componentStatus)).toMatchObject([
-      { name: "node", source: "image", path: "/usr/bin/node", note: "forced by customizations.hangar.tools; >=22.18 is expected" },
-      { name: "python", source: "bundle", note: "forced by customizations.hangar.tools" },
+      { name: "node", source: "image", path: "/usr/bin/node", note: "forced by customizations.islet.tools; >=22.18 is expected" },
+      { name: "python", source: "bundle", note: "forced by customizations.islet.tools" },
       { name: "uv", source: "bundle" },
     ]);
     expect(componentPath("/usr/bin", home, componentDirs(choices))).toBe(`${home}/components/python/bin:/usr/bin:${home}/components/uv/bin`);

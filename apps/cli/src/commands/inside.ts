@@ -8,7 +8,7 @@ import type { Command } from "../registry.ts";
  */
 
 const zone = (verb: string, args: string, summary: string, body: string): Command => {
-  const usage = `usage: hangar zone ${verb}${args ? ` ${args}` : ""}\n\n${body}`;
+  const usage = `usage: islet zone ${verb}${args ? ` ${args}` : ""}\n\n${body}`;
   return {
     path: ["zone", verb],
     args,
@@ -30,7 +30,7 @@ const zone = (verb: string, args: string, summary: string, body: string): Comman
   };
 };
 
-const ZONE_NOTE = "Prints JSON. Zones are extra places to deploy into, test against or spread\nacross; Hangar removes what you deployed when the app or the zone goes.\n";
+const ZONE_NOTE = "Prints JSON. Zones are extra places to deploy into, test against or spread\nacross; Islet removes what you deployed when the app or the zone goes.\n";
 
 const zoneCommands: Command[] = [
   zone("kinds", "", "the kinds of zone you may ask for", `The kinds of zone this environment may ask for, their units and options.\n\n${ZONE_NOTE}`),
@@ -38,12 +38,12 @@ const zoneCommands: Command[] = [
     "request",
     "--reason <text> [options]",
     "ask for a zone",
-    `Ask for a zone: a namespace, a compose network, VMs or devices (see hangar
+    `Ask for a zone: a namespace, a compose network, VMs or devices (see islet
 zone kinds). Within policy's limits it is granted at once; beyond them it
 waits for an approver, who reads --reason.
 
   --reason <text>         why, for an approver (required)
-  --kind <kind>           the kind of zone (hangar zone kinds lists them)
+  --kind <kind>           the kind of zone (islet zone kinds lists them)
   --cpus <n>              CPUs
   --memory <size>         memory, e.g. 8gb
   --pods <n>              pods (namespace zones)
@@ -63,14 +63,14 @@ ${ZONE_NOTE}`,
     "deploy an app into a zone",
     `Deploy (create or update) an app: Kubernetes manifests for a namespace zone,
 a compose file for a compose zone. --file - reads stdin, so
-helm template ./chart | hangar zone deploy <zone> <app> --file - works.
+helm template ./chart | islet zone deploy <zone> <app> --file - works.
 Objects a redeploy no longer lists are removed.
 
 ${ZONE_NOTE}`,
   ),
   zone("apps", "<zone>", "the zone's apps and their objects", `The zone's apps, and the state of each object.\n\n${ZONE_NOTE}`),
   zone("logs", "<zone> <app> [--tail 200]", "an app's logs", "An app's logs, the last --tail lines of each source. --json prints the\nAPI's { sources: [{ source, lines }] }.\n"),
-  zone("remove", "<zone> <app>", "remove an app: exactly what was deployed", `Remove an app: exactly the objects Hangar deployed for it.\n\n${ZONE_NOTE}`),
+  zone("remove", "<zone> <app>", "remove an app: exactly what was deployed", `Remove an app: exactly the objects Islet deployed for it.\n\n${ZONE_NOTE}`),
   zone(
     "connect",
     "<zone> [--out <dir>]",
@@ -102,7 +102,7 @@ const pkg = (verb: string, args: string, summary: string, body: string, extra: P
   summary,
   section: "Inside an environment",
   inside: true,
-  usage: `usage: hangar package ${verb}${args ? ` ${args}` : ""}\n\n${body}`,
+  usage: `usage: islet package ${verb}${args ? ` ${args}` : ""}\n\n${body}`,
   run: async (argv: string[], ctx: Ctx) => {
     const { main } = await import("@islet/bundle/pkg");
     return main([verb, ...argv], { out: (text) => ctx.out(`${text}\n`), err: (text) => ctx.err(`${text}\n`) });
@@ -116,7 +116,7 @@ const packageCommands: Command[] = [
   pkg("find", "<ecosystem> <name> [<version>]", "find a package in every repository", `Find a package: in the default repository first, then in every repository of\nthat type, with the command that installs it from where it is.\n\n${PKG_NOTE}`),
   pkg("setup", "<ecosystem|all>", "write or repair the tools' configs", `Write or repair the package tools' configs (npm, pip, uv, maven, go, apt, ...)\nfor Artifactory. Run it when a tool can't reach an index, or after you\ninstalled one. apt and rpm need sudo.\n\n${PKG_NOTE}`),
   pkg("doctor", "", "what is set up, and how to fix the rest", `What is set up, and how to fix what isn't; and where each tool came from.\n\n${PKG_NOTE}`),
-  pkg("install", "<apt|rpm> <package>... --repo <repository>", "an OS package from another repository", `Install an OS package from a repository that isn't this environment's source,\nfor this one install. Needs sudo: sudo hangar package install apt jq --repo r\n\n${PKG_NOTE}`),
+  pkg("install", "<apt|rpm> <package>... --repo <repository>", "an OS package from another repository", `Install an OS package from a repository that isn't this environment's source,\nfor this one install. Needs sudo: sudo islet package install apt jq --repo r\n\n${PKG_NOTE}`),
   pkg("search", "<ecosystem> <query>", "package names across repositories", `Package names matching <query> in every repository of that type.\n\n${PKG_NOTE}`),
   pkg("tags", "<image>", "an image's tags in every docker repository", `An image's tags in every docker repository.\n\n${PKG_NOTE}`),
   pkg("repos", "[<ecosystem>]", "repositories, and each ecosystem's default", `The repositories, with each ecosystem's default.\n\n${PKG_NOTE}`),
@@ -131,7 +131,7 @@ const environmentCommands: Command[] = [
     summary: "the environment's entrypoint",
     section: "Inside an environment",
     hidden: true,
-    usage: "usage: hangar environment boot\n\nThe environment's entrypoint: bootstraps it, then runs and watches its\nruntimes. Providers start it; people never need to.\n",
+    usage: "usage: islet environment boot\n\nThe environment's entrypoint: bootstraps it, then runs and watches its\nruntimes. Providers start it; people never need to.\n",
     run: async () => {
       // Starts on import, and keeps the process until it stops on a signal.
       await import("@islet/bundle/init");
@@ -143,7 +143,7 @@ const environmentCommands: Command[] = [
     summary: "the control runtime: shell, run and ssh",
     section: "Inside an environment",
     hidden: true,
-    usage: "usage: hangar environment control\n\nThe control runtime, which hangar shell, run and ssh reach through the gateway.\nThe environment starts it; people never need to.\n",
+    usage: "usage: islet environment control\n\nThe control runtime, which islet shell, run and ssh reach through the gateway.\nThe environment starts it; people never need to.\n",
     run: async () => {
       // Starts on import, and keeps the process until it stops on a signal.
       await import("@islet/bundle/control");
@@ -155,7 +155,7 @@ const environmentCommands: Command[] = [
     summary: "the echo runtime, for tests",
     section: "Inside an environment",
     hidden: true,
-    usage: "usage: hangar environment echo\n\nAn HTTP and WebSocket echo server: the echo runtime, for end-to-end tests.\n",
+    usage: "usage: islet environment echo\n\nAn HTTP and WebSocket echo server: the echo runtime, for end-to-end tests.\n",
     run: async () => {
       await import("@islet/bundle/echo-server");
       return 0;
@@ -163,9 +163,9 @@ const environmentCommands: Command[] = [
   },
 ];
 
-/** `hangar network hosts` and `hangar identity token` (next.md section 19), run by the bundle's own code. */
+/** `islet network hosts` and `islet identity token` (next.md section 19), run by the bundle's own code. */
 const networkInside = (path: [string, string], verb: string, args: string, summary: string, body: string): Command => {
-  const usage = `usage: hangar ${path.join(" ")}${args ? ` ${args}` : ""}\n\n${body}`;
+  const usage = `usage: islet ${path.join(" ")}${args ? ` ${args}` : ""}\n\n${body}`;
   return {
     path,
     args,
@@ -202,13 +202,13 @@ write /etc/hosts (a restricted platform), resolve names from here.
     "[--audience <aud>] [--json]",
     "a workload identity token for this environment",
     `Print a workload identity token for this environment: an OIDC token from
-Hangar's issuer that a cloud trusts to assume a role, with no stored keys.
+Islet's issuer that a cloud trusts to assume a role, with no stored keys.
 Its subject is env:<owner>/<envId>, the same on any provider and after a
 rename; its env_name claim is the environment's name now.
 
   --audience <aud>   the audience the cloud expects (sts.amazonaws.com, a GCP
                      workload identity provider, api://AzureADTokenExchange);
-                     default hangar, whose token is also kept fresh in the
+                     default islet, whose token is also kept fresh in the
                      file ISLET_IDENTITY_TOKEN_FILE names
   --json             the token, its audience and when it expires
 `,

@@ -1,5 +1,5 @@
 /**
- * A broker and its gateway in a process of their own, as `hangar server start` runs them, for process.test.ts: it
+ * A broker and its gateway in a process of their own, as `islet server start` runs them, for process.test.ts: it
  * installs the process's last resort as the CLI does, prints `BROKER <url>` and `GATEWAY <url>`, logs, and serves
  * until killed. With `throw` it instead checks that last resort: it throws, rejects, and says ALIVE if it lived.
  */
@@ -19,7 +19,7 @@ if (process.argv[2] === "throw") {
   process.stdout.write("ALIVE\n");
   process.exit(0);
 }
-const broker = await testBroker({ logger, config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "password", label: "Hangar account" }] } } });
+const broker = await testBroker({ logger, config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "password", label: "Islet account" }] } } });
 const gateway = await startGateway(
   {
     publicUrl: "https://islet.test",

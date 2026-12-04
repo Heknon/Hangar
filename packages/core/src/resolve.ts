@@ -15,44 +15,44 @@ const MERGED_OBJECTS = new Set([
   "remoteEnv",
   "features",
   "customizations",
-  "customizations.hangar.env",
-  "customizations.hangar.mcp",
-  "customizations.hangar.lifecycle",
-  "customizations.hangar.packages",
-  "customizations.hangar.tools",
+  "customizations.islet.env",
+  "customizations.islet.mcp",
+  "customizations.islet.lifecycle",
+  "customizations.islet.packages",
+  "customizations.islet.tools",
 ]);
 
 /** List fields that union in order with duplicates dropped. */
 const UNION_LISTS = new Set([
-  "customizations.hangar.secrets",
-  "customizations.hangar.skills",
-  "customizations.hangar.agents",
-  "customizations.hangar.runtimes",
-  "customizations.hangar.state",
+  "customizations.islet.secrets",
+  "customizations.islet.skills",
+  "customizations.islet.agents",
+  "customizations.islet.runtimes",
+  "customizations.islet.state",
 ]);
 
 /** Who a layer is, in a sentence: what changed a field a template locks. */
 const LAYER_WORDS: Record<LayerName, string> = { defaults: "the operator's defaults", template: "the template", repo: "the repo's config", user: "your overrides", request: "what this create asks for" };
 
 /** A union list that the request layer replaces instead. */
-const REPLACED_BY_REQUEST = "customizations.hangar.runtimes";
+const REPLACED_BY_REQUEST = "customizations.islet.runtimes";
 
 const HOOKS = new Set(["onCreateCommand", "postCreateCommand", "postStartCommand"]);
 /** Each layer adds its own section; policy joins them after the operator's. */
-const INSTRUCTIONS = "customizations.hangar.instructions";
+const INSTRUCTIONS = "customizations.islet.instructions";
 
 /** Paths every template locks unless its own `locked` list says otherwise. */
 export const DEFAULT_LOCKED = ["secrets", "network"] as const;
 
 /** Per-user overrides may only touch these paths. */
-const USER_ALLOWED = ["customizations.hangar.mcp", "customizations.hangar.skills", INSTRUCTIONS, "remoteEnv"];
+const USER_ALLOWED = ["customizations.islet.mcp", "customizations.islet.skills", INSTRUCTIONS, "remoteEnv"];
 
 const ISLET_KEYS = new Set(["template", "repo", "agents", "runtimes", "env", "secrets", "network", "arch", "capacity", "region", "lifecycle", "mcp", "skills", "forges", "packages", "instructions", "storage", "state", "tools"]);
 
-/** `network` → `customizations.hangar.network`; `hostRequirements` stays top-level. */
+/** `network` → `customizations.islet.network`; `hostRequirements` stays top-level. */
 export function expandLockPath(path: string): string {
   const head = path.split(".")[0]!;
-  return ISLET_KEYS.has(head) ? `customizations.hangar.${path}` : path;
+  return ISLET_KEYS.has(head) ? `customizations.islet.${path}` : path;
 }
 
 function mergeValue(path: string, base: unknown, next: unknown, layerIndex: number, layerName: string): unknown {
@@ -71,13 +71,13 @@ function mergeValue(path: string, base: unknown, next: unknown, layerIndex: numb
       const childPath = `${path}.${key}`;
       if (value === null && MERGED_OBJECTS.has(path)) {
         delete out[key];
-      } else if (MERGED_OBJECTS.has(childPath) || UNION_LISTS.has(childPath) || childPath === "customizations.hangar" || childPath === INSTRUCTIONS) {
+      } else if (MERGED_OBJECTS.has(childPath) || UNION_LISTS.has(childPath) || childPath === "customizations.islet" || childPath === INSTRUCTIONS) {
         out[key] = mergeValue(childPath, out[key], value, layerIndex, layerName);
       } else {
         out[key] = value;
       }
     }
-    if (path === "customizations.hangar.lifecycle") lifecycleShorthand(out, next);
+    if (path === "customizations.islet.lifecycle") lifecycleShorthand(out, next);
     return out;
   }
   return next;
@@ -130,7 +130,7 @@ export function checkUserLayer(spec: Spec): void {
       for (const [key, child] of Object.entries(value)) walk(child, prefix ? `${prefix}.${key}` : key);
       return;
     }
-    if (prefix === "customizations.hangar.schemaVersion") return;
+    if (prefix === "customizations.islet.schemaVersion") return;
     paths.push(prefix);
   };
   walk(spec, "");
@@ -169,7 +169,7 @@ export function resolveSpec(input: ResolveInput): Resolved {
   if (input.request) layers.push({ name: "request", spec: input.request });
 
   if (input.template) {
-    const locked = input.template.spec.customizations?.hangar?.locked ?? [...DEFAULT_LOCKED];
+    const locked = input.template.spec.customizations?.islet?.locked ?? [...DEFAULT_LOCKED];
     const before = mergeLayers(layers.slice(0, lockedAfter));
     for (let i = lockedAfter; i < layers.length; i++) {
       const after = mergeLayers(layers.slice(0, i + 1));
@@ -188,18 +188,18 @@ export function resolveSpec(input: ResolveInput): Resolved {
 
   const merged = mergeLayers(layers);
   const customizations = isPlainObject(merged.customizations) ? merged.customizations : {};
-  const hangar = isPlainObject(customizations.hangar) ? { ...customizations.hangar } : {};
+  const islet = isPlainObject(customizations.islet) ? { ...customizations.islet } : {};
   // Zones are the template's to grant (with the operator defaults): later layers may only narrow them.
-  const ceiling = getPath(mergeLayers(layers.slice(0, lockedAfter)), "customizations.hangar.zones") as ZoneCeiling | undefined;
-  const zones = checkZoneNarrowing(ceiling && ZoneCeiling.parse(ceiling), hangar.zones === undefined ? undefined : ZoneCeiling.parse(hangar.zones));
-  if (zones) hangar.zones = zones;
-  else delete hangar.zones;
-  delete hangar.locked;
-  delete hangar.template;
-  hangar.schemaVersion = 1;
-  if (input.template) hangar.template = input.template.name;
-  merged.customizations = { ...customizations, hangar };
-  merged.workspaceFolder ??= defaultWorkspaceFolder(hangar.repo);
+  const ceiling = getPath(mergeLayers(layers.slice(0, lockedAfter)), "customizations.islet.zones") as ZoneCeiling | undefined;
+  const zones = checkZoneNarrowing(ceiling && ZoneCeiling.parse(ceiling), islet.zones === undefined ? undefined : ZoneCeiling.parse(islet.zones));
+  if (zones) islet.zones = zones;
+  else delete islet.zones;
+  delete islet.locked;
+  delete islet.template;
+  islet.schemaVersion = 1;
+  if (input.template) islet.template = input.template.name;
+  merged.customizations = { ...customizations, islet };
+  merged.workspaceFolder ??= defaultWorkspaceFolder(islet.repo);
 
   if (merged.image === undefined && merged.build === undefined) {
     throw new IsletError("invalid_spec", "the resolved spec has neither image nor build", { path: "image" });
@@ -221,17 +221,17 @@ const SECRET_REF = /\$\{secret:([A-Za-z0-9_.-]+)\}/g;
 
 /** `${secret:x}` may appear only in env maps and MCP env/headers, and every name must be declared. */
 export function checkSecretRefs(spec: ResolvedSpec): void {
-  const declared = new Set(spec.customizations.hangar.secrets ?? []);
-  const allowedPrefixes = ["containerEnv.", "remoteEnv.", "customizations.hangar.env."];
+  const declared = new Set(spec.customizations.islet.secrets ?? []);
+  const allowedPrefixes = ["containerEnv.", "remoteEnv.", "customizations.islet.env."];
   const walk = (value: unknown, path: string) => {
     if (typeof value === "string") {
       for (const match of value.matchAll(SECRET_REF)) {
-        const inMcp = /^customizations\.hangar\.mcp\.[^.]+\.(env|headers)\./.test(path);
+        const inMcp = /^customizations\.islet\.mcp\.[^.]+\.(env|headers)\./.test(path);
         if (!inMcp && !allowedPrefixes.some((prefix) => path.startsWith(prefix))) {
           throw new IsletError("invalid_spec", `secret references are not allowed at ${path}`, { path });
         }
         if (!declared.has(match[1]!)) {
-          throw new IsletError("invalid_spec", `secret ${match[1]} is referenced at ${path} but not listed in customizations.hangar.secrets`, { path });
+          throw new IsletError("invalid_spec", `secret ${match[1]} is referenced at ${path} but not listed in customizations.islet.secrets`, { path });
         }
       }
     } else if (Array.isArray(value)) {
@@ -245,5 +245,5 @@ export function checkSecretRefs(spec: ResolvedSpec): void {
 
 /** Every secret name a spec needs, for the provider to materialize. */
 export function secretNames(spec: ResolvedSpec): string[] {
-  return spec.customizations.hangar.secrets ?? [];
+  return spec.customizations.islet.secrets ?? [];
 }

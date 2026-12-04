@@ -5,9 +5,9 @@ import type { KubernetesConfig } from "./config.ts";
 import type { KubeClient, KubeObject } from "./kube.ts";
 
 /**
- * Apps in a `namespace` zone. Hangar is the only writer: the zone's own credentials can read, follow logs,
- * exec and port-forward, nothing more. Every object an app deploys is applied by Hangar (server-side apply,
- * field manager `hangar`), labelled with its zone and app, and recorded in the app's inventory ConfigMap.
+ * Apps in a `namespace` zone. Islet is the only writer: the zone's own credentials can read, follow logs,
+ * exec and port-forward, nothing more. Every object an app deploys is applied by Islet (server-side apply,
+ * field manager `islet`), labelled with its zone and app, and recorded in the app's inventory ConfigMap.
  * Removing the app, or the zone, deletes exactly that inventory, in a shared namespace too.
  */
 
@@ -15,7 +15,7 @@ const APPLY = { contentType: "application/apply-patch+yaml" };
 export const inventoryName = (zoneId: string, app: string) => `islet-app-${zoneId}-${app}`;
 
 /**
- * Kinds an app may not bring: the zone's own limits and access are Hangar's, and a DaemonSet's (or an
+ * Kinds an app may not bring: the zone's own limits and access are Islet's, and a DaemonSet's (or an
  * autoscaler's) size is not the manifest's to state, so it could not be checked against the zone's.
  */
 const REFUSED_KINDS = new Set(["Namespace", "ResourceQuota", "LimitRange", "NetworkPolicy", "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding", "DaemonSet", "HorizontalPodAutoscaler"]);
@@ -105,7 +105,7 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
         }
         const group = item.apiVersion.includes("/") ? item.apiVersion.split("/")[0]! : "";
         if (REFUSED_KINDS.has(item.kind) || REFUSED_GROUPS.has(group)) {
-          throw new IsletError("policy_denied", `${item.kind} ${item.metadata.name}: a zone's access, quota and network policy are Hangar's, not an app's`, { path: "manifest" });
+          throw new IsletError("policy_denied", `${item.kind} ${item.metadata.name}: a zone's access, quota and network policy are Islet's, not an app's`, { path: "manifest" });
         }
         const metadata = item.metadata as Record<string, unknown>;
         if (metadata.namespace !== undefined && metadata.namespace !== namespace) {
@@ -218,7 +218,7 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
 
     async deploy(zoneId: string, envId: string, app: string, manifest: string, namespace: string, now: string, size: ComputeSize): Promise<ZoneApp> {
       const objects = prepare(manifest, zoneId, envId, app, namespace);
-      // The zone's size holds because Hangar is the only writer: it adds up every app before applying one.
+      // The zone's size holds because Islet is the only writer: it adds up every app before applying one.
       const mine = objects.reduce((sum, o) => {
         const f = footprintOf(o as unknown as Record<string, unknown>);
         return { cpus: sum.cpus + f.cpus, memory: sum.memory + f.memory };
@@ -254,13 +254,13 @@ export function appsFor(kube: KubeClient, config: KubernetesConfig) {
         metadata: { name: inventoryName(zoneId, app), namespace, labels: { ...zoneLabels(zoneId, envId), "islet.dev/app": app, "islet.dev/role": "app-inventory" } },
         data: { objects: JSON.stringify(list), deployedAt: now, footprint: JSON.stringify(mine) },
       });
-      await kube.request("PATCH", `/api/v1/namespaces/${namespace}/configmaps/${inventoryName(zoneId, app)}?fieldManager=hangar&force=true`, inventory(union), APPLY);
+      await kube.request("PATCH", `/api/v1/namespaces/${namespace}/configmaps/${inventoryName(zoneId, app)}?fieldManager=islet&force=true`, inventory(union), APPLY);
       for (const [i, object] of objects.entries()) {
-        await kube.request("PATCH", `${objectPath(items[i]!, namespace)}?fieldManager=hangar&force=true`, object, APPLY);
+        await kube.request("PATCH", `${objectPath(items[i]!, namespace)}?fieldManager=islet&force=true`, object, APPLY);
       }
       // What the new manifest no longer lists goes, then the inventory is exactly what is live.
       for (const gone of previous.filter((p) => !seen.has(`${p.kind}/${p.name}`))) await remove(objectPath(gone, namespace));
-      await kube.request("PATCH", `/api/v1/namespaces/${namespace}/configmaps/${inventoryName(zoneId, app)}?fieldManager=hangar&force=true`, inventory(items), APPLY);
+      await kube.request("PATCH", `/api/v1/namespaces/${namespace}/configmaps/${inventoryName(zoneId, app)}?fieldManager=islet&force=true`, inventory(items), APPLY);
       return (await view(zoneId, app, namespace))!;
     },
 

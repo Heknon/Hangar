@@ -95,8 +95,8 @@ export function selectComponents(options: {
       ...(note ? { note } : {}),
     });
     const compatible = !!found && (range === "*" || (!!found.version && satisfies(found.version, range)));
-    if (force === "bundle" && bundled) return fromBundle("forced by customizations.hangar.tools");
-    if (found && (compatible || force === "image")) return fromImage(compatible ? undefined : `forced by customizations.hangar.tools; ${range} is expected`);
+    if (force === "bundle" && bundled) return fromBundle("forced by customizations.islet.tools");
+    if (found && (compatible || force === "image")) return fromImage(compatible ? undefined : `forced by customizations.islet.tools; ${range} is expected`);
     if (bundled) {
       const shadow = found && bundled.carried.bin ? `the image's ${found.version ?? "unknown version"} at ${found.path} is earlier on PATH (${range} is expected)` : undefined;
       return fromBundle(shadow);

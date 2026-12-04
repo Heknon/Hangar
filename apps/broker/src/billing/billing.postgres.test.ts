@@ -23,7 +23,7 @@ async function freshDb(name: string) {
   const admin = postgresDb(url, { max: 1 });
   await admin.query(`create database ${name}`);
   await admin.close();
-  return postgresDb(url.replace(/\/hangar$/, `/${name}`));
+  return postgresDb(url.replace(/\/islet$/, `/${name}`));
 }
 setDefaultTimeout(180_000);
 

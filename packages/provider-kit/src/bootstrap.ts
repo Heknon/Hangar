@@ -84,11 +84,11 @@ export function bootstrapProblem(report: BootstrapReport): Problem {
  * Providers whose disks are per environment refuse a storage volume shared per template or user,
  * rather than quietly giving each environment a disk of its own.
  */
-export function refuseSharedVolume(spec: { customizations?: { hangar?: { volume?: { name: string; scope: string } } } }, provider: string): void {
-  const volume = spec.customizations?.hangar?.volume;
+export function refuseSharedVolume(spec: { customizations?: { islet?: { volume?: { name: string; scope: string } } } }, provider: string): void {
+  const volume = spec.customizations?.islet?.volume;
   if (volume && volume.scope !== "environment") {
     throw new IsletError("unsupported_field", `the ${provider} provider cannot share storage volume ${volume.name} across environments (scope ${volume.scope}); use the kubernetes provider, or a volume with scope environment`, {
-      path: "customizations.hangar.storage",
+      path: "customizations.islet.storage",
     });
   }
 }

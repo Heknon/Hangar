@@ -98,7 +98,7 @@ let processGuarded = false;
  * The server process's last resort: an exception nothing caught, or a rejection nothing handled, is logged and the
  * process keeps serving everyone else, instead of exiting on one request's failure. Each request's own handling
  * catches its failures first (process.test.ts checks none gets here); this is for the one that slips through.
- * `hangar server start` and `hangar gateway start` install it once, for the process; a library leaves it alone.
+ * `islet server start` and `islet gateway start` install it once, for the process; a library leaves it alone.
  */
 export function guardProcess(logger: Logger): void {
   if (processGuarded) return;
@@ -191,7 +191,7 @@ export interface RunningGateway {
 }
 
 /**
- * A gateway someone runs for their own providers (`hangar gateway start --broker <url>`), registered with
+ * A gateway someone runs for their own providers (`islet gateway start --broker <url>`), registered with
  * POST /v1/gateways: it learns its id and the broker's issuer with its token, accepts only tokens minted
  * for it, and reports activity with the token. It never has the deployment's telemetry key: its pseudonyms
  * are its own.

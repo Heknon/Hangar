@@ -64,7 +64,7 @@ describe("the identity issuer's key in KMS", () => {
     expect(derToJose(short).toString("hex")).toBe("00".repeat(31) + "01" + "80".repeat(32));
     expect(() => derToJose(Buffer.from("00", "hex"))).toThrow();
     expect(kmsRegion("arn:aws:kms:eu-central-1:123456789012:key/0f0e")).toBe("eu-central-1");
-    expect(() => kmsRegion("arn:aws:kms:eu-central-1:123456789012:alias/hangar")).toThrow();
+    expect(() => kmsRegion("arn:aws:kms:eu-central-1:123456789012:alias/islet")).toThrow();
   });
 
   it("keeps a rotated-out key in the JWKS, so its tokens still verify; one KMS no longer answers for drops out", async () => {

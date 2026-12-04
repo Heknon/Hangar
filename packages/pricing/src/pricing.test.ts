@@ -36,7 +36,7 @@ describe("bundled prices", () => {
   });
 
   it("read portable regions and architectures, and price spot", async () => {
-    const eu = await cloudEstimate({ cloud: "aws", spec: spec({ customizations: { hangar: { region: "eu", arch: "arm64", capacity: "spot" } } } as Partial<Spec>), region: "us-east-1", sources: ["bundled"], levels: [] });
+    const eu = await cloudEstimate({ cloud: "aws", spec: spec({ customizations: { islet: { region: "eu", arch: "arm64", capacity: "spot" } } } as Partial<Spec>), region: "us-east-1", sources: ["bundled"], levels: [] });
     expect(eu.size).toMatchObject({ region: "eu-central-1", sku: "t4g.xlarge", capacity: "spot" });
     expect(eu.computeHourly).toBe(eu.spotHourly!);
   });
@@ -130,7 +130,7 @@ describe("Hetzner's prices", () => {
   });
 
   it("read a portable region, and price a size a live sheet describes itself", async () => {
-    const eu = await cloudEstimate({ cloud: "hetzner", spec: spec({ customizations: { hangar: { region: "eu-fi", arch: "arm64" } } } as Partial<Spec>), region: "fsn1", sources: ["bundled"], levels: [] });
+    const eu = await cloudEstimate({ cloud: "hetzner", spec: spec({ customizations: { islet: { region: "eu-fi", arch: "arm64" } } } as Partial<Spec>), region: "fsn1", sources: ["bundled"], levels: [] });
     expect(eu.size).toMatchObject({ region: "hel1", sku: "cax31" });
     const sheet = { ...bundledSheet("hetzner", "fsn1")!, compute: { cx99: { onDemand: 0.001, monthly: 0.5 } }, skus: { cx99: { cpus: 64, memoryGb: 256, arch: "amd64" as const } } };
     const live = await cloudEstimate({ cloud: "hetzner", spec: spec(), region: "fsn1", sources: ["live"], live: fakeLivePricing([sheet]), levels: [] });

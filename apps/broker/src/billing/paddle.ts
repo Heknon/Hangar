@@ -7,8 +7,8 @@ import type { PaymentEvent, PaymentProvider, RefundOutcome, SubscriptionState, S
 
 /**
  * Paddle Billing (API v2, `Paddle-Version: 1`): a merchant of record, so it sells to the customer and handles VAT
- * and sales tax. Hangar uses customers only through the hosted checkout (which collects the buyer's email and
- * address itself: Hangar never sends or stores them), subscriptions, transactions (checkouts and invoices),
+ * and sales tax. Islet uses customers only through the hosted checkout (which collects the buyer's email and
+ * address itself: Islet never sends or stores them), subscriptions, transactions (checkouts and invoices),
  * customer portal sessions, and webhooks signed with `Paddle-Signature`.
  *
  * Privacy: Paddle's ids and its error `detail` can name a customer. Every Paddle id a call carries is registered as
@@ -18,7 +18,7 @@ import type { PaymentEvent, PaymentProvider, RefundOutcome, SubscriptionState, S
 
 export const PADDLE_API = { sandbox: "https://sandbox-api.paddle.com", live: "https://api.paddle.com" } as const;
 
-/** Custom data Hangar sets on a checkout, which Paddle copies to the subscription it creates. */
+/** Custom data Islet sets on a checkout, which Paddle copies to the subscription it creates. */
 export const ORG_KEY = "islet_org";
 
 export interface PaddleOptions {
@@ -35,7 +35,7 @@ export interface PaddleOptions {
   timeoutMs?: number;
 }
 
-/** Paddle's subscription entity: the fields Hangar reads. */
+/** Paddle's subscription entity: the fields Islet reads. */
 interface PaddleSubscription {
   id: string;
   status: string;
@@ -167,7 +167,7 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
     return out;
   }
 
-  /** Hangar's terms for a subscription; `fallbackAt` dates one that says nothing of when it changed. */
+  /** Islet's terms for a subscription; `fallbackAt` dates one that says nothing of when it changed. */
   const state = (sub: PaddleSubscription, fallbackAt?: Date): SubscriptionState => {
     const ours = new Set(Object.values(options.prices));
     const items = sub.items ?? [];
@@ -211,7 +211,7 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
         org.customerRef ? [org.customerRef] : [],
       );
       const url = created.data.checkout?.url;
-      if (!url) throw new IsletError("backend_unavailable", "Paddle made the checkout but gave no checkout link: set the default payment link in Paddle (Checkout settings) to this Hangar's /v1/billing/paddle/pay");
+      if (!url) throw new IsletError("backend_unavailable", "Paddle made the checkout but gave no checkout link: set the default payment link in Paddle (Checkout settings) to this Islet's /v1/billing/paddle/pay");
       return { url, transactionRef: created.data.id };
     },
 
@@ -271,7 +271,7 @@ export function paddleProvider(options: PaddleOptions): PaymentProvider {
         }
         try {
           // A full refund: no items to list. Paddle approves it (or not) on its own; the adjustment is its record.
-          await api("POST", "/adjustments", { action: "refund", type: "full", transaction_id: txn.id, reason: "Bought for a Hangar org that had been deleted; canceled and refunded in full." }, [txn.id]);
+          await api("POST", "/adjustments", { action: "refund", type: "full", transaction_id: txn.id, reason: "Bought for an Islet org that had been deleted; canceled and refunded in full." }, [txn.id]);
           outcome.requested.push(txn.id);
         } catch (error) {
           // A decision about this transaction: kept, and the others go on. An outage throws, to be tried again.

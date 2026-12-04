@@ -9,7 +9,7 @@ export type SkillSource =
   | { kind: "git"; url: string; ref: string; path: string }
   | { kind: "file"; path: string };
 
-const invalid = (source: string, why: string) => new IsletError("invalid_spec", `skill source ${source}: ${why}`, { path: "customizations.hangar.skills" });
+const invalid = (source: string, why: string) => new IsletError("invalid_spec", `skill source ${source}: ${why}`, { path: "customizations.islet.skills" });
 
 /** `oci://registry/repo:tag|@sha256:…`, `git+https://host/repo.git#<ref>/<path>`, `file://<path>` (relative to the bundle root). */
 export function parseSkillSource(source: string, bundleHome = "/opt/islet"): SkillSource {

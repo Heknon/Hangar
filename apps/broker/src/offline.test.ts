@@ -33,7 +33,7 @@ describe("a self-hosted broker", () => {
       rows: 0,
       loaded: false,
       // The docs, built and served here with no network; / stays the console (the landing page is cloud mode's).
-      docs: ["200 Hangar docs", "200 Getting started · Hangar docs", "200 API reference · Hangar docs", "200 application/json", "200 text/css; charset=utf-8", "404 No such page · Hangar docs", "200 console"],
+      docs: ["200 Islet docs", "200 Getting started · Islet docs", "200 API reference · Islet docs", "200 application/json", "200 text/css; charset=utf-8", "404 No such page · Islet docs", "200 console"],
       attempts: [],
       // fetch, DNS, a socket and TLS to Paddle, before the broker starts: the guard does refuse them.
       guard: ["refused", "refused", "refused", "refused"],

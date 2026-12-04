@@ -142,7 +142,7 @@ interface SignInProvider {
   oidc?: OidcProvider;
 }
 
-/** An identity a provider vouched for, before it is mapped to a Hangar user. */
+/** An identity a provider vouched for, before it is mapped to an Islet user. */
 interface VerifiedIdentity {
   providerId: string;
   source: UserSource;
@@ -239,7 +239,7 @@ export class Accounts {
     const { auth } = options.config;
     this.#providers = auth.providers.map((p): SignInProvider => {
       if (p.kind === "ldap") return { id: p.id, kind: "ldap", label: p.label ?? "Directory (LDAP)", password: ldapBackend(p, env), emailVerified: p.emailVerified };
-      if (p.kind === "password") return { id: p.id, kind: "password", label: p.label ?? "Hangar account", password: localPasswordBackend(options.store) };
+      if (p.kind === "password") return { id: p.id, kind: "password", label: p.label ?? "Islet account", password: localPasswordBackend(options.store) };
       return { id: p.id, kind: "oidc", label: p.label ?? p.id, oidc: new OidcProvider(p, { ...(options.fetch ? { fetch: options.fetch } : {}), env, now: options.now }) };
     });
     if (options.passwordBackend) {
@@ -342,7 +342,7 @@ export class Accounts {
   async #session(token: string, fromCookie: boolean): Promise<Principal | undefined> {
     const console = token.startsWith(CONSOLE_SESSION_PREFIX);
     if (!console && !(token.startsWith(SESSION_PREFIX) && !fromCookie)) return undefined;
-    if (console && !fromCookie) throw new IsletError("unauthorized", "a console session works only as the console's cookie; for scripts, make an API token (hangar token create)");
+    if (console && !fromCookie) throw new IsletError("unauthorized", "a console session works only as the console's cookie; for scripts, make an API token (islet token create)");
     const user = await this.#store.sessionUser(sha256Hex(token), this.#iso());
     if (!user) throw new IsletError("unauthorized", "the session has expired or was signed out; sign in again");
     return { id: user.id, name: user.name, email: user.email, admin: user.admin, via: "session", sessionExpiresAt: user.sessionExpiresAt };
@@ -363,7 +363,7 @@ export class Accounts {
     return { id: user.id, name: user.name, email: user.email, admin: user.admin && full, via: "api-token", tokenId: row.id, ...(full ? {} : { scopes: row.scopes }), ...(row.limits ? { limits: row.limits } : {}) };
   }
 
-  /** An ID token from the CLI's device flow: the identity it names, mapped to its Hangar user like any sign-in. */
+  /** An ID token from the CLI's device flow: the identity it names, mapped to its Islet user like any sign-in. */
   async #oidcBearer(oidc: OidcProvider, token: string): Promise<Principal | undefined> {
     if (!/^[\w-]+\.[\w-]+\.[\w-]*$/.test(token)) return undefined;
     const identity = await oidc.verifyBearer(token);
@@ -373,7 +373,7 @@ export class Accounts {
   }
 
   /**
-   * The Hangar user an identity belongs to. Seen before: that user, its name and email refreshed. New: the
+   * The Islet user an identity belongs to. Seen before: that user, its name and email refreshed. New: the
    * user with the same verified email when the provider links by email and exactly one has it; otherwise a
    * new user, whose id is the provider's preferred one when it is free and usable, else that with a
    * number, so an identity at one provider never becomes another provider's user of the same name.
@@ -618,7 +618,7 @@ export class Accounts {
     await this.#audited(user.id, "auth.password", async () => {
       const provider = this.#providers.find((p) => p.kind === "password");
       const hash = await this.#store.passwordHash(user.id);
-      if (!provider || !hash) throw new IsletError("not_found", "this account has no Hangar password: it signs in through its directory or identity provider");
+      if (!provider || !hash) throw new IsletError("not_found", "this account has no Islet password: it signs in through its directory or identity provider");
       // The current password is a password check like a sign-in's, and counts against the same limits.
       const retryAfterSeconds = await this.#limiter.reserve(user.id, clientAddress);
       if (retryAfterSeconds > 0) {

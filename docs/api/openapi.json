@@ -2790,6 +2790,345 @@
         ],
         "type": "object"
       },
+      "HelloRequest": {
+        "properties": {
+          "client": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "version"
+            ],
+            "type": "object"
+          },
+          "protocols": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "runtimes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "client",
+          "protocols"
+        ],
+        "type": "object"
+      },
+      "HelloResponse": {
+        "properties": {
+          "protocol": {
+            "type": "string"
+          },
+          "quotas": {
+            "properties": {
+              "running": {
+                "type": "number"
+              },
+              "total": {
+                "type": "number"
+              },
+              "used": {
+                "properties": {
+                  "running": {
+                    "type": "number"
+                  },
+                  "total": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "running",
+                  "total"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "running",
+              "total",
+              "used"
+            ],
+            "type": "object"
+          },
+          "runtimes": {
+            "items": {
+              "properties": {
+                "always": {
+                  "type": "boolean"
+                },
+                "default": {
+                  "type": "boolean"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "hidden": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "enum": [
+                    "ws",
+                    "ssh",
+                    "none"
+                  ],
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "requires": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "root": {
+                  "type": "boolean"
+                },
+                "size": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "version",
+                "kind"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "user": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "protocol",
+          "user",
+          "quotas",
+          "runtimes"
+        ],
+        "type": "object"
+      },
+      "HostRequirements": {
+        "properties": {
+          "cpus": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "gpu": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "const": "optional",
+                "type": "string"
+              }
+            ]
+          },
+          "memory": {
+            "pattern": "^\\d+(\\.\\d+)?\\s*(kb|mb|gb|tb)$",
+            "type": "string"
+          },
+          "storage": {
+            "pattern": "^\\d+(\\.\\d+)?\\s*(kb|mb|gb|tb)$",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "HostRequirementsInput": {
+        "additionalProperties": false,
+        "properties": {
+          "cpus": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "gpu": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "const": "optional",
+                "type": "string"
+              }
+            ]
+          },
+          "memory": {
+            "pattern": "^\\d+(\\.\\d+)?\\s*(kb|mb|gb|tb)$",
+            "type": "string"
+          },
+          "storage": {
+            "pattern": "^\\d+(\\.\\d+)?\\s*(kb|mb|gb|tb)$",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "IdentityAudience": {
+        "maxLength": 512,
+        "minLength": 1,
+        "pattern": "^[\\x21-\\x7e]+$",
+        "type": "string"
+      },
+      "IdentityTokenRequest": {
+        "properties": {
+          "audience": {
+            "$ref": "#/components/schemas/IdentityAudience",
+            "default": "islet"
+          }
+        },
+        "type": "object"
+      },
+      "IdentityTokenResponse": {
+        "properties": {
+          "expiresAt": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
+      "ImageInput": {
+        "properties": {
+          "defaultUser": {
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ref": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "label"
+        ],
+        "type": "object"
+      },
+      "ImageView": {
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "defaultUser": {
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ref": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "scope": {
+            "enum": [
+              "user",
+              "shared"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "label",
+          "id",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "ImageViewList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ImageView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Invite": {
+        "properties": {
+          "expiresAt": {
+            "type": "string"
+          },
+          "reset": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "user",
+          "url",
+          "expiresAt",
+          "reset"
+        ],
+        "type": "object"
+      },
       "IsletCustomizations": {
         "properties": {
           "agents": {
@@ -3114,345 +3453,6 @@
             "$ref": "#/components/schemas/ZoneCeilingInput"
           }
         },
-        "type": "object"
-      },
-      "HelloRequest": {
-        "properties": {
-          "client": {
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "version": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "name",
-              "version"
-            ],
-            "type": "object"
-          },
-          "protocols": {
-            "items": {
-              "type": "string"
-            },
-            "minItems": 1,
-            "type": "array"
-          },
-          "runtimes": {
-            "default": [],
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "client",
-          "protocols"
-        ],
-        "type": "object"
-      },
-      "HelloResponse": {
-        "properties": {
-          "protocol": {
-            "type": "string"
-          },
-          "quotas": {
-            "properties": {
-              "running": {
-                "type": "number"
-              },
-              "total": {
-                "type": "number"
-              },
-              "used": {
-                "properties": {
-                  "running": {
-                    "type": "number"
-                  },
-                  "total": {
-                    "type": "number"
-                  }
-                },
-                "required": [
-                  "running",
-                  "total"
-                ],
-                "type": "object"
-              }
-            },
-            "required": [
-              "running",
-              "total",
-              "used"
-            ],
-            "type": "object"
-          },
-          "runtimes": {
-            "items": {
-              "properties": {
-                "always": {
-                  "type": "boolean"
-                },
-                "default": {
-                  "type": "boolean"
-                },
-                "description": {
-                  "type": "string"
-                },
-                "hidden": {
-                  "type": "boolean"
-                },
-                "kind": {
-                  "enum": [
-                    "ws",
-                    "ssh",
-                    "none"
-                  ],
-                  "type": "string"
-                },
-                "name": {
-                  "type": "string"
-                },
-                "requires": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "root": {
-                  "type": "boolean"
-                },
-                "size": {
-                  "maximum": 9007199254740991,
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "version": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "name",
-                "version",
-                "kind"
-              ],
-              "type": "object"
-            },
-            "type": "array"
-          },
-          "user": {
-            "properties": {
-              "id": {
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "id"
-            ],
-            "type": "object"
-          }
-        },
-        "required": [
-          "protocol",
-          "user",
-          "quotas",
-          "runtimes"
-        ],
-        "type": "object"
-      },
-      "HostRequirements": {
-        "properties": {
-          "cpus": {
-            "exclusiveMinimum": 0,
-            "type": "number"
-          },
-          "gpu": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "const": "optional",
-                "type": "string"
-              }
-            ]
-          },
-          "memory": {
-            "pattern": "^\\d+(\\.\\d+)?\\s*(kb|mb|gb|tb)$",
-            "type": "string"
-          },
-          "storage": {
-            "pattern": "^\\d+(\\.\\d+)?\\s*(kb|mb|gb|tb)$",
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "HostRequirementsInput": {
-        "additionalProperties": false,
-        "properties": {
-          "cpus": {
-            "exclusiveMinimum": 0,
-            "type": "number"
-          },
-          "gpu": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "const": "optional",
-                "type": "string"
-              }
-            ]
-          },
-          "memory": {
-            "pattern": "^\\d+(\\.\\d+)?\\s*(kb|mb|gb|tb)$",
-            "type": "string"
-          },
-          "storage": {
-            "pattern": "^\\d+(\\.\\d+)?\\s*(kb|mb|gb|tb)$",
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "IdentityAudience": {
-        "maxLength": 512,
-        "minLength": 1,
-        "pattern": "^[\\x21-\\x7e]+$",
-        "type": "string"
-      },
-      "IdentityTokenRequest": {
-        "properties": {
-          "audience": {
-            "$ref": "#/components/schemas/IdentityAudience",
-            "default": "hangar"
-          }
-        },
-        "type": "object"
-      },
-      "IdentityTokenResponse": {
-        "properties": {
-          "expiresAt": {
-            "type": "string"
-          },
-          "token": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "token",
-          "expiresAt"
-        ],
-        "type": "object"
-      },
-      "ImageInput": {
-        "properties": {
-          "defaultUser": {
-            "type": "string"
-          },
-          "description": {
-            "maxLength": 200,
-            "type": "string"
-          },
-          "label": {
-            "maxLength": 80,
-            "minLength": 1,
-            "type": "string"
-          },
-          "ref": {
-            "minLength": 1,
-            "type": "string"
-          }
-        },
-        "required": [
-          "ref",
-          "label"
-        ],
-        "type": "object"
-      },
-      "ImageView": {
-        "properties": {
-          "createdAt": {
-            "type": "string"
-          },
-          "defaultUser": {
-            "type": "string"
-          },
-          "description": {
-            "maxLength": 200,
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "label": {
-            "maxLength": 80,
-            "minLength": 1,
-            "type": "string"
-          },
-          "ref": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "scope": {
-            "enum": [
-              "user",
-              "shared"
-            ],
-            "type": "string"
-          }
-        },
-        "required": [
-          "ref",
-          "label",
-          "id",
-          "scope"
-        ],
-        "type": "object"
-      },
-      "ImageViewList": {
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/ImageView"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Invite": {
-        "properties": {
-          "expiresAt": {
-            "type": "string"
-          },
-          "reset": {
-            "type": "boolean"
-          },
-          "url": {
-            "type": "string"
-          },
-          "user": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "user",
-          "url",
-          "expiresAt",
-          "reset"
-        ],
         "type": "object"
       },
       "Jwks": {
@@ -6613,7 +6613,7 @@
           "customizations": {
             "additionalProperties": {},
             "properties": {
-              "hangar": {
+              "islet": {
                 "$ref": "#/components/schemas/IsletCustomizations"
               }
             },
@@ -6952,7 +6952,7 @@
           "customizations": {
             "additionalProperties": {},
             "properties": {
-              "hangar": {
+              "islet": {
                 "$ref": "#/components/schemas/IsletCustomizationsInput"
               }
             },
@@ -8204,7 +8204,7 @@
             "type": "string"
           },
           "name": {
-            "const": "hangar",
+            "const": "islet",
             "type": "string"
           },
           "protocols": {
@@ -8985,7 +8985,7 @@
     },
     "securitySchemes": {
       "bearerToken": {
-        "description": "An API token (`hangar token create`, POST /v1/me/tokens), a session token from POST /v1/auth/login, a static token, or an OIDC access token. An API token does only what its scopes allow: each operation lists the scope it needs (also as `x-islet-scope`); `admin` covers everything its user can do.",
+        "description": "An API token (`islet token create`, POST /v1/me/tokens), a session token from POST /v1/auth/login, a static token, or an OIDC access token. An API token does only what its scopes allow: each operation lists the scope it needs (also as `x-islet-scope`); `admin` covers everything its user can do.",
         "scheme": "bearer",
         "type": "http"
       },
@@ -9025,45 +9025,13 @@
     }
   },
   "info": {
-    "description": "The Hangar broker's API. Generated from the broker's routes and the protocol's schemas: `bun run generate` writes this file and the SDKs' generated code, and `bun run check` fails when either is stale.",
-    "title": "Hangar API",
+    "description": "The Islet broker's API. Generated from the broker's routes and the protocol's schemas: `bun run generate` writes this file and the SDKs' generated code, and `bun run check` fails when either is stale.",
+    "title": "Islet API",
     "version": "0.1.0"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.1",
   "paths": {
-    "/.well-known/islet": {
-      "get": {
-        "operationId": "discover",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WellKnown"
-                }
-              }
-            },
-            "description": "What this broker is and how to sign in"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "The error: its code, a message and whether retrying may help."
-          }
-        },
-        "security": [],
-        "summary": "What this broker is and how to sign in",
-        "tags": [
-          "System"
-        ]
-      }
-    },
     "/.well-known/identity-jwks.json": {
       "get": {
         "operationId": "identityJwks",
@@ -9091,6 +9059,38 @@
         },
         "security": [],
         "summary": "The keys clouds verify environments' identity tokens with",
+        "tags": [
+          "System"
+        ]
+      }
+    },
+    "/.well-known/islet": {
+      "get": {
+        "operationId": "discover",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WellKnown"
+                }
+              }
+            },
+            "description": "What this broker is and how to sign in"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [],
+        "summary": "What this broker is and how to sign in",
         "tags": [
           "System"
         ]
@@ -9854,7 +9854,7 @@
                 }
               }
             },
-            "description": "Subscriptions Hangar's records refused (operator admins)"
+            "description": "Subscriptions Islet's records refused (operator admins)"
           },
           "default": {
             "content": {
@@ -9877,7 +9877,7 @@
             "consoleSession": []
           }
         ],
-        "summary": "Subscriptions Hangar's records refused (operator admins)",
+        "summary": "Subscriptions Islet's records refused (operator admins)",
         "tags": [
           "Billing"
         ],

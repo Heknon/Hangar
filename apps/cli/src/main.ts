@@ -9,7 +9,7 @@ import { exitCode, EXIT, find, NotAvailable, renderGroupHelp, renderHelp, sugges
 /** What the environment build leaves out (next.md section 16). */
 const FULL_ONLY = ["server", "gateway", "provider", "airgap"];
 
-const GLOBAL_USAGE = "usage: hangar [--instance <name>] <command> [options]\n";
+const GLOBAL_USAGE = "usage: islet [--instance <name>] <command> [options]\n";
 
 /** `--instance`, `-h` and `--version` before the command; everything else is the command's. */
 function parseGlobals(argv: string[], ctx: Ctx): { rest: string[]; help: boolean; version: boolean } {
@@ -21,13 +21,13 @@ function parseGlobals(argv: string[], ctx: Ctx): { rest: string[]; help: boolean
     if (flag === "--instance" || flag === "--server") {
       const value = inline ?? argv[++i];
       if (value === undefined) throw new UsageError(`${flag} needs a name`, GLOBAL_USAGE);
-      // The old name, which Host blocks hangar ssh setup wrote before keep running as their ProxyCommand. The note
+      // The old name, which Host blocks islet ssh setup wrote before keep running as their ProxyCommand. The note
       // goes to stderr: ssh reads the ProxyCommand's stdout.
-      if (flag === "--server") ctx.err("hangar: --server is now --instance; hangar ssh setup <env> rewrites a Host block that uses it\n");
+      if (flag === "--server") ctx.err("islet: --server is now --instance; islet ssh setup <env> rewrites a Host block that uses it\n");
       ctx.instance = value;
     } else if (flag === "-h" || flag === "--help") help = true;
     else if (flag === "--version") return { rest: [], help: false, version: true };
-    else if (arg.startsWith("-")) throw new UsageError(`${arg} goes after a command; hangar help lists them`, GLOBAL_USAGE);
+    else if (arg.startsWith("-")) throw new UsageError(`${arg} goes after a command; islet help lists them`, GLOBAL_USAGE);
     else break;
   }
   return { rest: argv.slice(i), help, version: false };
@@ -37,7 +37,7 @@ async function dispatch(tree: Tree, argv: string[], ctx: Ctx): Promise<number> {
   const { rest, help, version } = parseGlobals(argv, ctx);
   setAvailable(tree.commands.filter((c) => !c.planned).map((c) => c.path.join(" ")));
   if (version || rest[0] === "version") {
-    ctx.out(`hangar ${tree.version}${tree.variant === "environment" ? " (environment build)" : ""}\n`);
+    ctx.out(`islet ${tree.version}${tree.variant === "environment" ? " (environment build)" : ""}\n`);
     return EXIT.ok;
   }
   if (rest[0] === "help" || !rest.length) {
@@ -48,11 +48,11 @@ async function dispatch(tree: Tree, argv: string[], ctx: Ctx): Promise<number> {
   }
   const found = find(tree, rest);
   if (!found && tree.variant === "environment" && FULL_ONLY.includes(rest[0]!)) {
-    throw new UsageError(`hangar ${rest[0]} is not in the environment build of hangar; run it where Hangar is installed`);
+    throw new UsageError(`islet ${rest[0]} is not in the environment build of islet; run it where Islet is installed`);
   }
   if (!found) {
     const suggestion = suggestTop(tree, ctx, rest[0]!);
-    throw new UsageError(`unknown command ${rest[0]}${suggestion ? `. Did you mean "hangar ${suggestion}"?` : "; hangar help lists the commands"}`);
+    throw new UsageError(`unknown command ${rest[0]}${suggestion ? `. Did you mean "islet ${suggestion}"?` : "; islet help lists the commands"}`);
   }
   if ("group" in found) {
     const groupHelp = renderGroupHelp(tree, found.group);
@@ -66,7 +66,7 @@ async function dispatch(tree: Tree, argv: string[], ctx: Ctx): Promise<number> {
       return EXIT.usage;
     }
     const suggestion = suggestVerb(tree, ctx, found.group, found.verb);
-    throw new UsageError(`hangar ${found.group} has no verb ${found.verb}${suggestion ? `. Did you mean "hangar ${found.group} ${suggestion}"?` : ""}`, groupHelp);
+    throw new UsageError(`islet ${found.group} has no verb ${found.verb}${suggestion ? `. Did you mean "islet ${found.group} ${suggestion}"?` : ""}`, groupHelp);
   }
   const { command, rest: args } = found;
   if (help || wantsHelp(args)) {
@@ -78,11 +78,11 @@ async function dispatch(tree: Tree, argv: string[], ctx: Ctx): Promise<number> {
 
 const nextStep = (error: unknown): string | undefined => {
   if (!(error instanceof IsletError)) return undefined;
-  if (error.code === "unauthorized" && !/hangar (login|instance)|broker credential/.test(error.message)) return "hangar login, to sign in again";
-  if (error.code === "backend_unavailable" && /cannot reach the Hangar instance/.test(error.message)) return "hangar instance list, to check the URL; or try again shortly";
-  if (error.code === "not_found" && /^environment \S+ not found$/.test(error.message)) return "hangar list --all, to see yours and the ones that can be brought back";
+  if (error.code === "unauthorized" && !/islet (login|instance)|broker credential/.test(error.message)) return "islet login, to sign in again";
+  if (error.code === "backend_unavailable" && /cannot reach the Islet instance/.test(error.message)) return "islet instance list, to check the URL; or try again shortly";
+  if (error.code === "not_found" && /^environment \S+ not found$/.test(error.message)) return "islet list --all, to see yours and the ones that can be brought back";
   const taken = /^you already have an environment named (\S+)$/.exec(error.message);
-  if (error.code === "conflict" && taken) return `another name, or hangar status ${taken[1]} to see the one you have`;
+  if (error.code === "conflict" && taken) return `another name, or islet status ${taken[1]} to see the one you have`;
   return undefined;
 };
 

@@ -34,7 +34,7 @@ const config = {
 };
 const spec = (template?: string, persistent = true) =>
   resolveSpec({
-    defaults: { image, hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" }, customizations: { hangar: { lifecycle: { persistent } } } },
+    defaults: { image, hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" }, customizations: { islet: { lifecycle: { persistent } } } },
     ...(template ? { template: { name: template, spec: {} } } : {}),
   }).spec;
 
@@ -61,7 +61,7 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
     const first = await client.call("create", { requestId: `warm-up-${Date.now()}`, owner: "e2e", spec: spec("warm"), specHash: "h", runtimes: [{ name: "echo" }] });
     const deadline = Date.now() + 240_000;
     for (;;) {
-      const pool = (await kube.request("GET", `${paths.pods(namespace)}?labelSelector=hangar.dev%2Frole%3Dpool`)).items ?? [];
+      const pool = (await kube.request("GET", `${paths.pods(namespace)}?labelSelector=islet.dev%2Frole%3Dpool`)).items ?? [];
       if (pool.some((p) => ((p.status?.conditions as { type: string; status: string }[] | undefined) ?? []).some((c) => c.type === "Ready" && c.status === "True"))) break;
       if (Date.now() > deadline) throw new Error("the warm pod never became ready");
       await new Promise((r) => setTimeout(r, 3000));
@@ -70,16 +70,16 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
     expect(results.filter((r) => !r.ok)).toEqual([]);
     await client.call("delete", { envId: first.envId });
     for (const kind of [paths.pods(namespace), paths.pvcs(namespace), paths.networkPolicies(namespace)]) {
-      for (const item of (await kube.request("GET", `${kind}?labelSelector=hangar.dev%2Frole%3Dpool`)).items ?? []) await kube.request("DELETE", `${kind}/${item.metadata.name}`);
+      for (const item of (await kube.request("GET", `${kind}?labelSelector=islet.dev%2Frole%3Dpool`)).items ?? []) await kube.request("DELETE", `${kind}/${item.metadata.name}`);
     }
-    for (const item of (await kube.request("GET", `${paths.pvcs(namespace)}?labelSelector=hangar.dev%2Fpool`)).items ?? []) await kube.request("DELETE", `${paths.pvcs(namespace)}/${item.metadata.name}`);
+    for (const item of (await kube.request("GET", `${paths.pvcs(namespace)}?labelSelector=islet.dev%2Fpool`)).items ?? []) await kube.request("DELETE", `${paths.pvcs(namespace)}/${item.metadata.name}`);
   }, 600_000);
 
   it("meets the environment contract, checked from inside the pod", async () => {
     const placed = inProcessClient(kubernetesProvider({ config: { ...config, region: "eu-de", architectures: ["amd64"] }, client: kube }));
     const contractSpec = resolveSpec({ defaults: { image, remoteUser: "dev", hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" } } }).spec;
     const exec = async (envId: string, argv: string[]) => {
-      const result = await kube.exec(namespace, `hangar-${envId}`, "workspace", argv);
+      const result = await kube.exec(namespace, `islet-${envId}`, "workspace", argv);
       return { code: result.exitCode, stdout: result.stdout };
     };
     const results = await runContractConformance(placed, { spec: contractSpec, exec, timeoutMs: 300_000, log });
@@ -91,7 +91,7 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
     const placed = inProcessClient(kubernetesProvider({ config: { ...config, region: "eu-de", architectures: ["amd64"], restricted: true, runAsUser: 1000 }, client: kube }));
     const contractSpec = resolveSpec({ defaults: { image, remoteUser: "dev", hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" } } }).spec;
     const exec = async (envId: string, argv: string[]) => {
-      const result = await kube.exec(namespace, `hangar-${envId}`, "workspace", argv);
+      const result = await kube.exec(namespace, `islet-${envId}`, "workspace", argv);
       return { code: result.exitCode, stdout: result.stdout };
     };
     const results = await runContractConformance(placed, { spec: contractSpec, exec, user: { uid: 1000 }, timeoutMs: 300_000, log });
@@ -121,7 +121,7 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
       expect(withSshd).toMatchObject({ state: "ready", running: [{ name: "control", healthy: true }], skipped: [{ name: "sshd", reason: "it needs root, and this environment's entrypoint runs as uid 1000" }] });
       // The provider gives the gateway control's endpoint (the broker's connect lists none of it).
       expect((await restricted.call("connect", { envId: created[0]!.envId })).endpoints.map((e) => e.runtime)).toEqual(["control"]);
-      const uid = await kube.exec(namespace, `hangar-${created[0]!.envId}`, "workspace", ["/bin/sh", "-c", "id -u"]);
+      const uid = await kube.exec(namespace, `islet-${created[0]!.envId}`, "workspace", ["/bin/sh", "-c", "id -u"]);
       expect(uid.stdout.trim()).toBe("1000");
     } finally {
       await Promise.all(created.map(({ envId }) => restricted.call("delete", { envId }).catch(() => undefined)));
@@ -130,7 +130,7 @@ describe.skipIf(!kubeconfig)("a real cluster, the real bundle", () => {
 
   /** A namespace the provider is admin of (and nothing else), shared with a team's own objects. */
   const fixed = process.env.ISLET_K8S_REAL_FIXED_NAMESPACE;
-  it.if(!!fixed)("zones: apps deployed through Hangar, read-and-debug credentials, and release removes exactly the apps", async () => {
+  it.if(!!fixed)("zones: apps deployed through Islet, read-and-debug credentials, and release removes exactly the apps", async () => {
     const zoneConfig = {
       ...config,
       zones: { fixedNamespaces: [fixed!], apiServer: "https://127.0.0.1:6443", apiServerCa: process.env.ISLET_K8S_REAL_CA!, apiServerEgress: [{ cidr: "10.0.0.0/8", ports: [6443] }] },
@@ -221,7 +221,7 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
       const quota = await adminKube.request("GET", `/api/v1/namespaces/${ns}/resourcequotas/islet-zone-${zoneId}`);
       expect((quota as unknown as { spec: { hard: Record<string, string> } }).spec.hard).toMatchObject({ "limits.cpu": "1", pods: "4" });
       // The environment runs elsewhere: no egress policy for a pod that is not in this cluster.
-      const envPolicies = ((await adminKube.request("GET", `${paths.networkPolicies(namespace)}?labelSelector=hangar.dev%2Fzone%3D${zoneId}`)).items ?? []);
+      const envPolicies = ((await adminKube.request("GET", `${paths.networkPolicies(namespace)}?labelSelector=islet.dev%2Fzone%3D${zoneId}`)).items ?? []);
       expect(envPolicies).toEqual([]);
 
       // No resources set: the LimitRange gives defaults, so the quota admits it.
@@ -253,7 +253,7 @@ spec: { selector: { app: web }, ports: [{ port: 8080 }] }
         state = (await zones.call("zoneApps", { zoneId })).items[0]!.state;
       }
       expect(state).toBe("ready");
-      // Over the zone's size is refused by Hangar before the cluster sees it.
+      // Over the zone's size is refused by Islet before the cluster sees it.
       await expect(zones.call("zoneDeploy", { zoneId, app: "big", manifest: app.replace("cpu: 200m", "cpu: 2").replaceAll("name: web", "name: big").replace("app: web }", "app: big }") })).rejects.toMatchObject({ code: "quota_exceeded" });
 
       // From outside the cluster, as an SSH or Docker environment would: the zone's kubeconfig, through the API server.

@@ -1,6 +1,6 @@
 /**
- * Variables an image sets for its own Node and Bun, which Bun reads when Hangar's program starts (a preload of the
- * image's, or BUN_BE_BUN turning the program into Bun itself). lib/hangar moves each to ISLET_IMAGE_<name> before
+ * Variables an image sets for its own Node and Bun, which Bun reads when Islet's program starts (a preload of the
+ * image's, or BUN_BE_BUN turning the program into Bun itself). lib/islet moves each to ISLET_IMAGE_<name> before
  * it starts the program (build.ts), and restoreImageEnv puts them back.
  */
 export const RUNTIME_VARIABLES = ["BUN_OPTIONS", "BUN_BE_BUN", "NODE_OPTIONS"] as const;

@@ -276,7 +276,7 @@ export const IsletAccess = z.object({
   /**
    * The environment starts from a snapshot (a light fork, or a create with restoreFrom): its restore step waits
    * a bounded time for it, rather than starting empty if it asks before the broker has recorded its credential
-   * or the snapshot. Providers pass it through with the rest of `hangar`.
+   * or the snapshot. Providers pass it through with the rest of `islet`.
    */
   restore: z.boolean().optional(),
 });
@@ -299,7 +299,7 @@ export const EnvironmentTelemetry = z
 export type EnvironmentTelemetry = z.infer<typeof EnvironmentTelemetry>;
 
 /**
- * What the environment is told about itself (the environment contract): its name and the Hangar URL it can
+ * What the environment is told about itself (the environment contract): its name and the Islet URL it can
  * reach, as ISLET_ENV_NAME and ISLET_URL. Providers add the region they picked and pass it to inputs.json.
  */
 export const EnvironmentContext = z.object({
@@ -415,7 +415,7 @@ export const Verbs = {
       secrets: z.record(z.string(), z.string()).default({}),
       assertion: AssertionConfig.optional(),
       git: GitCredential.optional(),
-      hangar: IsletAccess.optional(),
+      islet: IsletAccess.optional(),
       telemetry: EnvironmentTelemetry.optional(),
       context: EnvironmentContext.optional(),
       /**
@@ -432,7 +432,7 @@ export const Verbs = {
       secrets: z.record(z.string(), z.string()).optional(),
       assertion: AssertionConfig.optional(),
       git: GitCredential.optional(),
-      hangar: IsletAccess.optional(),
+      islet: IsletAccess.optional(),
       telemetry: EnvironmentTelemetry.optional(),
       context: EnvironmentContext.optional(),
     }),

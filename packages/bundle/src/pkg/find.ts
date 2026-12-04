@@ -248,10 +248,10 @@ function commandsFor(ecosystem: Ecosystem, ctx: FindContext, repo: string, isDef
   const os = ctx.config.osPackages;
   const osNote = os.state === "allowed" ? undefined : `OS packages ${os.reason}`;
   const withNote = (commands: Commands): Commands => (osNote ? { ...commands, note: commands.note ? `${commands.note}. ${osNote}` : osNote } : commands);
-  /** From another repository: hangar package adds it for this one install, limited to the packages named. */
+  /** From another repository: islet package adds it for this one install, limited to the packages named. */
   const osExtra = (spec: string): Commands =>
     os.state === "allowed"
-      ? { commands: [`${os.sudo}hangar package install ${ecosystem} ${spec} --repo ${repo}`], note: `${repo} is not this environment's ${ecosystem} source (${ctx.osDefault ?? "none"}); hangar package adds it for this install only, for ${spec} alone` }
+      ? { commands: [`${os.sudo}islet package install ${ecosystem} ${spec} --repo ${repo}`], note: `${repo} is not this environment's ${ecosystem} source (${ctx.osDefault ?? "none"}); islet package adds it for this install only, for ${spec} alone` }
       : { commands: [], note: `${repo} is not this environment's ${ecosystem} source (${ctx.osDefault ?? "none"}), and OS packages ${os.reason}` };
   switch (ecosystem) {
     case "pypi": {
@@ -288,7 +288,7 @@ function commandsFor(ecosystem: Ecosystem, ctx: FindContext, repo: string, isDef
       return {
         commands: [`mvn dependency:get -Dartifact=${coordinates} -DremoteRepositories=${MAVEN_EXTRA}::default::${repoUrl}`],
         snippets: [...snippets, `<repository>\n  <id>${MAVEN_EXTRA}</id>\n  <url>${repoUrl}</url>\n</repository>`],
-        note: `${repo} is not the default; to build with it, add the <repository> to the pom (Hangar's Maven settings leave the id ${MAVEN_EXTRA} unmirrored and give it the Artifactory credential)`,
+        note: `${repo} is not the default; to build with it, add the <repository> to the pom (Islet's Maven settings leave the id ${MAVEN_EXTRA} unmirrored and give it the Artifactory credential)`,
       };
     }
     case "go": {

@@ -37,7 +37,7 @@ export const SshConfig = z.strictObject({
   sshBin: z.string().default("ssh"),
   /** SSH user CA private key (unencrypted). Enables `ssh` endpoints for the sshd runtime. */
   caKey: z.string().optional(),
-  namePrefix: z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/).default("hangar"),
+  namePrefix: z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/).default("islet"),
   networks: z.record(z.string(), z.string()).default({}),
   pullPolicy: z.enum(["missing", "always", "never"]).default("missing"),
   background: z.boolean().default(false),

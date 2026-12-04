@@ -120,7 +120,7 @@ describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", () => {
     // The hosts share this machine's Docker daemon, so a bundle built here is at the same path for them.
     const out = mkdtempSync(join(tmpdir(), "islet-test-ssh-bundle-"));
     await buildBundle({ agents: [], t3: false, python: false, forgeClis: false, outDir: out });
-    const client = inProcessClient(sshProvider({ ...base, bundleDir: join(out, "opt", "hangar"), region: "eu-de" }, { logger }));
+    const client = inProcessClient(sshProvider({ ...base, bundleDir: join(out, "opt", "islet"), region: "eu-de" }, { logger }));
     const { spec } = resolveSpec({ defaults: { image: "mirror.gcr.io/library/debian:bookworm-slim", remoteUser: "dev" } });
     const exec = async (envId: string, argv: string[]) => {
       const r = spawnSync("docker", ["exec", `${prefix}-${parseEnvId(envId)!.inner}`, ...argv], { encoding: "utf8" });
@@ -155,7 +155,7 @@ describe.skipIf(!dockerAvailable)("ssh provider against real ssh hosts", () => {
     const caKey = join(dir, "ca");
     execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", caKey]);
     const client = inProcessClient(sshProvider({ ...base, bundleDir: sshdBundle, caKey }, { logger }));
-    const spec = { image: HOST_IMAGE, remoteUser: "dev", customizations: { hangar: { schemaVersion: 1 as const } } };
+    const spec = { image: HOST_IMAGE, remoteUser: "dev", customizations: { islet: { schemaVersion: 1 as const } } };
     const { envId } = await client.call("create", { requestId: `${prefix}-sshd`, owner: "alice", spec, specHash: "sha256:e2e", runtimes: [{ name: "sshd" }] });
     await waitForState(client, envId, ["ready"], { timeoutMs: 60_000 });
     const { endpoints } = await client.call("connect", { envId });

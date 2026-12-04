@@ -128,7 +128,7 @@ export function writeForgeFiles(paths: ForgePaths, items: readonly EnvironmentFo
 export function includeInSystemGitconfig(path: string, include: string): void {
   const current = existsSync(path) ? readFileSync(path, "utf8") : "";
   if (current.includes(`path = ${include}`)) return;
-  writeFileSync(path, `${current}${current && !current.endsWith("\n") ? "\n" : ""}# Added by Hangar: forge credentials from the credential agent.\n[include]\n\tpath = ${include}\n`, { mode: 0o644 });
+  writeFileSync(path, `${current}${current && !current.endsWith("\n") ? "\n" : ""}# Added by Islet: forge credentials from the credential agent.\n[include]\n\tpath = ${include}\n`, { mode: 0o644 });
 }
 
 async function getJson(access: IsletAccess, path: string, fetchImpl: typeof fetch): Promise<{ status: number; body: unknown }> {

@@ -119,7 +119,7 @@ describe("environment names", () => {
   it("are freed by delete; resume by name finds the newest deleted one with a snapshot, unless a live one has the name", async () => {
     const t = await setup();
     const first = await t.create({ name: "my-app" });
-    const token = (t.provider.calls.find((c) => c.verb === "create")!.request as VerbRequest<"create">).hangar!.token;
+    const token = (t.provider.calls.find((c) => c.verb === "create")!.request as VerbRequest<"create">).islet!.token;
     expect((await fetch(`${t.url}/v1/environment/snapshot?reason=pause`, { method: "PUT", headers: { authorization: `Bearer ${token}` }, body: "work" })).status).toBe(201);
     await t.alice("DELETE", path("my-app"));
     expect((await t.alice("GET", path("my-app"))).status).toBe(404);

@@ -13,7 +13,7 @@ export interface ZoneKindDefinition extends Partial<Omit<ZoneKindInfo, "apps">> 
 /**
  * A zone plugin: a provider that builds zones (VMs, devices, clusters, anything an agent can be given for a
  * while) for environments that run anywhere. It implements the four verbs every zone needs; the app verbs
- * only if its zones hold apps deployed through Hangar.
+ * only if its zones hold apps deployed through Islet.
  */
 export interface ZoneProviderDefinition {
   name: string;

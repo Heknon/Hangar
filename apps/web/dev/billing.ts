@@ -43,7 +43,7 @@ export async function billingConfig(config: BrokerConfig, port: number): Promise
 export async function seedBilling(b: Broker, fake: FakePaddle | undefined): Promise<void> {
   if (!which) return;
   // The orgs are the console's alice's: her password sign-in's user (the static token's "alice" is another user).
-  const signIn = async (username: string) => (await b.accounts.login({ username, password: "hangar" }, "127.0.0.1")).user.id;
+  const signIn = async (username: string) => (await b.accounts.login({ username, password: "islet" }, "127.0.0.1")).user.id;
   const alice = { id: await signIn("alice"), admin: false, via: "session" } as never;
   const bob = await signIn("bob");
   for (const [id, name] of [["carol", "Carol Diaz"], ["dave", "Dave Okafor"], ["erin", "Erin Walsh"]] as const) {

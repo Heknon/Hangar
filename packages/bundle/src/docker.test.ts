@@ -23,7 +23,7 @@ const packageRoot = join(import.meta.dirname, "..");
 const withCodeServer = process.env.ISLET_TEST_CODE_SERVER === "1";
 // Built apart from packages/bundle/dist, which a developer's own environments may be using.
 const bundleOut = mkdtempSync(join(tmpdir(), "islet-test-bundle-"));
-const bundleRoot = join(bundleOut, "opt", "hangar");
+const bundleRoot = join(bundleOut, "opt", "islet");
 /** The fake servers (TypeScript) run in containers on the Bun running these tests: the bundle carries no runtime for them. */
 const FIXTURE_RUNTIME = ["-v", `${realpathSync(process.execPath)}:/opt/fixture-bun:ro`, "--entrypoint", "/opt/fixture-bun"];
 const prefix = `islet-test-bundle-${process.pid}`;
@@ -41,7 +41,7 @@ function runContainer(name: string, extra: string[] = [], image = IMAGE): string
     "-v", `${join(packageRoot, "test-fixtures")}:/opt/islet-fixtures:ro`,
     "--tmpfs", "/run/islet",
     ...extra,
-    "--entrypoint", "/opt/islet/bin/hangar",
+    "--entrypoint", "/opt/islet/bin/islet",
     image,
     "environment",
     "boot",
@@ -53,7 +53,7 @@ function runContainer(name: string, extra: string[] = [], image = IMAGE): string
 function certificates(hosts = ["github.test", "gitlab.test"]): string {
   const dir = mkdtempSync(join(tmpdir(), "islet-test-certs-"));
   const ssl = (...args: string[]) => execFileSync("openssl", args, { cwd: dir, stdio: "ignore" });
-  ssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=hangar test CA", "-keyout", "ca.key", "-out", "ca.pem");
+  ssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=islet test CA", "-keyout", "ca.key", "-out", "ca.pem");
   ssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=forge", "-keyout", "server.key", "-out", "server.csr");
   execFileSync("sh", ["-c", `printf 'subjectAltName=${hosts.map((host) => `DNS:${host}`).join(",")}\\nbasicConstraints=CA:FALSE\\n' > ext.cnf`], { cwd: dir });
   ssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "2", "-extfile", "ext.cnf", "-out", "server.pem");
@@ -67,7 +67,7 @@ function signDebianRepos(dir: string, repos: string[]): string | undefined {
   const home = mkdtempSync(join(tmpdir(), "islet-test-gpg-"));
   const gpg = (args: string[], input?: string) => execFileSync("gpg", ["--batch", "--homedir", home, "--pinentry-mode", "loopback", "--passphrase", "", ...args], { input, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"] }).toString();
   try {
-    gpg(["--quick-gen-key", "Hangar test repository <repo@hangar.invalid>", "ed25519", "sign", "never"]);
+    gpg(["--quick-gen-key", "Islet test repository <repo@islet.invalid>", "ed25519", "sign", "never"]);
     for (const repo of repos) writeFileSync(join(dir, `${repo}.InRelease`), gpg(["--clearsign"], debRelease(repo)));
     return gpg(["--armor", "--export"]);
   } catch (error) {
@@ -150,7 +150,7 @@ const inputs = {
     postStartCommand: "echo started >> ~/started.txt",
     remoteEnv: { LLM_KEY: "${secret:llm-key}" },
     customizations: {
-      hangar: {
+      islet: {
         agents: ["claude-code", "codex", "opencode"],
         secrets: ["llm-key"],
         mcp: {
@@ -184,7 +184,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(report.state, JSON.stringify(report)).toBe("ready");
     expect(docker(["exec", name, "cat", "/home/dev/image-env"])).toBe("--preload /nonexistent/preload.ts|1|--max-old-space-size=300|none");
 
-    const alpine = spawnSync("docker", ["run", "--rm", "-v", `${bundleRoot}:/opt/islet:ro`, "mirror.gcr.io/library/alpine:3.20", "/opt/islet/bin/hangar", "zone", "--help"], { encoding: "utf8" });
+    const alpine = spawnSync("docker", ["run", "--rm", "-v", `${bundleRoot}:/opt/islet:ro`, "mirror.gcr.io/library/alpine:3.20", "/opt/islet/bin/islet", "zone", "--help"], { encoding: "utf8" });
     expect([alpine.status, alpine.stderr]).toEqual([126, expect.stringMatching(/this image has no glibc \(\/lib(64)?\/ld-linux/)]);
   }, 120_000);
 
@@ -195,7 +195,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(report, JSON.stringify(report)).toMatchObject({ state: "ready", runtimes: [{ name: "control", kind: "ws", port: 7022, healthy: true }, { name: "echo", kind: "ws", port: 8080, healthy: true }] });
 
     const address = docker(["port", name, "8080/tcp"]).split("\n")[0]!;
-    expect(await echo(`ws://${address}/`, "hello hangar")).toBe("hello hangar");
+    expect(await echo(`ws://${address}/`, "hello islet")).toBe("hello islet");
     const identity = (await (await fetch(`http://${address}/islet-env`)).json()) as { env: Record<string, string> };
     expect(identity.env).toEqual({
       ISLET_ENV_ID: "env-e2e",
@@ -213,8 +213,8 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(docker(["exec", name, "stat", "-c", "%a %U", "/run/islet/secrets/llm-key"])).toBe("400 dev");
     expect(docker(["exec", name, "cat", "/run/islet/inputs.json"])).not.toContain("sk-e2e-secret");
     // The agent's zone client starts though the image has no Node or Bun: the bundle's program is compiled.
-    const zone = spawnSync("docker", ["exec", name, "/opt/islet/bin/hangar", "zone", "--help"], { encoding: "utf8" });
-    expect([zone.status, zone.stdout]).toEqual([0, expect.stringContaining("usage: hangar zone <verb>")]);
+    const zone = spawnSync("docker", ["exec", name, "/opt/islet/bin/islet", "zone", "--help"], { encoding: "utf8" });
+    expect([zone.status, zone.stdout]).toEqual([0, expect.stringContaining("usage: islet zone <verb>")]);
 
     const started = Date.now();
     docker(["stop", name]);
@@ -235,7 +235,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     try {
       const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
       const parent = "00f067aa0ba902b7";
-      // The image's own OTel settings are the user's: Hangar's exporters ignore them, and hooks still get them.
+      // The image's own OTel settings are the user's: Islet's exporters ignore them, and hooks still get them.
       const userOtel = ["-e", "OTEL_EXPORTER_OTLP_ENDPOINT=http://192.0.2.1:9", "-e", "OTEL_EXPORTER_OTLP_HEADERS=x-vendor-key=vendor-key-0123456789", "-e", "OTEL_TRACES_SAMPLER=always_off"];
       const name = runContainer(`${prefix}-traced`, userOtel);
       const spec = { ...inputs.spec, postStartCommand: "env | grep '^OTEL_' | sort > ~/otel.txt" };
@@ -255,7 +255,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
       expect(collector.bodies.map((entry) => entry.body).join("\n")).not.toContain("sk-e2e-secret");
       expect(collector.headers.some((headers) => "x-vendor-key" in headers)).toBe(false);
       // The process log stays readable for the person whose environment it is.
-      expect(docker(["logs", name])).toContain("hangar: Environment is ready");
+      expect(docker(["logs", name])).toContain("islet: Environment is ready");
     } finally {
       await collector.close();
     }
@@ -282,7 +282,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
       writeInputs(name, {
         ...inputs,
         secrets: { ...inputs.secrets, "db-password": secret },
-        spec: { ...inputs.spec, remoteEnv: { ...inputs.spec.remoteEnv, ISLET_ECHO_FAIL: "password authentication failed (pw ${secret:db-password})" }, customizations: { hangar: { ...inputs.spec.customizations.hangar, secrets: ["llm-key", "db-password"] } } },
+        spec: { ...inputs.spec, remoteEnv: { ...inputs.spec.remoteEnv, ISLET_ECHO_FAIL: "password authentication failed (pw ${secret:db-password})" }, customizations: { islet: { ...inputs.spec.customizations.islet, secrets: ["llm-key", "db-password"] } } },
         telemetry: { traceparent: "00-5bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", otlpEndpoint: `http://${bridge}:${collector.port}` },
       });
       const report = await waitForReport(name, 60_000);
@@ -331,8 +331,8 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
       envId: "env-forge",
       owner: "alice",
       runtimes: [{ name: "echo" }],
-      hangar: { url: "http://islet.test", token: "hgv_forge_test" },
-      spec: { image: SCM, remoteUser: "dev", workspaceFolder: "/workspaces/demo", customizations: { hangar: { repo: { url: "https://gitlab.test/demo.git" } } } },
+      islet: { url: "http://islet.test", token: "hgv_forge_test" },
+      spec: { image: SCM, remoteUser: "dev", workspaceFolder: "/workspaces/demo", customizations: { islet: { repo: { url: "https://gitlab.test/demo.git" } } } },
     });
     const report = await waitForReport(name, 60_000);
     expect(report, JSON.stringify(report)).toMatchObject({ state: "ready", forge: { hosts: ["github.test", "gitlab.test"], lastRefreshAt: expect.any(String) } });
@@ -340,9 +340,9 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
     expect(docker(["exec", name, "cat", "/run/islet/logs/clone.log"])).toContain("cloning with the forge credential for gitlab.test");
 
     const asDev = (script: string) => spawnSync("docker", ["exec", "-u", "dev", "-e", "HOME=/home/dev", "-w", "/workspaces/demo", name, "sh", "-lc", script], { encoding: "utf8" });
-    const push = asDev("git -c user.name=t -c user.email=t@t commit -q --allow-empty -m from-hangar && git push -q origin HEAD:main 2>&1 && git ls-remote https://github.test/demo.git HEAD");
+    const push = asDev("git -c user.name=t -c user.email=t@t commit -q --allow-empty -m from-islet && git push -q origin HEAD:main 2>&1 && git ls-remote https://github.test/demo.git HEAD");
     expect(push.status, `${push.stdout}${push.stderr}`).toBe(0);
-    expect(docker(["exec", forge, "git", "--git-dir", "/srv/git/gitlab.test/demo.git", "log", "--format=%s", "-1"])).toBe("from-hangar");
+    expect(docker(["exec", forge, "git", "--git-dir", "/srv/git/gitlab.test/demo.git", "log", "--format=%s", "-1"])).toBe("from-islet");
 
     const gh = asDev("gh auth status --hostname github.test 2>&1");
     expect(gh.status, gh.stdout).toBe(0);
@@ -391,12 +391,12 @@ artifactory:
 `);
       policy.ca = readFileSync(join(certs, "ca.pem"), "utf8");
       if (signingKey) policy.artifactory!.ecosystems.apt!.signingKey = signingKey;
-      const template = { image: PKG_IMAGE, remoteUser: "dev", workspaceFolder: "/workspaces/demo", customizations: { hangar: { agents: ["claude-code", "codex", "opencode"], instructions: "Run `make test` before you commit." } } };
+      const template = { image: PKG_IMAGE, remoteUser: "dev", workspaceFolder: "/workspaces/demo", customizations: { islet: { agents: ["claude-code", "codex", "opencode"], instructions: "Run `make test` before you commit." } } };
       return checkPolicy(resolveSpec({ defaults: { image: PKG_IMAGE }, template: { name: "t", spec: template } }).spec, policy, { user: "alice", runtimes: [] });
     };
     const start = (name: string, osPackages: "allow" | "deny") => {
       runContainer(name, ["--network", network], PKG_IMAGE);
-      writeInputs(name, { envId: name, owner: "alice", runtimes: [{ name: "echo" }], hangar: { url: "http://islet.test", token: "hgv_pkg_test" }, spec: specFor(osPackages) });
+      writeInputs(name, { envId: name, owner: "alice", runtimes: [{ name: "echo" }], islet: { url: "http://islet.test", token: "hgv_pkg_test" }, spec: specFor(osPackages) });
       return name;
     };
     const allow = start(`${prefix}-pkg-allow`, "allow");
@@ -415,33 +415,33 @@ artifactory:
     expect(toolLog).toContain("apt: apt uses debian-bookworm (configured for debian-12)");
 
     // pip and uv through the written config, the netrc credential and the operator's CA.
-    ok(allow, "pip download -q --no-deps -d /tmp/dl islet-demo==1.0.0 && ls /tmp/dl | grep -q hangar_demo-1.0.0");
+    ok(allow, "pip download -q --no-deps -d /tmp/dl islet-demo==1.0.0 && ls /tmp/dl | grep -q islet_demo-1.0.0");
     ok(allow, "uv venv -q /tmp/venv && VIRTUAL_ENV=/tmp/venv uv pip install -q islet-demo==1.0.0");
-    expect(ok(allow, "/tmp/venv/bin/python -c 'import hangar_demo; print(hangar_demo.VERSION)'")).toBe("1.0.0");
+    expect(ok(allow, "/tmp/venv/bin/python -c 'import islet_demo; print(islet_demo.VERSION)'")).toBe("1.0.0");
 
     // Not in the default repository: find reports where it is, and its command works.
-    const found = JSON.parse(ok(allow, "hangar package find pypi islet-ml 0.4.0 --json")) as { found: { repo: string; commands: string[] }[]; summary: string };
+    const found = JSON.parse(ok(allow, "islet package find pypi islet-ml 0.4.0 --json")) as { found: { repo: string; commands: string[] }[]; summary: string };
     expect(found.summary).toBe("islet-ml 0.4.0 is not in the default repository pypi-official; found in pypi-ml");
     expect(found.found[0]!.commands[0]).toBe("uv pip install --index-url https://artifactory.test/artifactory/api/pypi/pypi-ml/simple islet-ml==0.4.0");
     ok(allow, `VIRTUAL_ENV=/tmp/venv ${found.found[0]!.commands[0]} -q`);
-    expect(ok(allow, "/tmp/venv/bin/python -c 'import hangar_ml; print(hangar_ml.VERSION)'")).toBe("0.4.0");
+    expect(ok(allow, "/tmp/venv/bin/python -c 'import islet_ml; print(islet_ml.VERSION)'")).toBe("0.4.0");
 
     expect(ok(allow, "npm view left-pad version")).toBe("1.3.0");
-    expect(ok(allow, "hangar package doctor")).toMatch(/npm\s+npm-official\s+ok/);
+    expect(ok(allow, "islet package doctor")).toMatch(/npm\s+npm-official\s+ok/);
 
-    // apt through the limited sudo rule: the hangar source, with auth, and nothing else.
-    expect(docker(["exec", allow, "cat", "/etc/apt/sources.list.d/hangar.sources"])).toContain("URIs: https://artifactory.test/artifactory/debian-bookworm\nSuites: bookworm");
-    expect(docker(["exec", allow, "cat", "/etc/apt/auth.conf.d/hangar.conf"])).toBe("machine artifactory.test login alice password alice-token");
+    // apt through the limited sudo rule: the islet source, with auth, and nothing else.
+    expect(docker(["exec", allow, "cat", "/etc/apt/sources.list.d/islet.sources"])).toContain("URIs: https://artifactory.test/artifactory/debian-bookworm\nSuites: bookworm");
+    expect(docker(["exec", allow, "cat", "/etc/apt/auth.conf.d/islet.conf"])).toBe("machine artifactory.test login alice password alice-token");
     asDev(allow, "sudo -n apt-get update");
     expect(docker(["logs", server])).toContain("request GET /artifactory/debian-bookworm/dists/bookworm/InRelease alice");
     expect(asDev(allow, "sudo -n apt-get install -o Dpkg::Pre-Invoke::=id jq").stderr).toContain("option -o is not allowed");
     expect(asDev(allow, "sudo -n id").status).not.toBe(0);
-    expect(ok(allow, "sudo -n hangar package setup apt")).toContain("apt uses debian-bookworm");
+    expect(ok(allow, "sudo -n islet package setup apt")).toContain("apt uses debian-bookworm");
 
     // In another Debian repository: find's command adds it for this install only, with auth, and takes it away again.
-    const ripgrep = JSON.parse(ok(allow, "hangar package find apt ripgrep --json")) as { found: { repo: string; commands: string[] }[] };
-    expect(ripgrep.found).toMatchObject([{ repo: "debian-team", commands: ["sudo hangar package install apt ripgrep --repo debian-team"] }]);
-    expect(asDev(allow, "sudo -n hangar package install apt -o Dpkg::Pre-Invoke::=id ripgrep --repo debian-team").stderr).toContain("option -o is not allowed");
+    const ripgrep = JSON.parse(ok(allow, "islet package find apt ripgrep --json")) as { found: { repo: string; commands: string[] }[] };
+    expect(ripgrep.found).toMatchObject([{ repo: "debian-team", commands: ["sudo islet package install apt ripgrep --repo debian-team"] }]);
+    expect(asDev(allow, "sudo -n islet package install apt -o Dpkg::Pre-Invoke::=id ripgrep --repo debian-team").stderr).toContain("option -o is not allowed");
     const installed = asDev(allow, `sudo -n ${ripgrep.found[0]!.commands[0]!.replace(/^sudo /, "")}`);
     expect(docker(["logs", server])).toContain("request GET /artifactory/debian-team/dists/bookworm/InRelease alice");
     if (signingKey) {
@@ -463,7 +463,7 @@ artifactory:
       expect(text).toContain("## From the template\n\nRun `make test` before you commit.");
     }
     expect(docker(["exec", deny, "cat", "/home/dev/.claude/CLAUDE.md"])).toContain("OS packages: not allowed by policy here");
-    expect(JSON.parse(docker(["exec", allow, "cat", "/home/dev/.claude.json"])).mcpServers.artifactory).toMatchObject({ command: "/opt/islet/bin/hangar", args: ["package", "mcp"] });
+    expect(JSON.parse(docker(["exec", allow, "cat", "/home/dev/.claude.json"])).mcpServers.artifactory).toMatchObject({ command: "/opt/islet/bin/islet", args: ["package", "mcp"] });
     expect(spawnSync("docker", ["exec", allow, "grep", "-rl", "alice-token", "/home/dev", "/workspaces"]).stdout.toString()).toBe("");
   }, 300_000);
 
@@ -491,9 +491,9 @@ artifactory:
     docker(["exec", "-i", rocky, "sh", "-c", "umask 077; cat > /run/islet/pkg/credentials.json"], JSON.stringify({ url, username: "alice", token: "alice-token" }));
     const sh = (script: string) => spawnSync("docker", ["exec", rocky, "sh", "-c", `PATH=/opt/islet/bin:$PATH; ${script}`], { encoding: "utf8" });
 
-    expect(sh("hangar package setup rpm").stdout).toContain("dnf/yum use rhel9-baseos (configured for rocky-9)");
-    const found = JSON.parse(sh("hangar package find rpm ripgrep --json").stdout) as { found: { repo: string; commands: string[] }[] };
-    expect(found.found).toMatchObject([{ repo: "rocky9-extra", commands: ["hangar package install rpm ripgrep --repo rocky9-extra"] }]);
+    expect(sh("islet package setup rpm").stdout).toContain("dnf/yum use rhel9-baseos (configured for rocky-9)");
+    const found = JSON.parse(sh("islet package find rpm ripgrep --json").stdout) as { found: { repo: string; commands: string[] }[] };
+    expect(found.found).toMatchObject([{ repo: "rocky9-extra", commands: ["islet package install rpm ripgrep --repo rocky9-extra"] }]);
     // The fake serves empty repository metadata, so dnf reads both repositories with the credential and then finds no package.
     const installed = sh(`${found.found[0]!.commands[0]} -y`);
     expect(installed.status).not.toBe(0);
@@ -502,13 +502,13 @@ artifactory:
     expect(log).toContain("request GET /artifactory/rocky9-extra/repodata/repomd.xml alice");
     expect(log).toContain("request GET /artifactory/rhel9-baseos/repodata/repomd.xml alice");
     expect(sh("ls /etc/yum.repos.d").stdout.split("\n").filter(Boolean).filter((file) => !file.endsWith(".islet-disabled"))).toEqual(["islet.repo"]);
-    expect(sh("hangar package install rpm 'ripgrep;id' --repo rocky9-extra").stderr).toContain("is not a package name");
+    expect(sh("islet package install rpm 'ripgrep;id' --repo rocky9-extra").stderr).toContain("is not a package name");
   }, 300_000);
 
   it("starts with control alone as a non-root user, and skips sshd with the reason when the entrypoint is not root", async () => {
     // As on restricted Kubernetes: the image's user, which owns only what is mounted for it.
     const { remoteUser: _, ...spec } = inputs.spec;
-    const bare = { ...inputs, runtimes: [], spec: { ...spec, workspaceFolder: "/tmp/work", customizations: { hangar: {} } } };
+    const bare = { ...inputs, runtimes: [], spec: { ...spec, workspaceFolder: "/tmp/work", customizations: { islet: {} } } };
     const name = runContainer(`${prefix}-control-only`, ["--user", "1000:1000", "-e", "HOME=/tmp/home"]);
     const sshd = runContainer(`${prefix}-sshd-nonroot`, ["--user", "1000:1000", "-e", "HOME=/tmp/home"]);
     writeInputs(name, bare);
@@ -538,7 +538,7 @@ artifactory:
     });
     if (built.status !== 0) throw new Error(`building ${image} failed: ${built.stderr}`);
     const name = runContainer(`${prefix}-sshd-root`, ["--cap-add", "SYS_CHROOT", "--cap-add", "AUDIT_WRITE"], image);
-    writeInputs(name, { ...inputs, runtimes: [{ name: "sshd" }], spec: { ...inputs.spec, customizations: { hangar: {} } } });
+    writeInputs(name, { ...inputs, runtimes: [{ name: "sshd" }], spec: { ...inputs.spec, customizations: { islet: {} } } });
     const report = await waitForReport(name, 60_000);
     expect(report, JSON.stringify(report)).toMatchObject({
       state: "ready",
@@ -555,7 +555,7 @@ artifactory:
   // Opt-in: the bundle then carries code-server's release (about 740 MB, fetched from GitHub once and cached).
   it.skipIf(!withCodeServer)("serves VS Code from the code-server runtime, as the environment's user, on the workspace", async () => {
     const name = runContainer(`${prefix}-code-server`, ["-p", "127.0.0.1::13337"]);
-    writeInputs(name, { ...inputs, runtimes: [{ name: "code-server" }], spec: { ...inputs.spec, customizations: { hangar: {} } } });
+    writeInputs(name, { ...inputs, runtimes: [{ name: "code-server" }], spec: { ...inputs.spec, customizations: { islet: {} } } });
     const report = await waitForReport(name, 120_000);
     expect(report, JSON.stringify(report)).toMatchObject({ state: "ready", runtimes: [{ name: "control", healthy: true }, { name: "code-server", kind: "ws", port: 13337, healthy: true }] });
     expect(report.components?.find((c) => c.name === "code-server")).toMatchObject({ source: "bundle", version: CODE_SERVER.version });
@@ -582,7 +582,7 @@ artifactory:
     execFileSync("cp", ["-a", join(packageRoot, "runtimes", "agents"), join(withManifest, "runtimes", "agents")]);
     try {
       containers.push(`${prefix}-agents-missing`);
-      docker(["run", "-d", "--name", `${prefix}-agents-missing`, "-v", `${withManifest}:/opt/islet:ro`, "--tmpfs", "/run/islet", "--entrypoint", "/opt/islet/bin/hangar", IMAGE, "environment", "boot"]);
+      docker(["run", "-d", "--name", `${prefix}-agents-missing`, "-v", `${withManifest}:/opt/islet:ro`, "--tmpfs", "/run/islet", "--entrypoint", "/opt/islet/bin/islet", IMAGE, "environment", "boot"]);
       writeInputs(`${prefix}-agents-missing`, { ...inputs, runtimes: [{ name: "agents" }] });
       expect(await waitForReport(`${prefix}-agents-missing`)).toMatchObject({
         state: "failed",
@@ -598,7 +598,7 @@ artifactory:
   it("fails clearly when the image has no git or a runtime is unknown", async () => {
     const noGit = runContainer(`${prefix}-nogit`);
     const unknown = runContainer(`${prefix}-unknown`);
-    writeInputs(noGit, { ...inputs, spec: { ...inputs.spec, customizations: { hangar: { repo: { url: "https://github.com/octocat/Hello-World.git" } } } } });
+    writeInputs(noGit, { ...inputs, spec: { ...inputs.spec, customizations: { islet: { repo: { url: "https://github.com/octocat/Hello-World.git" } } } } });
     writeInputs(unknown, { ...inputs, runtimes: [{ name: "jupyter" }] });
     const [gitReport, unknownReport] = await Promise.all([waitForReport(noGit), waitForReport(unknown)]);
     expect(gitReport).toMatchObject({ state: "failed", step: "clone", message: expect.stringContaining("git is not installed") });
@@ -608,7 +608,7 @@ artifactory:
 
   it("records a busy runtime's activity in bootstrap.json and the docker provider's lastActiveAt, and reports a crashed runtime as degraded", async () => {
     const client = inProcessClient(dockerProvider({ bundleDir: bundleRoot, namePrefix: `${prefix}-p` }, { logger: silentLogger }));
-    const spec = { image: IMAGE, containerEnv: { ISLET_ACTIVITY_POLL_MS: "300" }, customizations: { hangar: {} } };
+    const spec = { image: IMAGE, containerEnv: { ISLET_ACTIVITY_POLL_MS: "300" }, customizations: { islet: {} } };
     const { envId } = await client.call("create", { requestId: "activity", owner: "alice", spec, specHash: "h", runtimes: [{ name: "echo" }] });
     const name = `${prefix}-p-${envId}`;
     const ready = await waitForState(client, envId, ["ready"], { timeoutMs: 60_000 });

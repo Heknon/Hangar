@@ -2,7 +2,7 @@ import { z } from "zod";
 import { Capacity, IsletError, Region } from "@islet/protocol";
 
 /**
- * An AWS region in Hangar's portable words (next.md section 9, "Placement"): what a spec's `region: eu-de` means
+ * An AWS region in Islet's portable words (next.md section 9, "Placement"): what a spec's `region: eu-de` means
  * here. A region not listed is offered by its own name only.
  */
 export const PORTABLE_REGIONS: Record<string, string> = {
@@ -29,7 +29,7 @@ export const PORTABLE_REGIONS: Record<string, string> = {
  */
 export function unsupportedPartition(region: string): string | undefined {
   const name = region.startsWith("cn-") ? "AWS China (aws-cn)" : region.startsWith("us-gov-") ? "AWS GovCloud (aws-us-gov)" : /^[a-z]{2}-iso/.test(region) ? "an isolated AWS partition" : undefined;
-  return name && `${region} is in ${name}, which Hangar does not support: its accounts, endpoints and ARNs are separate from AWS's commercial regions. Use a commercial region, like eu-central-1`;
+  return name && `${region} is in ${name}, which Islet does not support: its accounts, endpoints and ARNs are separate from AWS's commercial regions. Use a commercial region, like eu-central-1`;
 }
 
 export const AwsConfig = z.strictObject({
@@ -55,7 +55,7 @@ export const AwsConfig = z.strictObject({
   /** An AMI id; unset, the current Ubuntu 24.04 AMI from AWS's public SSM parameter for the architecture. */
   imageId: z.string().optional(),
   /** Prefix for the Parameter Store path and the docker names on the instances, so providers can share an account. */
-  namePrefix: z.string().regex(/^[a-z0-9][a-z0-9-]{0,30}$/).default("hangar"),
+  namePrefix: z.string().regex(/^[a-z0-9][a-z0-9-]{0,30}$/).default("islet"),
   /** The bundle image the instance's container engine pulls (the docker provider's bundleImage). */
   bundleImage: z.string().optional(),
   /** A bundle directory on the instance instead (tests, or an AMI that carries one). */

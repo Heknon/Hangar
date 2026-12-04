@@ -26,7 +26,7 @@ async function setup(auth: { admins?: string[]; tokens?: Record<string, { user: 
         tokens: { [TOKENS.root]: { user: "root", admin: true }, [TOKENS.alice]: { user: "alice" }, [TOKENS.bob]: { user: "carol" }, ...auth.tokens },
         providers: [
           { kind: "oidc", id: "idp", label: "IdP", issuer: idp.issuer, clientId: CLIENT.id, clientSecret: CLIENT.secret, cliClientId: CLIENT.cli },
-          { kind: "password", label: "Hangar account" },
+          { kind: "password", label: "Islet account" },
         ],
         ...(auth.admins ? { admins: auth.admins } : {}),
       },
@@ -34,7 +34,7 @@ async function setup(auth: { admins?: string[]; tokens?: Record<string, { user: 
     providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
   });
   closers.push(t.close);
-  /** Signs in at the IdP as `sub` claiming `preferred` and returns the Hangar user it became. */
+  /** Signs in at the IdP as `sub` claiming `preferred` and returns the Islet user it became. */
   const signIn = async (sub: string, preferred: string) => {
     const token = await idp.idToken({ sub, preferred_username: preferred, email: undefined, email_verified: undefined });
     const me = await t.as(token)<Me>("GET", "/v1/me");

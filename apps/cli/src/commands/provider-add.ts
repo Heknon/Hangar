@@ -8,15 +8,15 @@ import { interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
 import type { Command } from "../registry.ts";
 
 /**
- * `hangar provider add <kind>`: the console wizard's form, on the command line. Like the wizard it knows no kind:
+ * `islet provider add <kind>`: the console wizard's form, on the command line. Like the wizard it knows no kind:
  * the fields, their checks, the setup steps and the permissions all come from GET /v1/provider-kinds, so a kind
  * the broker adds needs no change here.
  */
-export const providerAddUsage = `usage: hangar provider add <kind> [<name>] [options]
+export const providerAddUsage = `usage: islet provider add <kind> [<name>] [options]
 
 Add a provider of your own: a cluster, or another kind this instance offers.
-The fields come from the instance (hangar provider add lists the kinds; --setup
-shows how to prepare one). Hangar tests the connection, then saves it.
+The fields come from the instance (islet provider add lists the kinds; --setup
+shows how to prepare one). Islet tests the connection, then saves it.
 
   --set <key>=<value>   a field's value, e.g. --set namespace=dev or
                         --set auth.token=@token.txt (@ reads a file);
@@ -118,7 +118,7 @@ async function providerAdd(argv: string[], ctx: Ctx): Promise<number> {
   const kinds = (await client.json(ProviderKindList, "GET", kindsPath)).items;
   if (!rest.length) {
     if (!kinds.length) throw new UsageError("this instance offers no provider kinds of your own", providerAddUsage);
-    ctx.err(table(["kind", "what"], kinds.map((k) => [k.kind, k.label])) + next(`hangar provider add ${kinds[0]!.kind} --setup`));
+    ctx.err(table(["kind", "what"], kinds.map((k) => [k.kind, k.label])) + next(`islet provider add ${kinds[0]!.kind} --setup`));
     throw new UsageError(`name a kind: ${kinds.map((k) => k.kind).join(", ")}`, providerAddUsage);
   }
   const [kindName, nameArg] = positionals(rest, ["kind", "name"], providerAddUsage, 1);
@@ -161,12 +161,12 @@ async function providerAdd(argv: string[], ctx: Ctx): Promise<number> {
   const checks = table(["check", "result", "message"], tested.checks.map((c) => [c.name, c.ok ? "ok" : c.warning ? "warning" : "FAILED", c.message]));
   if (!tested.ok) {
     if (flags.json) ctx.out(json(tested));
-    else ctx.err(`${checks}${name} was not saved: a check failed\n${next(`fix what the failed check names, then hangar provider add ${kind.kind} ${name} again`)}`);
+    else ctx.err(`${checks}${name} was not saved: a check failed\n${next(`fix what the failed check names, then islet provider add ${kind.kind} ${name} again`)}`);
     return 1;
   }
   const saved = await client.json(ProviderView.loose(), "POST", "/v1/providers", { body: input });
   if (flags.json) ctx.out(json(saved));
-  else ctx.out(`${checks}provider ${saved.name} added (${kind.label})\n${next(`hangar new <name> --provider ${saved.name}`)}`);
+  else ctx.out(`${checks}provider ${saved.name} added (${kind.label})\n${next(`islet new <name> --provider ${saved.name}`)}`);
   return 0;
 }
 

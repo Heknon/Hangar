@@ -1,7 +1,7 @@
 {
   "name": "sshd",
   "version": "0.1.0",
-  "description": "The image's OpenSSH server, for hangar ssh and editors' Remote-SSH.",
+  "description": "The image's OpenSSH server, for islet ssh and editors' Remote-SSH.",
   "kind": "ssh",
   "port": 2222,
   "start": { "command": ["/bin/sh", "${ISLET_HOME}/runtimes/sshd/start.sh"], "root": true },

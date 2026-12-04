@@ -20,7 +20,7 @@ describe("state paths", () => {
   it("takes runtime, agent and spec paths, once each", () => {
     expect(
       statePaths({
-        spec: { customizations: { hangar: { agents: ["claude-code", "unknown"], state: ["~/.cache/tool", "~/.t3"] } } },
+        spec: { customizations: { islet: { agents: ["claude-code", "unknown"], state: ["~/.cache/tool", "~/.t3"] } } },
         runtimes: [{ state: ["~/.t3"] }, { state: [] }],
       }),
     ).toEqual(["~/.t3", "~/.claude", "~/.claude.json", "~/.cache/tool"]);
@@ -118,7 +118,7 @@ describe("take and apply", () => {
       paths: ["~/.t3", "~/.claude", "~/.cache/dropped"],
       maxSize: "10mb",
       git: { dir: work, env },
-      scratch: join(home, ".local", "state", "hangar", "scratch"),
+      scratch: join(home, ".local", "state", "islet", "scratch"),
     });
     expect(manifest).toMatchObject({ envId: "env-1", git: { branch: "main", head: localHead, wip: true } });
     expect(manifest.paths).toEqual([
@@ -129,7 +129,7 @@ describe("take and apply", () => {
     // The user's own index and refs are untouched by taking it.
     const porcelain = (dir: string) => execFileSync("git", ["status", "--porcelain"], { cwd: dir, env, encoding: "utf8" }).split("\n").filter(Boolean).sort();
     expect(porcelain(work)).toEqual([" D gone.txt", " M kept.txt", "?? new.txt"]);
-    expect(git(work, "for-each-ref", "refs/hangar")).toBe("");
+    expect(git(work, "for-each-ref", "refs/islet")).toBe("");
 
     // A new environment: a fresh home and a fresh clone at main (without the local commit).
     const fresh = temp("fresh");
@@ -147,7 +147,7 @@ describe("take and apply", () => {
     expect(existsSync(join(clone, "gone.txt"))).toBe(false);
     // Changes come back uncommitted and unstaged, as they were.
     expect(porcelain(clone)).toEqual([" D gone.txt", " M kept.txt", "?? new.txt"]);
-    expect(git(clone, "for-each-ref", "refs/hangar")).toBe("");
+    expect(git(clone, "for-each-ref", "refs/islet")).toBe("");
   });
 
   it.skipIf(process.getuid?.() !== 0)("as root, takes uncommitted work with git run as the environment's user", async () => {
@@ -162,7 +162,7 @@ describe("take and apply", () => {
     git(work, "add", "a.txt");
     git(work, "commit", "-q", "-m", "a");
     writeFileSync(join(work, "wip.txt"), "not committed\n");
-    mkdirSync(join(home, ".local", "state", "hangar"), { recursive: true });
+    mkdirSync(join(home, ".local", "state", "islet"), { recursive: true });
     execFileSync("chown", ["-R", `${user.uid}:${user.gid}`, work, join(home, ".local")]);
     const { manifest } = await takeSnapshot({
       envId: "env-owned",
@@ -170,7 +170,7 @@ describe("take and apply", () => {
       paths: [],
       maxSize: "10mb",
       git: { dir: work, env, ...user },
-      scratch: join(home, ".local", "state", "hangar", "snapshots"),
+      scratch: join(home, ".local", "state", "islet", "snapshots"),
       owner: user,
     });
     expect(manifest.git).toMatchObject({ wip: true });

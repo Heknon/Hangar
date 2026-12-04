@@ -17,14 +17,14 @@ const GRACE_MS = 3000;
 const TELEMETRY_FLUSH_MS = 1000;
 const paths = bundlePaths();
 /**
- * The bundle's process log, read by people: `hangar: …` lines on stdout, which the platform collects
+ * The bundle's process log, read by people: `islet: …` lines on stdout, which the platform collects
  * (docker logs, kubectl logs) and providers show in diagnostics. It stays inside the user's own
  * environment, so only secrets are removed; what leaves (OTLP) is the scrubbed, structured channel.
  */
 const logger = createLogger({ service: "islet-bundle", mode: "local", write: (line) => process.stdout.write(`${line}\n`) });
 /**
  * The image's environment as it started: what hooks and runtimes get. OTEL_* variables in it are the
- * user's, for their own apps; they are taken out of init's own process so Hangar's exporters never read
+ * user's, for their own apps; they are taken out of init's own process so Islet's exporters never read
  * them (headers with a vendor key, a sampler that turns spans off).
  */
 const userProcessEnv: NodeJS.ProcessEnv = { ...process.env };
@@ -157,7 +157,7 @@ async function main(): Promise<void> {
   }
   secretValues = Object.values(inputs.secrets);
   // Every value the environment was given is a secret of this process: no line, span or report carries it.
-  for (const value of [...secretValues, inputs.hangar?.token]) registerSecret(value);
+  for (const value of [...secretValues, inputs.islet?.token]) registerSecret(value);
   addContext({ env_id: inputs.envId });
   addPersonal(personalNames(inputs));
   addEnvironmentNames([inputs.context?.name]);
@@ -179,7 +179,7 @@ async function main(): Promise<void> {
     snapshotter = await withSpan("bootstrap", { ...traceOf(inputs), attributes: { "islet.env_id": inputs.envId } }, () =>
       bootstrap({ inputs, paths, reporter, logger, env: userProcessEnv, readyTimeoutMs, supervised, onStep: (step, seconds, result) => metrics?.record(seconds, { step, result }) }),
     );
-    const interval = inputs.spec.customizations?.hangar?.snapshots?.interval;
+    const interval = inputs.spec.customizations?.islet?.snapshots?.interval;
     if (snapshotter && interval) {
       // Periodic snapshots only while something happened since the last one, so idle environments cost nothing.
       let snapshotAt = "";

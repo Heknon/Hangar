@@ -64,15 +64,15 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
 
 const WORKER = "ISLET_HETZNER_WORKER";
 
-/** Where the CLI's workers log: the user's own state directory ($XDG_STATE_HOME/hangar, else ~/.local/state/islet). */
+/** Where the CLI's workers log: the user's own state directory ($XDG_STATE_HOME/islet, else ~/.local/state/islet). */
 export const workerLogPath = (env: NodeJS.ProcessEnv = process.env): string => vmWorkerLogPath(env, "provider-hetzner.log");
 
-/** `hangar provider serve hetzner [options] <verb>`: one verb over the CLI transport, or `--serve <port>` for HTTP. */
+/** `islet provider serve hetzner [options] <verb>`: one verb over the CLI transport, or `--serve <port>` for HTTP. */
 export async function main(argv: string[], options: { self?: string[]; env?: NodeJS.ProcessEnv } = {}): Promise<void> {
   const env = options.env ?? process.env;
   const { config, positionals, serve } = configFromArgs(argv, env);
   const token = env.ISLET_HETZNER_API_TOKEN || env.HCLOUD_TOKEN;
-  if (!token) throw new Error("set ISLET_HETZNER_API_TOKEN (a Read & Write API token of a Hetzner Cloud project of Hangar's own)");
+  if (!token) throw new Error("set ISLET_HETZNER_API_TOKEN (a Read & Write API token of a Hetzner Cloud project of Islet's own)");
   // The owner labels are keyed hashes and the SSH keys are derived: without a key neither is safe.
   if (!env.ISLET_HETZNER_KEY) throw new Error("set ISLET_HETZNER_KEY (a random secret, at least 16 characters, kept the same for this provider): it keys the owner labels and derives the SSH keys");
   if (env.ISLET_HETZNER_KEY.length < 16) throw new Error("ISLET_HETZNER_KEY is too short: use a random secret of at least 16 characters");

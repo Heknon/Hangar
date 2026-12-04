@@ -102,7 +102,7 @@ export class Snapshots {
 
   async #label(row: SnapshotRow): Promise<string> {
     const label = await this.#o.stores.label(row.store);
-    return label === "This Hangar's store" ? `the ${row.store ?? this.kind} store` : label === "Hosted" ? "the hosted store" : label;
+    return label === "This Islet's store" ? `the ${row.store ?? this.kind} store` : label === "Hosted" ? "the hosted store" : label;
   }
 
   /** Whether `row`'s archive can be reached from here (a disk snapshot's is the provider's). */
@@ -114,7 +114,7 @@ export class Snapshots {
     const store = await this.#o.stores.open(row.store);
     if (store) return store;
     // A broker kind of its own (filesystem, s3) from before a change of broker.yaml.
-    if (storeLabel(row.store) === "This Hangar's store") throw new IsletError("conflict", `snapshot ${row.id} is in the ${row.store} store, but this broker now uses the ${this.kind} store; configure the ${row.store} store again to ${verb} it`);
+    if (storeLabel(row.store) === "This Islet's store") throw new IsletError("conflict", `snapshot ${row.id} is in the ${row.store} store, but this broker now uses the ${this.kind} store; configure the ${row.store} store again to ${verb} it`);
     throw new IsletError("conflict", `snapshot ${row.id} is in ${await this.#label(row)}, which is not set up on this broker now; set it up again to ${verb} it`);
   }
 
@@ -345,7 +345,7 @@ export class Snapshots {
    * Forgets a snapshot without reaching its archive: the row goes, and the archive may stay in its store (the
    * owner's bucket, or the provider's disk snapshot) for them to remove there. Only for one whose store failed it: a
    * delete that store refused (`unreachable`), or a bucket no longer set up here. Never for the hosted store or the
-   * broker's own, whose archives are Hangar's to delete: forgetting one there would free quota and keep the bytes.
+   * broker's own, whose archives are Islet's to delete: forgetting one there would free quota and keep the bytes.
    */
   async forget(row: SnapshotRow): Promise<string> {
     const why = await this.#unforgettable(row);
@@ -359,7 +359,7 @@ export class Snapshots {
   async #unforgettable(row: SnapshotRow): Promise<string | undefined> {
     const remove = "delete it instead";
     if (row.kind === "disk") return row.unreachable ? undefined : `snapshot ${row.id} can be reached on its provider: ${remove}`;
-    if (!row.store?.startsWith("bucket:")) return `snapshot ${row.id} is in ${await this.#label(row)}, which Hangar deletes from itself: ${remove}`;
+    if (!row.store?.startsWith("bucket:")) return `snapshot ${row.id} is in ${await this.#label(row)}, which Islet deletes from itself: ${remove}`;
     if (row.unreachable || !(await this.#here(row))) return undefined;
     return `snapshot ${row.id}'s bucket has not failed to delete it: ${remove}, and forget it only if that fails`;
   }

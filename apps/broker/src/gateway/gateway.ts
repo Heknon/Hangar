@@ -25,7 +25,7 @@ export const LINK_COOKIE = PREVIEW_LINK_PARAM;
  * (should the gateway share a host name with the console, which it must not: accounts.ts, SESSION_COOKIES).
  */
 const OWN_COOKIES: readonly string[] = [TOKEN_COOKIE, LINK_COOKIE, ...SESSION_COOKIES, ...OIDC_COOKIES, ...OAUTH_COOKIES];
-const ownCookie = (name: string) => OWN_COOKIES.includes(name) || name.startsWith("__Host-islet_") || name.startsWith("__Secure-hangar_");
+const ownCookie = (name: string) => OWN_COOKIES.includes(name) || name.startsWith("__Host-islet_") || name.startsWith("__Secure-islet_");
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const HOP_BY_HOP = ["connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"];
 const CLIENT_STRIPPED = ["x-islet-assertion", "x-islet-user", "x-islet-token"];
@@ -38,7 +38,7 @@ export interface GatewayOptions {
   /** The operator's gateway: the deployment's gateway secret, for its activity reports. */
   gatewaySecret?: string;
   /**
-   * A registered gateway (`hangar gateway start --broker`): its id and its `hgw_` token. It accepts only
+   * A registered gateway (`islet gateway start --broker`): its id and its `hgw_` token. It accepts only
    * tokens minted for it (`gw` claim), answers the broker's check, and reports activity with the token.
    */
   registered?: { id: string; token: string };
@@ -299,7 +299,7 @@ function request(target: URL, connection: RequestOptions | undefined, options: R
 }
 
 /**
- * Marks responses the gateway wrote itself, so clients can tell "renew the Hangar token" (401
+ * Marks responses the gateway wrote itself, so clients can tell "renew the Islet token" (401
  * `token-rejected`) and "wake the environment" (502 `upstream-unavailable`) from the app's own errors.
  */
 export const GATEWAY_HEADER = "x-islet-gateway";
@@ -355,8 +355,8 @@ function errorResponse(req: IncomingMessage, res: ServerResponse, error: IsletEr
 function previewPageFor(error: IsletError, route: Route): { title: string; body: string } {
   const verdict = verdictOf(error);
   if (verdict === "port-unavailable") return { title: `Nothing is listening on port ${route.preview}`, body: `The environment is running, but no app answers on port ${route.preview} inside it yet. Start the app (listening on 127.0.0.1 or 0.0.0.0), then reload this page.` };
-  if (verdict === "token-rejected") return { title: "This preview needs access", body: `${error.message}. Open the preview again from Hangar (hangar port preview, or the environment's Ports in the console), or ask for a new share link.` };
-  if (verdict === "upstream-unavailable") return { title: "The environment is not answering", body: `${error.message}. If it is paused, resume it (hangar resume), then reload this page.` };
+  if (verdict === "token-rejected") return { title: "This preview needs access", body: `${error.message}. Open the preview again from Islet (islet port preview, or the environment's Ports in the console), or ask for a new share link.` };
+  if (verdict === "upstream-unavailable") return { title: "The environment is not answering", body: `${error.message}. If it is paused, resume it (islet resume), then reload this page.` };
   return { title: "This preview cannot be opened", body: error.message };
 }
 
@@ -622,7 +622,7 @@ export function createGateway(options: GatewayOptions): Gateway {
     if (!fromCookie(verified.source) || (!upgrade && SAFE_METHODS.has(req.method ?? "GET"))) return undefined;
     const from = originHost(typeof req.headers.origin === "string" ? req.headers.origin : undefined);
     if (from === undefined || sameSite(req, from)) return undefined;
-    return new IsletError("forbidden", "a page on another origin may not use this route's Hangar cookie; open it from its own address, or send a token");
+    return new IsletError("forbidden", "a page on another origin may not use this route's Islet cookie; open it from its own address, or send a token");
   };
 
   /**
@@ -651,7 +651,7 @@ export function createGateway(options: GatewayOptions): Gateway {
     // Never a socket of the gateway's own, and never one reused for another request: the hostname cannot resolve
     // (so only the channel can carry the request) and is new each time (so no pool keeps a channel for later).
     // Bun's client ignores createConnection when `agent` is false, so the agent is left as it is.
-    const hostname = `${randomUUID()}.preview.hangar.invalid`;
+    const hostname = `${randomUUID()}.preview.islet.invalid`;
     return { target, connection: { protocol: "http:", hostname, port, path: `${target.pathname}${target.search}`, createConnection }, channel: () => opened };
   };
 

@@ -9,7 +9,7 @@ import { assertFreshBundleImage } from "../../../packages/bundle/src/source.ts";
 /**
  * Everything together on a real cluster: the broker, the kubernetes provider as a namespace-only admin,
  * and the real bundle in the pods. Snapshots on stop and resume after delete; zones driven from inside an
- * environment with hangar zone; cost from the operator's rate card, its ledger following the states. Needs a cluster whose pods reach this machine at ISLET_E2E_NODE_IP:
+ * environment with islet zone; cost from the operator's rate card, its ledger following the states. Needs a cluster whose pods reach this machine at ISLET_E2E_NODE_IP:
  *   ISLET_K8S_REAL_KUBECONFIG=… ISLET_E2E_NODE_IP=192.0.2.2 ISLET_K8S_REAL_FIXED_NAMESPACE=team-perf \
  *   ISLET_K8S_REAL_CA="$(cat ca.pem)" bun test apps/broker/src/real-cluster.e2e.test.ts
  * ISLET_TEST_BUNDLE_IMAGE names another bundle image than islet-bundle:dev, so a branch can test its own.
@@ -72,7 +72,7 @@ describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", ()
           spec: {
             image: "mirror.gcr.io/library/debian:bookworm-slim",
             hostRequirements: { cpus: 0.5, memory: "512mb", storage: "1gb" },
-            customizations: { hangar: { state: ["~/notes"], zones: { kinds: ["namespace"], max: { cpus: 2, memory: "2gb", count: 1 } } } },
+            customizations: { islet: { state: ["~/notes"], zones: { kinds: ["namespace"], max: { cpus: 2, memory: "2gb", count: 1 } } } },
           },
         },
       ],
@@ -93,8 +93,8 @@ describe.skipIf(!kubeconfig || !nodeIp)("the whole system on a real cluster", ()
     expect(priced.cost).toMatchObject({ currency: "USD", pricingSource: "ratecard", label: "Platform chargeback" });
     expect(priced.cost!.hourly).toBeCloseTo(0.5 * 0.03 + 0.512 * 0.004 + 0.1 / 730, 4);
 
-    // The agent, from inside the environment: a zone, an app deployed through Hangar, reached from the environment.
-    const zone = JSON.parse((await sh(env.envId, "/opt/islet/bin/hangar zone request --cpus 1 --memory 512mb --namespace " + fixed + " --reason 'e2e load test'")).stdout) as Zone;
+    // The agent, from inside the environment: a zone, an app deployed through Islet, reached from the environment.
+    const zone = JSON.parse((await sh(env.envId, "/opt/islet/bin/islet zone request --cpus 1 --memory 512mb --namespace " + fixed + " --reason 'e2e load test'")).stdout) as Zone;
     expect(zone).toMatchObject({ state: "ready", kind: "namespace", handle: fixed });
     const manifest = `apiVersion: apps/v1
 kind: Deployment
@@ -111,10 +111,10 @@ kind: Service
 metadata: { name: web }
 spec: { selector: { app: web }, ports: [{ port: 8080 }] }
 `;
-    const deployed = await sh(env.envId, `cat <<'EOF' | /opt/islet/bin/hangar zone deploy ${zone.zoneId} site --file -\n${manifest}EOF`);
+    const deployed = await sh(env.envId, `cat <<'EOF' | /opt/islet/bin/islet zone deploy ${zone.zoneId} site --file -\n${manifest}EOF`);
     expect(deployed.exitCode).toBe(0);
     await until("the app ready", async () => {
-      const apps = JSON.parse((await sh(env.envId, `/opt/islet/bin/hangar zone apps ${zone.zoneId}`)).stdout) as { state: string }[];
+      const apps = JSON.parse((await sh(env.envId, `/opt/islet/bin/islet zone apps ${zone.zoneId}`)).stdout) as { state: string }[];
       return apps[0]?.state === "ready" ? true : undefined;
     });
     const reached = await until("the environment reaching the zone's service", async () => {

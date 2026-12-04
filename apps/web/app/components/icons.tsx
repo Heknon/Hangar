@@ -68,7 +68,7 @@ export function Icon({ name, size = 16, ...rest }: { name: IconName; size?: numb
   );
 }
 
-/** A hangar seen from the front: a roof arch over an open door. Takes the text colour. */
+/** An islet seen from the front: a roof arch over an open door. Takes the text colour. */
 export function Logo({ size = 24 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={2} strokeLinejoin="round">

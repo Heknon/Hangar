@@ -45,7 +45,7 @@ describe("client", () => {
         const ok = verifySignature({ method: req.method!, url, headers: req.headers as Record<string, string>, body }, EXAMPLE.secretAccessKey);
         seen.push(`${ok} ${req.headers["x-amz-target"] ?? new URLSearchParams(body).get("Action")}`);
         if (calls === 1) return res.writeHead(400).end(`<Response><Errors><Error><Code>RequestLimitExceeded</Code><Message>secret detail</Message></Error></Errors></Response>`);
-        if (req.headers["x-amz-target"]) return res.writeHead(400).end(JSON.stringify({ __type: "com.amazon#ParameterNotFound", message: "/hangar/x" }));
+        if (req.headers["x-amz-target"]) return res.writeHead(400).end(JSON.stringify({ __type: "com.amazon#ParameterNotFound", message: "/islet/x" }));
         res.writeHead(200).end(`<DescribeRegionsResponse><regionInfo><item><regionName>eu-central-1</regionName></item></regionInfo></DescribeRegionsResponse>`);
       });
     });
@@ -54,10 +54,10 @@ describe("client", () => {
     const client = awsClient({ region: "eu-central-1", credentials: () => EXAMPLE, endpoints: { ec2: base, ssm: base }, backoffMs: [1], sleep: async () => undefined });
     const answer = await client.query("ec2", "DescribeRegions");
     expect(text(items(answer, "regionInfo")[0], "regionName")).toBe("eu-central-1");
-    const error = await client.json("ssm", "GetParameter", { Name: "/hangar/x" }).catch((e: unknown) => e);
+    const error = await client.json("ssm", "GetParameter", { Name: "/islet/x" }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(AwsError);
     expect((error as AwsError).code).toBe("ParameterNotFound");
-    expect((error as AwsError).message).not.toContain("/hangar/x");
+    expect((error as AwsError).message).not.toContain("/islet/x");
     expect(seen).toEqual(["true DescribeRegions", "true DescribeRegions", "true AmazonSSM.GetParameter"]);
     expect(client.endpoint("iam").host).toBe("iam.amazonaws.com");
     expect(client.endpoint("ec2").host).toBe(`127.0.0.1:${(server.address() as AddressInfo).port}`);

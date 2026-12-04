@@ -88,7 +88,7 @@ export const CODE_SERVER = {
 
 /** The oldest image version each component may come from instead of the bundle (`*`: any). */
 const RANGES: Record<Exclude<ComponentName, "t3">, string> = {
-  // The agent CLIs run on it; Hangar's own programs do not.
+  // The agent CLIs run on it; Islet's own programs do not.
   node: ">=22.18",
   "claude-code": "*",
   codex: "*",
@@ -100,7 +100,7 @@ const RANGES: Record<Exclude<ComponentName, "t3">, string> = {
 };
 
 /**
- * The machines the bundle's program is compiled for (`bun build --compile`), each at platform/<name>/hangar, with
+ * The machines the bundle's program is compiled for (`bun build --compile`), each at platform/<name>/islet, with
  * Bun's target for each. x64 is the baseline build, which needs no AVX2: init is PID 1's child, and an illegal
  * instruction there is a pod that never starts. The components (Node, Python, uv, the agents, T3 Code) are
  * linux-x64 only for now, so the arm64 bundle image carries the core alone.
@@ -111,7 +111,7 @@ export type Platform = keyof typeof PLATFORMS;
 const IMAGE_PLATFORMS: Record<Platform, string> = { "linux-x64": "linux/amd64", "linux-arm64": "linux/arm64" };
 
 /**
- * lib/hangar: runs the bundle's program for this machine with the given command. It needs only a shell and glibc:
+ * lib/islet: runs the bundle's program for this machine with the given command. It needs only a shell and glibc:
  * no Node or Bun in the image.
  */
 export const LAUNCHER = `#!/bin/sh
@@ -120,15 +120,15 @@ export ISLET_HOME
 case $(uname -m) in
   x86_64 | amd64) arch=x64 loader=/lib64/ld-linux-x86-64.so.2 ;;
   aarch64 | arm64) arch=arm64 loader=/lib/ld-linux-aarch64.so.1 ;;
-  *) echo "hangar: the bundle has no program for this machine ($(uname -m)); it has linux x64 and arm64" >&2; exit 126 ;;
+  *) echo "islet: the bundle has no program for this machine ($(uname -m)); it has linux x64 and arm64" >&2; exit 126 ;;
 esac
-program="$ISLET_HOME/platform/linux-$arch/hangar"
+program="$ISLET_HOME/platform/linux-$arch/islet"
 if [ ! -x "$program" ]; then
-  echo "hangar: this bundle has no program for linux-$arch (it has: $(ls "$ISLET_HOME/platform" 2>/dev/null | tr '\\n' ' '))" >&2
+  echo "islet: this bundle has no program for linux-$arch (it has: $(ls "$ISLET_HOME/platform" 2>/dev/null | tr '\\n' ' '))" >&2
   exit 126
 fi
 if [ ! -e "$loader" ]; then
-  echo "hangar: this image has no glibc ($loader is missing; musl, as on Alpine?). The bundle needs glibc 2.17 or later" >&2
+  echo "islet: this image has no glibc ($loader is missing; musl, as on Alpine?). The bundle needs glibc 2.17 or later" >&2
   exit 126
 fi
 ${RUNTIME_VARIABLES.map((name) => `if [ -n "\${${name}+x}" ]; then ISLET_IMAGE_${name}=$${name}; export ISLET_IMAGE_${name}; unset ${name}; fi`).join("\n")}
@@ -136,18 +136,18 @@ exec "$program" "$@"
 `;
 
 /**
- * bin/hangar: the slim build of the hangar CLI, resolving its bundle from its own location (on PATH, under sudo,
- * from /usr/local/sbin). As the container's entrypoint (PID 1, `hangar environment boot`) it stays in front of
+ * bin/islet: the slim build of the islet CLI, resolving its bundle from its own location (on PATH, under sudo,
+ * from /usr/local/sbin). As the container's entrypoint (PID 1, `islet environment boot`) it stays in front of
  * init: wait in sh reaps orphaned processes (init cannot), and the trap forwards signals.
  */
-export const HANGAR = `#!/bin/sh
+export const ISLET = `#!/bin/sh
 ISLET_HOME="\${ISLET_HOME:-$(cd "$(dirname "$0")/.." && pwd)}"
 export ISLET_HOME
 if [ "$$" != 1 ] || [ "$1 $2" != "environment boot" ]; then
-  exec /bin/sh "$ISLET_HOME/lib/hangar" "$@"
+  exec /bin/sh "$ISLET_HOME/lib/islet" "$@"
 fi
 trap 'kill -TERM "$child" 2>/dev/null' TERM INT
-/bin/sh "$ISLET_HOME/lib/hangar" "$@" &
+/bin/sh "$ISLET_HOME/lib/islet" "$@" &
 child=$!
 while :; do
   wait "$child"
@@ -162,15 +162,15 @@ const pickNode = (home: string) => `node="${home}/components/node/bin/node"
 [ -x "$node" ] || node=node`;
 
 /**
- * Compiles the slim build of the hangar CLI (apps/cli/src/environment-bin.ts: the command tree without server,
- * gateway, provider and airgap, where `environment boot` is init) into platform/<name>/hangar for each of PLATFORMS.
- * A .env or bunfig.toml in the directory it runs in is never read: hangar package and hangar zone run in the user's repo.
+ * Compiles the slim build of the islet CLI (apps/cli/src/environment-bin.ts: the command tree without server,
+ * gateway, provider and airgap, where `environment boot` is init) into platform/<name>/islet for each of PLATFORMS.
+ * A .env or bunfig.toml in the directory it runs in is never read: islet package and islet zone run in the user's repo.
  */
 function compileProgram(root: string): Record<Platform, number> {
   const sizes = {} as Record<Platform, number>;
   const entry = join(packageRoot, "..", "..", "apps", "cli", "src", "environment-bin.ts");
   for (const [platform, target] of Object.entries(PLATFORMS) as [Platform, string][]) {
-    const outfile = join(root, "platform", platform, "hangar");
+    const outfile = join(root, "platform", platform, "islet");
     mkdirSync(dirname(outfile), { recursive: true });
     execFileSync(
       process.execPath,
@@ -241,10 +241,10 @@ function dockerBuild(): DockerBuild {
  */
 function buildImage(root: string, stage: string, tag: string, requested: Platform | undefined): Platform[] {
   const { platforms, note } = imagePlan(requested, dockerBuild());
-  if (note) process.stderr.write(`hangar: ${note}\n`);
+  if (note) process.stderr.write(`islet: ${note}\n`);
   rmSync(stage, { recursive: true, force: true });
   for (const platform of platforms) {
-    const tree = join(stage, IMAGE_PLATFORMS[platform].split("/")[1]!, "hangar");
+    const tree = join(stage, IMAGE_PLATFORMS[platform].split("/")[1]!, "islet");
     mkdirSync(dirname(tree), { recursive: true });
     // Hard links: the trees are gigabytes, and nothing below writes to a linked file (it removes, then writes).
     execFileSync("cp", ["-al", root, tree]);
@@ -259,10 +259,10 @@ function buildImage(root: string, stage: string, tag: string, requested: Platfor
   try {
     if (platforms.length === 1) {
       // Named, not $TARGETARCH: the legacy builder does not set it.
-      const dockerfile = `FROM mirror.gcr.io/library/busybox\nCOPY ${arch(platforms[0]!)}/hangar /opt/islet\n`;
+      const dockerfile = `FROM mirror.gcr.io/library/busybox\nCOPY ${arch(platforms[0]!)}/islet /opt/islet\n`;
       execFileSync("docker", ["build", "-q", "--platform", IMAGE_PLATFORMS[platforms[0]!], "-t", tag, "-f", "-", stage], { input: dockerfile, stdio: ["pipe", "inherit", "inherit"] });
     } else {
-      const dockerfile = "FROM mirror.gcr.io/library/busybox\nARG TARGETARCH\nCOPY $TARGETARCH/hangar /opt/islet\n";
+      const dockerfile = "FROM mirror.gcr.io/library/busybox\nARG TARGETARCH\nCOPY $TARGETARCH/islet /opt/islet\n";
       const list = platforms.map((platform) => IMAGE_PLATFORMS[platform]).join(",");
       execFileSync("docker", ["buildx", "build", "-q", "--platform", list, "--load", "-t", tag, "-f", "-", stage], { input: dockerfile, stdio: ["pipe", "inherit", "inherit"] });
     }
@@ -308,7 +308,7 @@ function writeShims(dir: string, packageName: string): string {
   for (const [bin, target] of binEntries(pkg)) {
     const path = `"$ISLET_HOME/${relative(dirname(dirname(dir)), join(pkgDir, target))}"`;
     const exec = isElf(join(pkgDir, target)) ? `exec ${path} "$@"` : `${pickNode("$ISLET_HOME")}\nexec "$node" ${path} "$@"`;
-    const shim = `#!/bin/sh\nHANGAR_HOME="\${ISLET_HOME:-$(cd "$(dirname "$0")/../../.." && pwd)}"\nexport ISLET_HOME\n${exec}\n`;
+    const shim = `#!/bin/sh\nISLET_HOME="\${ISLET_HOME:-$(cd "$(dirname "$0")/../../.." && pwd)}"\nexport ISLET_HOME\n${exec}\n`;
     writeFileSync(join(binDir, bin), shim, { mode: 0o755 });
   }
   return pkg.version;
@@ -519,16 +519,16 @@ export interface BuildOptions {
 export async function buildBundle(options: BuildOptions = {}) {
   const dist = resolve(options.outDir ?? join(packageRoot, "dist"));
   const cacheDir = join(packageRoot, "dist", ".cache");
-  const root = join(dist, "opt", "hangar");
+  const root = join(dist, "opt", "islet");
   const t3 = options.t3 ?? { range: "latest" };
   const agents = options.agents ?? Object.keys(AGENT_PACKAGES);
   const imageTag = options.imageTag ?? "islet-bundle:dev";
   rmSync(root, { recursive: true, force: true });
   for (const dir of ["bin", "lib", "runtimes"]) mkdirSync(join(root, dir), { recursive: true });
 
-  writeFileSync(join(root, "bin", "hangar"), HANGAR, { mode: 0o755 });
-  writeFileSync(join(root, "bin", "git-credential-hangar"), GIT_CREDENTIAL_HELPER, { mode: 0o755 });
-  writeFileSync(join(root, "lib", "hangar"), LAUNCHER, { mode: 0o755 });
+  writeFileSync(join(root, "bin", "islet"), ISLET, { mode: 0o755 });
+  writeFileSync(join(root, "bin", "git-credential-islet"), GIT_CREDENTIAL_HELPER, { mode: 0o755 });
+  writeFileSync(join(root, "lib", "islet"), LAUNCHER, { mode: 0o755 });
   writeFileSync(join(root, "lib", "components.sh"), componentsScript(), { mode: 0o644 });
   // Which tree it was built from, so tests can refuse a stale bundle with a clear message (source.ts).
   const source = await sourceDigest();

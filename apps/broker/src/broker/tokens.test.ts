@@ -35,7 +35,7 @@ describe("scoped tokens", () => {
     expect((await reader.as("GET", "/v1/environments/app")).status).toBe(200);
     expect((await reader.as("GET", "/v1/environments")).status).toBe(200);
     const refused = await reader.as("POST", "/v1/environments/app:pause", {});
-    expect([refused.status, refused.body.error?.message]).toEqual([403, "this token's scopes (envs:read) do not include envs:pause, which POST /v1/environments/{id}:pause needs; create a token with it: hangar token create --scope envs:pause"]);
+    expect([refused.status, refused.body.error?.message]).toEqual([403, "this token's scopes (envs:read) do not include envs:pause, which POST /v1/environments/{id}:pause needs; create a token with it: islet token create --scope envs:pause"]);
     for (const [method, path, body] of [
       ["POST", "/v1/environments", {}],
       ["POST", "/v1/environments/app:connect", {}],

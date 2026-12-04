@@ -73,7 +73,7 @@ export async function runConformance(client: ProviderClient, options: Conformanc
     if (!capabilities.protocols.includes(PROTOCOL)) throw new Error(`protocols: ${capabilities.protocols.join(", ")}`);
   });
   await step("refuses an unknown protocol major", () =>
-    expectError("unsupported_protocol", () => client.call("status", { protocol: "hangar/2", envId: "x" })),
+    expectError("unsupported_protocol", () => client.call("status", { protocol: "islet/2", envId: "x" })),
   );
   await step("capabilities describes its pause levels", async () => {
     if (!capabilities.pause.length) throw new Error("capabilities.pause is empty: every provider has at least one pause level");

@@ -2,7 +2,7 @@ import { DOCKER, diskHelper, engineSetup, heredoc } from "@islet/vm";
 
 /**
  * What runs on a server. User data installs the container engine (rootless Podman, @islet/vm), locks SSH down to
- * Hangar's helpers, and proves the server's host key (keys.ts). It carries no inputs, secrets, owner or spec: one
+ * Islet's helpers, and proves the server's host key (keys.ts). It carries no inputs, secrets, owner or spec: one
  * enrollment nonce, worthless once the provider pinned the key. The bundle comes as the docker provider's bundle
  * image, pulled over the engine; everything an environment needs reaches it later over SSH, secrets on stdin.
  *
@@ -16,7 +16,7 @@ import { DOCKER, diskHelper, engineSetup, heredoc } from "@islet/vm";
 
 export const STATE_DIR = "/var/lib/islet";
 /** Where user data's helpers part starts: the fake cloud runs only what follows. */
-export const HELPERS_MARK = "# --- hangar helpers ---";
+export const HELPERS_MARK = "# --- islet helpers ---";
 
 /** Hetzner's metadata service: IPv4 only. */
 export const METADATA = { ip: ["169.254.169.254"] };
@@ -36,7 +36,7 @@ export const DISK = diskHelper({
 });
 
 /**
- * islet-ssh-exec: the forced command of every Hangar key in root's authorized_keys. It runs only Hangar's helpers
+ * islet-ssh-exec: the forced command of every Islet key in root's authorized_keys. It runs only Islet's helpers
  * (never a shell, never another program), with a fixed environment; @BIN@ and @STATE@ are filled in at install.
  */
 export const SSH_EXEC = `#!/usr/bin/env python3
@@ -49,7 +49,7 @@ try:
 except ValueError:
     argv = []
 if not argv or argv[0] not in ALLOWED:
-    sys.stderr.write("hangar: refused\\n")
+    sys.stderr.write("islet: refused\\n")
     sys.exit(126)
 env = {"PATH": BIN + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "ISLET_STATE": STATE, "HOME": "/root", "LANG": "C.UTF-8"}
 if os.environ.get("ISLET_FAKE_VOLUMES"):
@@ -95,8 +95,8 @@ export function helpersScript(nonce: string): string {
     heredoc("$BIN/islet-disk", DISK, "0755"),
     `[ -f "$BIN/islet-docker" ] || { ${heredoc("$BIN/islet-docker", DOCKER, "0755").trimEnd()}\n}`,
     // Every key Hetzner put in (the environment's) runs only the forced command.
-    `grep -E '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9-]+) ' "$AUTH" | sed "s|^|restrict,command=\\"$BIN/islet-ssh-exec\\" |" > "$AUTH.hangar" || true`,
-    `chmod 0600 "$AUTH.hangar" && mv "$AUTH.hangar" "$AUTH"`,
+    `grep -E '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9-]+) ' "$AUTH" | sed "s|^|restrict,command=\\"$BIN/islet-ssh-exec\\" |" > "$AUTH.islet" || true`,
+    `chmod 0600 "$AUTH.islet" && mv "$AUTH.islet" "$AUTH"`,
     // The host key's proof, then the nonce is gone: from this script's copies, and from the environment.
     `ISLET_NONCE='${nonce}' python3 -c 'import hashlib, hmac, os, sys; blob = open(sys.argv[1]).read().split()[1]; print(hmac.new(os.environ["ISLET_NONCE"].encode(), blob.encode(), hashlib.sha256).hexdigest())' "$SSHD/ssh_host_ed25519_key.pub" > "$STATE/enroll.proof"`,
     `chmod 0600 "$STATE/enroll.proof"`,
@@ -108,7 +108,7 @@ export function helpersScript(nonce: string): string {
 
 /** The route a server in the private Network takes to the internet's IPv4: the Network's gateway, then the NAT server. */
 const routeUnit = (gateway: string) => `[Unit]
-Description=Hangar: IPv4 to the internet through the provider's NAT server
+Description=Islet: IPv4 to the internet through the provider's NAT server
 After=network-online.target
 Wants=network-online.target
 
@@ -124,7 +124,7 @@ WantedBy=multi-user.target
 export interface NetworkGuard {
   /** The private Network's range. */
   range: string;
-  /** Hangar's addresses (allowFrom): they reach SSH and the published ports from the Network too. */
+  /** Islet's addresses (allowFrom): they reach SSH and the published ports from the Network too. */
   allowFrom: readonly string[];
   /** Environments dial each other's published ports directly over the Network (directNetwork). */
   direct: boolean;
@@ -133,15 +133,15 @@ export interface NetworkGuard {
 /**
  * Hetzner Firewalls do not apply to a private Network's traffic, so a server there would take SSH and its published
  * ports from every other server of the Network. This input filter takes from the Network only the gateway and
- * Hangar's addresses and, with direct networking, other environments' connections to published ports (never SSH).
+ * Islet's addresses and, with direct networking, other environments' connections to published ports (never SSH).
  * Traffic from outside the Network is the Hetzner Firewall's to filter.
  */
 export function networkRules(guard: NetworkGuard & { gateway: string }): string {
   const ours = guard.allowFrom.filter((cidr) => !cidr.includes(":"));
   return [
-    "table inet hangar_net",
-    "delete table inet hangar_net",
-    "table inet hangar_net {",
+    "table inet islet_net",
+    "delete table inet islet_net",
+    "table inet islet_net {",
     "  chain input {",
     "    type filter hook input priority -5; policy accept;",
     `    ip saddr != ${guard.range} accept`,
@@ -157,7 +157,7 @@ export function networkRules(guard: NetworkGuard & { gateway: string }): string 
 }
 
 const netUnit = `[Unit]
-Description=Hangar: only the gateway and Hangar reach this server over the private Network
+Description=Islet: only the gateway and Islet reach this server over the private Network
 DefaultDependencies=no
 Before=network-pre.target ssh.service
 Wants=network-pre.target
@@ -200,7 +200,7 @@ export function userData(options: UserDataOptions): string {
       ? [heredoc("/etc/systemd/system/islet-route.service", routeUnit(options.gateway), "0644"), "systemctl daemon-reload", "systemctl enable --now islet-route.service"]
       : []),
     "mkdir -p /etc/ssh/sshd_config.d",
-    heredoc("/etc/ssh/sshd_config.d/00-hangar.conf", SSHD_CONFIG, "0644"),
+    heredoc("/etc/ssh/sshd_config.d/00-islet.conf", SSHD_CONFIG, "0644"),
     "systemctl reload ssh || systemctl reload sshd || true",
     ...engineSetup(METADATA),
     HELPERS_MARK,
@@ -214,9 +214,9 @@ export function userData(options: UserDataOptions): string {
  */
 export function natUserData(range: string): string {
   const rules = [
-    "table ip hangar_nat",
-    "delete table ip hangar_nat",
-    "table ip hangar_nat {",
+    "table ip islet_nat",
+    "delete table ip islet_nat",
+    "table ip islet_nat {",
     "  chain postrouting {",
     "    type nat hook postrouting priority 100; policy accept;",
     `    ip saddr ${range} ip daddr != ${range} masquerade`,
@@ -225,7 +225,7 @@ export function natUserData(range: string): string {
     "",
   ].join("\n");
   const unit = `[Unit]
-Description=Hangar: NAT for the provider's private Network
+Description=Islet: NAT for the provider's private Network
 After=network-pre.target
 
 [Service]
@@ -240,7 +240,7 @@ WantedBy=multi-user.target
     "#!/bin/sh",
     "set -eu",
     "mkdir -p /etc/ssh/sshd_config.d /etc/islet",
-    heredoc("/etc/ssh/sshd_config.d/00-hangar.conf", "PermitRootLogin no\nPasswordAuthentication no\n", "0644"),
+    heredoc("/etc/ssh/sshd_config.d/00-islet.conf", "PermitRootLogin no\nPasswordAuthentication no\n", "0644"),
     "systemctl reload ssh || systemctl reload sshd || true",
     heredoc("/etc/sysctl.d/99-islet-nat.conf", "net.ipv4.ip_forward=1\n", "0644"),
     "sysctl -p /etc/sysctl.d/99-islet-nat.conf",

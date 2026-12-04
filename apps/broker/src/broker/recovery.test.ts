@@ -132,7 +132,7 @@ describe("recovery", () => {
 
   it("the reaper never stops an environment mid-recovery, and a restart is not activity", async () => {
     const t = await setup();
-    const envId = await t.create({ customizations: { hangar: { lifecycle: { idleTimeout: "1h" } } } });
+    const envId = await t.create({ customizations: { islet: { lifecycle: { idleTimeout: "1h" } } } });
     t.advance(2 * 60 * MIN);
     t.crash(envId, "evicted");
     expect(await t.broker.recover()).toEqual([envId]);
@@ -144,7 +144,7 @@ describe("recovery", () => {
 
   it("shows an unreachable backend as a problem, and neither recovers nor reaps on it", async () => {
     const t = await setup();
-    const envId = await t.create({ customizations: { hangar: { lifecycle: { idleTimeout: "1h" } } } });
+    const envId = await t.create({ customizations: { islet: { lifecycle: { idleTimeout: "1h" } } } });
     expect((await t.get(envId)).state).toBe("ready");
     t.advance(2 * 60 * MIN);
     t.backend.down = true;

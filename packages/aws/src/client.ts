@@ -2,7 +2,7 @@ import { type AwsCredentials, awsEncode, sha256Hex, signRequest } from "./sigv4.
 import { parseXml, text, type XmlNode } from "./xml.ts";
 
 /**
- * A small AWS client: the three wire protocols Hangar needs (query for EC2, STS and IAM; JSON for SSM, Pricing,
+ * A small AWS client: the three wire protocols Islet needs (query for EC2, STS and IAM; JSON for SSM, Pricing,
  * Service Quotas and Cost Explorer; REST for S3), SigV4 on every call, retries on throttling and AWS's own
  * outages, and a transport the caller chooses. The broker hands it one that goes through its outbound guard
  * (outbound.ts: resolved, checked and pinned, like billed.ts); tests hand it the fake's loopback address.
@@ -188,7 +188,7 @@ export function awsClient(options: AwsClientOptions): AwsClient {
 }
 
 /**
- * AWS's error in Hangar's words: the code and status, never AWS's message text (it can quote the request, an ARN
+ * AWS's error in Islet's words: the code and status, never AWS's message text (it can quote the request, an ARN
  * or an account id, and these errors reach logs).
  */
 function errorOf(service: string, status: number, body: string): AwsError {

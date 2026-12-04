@@ -13,14 +13,14 @@ export { parseConfig, loadConfig, type DevpodConfig } from "./config.ts";
 export { devcontainerFor } from "./devcontainer.ts";
 
 const VERSION = "0.1.0";
-const PREFIX = "hangar-";
+const PREFIX = "islet-";
 /**
  * The envIds it takes: its own, and the ssh provider's `env-<host>-<id>` (a move from ssh keeps one), no longer than
  * its own have been (36), so its workspace names stay as long as they have always been.
  */
 const ENV_IDS = { hosted: true, maxLength: 36 } as const;
 const SUPPORTED = [...REQUIRED_FIELDS, "features", "mounts", "runArgs", "forwardPorts"];
-/** The worker from source; the hangar binary passes `worker` (itself, as `hangar provider worker devpod`) instead. */
+/** The worker from source; the islet binary passes `worker` (itself, as `islet provider worker devpod`) instead. */
 const OP_SCRIPT = join(import.meta.dirname, "op-main.ts");
 const PAUSE: PauseDescriptor[] = [
   {
@@ -89,12 +89,12 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
   const running = (op: OpRecord | undefined) => !!op && !op.finishedAt && alive(op.pid);
 
   /** Run `devpod up` and the inputs delivery in a detached worker, so create and start return at once. */
-  const launchUp = (sidecar: Sidecar, upArgs: string[], secrets: Record<string, string>, hangar: IsletAccess | undefined, telemetry: EnvironmentTelemetry | undefined, context: EnvironmentContext | undefined) => {
+  const launchUp = (sidecar: Sidecar, upArgs: string[], secrets: Record<string, string>, islet: IsletAccess | undefined, telemetry: EnvironmentTelemetry | undefined, context: EnvironmentContext | undefined) => {
     const trace = inputsTelemetry(telemetry);
     // DevPod's own provider decides where the machine runs, so there is no region to tell the environment.
     const about = inputsContext(context, undefined);
     const opFile = join(envDir(sidecar.envId), "op.json");
-    const inputs = JSON.stringify({ envId: sidecar.envId, owner: sidecar.owner, spec: sidecar.spec, runtimes: sidecar.runtimes, secrets, ...(hangar ? { hangar } : {}), ...(trace ? { telemetry: trace } : {}), ...(about ? { context: about } : {}) });
+    const inputs = JSON.stringify({ envId: sidecar.envId, owner: sidecar.owner, spec: sidecar.spec, runtimes: sidecar.runtimes, secrets, ...(islet ? { islet } : {}), ...(trace ? { telemetry: trace } : {}), ...(about ? { context: about } : {}) });
     const request: OpRequest = { invocation: inv, ...ctx, upArgs, workspace: workspaceOf(sidecar.envId), user: config.adminUser, inputs, opFile, timeoutMs: 30 * 60_000 };
     const [runtime, ...script] = isolatedCommand(options.worker ?? [process.execPath, OP_SCRIPT]);
     const child = spawn(runtime!, script, { detached: true, stdio: ["pipe", "ignore", "ignore"] });
@@ -183,9 +183,9 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
   return defineProvider("devpod", {
     capabilities,
 
-    async create({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, secrets, hangar, telemetry, context }) {
+    async create({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, secrets, islet, telemetry, context }) {
       const resolved = spec as ResolvedSpec;
-      if (!resolved.customizations?.hangar) throw new IsletError("invalid_spec", "create needs a resolved spec with customizations.hangar");
+      if (!resolved.customizations?.islet) throw new IsletError("invalid_spec", "create needs a resolved spec with customizations.islet");
       refuseUnmet(resolved, capabilities());
       refuseSharedVolume(resolved, "devpod");
       const devcontainer = devcontainerFor(resolved, config);
@@ -214,16 +214,16 @@ export function devpodProvider(options: { config: DevpodConfigInput | DevpodConf
       };
       writeFileSync(join(dir, "islet.json"), JSON.stringify(sidecar, null, 2));
       const providerOptions = Object.entries(config.providerOptions).flatMap(([k, v]) => ["--provider-option", `${k}=${v}`]);
-      launchUp(sidecar, ["up", join(dir, "workspace"), "--id", workspaceOf(envId), "--ide", "none", "--provider", config.provider, "--configure-ssh=false", ...providerOptions], secrets, hangar, telemetry, context);
+      launchUp(sidecar, ["up", join(dir, "workspace"), "--id", workspaceOf(envId), "--ide", "none", "--provider", config.provider, "--configure-ssh=false", ...providerOptions], secrets, islet, telemetry, context);
       return { envId, state: "pending" };
     },
 
-    async resume({ envId, secrets, hangar, telemetry, context }) {
+    async resume({ envId, secrets, islet, telemetry, context }) {
       const sidecar = mustSidecar(envId);
       const current = await observe(envId);
       if (current.state === "ready" || current.state === "bootstrapping" || current.state === "provisioning") return { state: current.state };
       // DevPod keeps no copy of the secrets; a start without them delivers none.
-      launchUp(sidecar, ["up", workspaceOf(envId), "--ide", "none", "--configure-ssh=false"], secrets ?? {}, hangar, telemetry, context);
+      launchUp(sidecar, ["up", workspaceOf(envId), "--ide", "none", "--configure-ssh=false"], secrets ?? {}, islet, telemetry, context);
       return { state: "provisioning" };
     },
 

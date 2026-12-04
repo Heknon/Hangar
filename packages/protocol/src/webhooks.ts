@@ -73,7 +73,7 @@ export const WebhookDeliveryState = z.enum(["pending", "delivered", "failed"]);
 export type WebhookDeliveryState = z.infer<typeof WebhookDeliveryState>;
 
 /**
- * Why Hangar paused a webhook (not someone who manages it): the person who made an org's webhook left the org
+ * Why Islet paused a webhook (not someone who manages it): the person who made an org's webhook left the org
  * (`maker_left`) or is no longer one of its admins (`maker_not_admin`), or its deliveries kept failing (`failing`).
  */
 export const WebhookPauseReason = z.enum(["maker_left", "maker_not_admin", "failing"]);
@@ -91,7 +91,7 @@ export const Webhook = z.object({
   enabled: z.boolean(),
   /** Who made it: for an org's webhook, the admin whose URL it is. */
   createdBy: z.string().optional(),
-  /** Set when Hangar paused it, and why; enabling it again clears it. */
+  /** Set when Islet paused it, and why; enabling it again clears it. */
   paused: z.object({ reason: WebhookPauseReason, at: z.string(), message: z.string() }).optional(),
   /** After a rotation: until when deliveries are signed with the old secret too (a second `v1=`), for receivers to switch. */
   previousSecretExpiresAt: z.string().optional(),

@@ -6,7 +6,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 /** The repository root, from packages/bundle/src. */
 export const REPO_ROOT = resolve(import.meta.dirname, "..", "..", "..");
 
-/** The bundle's program: the slim build of the hangar CLI. */
+/** The bundle's program: the slim build of the islet CLI. */
 export const PROGRAM_ENTRY = "apps/cli/src/environment-bin.ts";
 
 /** What the bundle carries besides the program: its runtimes, the components script and the build that lays it out. */
@@ -69,7 +69,7 @@ export function missingRuntimes(bundleRoot: string, needs: BundleNeeds): string 
 }
 
 /**
- * Why the bundle at `bundleRoot` (a dist's opt/hangar) cannot be trusted to be this tree's, or lacks what a test
+ * Why the bundle at `bundleRoot` (a dist's opt/islet) cannot be trusted to be this tree's, or lacks what a test
  * needs, or undefined when it is fine. A bundle built before sources were recorded, or from other sources, is stale.
  */
 export async function staleBundle(bundleRoot: string, root = REPO_ROOT, needs: BundleNeeds = {}, entry = PROGRAM_ENTRY): Promise<string | undefined> {

@@ -103,7 +103,7 @@ async function networkFor(envId: string): Promise<EnvironmentNetwork> {
     peers.push({
       envId: other,
       network: "staging",
-      host: `${other}.staging.hangar`,
+      host: `${other}.staging.islet`,
       address: `127.77.${envId === A ? 1 : 2}.${++index}`,
       ports: published[other] ?? [],
       ...(allowedFor[envId] ? { allowed: allowedFor[envId] } : {}),
@@ -249,8 +249,8 @@ describe("environment networks between two control runtimes", () => {
     await until("the path to be reported", () => reports.some((report) => report.envId === A));
     expect(sides.get(A)!.agent.paths()[B]).toBe("direct");
     // Names: the hosts file ISLET_PEERS names, and /etc/hosts' managed block when it may be written.
-    expect(readFileSync(sides.get(A)!.agent.hostsFile, "utf8")).toBe(`${peer.address}\t${B}.staging.hangar\n`);
-    expect(readFileSync(sides.get(A)!.hosts, "utf8")).toContain(`${peer.address}\t${B}.staging.hangar`);
+    expect(readFileSync(sides.get(A)!.agent.hostsFile, "utf8")).toBe(`${peer.address}\t${B}.staging.islet\n`);
+    expect(readFileSync(sides.get(A)!.hosts, "utf8")).toContain(`${peer.address}\t${B}.staging.islet`);
     expect(readFileSync(sides.get(A)!.hosts, "utf8")).toStartWith("127.0.0.1\tlocalhost\n");
     // The identity token is kept fresh beside it.
     await until("the identity token", () => {
@@ -331,10 +331,10 @@ describe("environment networks between two control runtimes", () => {
   });
 
   it("keeps /etc/hosts' own lines and replaces only its block", () => {
-    const peers = [{ envId: B, network: "n", host: "b.n.hangar", address: "127.77.0.1", ports: [], direct: [] }];
+    const peers = [{ envId: B, network: "n", host: "b.n.islet", address: "127.77.0.1", ports: [], direct: [] }];
     const once = withPeerBlock("127.0.0.1 localhost\n", hostsLines(peers));
     const twice = withPeerBlock(`${once}10.0.0.1 other\n`, hostsLines([{ ...peers[0]!, address: "127.77.0.2" }]));
-    expect(twice).toBe("127.0.0.1 localhost\n10.0.0.1 other\n# hangar network peers: begin (written by Hangar's control runtime)\n127.77.0.2\tb.n.hangar\n# hangar network peers: end\n");
+    expect(twice).toBe("127.0.0.1 localhost\n10.0.0.1 other\n# islet network peers: begin (written by Islet's control runtime)\n127.77.0.2\tb.n.islet\n# islet network peers: end\n");
     expect(withPeerBlock(twice, [])).toBe("127.0.0.1 localhost\n10.0.0.1 other\n");
   });
 });

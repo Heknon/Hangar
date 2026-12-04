@@ -1,5 +1,5 @@
 // Operator defaults
 {
   "remoteUser": "dev",
-  "customizations": { "hangar": { "agents": ["claude-code"], "lifecycle": { "idleTimeout": "2h" } } },
+  "customizations": { "islet": { "agents": ["claude-code"], "lifecycle": { "idleTimeout": "2h" } } },
 }

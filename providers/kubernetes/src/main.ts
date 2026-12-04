@@ -3,7 +3,7 @@ import { runCli, serveProvider } from "@islet/provider-kit";
 import { createLogger } from "@islet/telemetry";
 import { kubernetesProvider, loadConfig } from "./index.ts";
 
-/** `hangar provider serve kubernetes [--config file] <verb>`, or `--serve` for HTTP (ISLET_PROVIDER_TOKEN). */
+/** `islet provider serve kubernetes [--config file] <verb>`, or `--serve` for HTTP (ISLET_PROVIDER_TOKEN). */
 export async function main(argv: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args: argv,

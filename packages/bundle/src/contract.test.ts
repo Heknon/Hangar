@@ -32,7 +32,7 @@ describe.skipIf(!dockerOk)("docker provider and the environment contract, from i
   });
 
   it("meets every item of the contract", async () => {
-    const provider = dockerProvider({ bundleDir: join(bundleOut, "opt", "hangar"), namePrefix: prefix, region: "eu-de" }, { logger: silentLogger });
+    const provider = dockerProvider({ bundleDir: join(bundleOut, "opt", "islet"), namePrefix: prefix, region: "eu-de" }, { logger: silentLogger });
     const { spec } = resolveSpec({ defaults: { image: "mirror.gcr.io/library/debian:bookworm-slim", remoteUser: "dev" } });
     const exec = async (envId: string, argv: string[]) => {
       const r = spawnSync("docker", ["exec", `${prefix}-${envId}`, ...argv], { encoding: "utf8" });
@@ -44,7 +44,7 @@ describe.skipIf(!dockerOk)("docker provider and the environment contract, from i
   }, 300_000);
 
   it("is the same environment on two providers, and after a move from one to the other (review S10)", async () => {
-    const provider = (side: string) => dockerProvider({ bundleDir: join(bundleOut, "opt", "hangar"), namePrefix: `${prefix}-${side}` }, { logger: silentLogger });
+    const provider = (side: string) => dockerProvider({ bundleDir: join(bundleOut, "opt", "islet"), namePrefix: `${prefix}-${side}` }, { logger: silentLogger });
     const { spec } = resolveSpec({
       defaults: { image: "mirror.gcr.io/library/debian:bookworm-slim", remoteUser: "dev", containerEnv: { APP_MODE: "test" }, hostRequirements: { cpus: 1, memory: "512mb" } },
     });

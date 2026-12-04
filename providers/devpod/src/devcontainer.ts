@@ -6,16 +6,16 @@ const LIFECYCLE = ["onCreateCommand", "postCreateCommand", "postStartCommand", "
 const localFeature = (ref: string) => ref.startsWith("/") || ref.startsWith(".");
 
 /**
- * The devcontainer.json DevPod builds: the resolved spec minus what bootstrap owns (Hangar settings,
+ * The devcontainer.json DevPod builds: the resolved spec minus what bootstrap owns (Islet settings,
  * lifecycle hooks, the workspace folder), plus the bundle Feature and a tmpfs at /run/islet.
- * The Feature installs /opt/islet and declares an entrypoint that starts hangar environment boot as root.
+ * The Feature installs /opt/islet and declares an entrypoint that starts islet environment boot as root.
  */
 export function devcontainerFor(spec: ResolvedSpec, config: DevpodConfig): Record<string, unknown> {
   if (spec.build) throw new IsletError("unsupported_field", "the devpod provider has no build context for the repo's Dockerfile; set `image`", { path: "build" });
   if (spec.dockerComposeFile !== undefined) throw new IsletError("unsupported_field", "the devpod provider does not support dockerComposeFile", { path: "dockerComposeFile" });
   const { customizations, containerEnv, features, mounts, workspaceFolder: _owned, ...rest } = spec;
   for (const hook of LIFECYCLE) delete rest[hook];
-  const { hangar: _hangar, ...otherCustomizations } = customizations;
+  const { islet: _islet, ...otherCustomizations } = customizations;
   const feature = localFeature(config.bundleFeature) ? `./${FEATURE_DIR}` : config.bundleFeature;
   const env = Object.fromEntries(Object.entries(containerEnv ?? {}).filter((entry): entry is [string, string] => entry[1] !== null && !entry[1].includes("${secret:")));
   return {

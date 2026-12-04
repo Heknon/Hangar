@@ -69,9 +69,9 @@ async function leftovers(f: FakeHcloud, provider: { reap(): Promise<number>; con
 const clean = { servers: [], volumes: [], definitions: [] };
 
 const SECRET = "s3cr3t-value-9f2c1a7e";
-const createRequest = (extra: Record<string, unknown> = {}, hangar: Record<string, unknown> = {}) => {
-  const { spec: resolved } = resolveSpec({ defaults: { image: "alpine:3.20", customizations: { hangar: { secrets: ["API_TOKEN"], ...hangar } } } as never });
-  const asked = { ...resolved, customizations: { ...resolved.customizations, hangar: { ...resolved.customizations?.hangar, template: "user-1/web" } } };
+const createRequest = (extra: Record<string, unknown> = {}, islet: Record<string, unknown> = {}) => {
+  const { spec: resolved } = resolveSpec({ defaults: { image: "alpine:3.20", customizations: { islet: { secrets: ["API_TOKEN"], ...islet } } } as never });
+  const asked = { ...resolved, customizations: { ...resolved.customizations, islet: { ...resolved.customizations?.islet, template: "user-1/web" } } };
   return { requestId: randomUUID(), owner: "user-1", spec: asked, specHash: specHash(asked), labels: { team: "a" }, runtimes, secrets: { API_TOKEN: SECRET }, ...extra } as never;
 };
 const serversOf = (f: FakeHcloud, envId: string) => [...f.servers.values()].filter((s) => s.server.labels[LABEL.env] === envId && s.server.labels[LABEL.role] === "env");
@@ -257,7 +257,7 @@ describe("a delete is final, and races with it leave nothing", () => {
       location: "fsn1",
       image: "ubuntu-24.04",
       ssh_keys: [],
-      user_data: "#!/bin/sh\n# --- hangar helpers ---\ntrue\n",
+      user_data: "#!/bin/sh\n# --- islet helpers ---\ntrue\n",
       labels: { [LABEL.managed]: "true", [LABEL.provider]: provider.config.namePrefix, [LABEL.env]: envId, [LABEL.role]: "env", [LABEL.made]: "0000000000000000" },
       public_net: { enable_ipv4: true, enable_ipv6: false },
     });
@@ -446,7 +446,7 @@ describe("hetzner provider's rate limit, network and prices", () => {
     expect(server!.server.public_net.ipv4).toBeNull();
     expect(server!.server.private_net).toHaveLength(1);
     expect(server!.userData).toContain("ip route replace default via 10.88.0.1");
-    // Hetzner Firewalls do not filter the Network: the server's own rules take only the gateway and Hangar there.
+    // Hetzner Firewalls do not filter the Network: the server's own rules take only the gateway and Islet there.
     expect(server!.userData).toContain("ip saddr { 127.0.0.1/32 } accept");
     const network = [...fake.networks.values()].find((n) => n.name === `${provider.config.namePrefix}-net`)!;
     const nat = [...fake.servers.values()].find((s) => s.server.name === `${provider.config.namePrefix}-nat`)!;
@@ -529,7 +529,7 @@ describe("hetzner provider's rate limit, network and prices", () => {
 
   it("estimates billed by the hour up to the monthly cap, with park and power off priced; probes what each location can make", async () => {
     const client = inProcessClient(providerFor(fake));
-    const { spec: sized } = resolveSpec({ defaults: { image: "alpine:3.20", hostRequirements: { cpus: 2, memory: "4gb" }, customizations: { hangar: { region: "eu-fi" } } } as never });
+    const { spec: sized } = resolveSpec({ defaults: { image: "alpine:3.20", hostRequirements: { cpus: 2, memory: "4gb" }, customizations: { islet: { region: "eu-fi" } } } as never });
     const estimate = await client.call("estimate", { spec: sized, sources: ["bundled"] });
     expect(estimate.size).toMatchObject({ region: "hel1", sku: "cx22" });
     expect(estimate.currency).toBe("EUR");
@@ -598,7 +598,7 @@ describe.skipIf(!dockerOk)("hetzner provider on the fake Hetzner Cloud, with rea
     if (ids.length) spawnSync("docker", ["rm", "-fv", ...ids], { stdio: "ignore" });
     if (bundleOut) rmSync(bundleOut, { recursive: true, force: true });
   });
-  const bundleDir = () => join(bundleOut, "opt", "hangar");
+  const bundleDir = () => join(bundleOut, "opt", "islet");
   const exec = (namePrefix: string) => async (envId: string, argv: string[]) => {
     const r = spawnSync("docker", ["exec", `${namePrefix}-${envId}`, ...argv], { encoding: "utf8" });
     return { code: r.status ?? 1, stdout: r.stdout };

@@ -30,7 +30,7 @@ export type ApiEnvironment = z.infer<typeof ApiEnvironment> & { spec?: ResolvedV
 export interface ResolvedView {
   image?: string;
   hostRequirements?: { cpus?: number; memory?: string; storage?: string };
-  customizations?: { hangar?: { lifecycle?: { idleTimeout?: string; ttl?: string }; region?: string; arch?: string } };
+  customizations?: { islet?: { lifecycle?: { idleTimeout?: string; ttl?: string }; region?: string; arch?: string } };
 }
 
 export interface CreateInput {

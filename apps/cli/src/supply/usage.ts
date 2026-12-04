@@ -1,4 +1,4 @@
-export const mirrorUsage = `usage: hangar airgap mirror <islet-release.yaml> --out <bundle.tar> [options]
+export const mirrorUsage = `usage: islet airgap mirror <islet-release.yaml> --out <bundle.tar> [options]
 
 On the connected side of an air gap: fetch every artifact the release
 manifest lists, by digest, check each one, and write one tar with the
@@ -17,9 +17,9 @@ manifest, an index of sha256 digests, and the artifacts.
   --json         print the bundle's index as JSON
 `;
 
-export const importUsage = `usage: hangar airgap import <bundle.tar> [options]
+export const importUsage = `usage: islet airgap import <bundle.tar> [options]
 
-Inside the air gap: check every artifact in a bundle from hangar airgap mirror
+Inside the air gap: check every artifact in a bundle from islet airgap mirror
 against the digests in its manifest and, only when all of them match,
 publish them. Any mismatch exits 1 with nothing imported.
 

@@ -22,7 +22,7 @@ describe("the command tree", () => {
       seen.add(words(command.path));
       expect(SECTIONS).toContain(command.section);
       expect(command.summary, words(command.path)).toMatch(/^[a-zA-Z0-9.<-][^]*[^.]$/);
-      expect(command.usage, words(command.path)).toMatch(new RegExp(`^usage: hangar ${words(command.path)}( |\\n)`));
+      expect(command.usage, words(command.path)).toMatch(new RegExp(`^usage: islet ${words(command.path)}( |\\n)`));
       expect(command.usage.endsWith("\n"), words(command.path)).toBe(true);
     }
   });
@@ -38,7 +38,7 @@ describe("the command tree", () => {
     for (const env of [{}, inside]) {
       for (const tree of [fullTree, environmentTree]) texts.push([`help (${tree.variant}${env === inside ? ", inside" : ""})`, (await cli(["help"], { env, tree })).out]);
     }
-    for (const noun of new Set(fullTree.commands.filter((c) => c.path.length === 2).map((c) => c.path[0]!))) texts.push([`hangar ${noun}`, (await cli([noun, "--help"])).out]);
+    for (const noun of new Set(fullTree.commands.filter((c) => c.path.length === 2).map((c) => c.path[0]!))) texts.push([`islet ${noun}`, (await cli([noun, "--help"])).out]);
     for (const command of fullTree.commands) texts.push([words(command.path), command.usage]);
     for (const [name, text] of texts) {
       expect(text.length, name).toBeGreaterThan(0);
@@ -57,26 +57,26 @@ describe("the command tree", () => {
 
     const there = (await cli(["help"], { env: inside, tree: environmentTree })).out;
     expect(there).toMatch(/\nInside an environment\n  zone <verb> +places to deploy into and test against: kinds,\n/);
-    expect(there).toMatch(/^The environment build of hangar: no server, gateway, provider or airgap\.$/m);
+    expect(there).toMatch(/^The environment build of islet: no server, gateway, provider or airgap\.$/m);
     expect(there).not.toMatch(/Administration|server start/);
     expect(there).toContain("here it defaults to this environment");
   });
 
   it("suggests the command meant, and the new name for an old one", async () => {
-    expect(await cli(["snapshto"])).toMatchObject({ code: 2, err: 'error usage: unknown command snapshto. Did you mean "hangar snapshot"?\n' });
-    expect((await cli(["create"])).err).toBe('error usage: unknown command create. Did you mean "hangar new"?\n');
-    expect((await cli(["connect"])).err).toBe('error usage: unknown command connect. Did you mean "hangar open"?\n');
-    expect((await cli(["events"])).err).toBe('error usage: unknown command events. Did you mean "hangar status --watch"?\n');
-    expect((await cli(["mirror"])).err).toBe('error usage: unknown command mirror. Did you mean "hangar airgap mirror"?\n');
-    expect((await cli(["frobnicate"])).err).toBe("error usage: unknown command frobnicate; hangar help lists the commands\n");
-    expect((await cli(["token", "lst"])).err).toBe('error usage: hangar token has no verb lst. Did you mean "hangar token list"?\nusage: hangar token <verb> [options]\nRun hangar token --help for more.\n');
+    expect(await cli(["snapshto"])).toMatchObject({ code: 2, err: 'error usage: unknown command snapshto. Did you mean "islet snapshot"?\n' });
+    expect((await cli(["create"])).err).toBe('error usage: unknown command create. Did you mean "islet new"?\n');
+    expect((await cli(["connect"])).err).toBe('error usage: unknown command connect. Did you mean "islet open"?\n');
+    expect((await cli(["events"])).err).toBe('error usage: unknown command events. Did you mean "islet status --watch"?\n');
+    expect((await cli(["mirror"])).err).toBe('error usage: unknown command mirror. Did you mean "islet airgap mirror"?\n');
+    expect((await cli(["frobnicate"])).err).toBe("error usage: unknown command frobnicate; islet help lists the commands\n");
+    expect((await cli(["token", "lst"])).err).toBe('error usage: islet token has no verb lst. Did you mean "islet token list"?\nusage: islet token <verb> [options]\nRun islet token --help for more.\n');
     // Never a command that only says it is not built yet.
-    expect((await cli(["lgos"])).err).toBe("error usage: unknown command lgos; hangar help lists the commands\n");
+    expect((await cli(["lgos"])).err).toBe("error usage: unknown command lgos; islet help lists the commands\n");
     // A command built since is suggested.
-    expect((await cli(["stroage"])).err).toBe('error usage: unknown command stroage. Did you mean "hangar storage"?\n');
-    expect((await cli(["fokr"])).err).toBe('error usage: unknown command fokr. Did you mean "hangar fork"?\n');
+    expect((await cli(["stroage"])).err).toBe('error usage: unknown command stroage. Did you mean "islet storage"?\n');
+    expect((await cli(["fokr"])).err).toBe('error usage: unknown command fokr. Did you mean "islet fork"?\n');
     // Inside-only commands are suggested inside.
-    expect((await cli(["zoen"], { env: inside })).err).toBe('error usage: unknown command zoen. Did you mean "hangar zone"?\n');
+    expect((await cli(["zoen"], { env: inside })).err).toBe('error usage: unknown command zoen. Did you mean "islet zone"?\n');
     expect(closest("pasue", ["pause", "resume"])).toBe("pause");
     expect(closest("x", ["pause"])).toBeUndefined();
   });
@@ -85,23 +85,23 @@ describe("the command tree", () => {
     const group = await cli(["snapshot"]);
     expect(group).toMatchObject({ code: 2, out: "" });
     expect(group.err).toBe(
-      "usage: hangar snapshot <verb> [options]\n\nNamed snapshots of an environment.\n\n  save <env> <name>         save a named snapshot, kept until you delete it\n  list [<env>]              an environment's snapshots\n  restore <env> <snapshot>  put it back to one of its snapshots\n  delete <env> <snapshot>   delete one of its snapshots\n\nRun hangar snapshot <verb> --help for a verb's options.\n",
+      "usage: islet snapshot <verb> [options]\n\nNamed snapshots of an environment.\n\n  save <env> <name>         save a named snapshot, kept until you delete it\n  list [<env>]              an environment's snapshots\n  restore <env> <snapshot>  put it back to one of its snapshots\n  delete <env> <snapshot>   delete one of its snapshots\n\nRun islet snapshot <verb> --help for a verb's options.\n",
     );
     expect(await cli(["snapshot", "--help"])).toMatchObject({ code: 0, out: group.err });
     expect(await cli(["help", "snapshot"])).toMatchObject({ code: 0, out: group.err });
-    expect((await cli(["help", "new"])).out).toMatch(/^usage: hangar new \[<name>\] \[options\]\n/);
+    expect((await cli(["help", "new"])).out).toMatch(/^usage: islet new \[<name>\] \[options\]\n/);
   });
 
   it("says what is not built yet, and exits 1", async () => {
-    expect(await cli(["logs", "a"])).toMatchObject({ code: 1, err: "error: hangar logs is not available yet (phase 2b: bootstrap and runtime logs)\n" });
-    expect((await cli(["logs", "--help"])).out).toBe("usage: hangar logs\n\nNot available yet (phase 2b: bootstrap and runtime logs).\n");
+    expect(await cli(["logs", "a"])).toMatchObject({ code: 1, err: "error: islet logs is not available yet (phase 2b: bootstrap and runtime logs)\n" });
+    expect((await cli(["logs", "--help"])).out).toBe("usage: islet logs\n\nNot available yet (phase 2b: bootstrap and runtime logs).\n");
   });
 
   it("leaves the server out of the environment build, and says so", async () => {
-    expect(await cli(["server", "start"], { tree: environmentTree })).toMatchObject({ code: 2, err: "error usage: hangar server is not in the environment build of hangar; run it where Hangar is installed\n" });
+    expect(await cli(["server", "start"], { tree: environmentTree })).toMatchObject({ code: 2, err: "error usage: islet server is not in the environment build of islet; run it where Islet is installed\n" });
     expect(environmentTree.commands.some((c) => ["server", "gateway", "provider", "airgap"].includes(c.path[0]!))).toBe(false);
-    expect((await cli(["version"], { tree: environmentTree })).out).toBe("hangar 0.1.0 (environment build)\n");
-    expect(await cli(["--version"])).toMatchObject({ code: 0, out: "hangar 0.1.0\n" });
+    expect((await cli(["version"], { tree: environmentTree })).out).toBe("islet 0.1.0 (environment build)\n");
+    expect(await cli(["--version"])).toMatchObject({ code: 0, out: "islet 0.1.0\n" });
   });
 
   it("maps errors to section 2's exit codes", async () => {
@@ -111,9 +111,9 @@ describe("the command tree", () => {
     expect(exitCode(new IsletError("backend_unavailable", "x"))).toBe(5);
     expect(exitCode(new IsletError("conflict", "x"))).toBe(1);
     expect(exitCode(new Error("x"))).toBe(1);
-    expect(await cli(["list", "--nope"])).toMatchObject({ code: 2, err: "error usage: unknown option --nope\nusage: hangar list [--all] [options]\nRun hangar list --help for more.\n" });
+    expect(await cli(["list", "--nope"])).toMatchObject({ code: 2, err: "error usage: unknown option --nope\nusage: islet list [--all] [options]\nRun islet list --help for more.\n" });
     expect(await cli(["--nope", "list"])).toMatchObject({ code: 2, err: expect.stringMatching(/^error usage: --nope goes after a command/) });
-    expect(await cli([])).toMatchObject({ code: 0, out: expect.stringMatching(/^usage: hangar <command>/) });
+    expect(await cli([])).toMatchObject({ code: 0, out: expect.stringMatching(/^usage: islet <command>/) });
     expect((await cli(["--help"])).code).toBe(0);
   });
 });

@@ -2,5 +2,5 @@
 {
   "image": "registry.internal/python:3.12",
   "postCreateCommand": "pip install uv",
-  "customizations": { "hangar": { "network": "restricted", "secrets": ["llm-key"], "agents": ["opencode"] } },
+  "customizations": { "islet": { "network": "restricted", "secrets": ["llm-key"], "agents": ["opencode"] } },
 }

@@ -5,14 +5,14 @@ import { parseArgs } from "node:util";
 import { ErrorBody, IsletError, type ErrorCode } from "@islet/protocol";
 
 /**
- * `hangar zone`: how an agent inside an environment asks for zones (extra namespaces to deploy into, test
+ * `islet zone`: how an agent inside an environment asks for zones (extra namespaces to deploy into, test
  * against or spread across). Requests within policy's limits are granted at once; beyond them they wait
  * for an approver. Output is JSON, one document per command.
  */
 
-const USAGE = `usage: hangar zone <command> [options]
+const USAGE = `usage: islet zone <command> [options]
 
-Deploy into a zone through Hangar, and Hangar removes everything you deployed when you remove the app or the
+Deploy into a zone through Islet, and Islet removes everything you deployed when you remove the app or the
 zone goes: it is the only writer there, so it knows every object. Your zone credentials can read, follow logs,
 exec and port-forward, but not write.
 
@@ -29,7 +29,7 @@ exec and port-forward, but not write.
                                          objects a redeploy no longer lists are removed
   apps ID                                the zone's apps and the state of each object
   logs ID APP [--tail 200]               the app's logs
-  remove ID APP                          remove the app: exactly what Hangar deployed for it
+  remove ID APP                          remove the app: exactly what Islet deployed for it
   connect ID [--out DIR]                 how to reach the zone: writes its kubeconfig, keys or other files under DIR
                                          (default ~/.islet/zones/ID) and prints the variables to export; tokens
                                          expire, run it again (kubeconfig ID is the same command)
@@ -45,7 +45,7 @@ interface Access {
   token: string;
 }
 
-/** A command line the zone verbs cannot use; the hangar CLI shows it as a usage error (exit 2). */
+/** A command line the zone verbs cannot use; the islet CLI shows it as a usage error (exit 2). */
 export class ZoneUsageError extends Error {
   override name = "UsageError";
 }
@@ -72,7 +72,7 @@ async function call<T = Record<string, unknown>>(method: string, path: string, b
       signal: AbortSignal.timeout(60_000),
     });
   } catch (error) {
-    throw new IsletError("backend_unavailable", `cannot reach Hangar at ${url}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new IsletError("backend_unavailable", `cannot reach Islet at ${url}: ${error instanceof Error ? error.message : String(error)}`);
   }
   const parsed = (await response.json().catch(() => ({}))) as T & { error?: unknown };
   if (!response.ok) {
@@ -94,7 +94,7 @@ type Credentials =
  * variables to export, with `${dir}` in a value standing for that directory.
  */
 export function connect(zoneId: string, credentials: Credentials, outDir?: string): Record<string, unknown> {
-  const dir = outDir ?? join(homedir(), ".hangar", "zones", zoneId);
+  const dir = outDir ?? join(homedir(), ".islet", "zones", zoneId);
   const write = (relative: string, content: string, mode = 0o600) => {
     if (relative.split("/").includes("..")) throw new Error(`refusing to write ${relative} outside ${dir}`);
     const path = join(dir, relative);
@@ -124,7 +124,7 @@ export function connect(zoneId: string, credentials: Credentials, outDir?: strin
 
 const durationMs = (d: string) => Number(d.slice(0, -1)) * ({ s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as Record<string, number>)[d.slice(-1)]!;
 
-/** Output goes through `io` (the hangar CLI passes its own), so a caller can capture it. */
+/** Output goes through `io` (the islet CLI passes its own), so a caller can capture it. */
 export async function main(argv: string[], io: { out(text: string): void; err(text: string): void } = { out: (t) => void process.stdout.write(t), err: (t) => void process.stderr.write(t) }): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -167,7 +167,7 @@ export async function main(argv: string[], io: { out(text: string): void; err(te
       ...(values.pods ? { pods: Number(values.pods) } : {}),
       ...(Object.keys(units).length ? { units } : {}),
     };
-    if (!Object.keys(out).length) throw new ZoneUsageError("a size needs --cpus and --memory, or --unit NAME=N (see hangar zone kinds)");
+    if (!Object.keys(out).length) throw new ZoneUsageError("a size needs --cpus and --memory, or --unit NAME=N (see islet zone kinds)");
     return out;
   };
   const needId = () => {
@@ -179,7 +179,7 @@ export async function main(argv: string[], io: { out(text: string): void; err(te
     case "help":
       io.out(`${USAGE}\n`);
       return values.help || command === "help" ? 0 : 2;
-    // kinds, list and apps print the API's items as a bare array, unlike the hangar CLI's own lists ({ items }):
+    // kinds, list and apps print the API's items as a bare array, unlike the islet CLI's own lists ({ items }):
     // agents in environments, and the e2e tests, already read zone output that way, and a zone page is never cut.
     case "kinds":
       return out((await call<{ items: unknown[] }>("GET", ":kinds")).items), 0;

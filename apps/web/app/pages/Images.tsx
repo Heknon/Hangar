@@ -27,7 +27,7 @@ export function ImagesPage() {
     <div className="page">
       <PageHeader
         title="Images"
-        description="The base images the template builder offers. Any image with glibc and a POSIX shell works; Hangar adds the agent runtime when the environment starts."
+        description="The base images the template builder offers. Any image with glibc and a POSIX shell works; Islet adds the agent runtime when the environment starts."
         actions={
           <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
             Add image

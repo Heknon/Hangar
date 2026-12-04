@@ -7,7 +7,7 @@ import initdbWasm from "@electric-sql/pglite/initdb.wasm" with { type: "file" };
 import pgliteData from "@electric-sql/pglite/pglite.data" with { type: "file" };
 
 /**
- * The embedded Postgres of `hangar server start --local`: PGlite (Postgres compiled to WebAssembly) with its
+ * The embedded Postgres of `islet server start --local`: PGlite (Postgres compiled to WebAssembly) with its
  * data in `dir`, so environments and settings survive a restart. One process, one connection: enough for one
  * person on one machine, and nothing to install.
  */

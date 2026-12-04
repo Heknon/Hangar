@@ -4,7 +4,7 @@ import { MANAGED_TAG } from "./permissions.ts";
 
 /**
  * The snapshot bucket (next.md section 9, "AWS"): one the user names is checked by writing, reading and deleting a
- * test object; one Hangar makes gets S3 Block Public Access, default encryption (SSE-S3), a policy refusing
+ * test object; one Islet makes gets S3 Block Public Access, default encryption (SSE-S3), a policy refusing
  * anything but TLS, and a lifecycle rule. The same settings are what the Terraform module and the CloudFormation
  * template make (setup.ts renders them from here).
  *
@@ -64,7 +64,7 @@ const reasonOf = (error: unknown) => (isAwsError(error) ? `S3 answered ${error.c
 export async function checkBucket(options: BucketOptions): Promise<BucketCheck> {
   const request = s3(options);
   const key = `islet-check/${randomBytes(8).toString("hex")}`;
-  const body = `hangar bucket check ${key}`;
+  const body = `islet bucket check ${key}`;
   try {
     await request("PUT", key, { body });
   } catch (error) {
@@ -82,8 +82,8 @@ export async function checkBucket(options: BucketOptions): Promise<BucketCheck> 
 }
 
 /**
- * Why Hangar may not configure a bucket the account already owns, or undefined when it may: only one tagged
- * islet-managed=true (one Hangar made, by the setup or an earlier test, or one the user tagged to hand it
+ * Why Islet may not configure a bucket the account already owns, or undefined when it may: only one tagged
+ * islet-managed=true (one Islet made, by the setup or an earlier test, or one the user tagged to hand it
  * over). Configuring replaces the bucket's policy, encryption and lifecycle, which on someone's own bucket
  * would be a silent change. An empty one gets the same answer with the way to hand it over: tagging it is the
  * user's confirmation.
@@ -102,12 +102,12 @@ async function ownedRefusal(request: ReturnType<typeof s3>): Promise<string | un
     // Unknown: treated as not empty.
   }
   return empty
-    ? `the account already has this bucket, empty and not tagged ${MANAGED_TAG}=true, so Hangar did not change its settings. To hand it to Hangar, tag it ${MANAGED_TAG}=true and test again; to use it as it is, uncheck Make the bucket`
-    : `the account already has this bucket, with objects in it and not tagged ${MANAGED_TAG}=true, so Hangar did not replace its policy, encryption or lifecycle. Uncheck Make the bucket to use it as it is, or name a new bucket`;
+    ? `the account already has this bucket, empty and not tagged ${MANAGED_TAG}=true, so Islet did not change its settings. To hand it to Islet, tag it ${MANAGED_TAG}=true and test again; to use it as it is, uncheck Make the bucket`
+    : `the account already has this bucket, with objects in it and not tagged ${MANAGED_TAG}=true, so Islet did not replace its policy, encryption or lifecycle. Uncheck Make the bucket to use it as it is, or name a new bucket`;
 }
 
 /**
- * Makes the bucket with Hangar's settings and tags it islet-managed=true. One the account already owns is
+ * Makes the bucket with Islet's settings and tags it islet-managed=true. One the account already owns is
  * configured the same way only when it carries that tag (ownedRefusal).
  */
 export async function createBucket(options: BucketOptions): Promise<BucketCheck> {

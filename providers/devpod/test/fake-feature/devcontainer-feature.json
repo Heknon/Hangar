@@ -1,6 +1,6 @@
 {
   "id": "islet-agents",
   "version": "0.0.0",
-  "name": "Hangar bundle (test stand-in)",
+  "name": "Islet bundle (test stand-in)",
   "entrypoint": "/opt/islet/bin/islet-entrypoint"
 }

@@ -8,7 +8,7 @@ import { DISK, inputsSecretName, MAIN, paths } from "./manifests.ts";
 
 const NS = "envs";
 const ENV = "env-diag";
-const NAME = `hangar-${ENV}`;
+const NAME = `islet-${ENV}`;
 const T0 = Date.parse("2026-03-01T10:00:00Z");
 const config = { namespace: NS, bundleImage: "registry.internal/islet-bundle:1", runtimePorts: {} };
 
@@ -130,13 +130,13 @@ describe("kubernetes diagnostics", () => {
         initContainerStatuses: initDone,
         containerStatuses: [{ name: MAIN, state: { waiting: { reason: "CrashLoopBackOff", message: "back-off 40s" } }, lastState: { terminated: { exitCode: 2, reason: "Error" } }, restartCount: 4, ready: false }],
       },
-      logs: { [`${NAME}/islet-bundle`]: "copied\n", [`${NAME}/${MAIN} (previous)`]: "hangar: waiting\nusing key sk-live-secret\nhangar: cannot write /run/islet\n" },
+      logs: { [`${NAME}/islet-bundle`]: "copied\n", [`${NAME}/${MAIN} (previous)`]: "islet: waiting\nusing key sk-live-secret\nislet: cannot write /run/islet\n" },
       secrets: { "llm-key": "sk-live-secret" },
     });
-    expect(status).toMatchObject({ state: "failed", phase: "crash-loop", message: "hangar environment boot exited 2 (restarting): hangar: cannot write /run/islet", problem: { code: "environment_crashed" } });
+    expect(status).toMatchObject({ state: "failed", phase: "crash-loop", message: "islet environment boot exited 2 (restarting): islet: cannot write /run/islet", problem: { code: "environment_crashed" } });
     expect(status.diagnostics!.logs).toEqual([
       { source: `${NAME}/islet-bundle`, lines: ["copied"] },
-      { source: `${NAME}/${MAIN} (previous)`, lines: ["hangar: waiting", "using key [redacted]", "hangar: cannot write /run/islet"] },
+      { source: `${NAME}/${MAIN} (previous)`, lines: ["islet: waiting", "using key [redacted]", "islet: cannot write /run/islet"] },
     ]);
     expect(status.diagnostics!.pod!.containers).toEqual([
       { name: "islet-bundle", init: true, ready: true, restartCount: 0, state: "terminated", reason: "Completed", exitCode: 0 },

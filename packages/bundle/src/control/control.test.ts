@@ -153,10 +153,10 @@ describe("run", () => {
   });
 
   it("says when a command or directory does not exist", async () => {
-    const missing = await open({ type: "run", argv: ["no-such-command-hangar"] });
+    const missing = await open({ type: "run", argv: ["no-such-command-islet"] });
     await missing.closed;
     expect(missing.exit?.code).toBe(127);
-    expect(missing.stderr).toContain("no-such-command-hangar");
+    expect(missing.stderr).toContain("no-such-command-islet");
     const nowhere = await open({ type: "run", argv: ["true"], cwd: "/no/such/dir" });
     await nowhere.closed;
     expect(nowhere.error).toContain("/no/such/dir does not exist");

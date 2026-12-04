@@ -296,7 +296,7 @@ describe("private previews", () => {
     expect((await bob()("POST", `/v1/environments/${envId}:connect`, { runtime: `p${appPort}` })).status).toBe(404);
     const unexposed = await alice()<{ error: { message: string } }>("POST", `/v1/environments/${envId}:connect`, { runtime: "p4444" });
     expect(unexposed.status).toBe(404);
-    expect(unexposed.body.error.message).toContain("hangar port preview");
+    expect(unexposed.body.error.message).toContain("islet port preview");
   });
 
   it("says when nothing listens on the port: JSON for a program, a page for a person", async () => {

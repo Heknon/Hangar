@@ -21,11 +21,11 @@ export const ALL_COMPONENTS = Object.keys(COMPONENT_COMMANDS) as ComponentName[]
  * What an environment needs from its image or the bundle: python and uv always; a runtime's components
  * only when it is requested: t3 for t3-server, code-server for code-server, the agent CLIs for the agents
  * runtime (which t3-server requires), narrowed to the agents the spec names, and node with any of them (the
- * agent CLIs run on it; code-server carries its own). Hangar's own program is compiled and needs none of them.
+ * agent CLIs run on it; code-server carries its own). Islet's own program is compiled and needs none of them.
  */
-export function neededComponents(hangar: Pick<IsletCustomizations, "agents">, runtimes: readonly string[]): ComponentName[] {
+export function neededComponents(islet: Pick<IsletCustomizations, "agents">, runtimes: readonly string[]): ComponentName[] {
   const agentsRun = runtimes.includes("agents") || runtimes.includes("t3-server");
-  const agents = !agentsRun ? [] : hangar.agents ? AGENT_COMPONENTS.filter((agent) => hangar.agents!.includes(agent)) : AGENT_COMPONENTS;
+  const agents = !agentsRun ? [] : islet.agents ? AGENT_COMPONENTS.filter((agent) => islet.agents!.includes(agent)) : AGENT_COMPONENTS;
   return [
     ...(agents.length ? (["node"] as const) : []),
     ...(runtimes.includes("t3-server") ? (["t3"] as const) : []),

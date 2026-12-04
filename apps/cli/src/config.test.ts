@@ -8,7 +8,7 @@ import { cli, tempDir } from "./test-helpers.ts";
 describe("config", () => {
   it("resolves the path from ISLET_CONFIG, then XDG_CONFIG_HOME, then HOME", () => {
     expect(configPath({ ISLET_CONFIG: "/x/c.json", XDG_CONFIG_HOME: "/xdg" })).toBe("/x/c.json");
-    expect(configPath({ XDG_CONFIG_HOME: "/xdg" })).toBe("/xdg/hangar/config.json");
+    expect(configPath({ XDG_CONFIG_HOME: "/xdg" })).toBe("/xdg/islet/config.json");
     expect(configPath({ HOME: "/home/a" })).toBe("/home/a/.config/islet/config.json");
   });
 
@@ -33,14 +33,14 @@ describe("config", () => {
 
   it("selects instances by flag, variable and current, and ISLET_URL with ISLET_TOKEN bypasses the file", () => {
     const dir = tempDir();
-    mkdirSync(join(dir, "hangar"));
+    mkdirSync(join(dir, "islet"));
     const env = { XDG_CONFIG_HOME: dir };
     saveConfig(configPath(env), { current: "a", instances: { a: { url: "http://a", token: "ta" }, b: { url: "http://b", token: "tb" }, out: { url: "http://out" } } });
     expect(selectInstance(env, undefined).entry.url).toBe("http://a");
     expect(selectInstance({ ...env, ISLET_INSTANCE: "b" }, undefined).entry.url).toBe("http://b");
     expect(selectInstance(env, "b").entry.token).toBe("tb");
     expect(() => selectInstance(env, "c")).toThrow(/no instance named c/);
-    expect(() => selectInstance(env, "out")).toThrow(/signed out of out; run hangar login/);
+    expect(() => selectInstance(env, "out")).toThrow(/signed out of out; run islet login/);
     const ci = { ...env, ISLET_URL: "http://ci", ISLET_TOKEN: "x" };
     expect(selectInstance(ci, undefined).entry).toEqual({ url: "http://ci", token: "x" });
     // --instance names a config entry and wins over the pair; one of the pair alone (ISLET_URL is
@@ -57,24 +57,24 @@ describe("config", () => {
   it("signs out, keeping the instance, and instance use and remove change which one commands use", async () => {
     const env = { ISLET_CONFIG: join(tempDir(), "config.json") };
     saveConfig(env.ISLET_CONFIG, { current: "a", instances: { a: { url: "http://a", token: "ta" }, b: { url: "http://b", token: "tb" } } });
-    expect((await cli(["logout"], { env })).out).toBe("signed out of a\nnext: hangar login, to sign in to a again\n");
+    expect((await cli(["logout"], { env })).out).toBe("signed out of a\nnext: islet login, to sign in to a again\n");
     expect(loadConfig(env.ISLET_CONFIG)).toEqual({ current: "a", instances: { a: { url: "http://a" }, b: { url: "http://b", token: "tb" } } });
     const signedOut = await cli(["list"], { env });
-    expect([signedOut.code, signedOut.err]).toEqual([4, "error unauthorized: signed out of a; run hangar login to sign in again\n"]);
+    expect([signedOut.code, signedOut.err]).toEqual([4, "error unauthorized: signed out of a; run islet login to sign in again\n"]);
     expect(await cli(["logout", "zzz"], { env })).toMatchObject({ code: 3, err: "error not_found: this CLI knows no instance named zzz\n" });
 
     expect((await cli(["instance", "list"], { env })).out).toMatch(/^\s+NAME\s+URL\s+SIGNED IN\n\*\s+a\s+http:\/\/a\s+no\n\s+b\s+http:\/\/b\s+yes\n$/);
-    expect((await cli(["instance", "use", "b"], { env })).out).toBe("now using b (http://b)\nnext: hangar list\n");
+    expect((await cli(["instance", "use", "b"], { env })).out).toBe("now using b (http://b)\nnext: islet list\n");
     expect(loadConfig(env.ISLET_CONFIG).current).toBe("b");
     // Without a terminal, removing asks for --yes.
     expect(await cli(["instance", "remove", "b"], { env })).toMatchObject({ code: 2, err: expect.stringContaining("pass --yes when there is no terminal") });
     const removed = await cli(["instance", "remove", "b"], { env, answers: ["b"] });
-    expect(removed).toMatchObject({ code: 0, out: "forgot b\nnext: hangar instance list (now using a)\n" });
+    expect(removed).toMatchObject({ code: 0, out: "forgot b\nnext: islet instance list (now using a)\n" });
     expect(removed.err).toContain("This forgets b (http://b) and your sign-in to it.\nType b to confirm: b\n");
     await cli(["instance", "remove", "a", "--yes"], { env });
     expect(loadConfig(env.ISLET_CONFIG)).toEqual({ instances: {} });
     const none = await cli(["list"], { env });
-    expect([none.code, none.err]).toEqual([4, "error unauthorized: not signed in to any Hangar instance; run hangar login <url>\n"]);
+    expect([none.code, none.err]).toEqual([4, "error unauthorized: not signed in to any Islet instance; run islet login <url>\n"]);
   });
 });
 

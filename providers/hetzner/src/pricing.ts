@@ -2,7 +2,7 @@ import { bundledSheet, type LivePricing, type PriceSheet } from "@islet/pricing"
 import { IsletError } from "@islet/protocol";
 import type { HcloudApi, HcloudPricing, HcloudServerType } from "./api.ts";
 
-/** Hetzner's architectures in Hangar's words. */
+/** Hetzner's architectures in Islet's words. */
 export const archOf = (type: Pick<HcloudServerType, "architecture">): "amd64" | "arm64" => (type.architecture === "arm" ? "arm64" : "amd64");
 
 /**

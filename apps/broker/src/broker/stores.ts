@@ -340,7 +340,7 @@ export class SnapshotStores {
     // Its test object is small: so is all it reads.
     const store = this.#s3({ endpoint: input.endpoint, region: input.region, bucket: input.bucket, prefix: input.prefix, forcePathStyle: input.forcePathStyle, maxBytes: SMALL_ANSWER, credentials: () => ({ accessKeyId: input.accessKeyId, secretAccessKey: input.secretAccessKey }) });
     const key = `.islet-check/${randomBytes(6).toString("hex")}`;
-    const body = Buffer.from("hangar store check");
+    const body = Buffer.from("islet store check");
     const checks: StoreTestResult["checks"] = [];
     const step = async (name: string, ok: string, run: () => Promise<boolean | void>) => {
       if (checks.some((c) => !c.ok)) return checks.push({ name, ok: false, message: "skipped: an earlier step failed" });

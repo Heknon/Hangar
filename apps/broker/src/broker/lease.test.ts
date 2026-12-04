@@ -74,7 +74,7 @@ async function setup(leaseWaitMs = 0) {
     const token = [...provider.calls].reverse().find((c) => c.verb === "create" && (c.request as { envId?: string }).envId === undefined)!;
     const response = await fetch(`${broker.url}/v1/environment/snapshot?reason=pause`, {
       method: "PUT",
-      headers: { authorization: `Bearer ${(token.request as { hangar: { token: string } }).hangar.token}`, "content-type": "application/gzip" },
+      headers: { authorization: `Bearer ${(token.request as { islet: { token: string } }).islet.token}`, "content-type": "application/gzip" },
       body: new Uint8Array(Buffer.from(envId)),
     });
     expect(response.status).toBe(201);
@@ -85,7 +85,7 @@ async function setup(leaseWaitMs = 0) {
 describe("the lifecycle lease", () => {
   it("keeps the reaper's next pause step off an environment a user is resuming, and the resume wins", async () => {
     const t = await setup();
-    const env = await t.create({ spec: { customizations: { hangar: { lifecycle: { pause: [{ idle: "1h" }, { after: "1h", level: "archive" }] } } } } });
+    const env = await t.create({ spec: { customizations: { islet: { lifecycle: { pause: [{ idle: "1h" }, { after: "1h", level: "archive" }] } } } } });
     await t.alice("POST", `/v1/environments/${env.envId}:pause`, {});
     t.advance(2 * HOUR);
     const pauses = t.calls("pause").length;
@@ -192,7 +192,7 @@ describe("the lifecycle lease", () => {
     };
 
     // A resume during the reaper's archive step: told to wait; the archive goes on.
-    const stepped = await t.create({ spec: { customizations: { hangar: { lifecycle: { pause: [{ idle: "1h" }, { after: "1h", level: "archive" }] } } } } });
+    const stepped = await t.create({ spec: { customizations: { islet: { lifecycle: { pause: [{ idle: "1h" }, { after: "1h", level: "archive" }] } } } } });
     await t.alice("POST", `/v1/environments/${stepped.envId}:pause`, {});
     t.advance(2 * HOUR);
     const step = t.hold("status");
@@ -252,7 +252,7 @@ describe("the lifecycle lease", () => {
 
   it("never marks an environment deleted from a look that started before an archive deleted it on purpose (E1)", async () => {
     const t = await setup();
-    const env = await t.create({ spec: { customizations: { hangar: { lifecycle: { pause: [{ idle: "1h" }, { after: "1h", level: "archive" }] } } } } });
+    const env = await t.create({ spec: { customizations: { islet: { lifecycle: { pause: [{ idle: "1h" }, { after: "1h", level: "archive" }] } } } } });
     await t.alice("POST", `/v1/environments/${env.envId}:pause`, {});
     t.advance(2 * HOUR);
     // A GET reads the row (paused at stop) and asks the provider; its answer comes after the archive ran.

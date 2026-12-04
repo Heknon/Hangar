@@ -10,8 +10,8 @@ import { podSpec, shapeHash } from "./manifests.ts";
 
 const config = parseConfig({ namespace: "islet-envs", bundleImage: "registry.internal/islet-bundle:0.1.0" });
 // create puts the requested runtimes in the spec; these pods run T3 Code unless a test says otherwise.
-const spec = (hangar: Record<string, unknown> = {}): ResolvedSpec =>
-  resolveSpec({ defaults: { image: "registry.internal/app:1", customizations: { hangar: { runtimes: ["t3-server"], ...hangar } } } }).spec;
+const spec = (islet: Record<string, unknown> = {}): ResolvedSpec =>
+  resolveSpec({ defaults: { image: "registry.internal/app:1", customizations: { islet: { runtimes: ["t3-server"], ...islet } } } }).spec;
 
 interface Container {
   name: string;
@@ -43,10 +43,10 @@ function runInit(s: ResolvedSpec, image: Record<string, string>, options: { logi
   const bundle = join(dir, "bundle");
   for (const name of ["node", "t3", "claude-code", "codex", "opencode", "python", "uv"]) mkdirSync(join(bundle, "components", name), { recursive: true });
   mkdirSync(join(bundle, "bin"));
-  writeFileSync(join(bundle, "bin", "hangar"), "");
+  writeFileSync(join(bundle, "bin", "islet"), "");
   for (const platform of options.platforms ?? ["linux-x64"]) {
     mkdirSync(join(bundle, "platform", platform), { recursive: true });
-    writeFileSync(join(bundle, "platform", platform, "hangar"), "");
+    writeFileSync(join(bundle, "platform", platform, "islet"), "");
   }
   mkdirSync(join(bundle, "runtimes", "t3-server"), { recursive: true });
   writeFileSync(join(bundle, "components.txt"), BUNDLE_RANGES);
@@ -54,7 +54,7 @@ function runInit(s: ResolvedSpec, image: Record<string, string>, options: { logi
   mkdirSync(dst);
 
   const env = { PATH: `${join(dir, "image")}:${utils}`, LOGIN_PATH: join(dir, "login"), HOME: dir };
-  const local = (arg: string) => arg.replace(/^\/mnt\/hangar/, dst).replace(/^\/opt\/hangar$/, bundle);
+  const local = (arg: string) => arg.replace(/^\/mnt\/islet/, dst).replace(/^\/opt\/islet$/, bundle);
   const [probe, copy] = pod(s, options.c).initContainers;
   for (const container of [probe!, copy!]) {
     const [shell, ...args] = container.command.map(local);
@@ -102,7 +102,7 @@ describe("what the Kubernetes init containers copy", () => {
     expect(runInit(spec(), { ...VERSIONS, t3: "t3 v0.1.12" }).copied).toEqual(["t3"]);
   });
 
-  it("copies only the agents the spec names, and follows customizations.hangar.tools", () => {
+  it("copies only the agents the spec names, and follows customizations.islet.tools", () => {
     const s = spec({ agents: ["codex"], tools: { python: "bundle", node: "image" } });
     const [probe, copy] = pod(s).initContainers;
     expect(probe!.command.slice(4)).toEqual(["detect", "/mnt/islet/.image", "node=node", "t3=t3", "codex=codex", "python=python3", "uv=uv"]);

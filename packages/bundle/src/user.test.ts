@@ -59,7 +59,7 @@ describe("login shells", () => {
     const profile = readFileSync(join(home, ".profile"), "utf8");
     expect(profile.match(/profile\.sh/g)).toHaveLength(2);
     expect(profile).toContain("[ -r '/run/islet/profile.sh' ] && . '/run/islet/profile.sh'");
-    expect(readFileSync(join(home, ".bash_profile"), "utf8")).toMatch(/^export FROM_BASH=1\n# hangar: .*\n\[ -r /);
+    expect(readFileSync(join(home, ".bash_profile"), "utf8")).toMatch(/^export FROM_BASH=1\n# islet: .*\n\[ -r /);
     expect(existsSync(join(home, ".bash_login"))).toBe(false);
   });
 });

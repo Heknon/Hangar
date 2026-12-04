@@ -1,4 +1,4 @@
-// terraform-provider-hangar is the hangar/hangar Terraform provider.
+// terraform-provider-islet is the islet/islet Terraform provider.
 package main
 
 import (
@@ -6,8 +6,8 @@ import (
 	"flag"
 	"log"
 
-	"github.com/hangar/terraform-provider-hangar/internal/provider"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
+	"github.com/islet/terraform-provider-islet/internal/provider"
 )
 
 // version is set at release with -ldflags "-X main.version=...".
@@ -18,7 +18,7 @@ func main() {
 	flag.BoolVar(&debug, "debug", false, "run with support for debuggers like delve")
 	flag.Parse()
 	err := providerserver.Serve(context.Background(), provider.New(version), providerserver.ServeOpts{
-		Address: "registry.terraform.io/hangar/hangar",
+		Address: "registry.terraform.io/islet/islet",
 		Debug:   debug,
 	})
 	if err != nil {

@@ -8,7 +8,7 @@ import { appsFor } from "./zone-apps.ts";
 
 /**
  * What a zone's own credentials may do in its namespace: look, follow logs, exec and port-forward. Writing
- * goes through Hangar (zoneDeploy), so Hangar's inventory is everything there is to remove.
+ * goes through Islet (zoneDeploy), so Islet's inventory is everything there is to remove.
  */
 export const DEBUG_RULES = [
   {
@@ -141,7 +141,7 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
             apiVersion: "project.openshift.io/v1",
             kind: "ProjectRequest",
             metadata: { name: namespace },
-            displayName: `Hangar zone ${zoneId}`,
+            displayName: `Islet zone ${zoneId}`,
             description: `Zone for environment ${envId}`,
           } as KubeObject);
           await kube.request("PATCH", `/api/v1/namespaces/${namespace}`, { metadata: { labels: { ...labels, ...podSecurity } } }, MERGE).catch(() => warnings.push("could not label the project's namespace; it is tracked by name"));
@@ -171,7 +171,7 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
         roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "Role", name },
         subjects: [{ kind: "ServiceAccount", name, namespace }],
       } as KubeObject);
-      // A backstop only: Hangar checks every deploy against the zone's size itself. Namespace admins may not set
+      // A backstop only: Islet checks every deploy against the zone's size itself. Namespace admins may not set
       // their own quota (Kubernetes' admin role has no resourcequotas create), so a fixed zone often has none.
       await createOrKeep(`${at}/resourcequotas`, { apiVersion: "v1", kind: "ResourceQuota", metadata: { name, labels }, spec: quotaSpec(size) }).catch((error: unknown) => {
         if (!(error instanceof IsletError && error.code === "forbidden")) throw error;
@@ -265,7 +265,7 @@ export function zoneHandlers({ kube, config, now }: ZoneDeps) {
         else await remove(`/api/v1/namespaces/${namespace}`);
         return { state: "deleted", removed };
       }
-      // A backstop after the inventory: anything still carrying the zone's label (only Hangar writes it).
+      // A backstop after the inventory: anything still carrying the zone's label (only Islet writes it).
       const selector = encodeURIComponent(`islet.dev/zone=${zoneId}`);
       for (const kind of SWEPT) {
         const list = await kube.request<{ items?: KubeObject[] } | undefined>("GET", `${kind.path(namespace)}?labelSelector=${selector}`, undefined, { allow404: true }).catch(() => undefined);

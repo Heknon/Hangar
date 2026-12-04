@@ -15,7 +15,7 @@ export interface BilledDay {
 
 /**
  * A cloud's billing, read back (next.md section 10, "Billed cost"): what it charged per day for resources
- * with Hangar's tags. The month's billed forecast is Hangar's own (what was billed, then the ledger's rate),
+ * with Islet's tags. The month's billed forecast is Islet's own (what was billed, then the ledger's rate),
  * per owner: a cloud's forecast covers the whole account. Only AWS Cost Explorer is built; Azure's Cost
  * Management query and GCP's billing export come with their providers.
  */

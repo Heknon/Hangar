@@ -403,7 +403,7 @@ export interface WebhookRow {
   enabled: boolean;
   createdBy: string;
   createdAt: string;
-  /** Why Hangar paused it, and when (cleared when someone enables or pauses it themselves). */
+  /** Why Islet paused it, and when (cleared when someone enables or pauses it themselves). */
   paused?: { reason: string; at: string } | undefined;
   /** Until when the secret a rotation replaced still signs deliveries, beside the new one. */
   previousSecretUntil?: string | undefined;
@@ -1216,7 +1216,7 @@ export class Store {
 
   /**
    * Changes webhook `id`. A new URL is checked by `guard.check` (given its owner's webhooks) under the owner's lock, as a create is.
-   * Enabling or pausing it forgets why Hangar paused it, except that pausing one paused for its maker (they left, or are no
+   * Enabling or pausing it forgets why Islet paused it, except that pausing one paused for its maker (they left, or are no
    * longer an admin) keeps that reason, so only its maker may enable it again.
    */
   async updateWebhook(id: string, change: Partial<Pick<WebhookRow, "url" | "events" | "description" | "enabled">>, guard?: { owner: string; check: (theirs: WebhookRow[]) => void }): Promise<WebhookRow | undefined> {

@@ -11,7 +11,7 @@ import type { ProviderAuthRow, ProviderRow, ProviderSettingsRow } from "./store.
  * The `hetzner` kind (next.md section 9, "Hetzner Cloud"): environments on Hetzner Cloud servers in the user's own
  * project, one server and one Volume each. It signs in with a project API token (read and write), stored encrypted
  * like every provider credential. Hetzner has no IAM: the token reaches its whole project, so the setup asks for a
- * project of Hangar's own, and the connection test says what else the project holds.
+ * project of Islet's own, and the connection test says what else the project holds.
  *
  * Every hcloud and Object Storage call goes through the outbound guard. Servers are reached over SSH at the
  * addresses Hetzner gives them, with their host keys pinned (the provider's ssh-runner.ts).
@@ -34,7 +34,7 @@ export const HETZNER_PERMISSIONS: ProviderPermission[] = [
     name: "API token (Read & Write)",
     need: "required",
     scope: "account",
-    why: "Makes and deletes the environments' servers, Volumes, SSH keys, the firewall and, for IPv6-only or private servers, a Network and its NAT server. Hetzner tokens cannot be narrowed: it reaches the whole project, so give Hangar a project of its own.",
+    why: "Makes and deletes the environments' servers, Volumes, SSH keys, the firewall and, for IPv6-only or private servers, a Network and its NAT server. Hetzner tokens cannot be narrowed: it reaches the whole project, so give Islet a project of its own.",
   },
   {
     name: "Object Storage S3 keys",
@@ -85,7 +85,7 @@ export function hetznerKind(options: HetznerKindOptions = {}): ProviderKindDefin
         type: "list",
         required: true,
         code: true,
-        hint: "The public addresses of this Hangar's broker and gateways: the firewall lets only these reach the servers",
+        hint: "The public addresses of this Islet's broker and gateways: the firewall lets only these reach the servers",
         placeholder: "203.0.113.7/32",
       },
       {
@@ -103,20 +103,20 @@ export function hetznerKind(options: HetznerKindOptions = {}): ProviderKindDefin
       { key: "snapshotBucket", label: "Snapshot bucket", type: "text", code: true, pattern: { regex: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", message: "A bucket name: lowercase letters, digits, dots and dashes" }, hint: "Optional: Hetzner Object Storage, so snapshots stay in your project", placeholder: "my-islet-snapshots" },
       { key: "auth.s3AccessKeyId", label: "S3 access key", type: "text", code: true, hint: "Object Storage, Manage credentials, Generate credentials" },
       { key: "auth.s3SecretAccessKey", label: "S3 secret key", type: "secret", code: true },
-      { key: "createBucket", label: "Make the bucket", type: "boolean", hint: "The connection test makes it (private, with Hangar's lifecycle rule). One you already own is used as it is" },
+      { key: "createBucket", label: "Make the bucket", type: "boolean", hint: "The connection test makes it (private, with Islet's lifecycle rule). One you already own is used as it is" },
       { key: "snapshotEndpoint", label: "S3 endpoint", type: "url", code: true, advanced: true, hint: "Empty: Hetzner Object Storage in your region. Any S3-compatible store works", placeholder: "https://fsn1.your-objectstorage.com" },
       { key: "image", label: "Image", type: "text", code: true, advanced: true, hint: "Empty: ubuntu-24.04", placeholder: "ubuntu-24.04" },
     ],
     setup: {
-      title: "Give Hangar a Hetzner Cloud project",
+      title: "Give Islet a Hetzner Cloud project",
       steps: [
-        { text: "Make a new project in the Hetzner Cloud Console for Hangar alone. Hetzner's API tokens cannot be limited: a token reaches every server, Volume and key in its project, so nothing else should live there." },
-        { text: "In the project, open Security, API tokens, and generate a token with Read & Write permission. Paste it here: Hangar stores it encrypted and never shows it again." },
-        { text: "Optional, for snapshots in your own project: in Object Storage, generate S3 credentials, and name a bucket (Hangar can make it)." },
-        { text: "Give the addresses this Hangar connects from (the operator knows them), choose a region, and test the connection: it reads and writes in the project, asks each location what it can make now, and checks the bucket." },
+        { text: "Make a new project in the Hetzner Cloud Console for Islet alone. Hetzner's API tokens cannot be limited: a token reaches every server, Volume and key in its project, so nothing else should live there." },
+        { text: "In the project, open Security, API tokens, and generate a token with Read & Write permission. Paste it here: Islet stores it encrypted and never shows it again." },
+        { text: "Optional, for snapshots in your own project: in Object Storage, generate S3 credentials, and name a bucket (Islet can make it)." },
+        { text: "Give the addresses this Islet connects from (the operator knows them), choose a region, and test the connection: it reads and writes in the project, asks each location what it can make now, and checks the bucket." },
         { text: "A new project's limits are small (a few servers). Ask Hetzner to raise them before many environments run: a create past them is refused." },
       ],
-      note: "Hangar labels everything it makes (islet-managed, islet-env, an opaque islet-owner) and removes what it made when an environment is deleted. Hetzner bills a powered-off server in full: parking, the default pause, deletes the server and keeps only its Volume.",
+      note: "Islet labels everything it makes (islet-managed, islet-env, an opaque islet-owner) and removes what it made when an environment is deleted. Hetzner bills a powered-off server in full: parking, the default pause, deletes the server and keeps only its Volume.",
     },
     permissions: HETZNER_PERMISSIONS,
   };
@@ -180,7 +180,7 @@ export function hetznerKind(options: HetznerKindOptions = {}): ProviderKindDefin
       const auth = row.auth as unknown as HetznerAuth;
       const bucket = bucketOf(s, auth, ctx);
       if (!bucket) return undefined;
-      return { endpoint: bucket.endpoint, region: bucket.region, bucket: bucket.bucket, prefix: "hangar/snapshots/", forcePathStyle: true, credentials: () => ({ accessKeyId: bucket.accessKeyId, secretAccessKey: bucket.secretAccessKey }) };
+      return { endpoint: bucket.endpoint, region: bucket.region, bucket: bucket.bucket, prefix: "islet/snapshots/", forcePathStyle: true, credentials: () => ({ accessKeyId: bucket.accessKeyId, secretAccessKey: bucket.secretAccessKey }) };
     },
   };
 }

@@ -1,11 +1,11 @@
-"""A Hangar webhook receiver in Python, with nothing but the standard library.
+"""An Islet webhook receiver in Python, with nothing but the standard library.
 
     ISLET_WEBHOOK_SECRET=whsec_... PORT=8000 python3 examples/webhooks/verify.py
 
 Every delivery is signed: X-Islet-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">, keyed with
 the webhook's secret. Check it against the raw body before parsing, and refuse one older than five minutes (a
 replay). After the secret is rotated there are two v1= for a while (new, then old): one matching is enough. With the
-Python SDK, `hangar_sdk.verify_webhook` does the same.
+Python SDK, `islet_sdk.verify_webhook` does the same.
 
 A delivery can come more than once (a retry after a lost answer, a redelivery): keep the event ids you handled (the
 body's "id", the same on every retry) and drop a repeat.

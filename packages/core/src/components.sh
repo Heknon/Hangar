@@ -39,7 +39,7 @@ lookup() {
 }
 
 search_path() {
-  login=$(sh -lc 'printf "\nHANGAR_PATH=%s\n" "$PATH"' < /dev/null 2> /dev/null | while IFS= read -r line; do
+  login=$(sh -lc 'printf "\nISLET_PATH=%s\n" "$PATH"' < /dev/null 2> /dev/null | while IFS= read -r line; do
     case $line in ISLET_PATH=*) printf '%s' "${line#ISLET_PATH=}" ;; esac
   done)
   found= IFS=:
@@ -114,7 +114,7 @@ copy() {
     cp -R "$src/components/$name" "$dst/components/" || exit 1
     echo "$name" >> "$dst/.copied"
   done
-  echo "hangar: copied the bundle's core and: $(echo $(cat "$dst/.copied"))"
+  echo "islet: copied the bundle's core and: $(echo $(cat "$dst/.copied"))"
 }
 
 command=$1

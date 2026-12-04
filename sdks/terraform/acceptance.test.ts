@@ -13,8 +13,8 @@ import { testBroker, TOKENS } from "../../apps/broker/src/testkit.ts";
 import type { Environment } from "../../packages/protocol/src/index.ts";
 
 /**
- * The hangar/hangar provider's acceptance tests (internal/provider/provider_test.go), run by Terraform against a
- * real broker: the memory provider for environments, a fake Kubernetes API for hangar_provider, and a receiver for
+ * The islet/islet provider's acceptance tests (internal/provider/provider_test.go), run by Terraform against a
+ * real broker: the memory provider for environments, a fake Kubernetes API for islet_provider, and a receiver for
  * webhooks. They need Go and a Terraform binary, and fetch Go modules, so they are opt-in:
  *
  *   ISLET_TF_ACC=1 TF_ACC_TERRAFORM_PATH=/path/to/terraform bun test sdks/terraform
@@ -70,7 +70,7 @@ beforeAll(async () => {
   fake.put("/api/v1/namespaces/team-a", object({}));
   fake.routes.push(({ method, path }) => {
     if (method !== "POST") return undefined;
-    if (path === "/apis/authentication.k8s.io/v1/selfsubjectreviews") return { status: 201, body: { status: { userInfo: { username: "system:serviceaccount:team-a:hangar" } } } };
+    if (path === "/apis/authentication.k8s.io/v1/selfsubjectreviews") return { status: 201, body: { status: { userInfo: { username: "system:serviceaccount:team-a:islet" } } } };
     if (path === "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews") return { status: 201, body: { status: { allowed: true } } };
     return undefined;
   });
@@ -99,7 +99,7 @@ beforeAll(async () => {
     ISLET_TEST_MEMBER: "bob",
     ISLET_TEST_KUBE_SERVER: server,
     ISLET_TEST_KUBE_TOKEN: fake.token,
-    ISLET_TEST_WEBHOOK_URL: `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/hangar`,
+    ISLET_TEST_WEBHOOK_URL: `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/islet`,
   });
 }, 120_000);
 
@@ -112,7 +112,7 @@ afterAll(async () => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-describe("the hangar/hangar Terraform provider", () => {
+describe("the islet/islet Terraform provider", () => {
   it.skipIf(!acceptance)(
     "creates, imports and drift-checks every resource against a broker",
     async () => {

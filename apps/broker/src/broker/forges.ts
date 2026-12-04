@@ -263,7 +263,7 @@ export class Forges {
 
   /** Hosts this environment may receive tokens for: configured, allowed by policy, and named by the spec when it names any. */
   allowedHosts(row: Pick<EnvRow, "spec">): string[] {
-    const named = row.spec.customizations.hangar.forges;
+    const named = row.spec.customizations.islet.forges;
     return [...this.#forges.keys()].filter((host) => globAny(this.#policy.forges.allow, host) && (!named || named.includes(host)));
   }
 

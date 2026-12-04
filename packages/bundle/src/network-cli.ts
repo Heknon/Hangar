@@ -5,7 +5,7 @@ import { ErrorBody, IsletError, IDENTITY_DEFAULT_AUDIENCE, IdentityAudience, Ide
 import { bundlePaths } from "./paths.ts";
 
 /**
- * `hangar network hosts` and `hangar identity token` inside an environment (next.md section 19): the peers'
+ * `islet network hosts` and `islet identity token` inside an environment (next.md section 19): the peers'
  * names and addresses, for platforms where they could not be written to /etc/hosts, and workload identity
  * tokens, from the file the control runtime keeps fresh or, for another audience, from the broker.
  */
@@ -20,7 +20,7 @@ interface Io {
   env?: Record<string, string | undefined>;
 }
 
-/** `127.77.0.2 api.staging.hangar api` lines: the address, then the names. */
+/** `127.77.0.2 api.staging.islet api` lines: the address, then the names. */
 export function parseHosts(text: string): { address: string; names: string[] }[] {
   return text
     .split("\n")
@@ -40,7 +40,7 @@ function hosts(argv: string[], io: Io): number {
   try {
     text = readFileSync(file, "utf8");
   } catch {
-    throw new IsletError("not_found", `no peers' names at ${file}: this environment is in no network yet, or its control runtime has not joined (hangar network add <network> <env>)`);
+    throw new IsletError("not_found", `no peers' names at ${file}: this environment is in no network yet, or its control runtime has not joined (islet network add <network> <env>)`);
   }
   const entries = parseHosts(text);
   if (values.json) io.out(`${JSON.stringify(entries, null, 2)}\n`);
@@ -97,7 +97,7 @@ async function token(argv: string[], io: Io): Promise<number> {
       signal: AbortSignal.timeout(30_000),
     });
   } catch (error) {
-    throw new IsletError("backend_unavailable", `cannot reach Hangar at ${access.url}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new IsletError("backend_unavailable", `cannot reach Islet at ${access.url}: ${error instanceof Error ? error.message : String(error)}`);
   }
   const body = (await response.json().catch(() => ({}))) as { error?: unknown };
   if (!response.ok) {

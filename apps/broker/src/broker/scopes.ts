@@ -125,7 +125,7 @@ export function requiredScope(method: string, route: string): TokenScope | "any"
   return ROUTES[`${method} ${route}`] ?? "admin";
 }
 
-/** Scopes that act on environments: each lets its token see them too, since nothing acts blind (`hangar run --temporary` waits for ready). */
+/** Scopes that act on environments: each lets its token see them too, since nothing acts blind (`islet run --temporary` waits for ready). */
 const SEES: readonly TokenScope[] = ["envs:create", "envs:run", "envs:pause", "envs:delete", "snapshots:write", "zones:request"];
 
 /** Whether the principal's scopes cover `scope`. */
@@ -136,7 +136,7 @@ export function hasScope(user: Principal, scope: TokenScope | "any"): boolean {
 
 export function requireScope(user: Principal, scope: TokenScope | "any", what: string): void {
   if (hasScope(user, scope)) return;
-  throw new IsletError("forbidden", `this token's scopes (${user.scopes!.join(", ")}) do not include ${scope}, which ${what} needs; create a token with it: hangar token create --scope ${scope}`);
+  throw new IsletError("forbidden", `this token's scopes (${user.scopes!.join(", ")}) do not include ${scope}, which ${what} needs; create a token with it: islet token create --scope ${scope}`);
 }
 
 /** Whether an environment is within a token's limits: its template, provider and name prefix. */

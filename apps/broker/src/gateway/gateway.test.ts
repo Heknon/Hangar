@@ -166,7 +166,7 @@ describe("gateway", () => {
     expect((await post("https://elsewhere.test", { "x-forwarded-host": "elsewhere.test" })).status).toBe(403);
   });
 
-  it("proxies HTTP by path with a bearer token, forwarding the assertion and stripping client hangar headers", async () => {
+  it("proxies HTTP by path with a bearer token, forwarding the assertion and stripping client islet headers", async () => {
     const token = await mint();
     const { status, echo } = await get("/e/env-abc/echo/hello/world?x=1", {
       authorization: `Bearer ${token}`,

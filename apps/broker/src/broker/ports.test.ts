@@ -44,7 +44,7 @@ describe("exposed ports", () => {
     expect((await alice()<{ items: ExposedPort[] }>("GET", `/v1/environments/${envId}/ports`)).body.items.map((p) => p.port)).toEqual([3000]);
     expect((await alice()("DELETE", `/v1/environments/${envId}/ports/3000`)).status).toBe(200);
     const again = await alice()<{ error: { message: string } }>("DELETE", `/v1/environments/${envId}/ports/3000`);
-    expect([again.status, again.body.error.message]).toEqual([404, `port 3000 of ${envId} is not exposed; preview it first: hangar port preview ${envId} 3000`]);
+    expect([again.status, again.body.error.message]).toEqual([404, `port 3000 of ${envId} is not exposed; preview it first: islet port preview ${envId} 3000`]);
     // Each change is in the audit trail, under its action.
     expect(readAudit(t.dataDir).filter((e) => e.envId === envId).map((e) => e.action)).toEqual(expect.arrayContaining(["ports.expose", "ports.list", "ports.close"]));
   });
@@ -109,13 +109,13 @@ describe("a private preview's token", () => {
   it("is refused for a port that is not exposed, a paused environment, and someone it is not shared with", async () => {
     const envId = await create();
     const unexposed = await alice()<{ error: { message: string } }>("POST", `/v1/environments/${envId}:connect`, { runtime: "p3000" });
-    expect([unexposed.status, unexposed.body.error.message]).toEqual([404, `port 3000 of ${envId} is not exposed; preview it first: hangar port preview ${envId} 3000`]);
+    expect([unexposed.status, unexposed.body.error.message]).toEqual([404, `port 3000 of ${envId} is not exposed; preview it first: islet port preview ${envId} 3000`]);
     await alice()("POST", `/v1/environments/${envId}/ports`, { port: 3000 });
     expect((await t.as(TOKENS.bob)("POST", `/v1/environments/${envId}:connect`, { runtime: "p3000" })).status).toBe(404);
     expect((await alice()("POST", `/v1/environments/${envId}:pause`, {})).status).toBe(202);
     const paused = await alice()<{ error: { message: string } }>("POST", `/v1/environments/${envId}:connect`, { runtime: "p3000" });
     expect(paused.status).toBe(409);
-    expect(paused.body.error.message).toContain("hangar resume");
+    expect(paused.body.error.message).toContain("islet resume");
   });
 });
 

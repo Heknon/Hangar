@@ -14,13 +14,13 @@ export const DevpodConfig = z.strictObject({
   provider: z.string().min(1),
   providerOptions: z.record(z.string(), z.string()).default({}),
   /**
-   * The bundle as a Dev Container Feature: an OCI ref (registry.internal/hangar/features/islet-agents:0.1)
+   * The bundle as a Dev Container Feature: an OCI ref (registry.internal/islet/features/islet-agents:0.1)
    * or a local directory, copied next to the generated devcontainer.json.
    */
   bundleFeature: z.string().min(1),
   bundleFeatureOptions: z.record(z.string(), z.unknown()).default({}),
   /** Where the generated workspace folders and identity sidecars live. */
-  stateDir: z.string().default(join(homedir(), ".local", "state", "hangar", "devpod")),
+  stateDir: z.string().default(join(homedir(), ".local", "state", "islet", "devpod")),
   /** User for provider-side `devpod ssh` (inputs delivery, bootstrap.json). */
   adminUser: z.string().default("root"),
   timeoutMs: z.number().int().positive().default(60_000),

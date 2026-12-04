@@ -18,11 +18,11 @@ import { startBroker, startGateway, type RunningBroker, type RunningGateway } fr
 import { api, GATEWAY_SECRET, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../apps/broker/src/testkit.ts";
 
 /**
- * hangar run, shell, ssh and port on real providers, with the real bundle, as a person runs them: the CLI as its
+ * islet run, shell, ssh and port on real providers, with the real bundle, as a person runs them: the CLI as its
  * own process (in a real PTY for shell), the broker and the gateway, and the environment's control runtime. Each
  * provider gets the same checks: exit codes, stdin, a non-root user, a shell's size, resize, Ctrl-C and job
  * control, a reconnect across a gateway restart that gets the missed output and the same shell, tcp bytes
- * both ways, real ssh through `hangar ssh setup`'s Host block, port forward and a preview (HTTP and a
+ * both ways, real ssh through `islet ssh setup`'s Host block, port forward and a preview (HTTP and a
  * WebSocket) to the echo runtime's port with their refusals and a closed port, the busy signal, and a live
  * rename.
  *
@@ -177,7 +177,7 @@ function run(argv: string[], env: Record<string, string | undefined>) {
 }
 
 /** The CLI as its own process, with pipes. */
-function hangar(s: System, args: string[], options: { stdin?: string; signalAfterMs?: number; env?: Record<string, string> } = {}) {
+function islet(s: System, args: string[], options: { stdin?: string; signalAfterMs?: number; env?: Record<string, string> } = {}) {
   return new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
     const child: ChildProcess = spawn(process.execPath, [CLI, ...args], { env: { ...s.cliEnv, ...options.env }, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
@@ -233,13 +233,13 @@ function checks(label: string, setup: () => Promise<System>, expected: Checks) {
     const name = () => s.env.name;
 
     it("run: streams stdout and stderr apart, as the environment's non-root user, and exits with the command's code", async () => {
-      const result = await hangar(s, ["run", name(), "--", "sh", "-c", "whoami 2>/dev/null || echo nameless; id -u; pwd; echo oops >&2; exit 7"]);
+      const result = await islet(s, ["run", name(), "--", "sh", "-c", "whoami 2>/dev/null || echo nameless; id -u; pwd; echo oops >&2; exit 7"]);
       expect(result.err).toBe("oops\n");
       expect(result.out.split("\n").slice(0, 2)).toEqual([expected.user, expected.uid]);
       expect(result.code).toBe(7);
-      const piped = await hangar(s, ["run", name(), "--", "sh", "-c", "wc -c; cat /dev/null"], { stdin: "x".repeat(300_000) });
+      const piped = await islet(s, ["run", name(), "--", "sh", "-c", "wc -c; cat /dev/null"], { stdin: "x".repeat(300_000) });
       expect(piped).toMatchObject({ code: 0, out: "300000\n" });
-      const interrupted = await hangar(s, ["run", name(), "--", "sleep", "60"], { signalAfterMs: 2500 });
+      const interrupted = await islet(s, ["run", name(), "--", "sleep", "60"], { signalAfterMs: 2500 });
       expect(interrupted.code).toBe(130);
     }, 60_000);
 
@@ -289,7 +289,7 @@ function checks(label: string, setup: () => Promise<System>, expected: Checks) {
     it.skipIf(expected.sshd === "none")("tcp and ssh: bytes both ways to sshd, then real ssh through the Host block ssh setup writes", async () => {
       if (expected.sshd === "user") {
         // No root, so no sshd runtime: the user starts their own, as anyone without root would.
-        const started = await hangar(s, ["run", name(), "--", "sh", "-c", [
+        const started = await islet(s, ["run", name(), "--", "sh", "-c", [
           "set -e; mkdir -p ~/.sshd && cd ~/.sshd",
           "[ -f hostkey ] || ssh-keygen -q -t ed25519 -N '' -f hostkey",
           "printf 'Port 2222\\nListenAddress 127.0.0.1\\nHostKey %s/hostkey\\nPidFile %s/pid\\nUsePAM no\\nStrictModes no\\nAuthorizedKeysFile .ssh/authorized_keys\\n' \"$PWD\" \"$PWD\" > config",
@@ -299,21 +299,21 @@ function checks(label: string, setup: () => Promise<System>, expected: Checks) {
         expect(started.code, started.out + started.err).toBe(0);
       }
       // ssh's own exchange, by hand: the server's banner comes back, ours goes in and the key exchange follows.
-      const banner = await hangar(s, ["ssh", name(), "--stdio"], { stdin: "SSH-2.0-hangar_e2e\r\n" });
+      const banner = await islet(s, ["ssh", name(), "--stdio"], { stdin: "SSH-2.0-islet_e2e\r\n" });
       expect(banner.out).toMatch(/^SSH-2\.0-OpenSSH/);
       expect(banner.out.length).toBeGreaterThan(200);
 
       const config = join(dir, `ssh_config-${label}`);
-      const setup = await hangar(s, ["ssh", "setup", name(), "--key", join(dir, ".ssh", "id_ed25519.pub"), "--config", config]);
+      const setup = await islet(s, ["ssh", "setup", name(), "--key", join(dir, ".ssh", "id_ed25519.pub"), "--config", config]);
       expect(setup.code, setup.err).toBe(0);
-      expect(setup.out).toContain(`next: ssh hangar-${name()}`);
+      expect(setup.out).toContain(`next: ssh islet-${name()}`);
       // Not spawnSync: the broker and the gateway answer the ProxyCommand from this process.
-      const ssh = await run(["ssh", "-F", config, "-o", "BatchMode=yes", `hangar-${name()}`, "id -u; echo via-ssh-$((1+1))"], s.cliEnv);
+      const ssh = await run(["ssh", "-F", config, "-o", "BatchMode=yes", `islet-${name()}`, "id -u; echo via-ssh-$((1+1))"], s.cliEnv);
       expect([ssh.code, ssh.out], ssh.err).toEqual([0, `${expected.uid}\nvia-ssh-2\n`]);
       expect(readFileSync(config, "utf8")).toContain(`ProxyCommand ${process.execPath} ${CLI} ssh ${s.env.envId} --stdio`);
 
-      // hangar ssh itself: the provider's own address when this machine reaches it, else the tunnel.
-      const direct = await hangar(s, ["ssh", name(), "--", "echo", "interactive-ok"], { env: { ISLET_SSH: "ssh -v -o BatchMode=yes" } });
+      // islet ssh itself: the provider's own address when this machine reaches it, else the tunnel.
+      const direct = await islet(s, ["ssh", name(), "--", "echo", "interactive-ok"], { env: { ISLET_SSH: "ssh -v -o BatchMode=yes" } });
       expect([direct.code, direct.out], direct.err).toEqual([0, "interactive-ok\n"]);
       if (expected.direct) expect(direct.err).not.toContain("Executing proxy command");
       else expect(direct.err).toContain("Executing proxy command");
@@ -337,8 +337,8 @@ function checks(label: string, setup: () => Promise<System>, expected: Checks) {
       expect(await new Promise((resolve) => forward.on("close", resolve))).toBe(0);
       if (expected.activityMtime) expect(expected.activityMtime(s)!).toBeGreaterThanOrEqual(before);
 
-      // A preview through the gateway: the URL hangar port preview prints, a token as the console gets one.
-      const previewed = await hangar(s, ["port", "preview", name(), "8080", "--json"]);
+      // A preview through the gateway: the URL islet port preview prints, a token as the console gets one.
+      const previewed = await islet(s, ["port", "preview", name(), "8080", "--json"]);
       expect(previewed.code, previewed.err).toBe(0);
       const url = (JSON.parse(previewed.out) as { url: string }).url;
       expect(url).toBe(`${s.gateway.url.replace("0.0.0.0", "127.0.0.1")}/e/${s.env.envId}/p8080/`);
@@ -357,27 +357,27 @@ function checks(label: string, setup: () => Promise<System>, expected: Checks) {
       const control = (await alice<{ endpoints: { token: string }[] }>("POST", `/v1/environments/${s.env.envId}:connect`, { runtime: "control" })).body.endpoints[0]!.token;
       expect((await fetch(url, { headers: { "x-islet-token": control } })).status).toBe(401);
       expect((await alice("POST", `/v1/environments/${s.env.envId}:connect`, { runtime: "p8081" })).status).toBe(404);
-      const own = await hangar(s, ["port", "preview", name(), "7022"]);
+      const own = await islet(s, ["port", "preview", name(), "7022"]);
       expect(own.code).toBe(1);
       expect(own.err).toContain("port 7022 is the control runtime's own and cannot be exposed");
 
       // A port with nothing listening: the preview says so, and so does a forward.
-      expect((await hangar(s, ["port", "preview", name(), "8099"])).code).toBe(0);
+      expect((await islet(s, ["port", "preview", name(), "8099"])).code).toBe(0);
       const closedToken = (await alice<{ endpoints: { token: string }[] }>("POST", `/v1/environments/${s.env.envId}:connect`, { runtime: "p8099" })).body.endpoints[0]!.token;
       const closed = await fetch(`${s.gateway.url.replace("0.0.0.0", "127.0.0.1")}/e/${s.env.envId}/p8099/`, { headers: { "x-islet-token": closedToken } });
       expect([closed.status, closed.headers.get("x-islet-gateway")]).toEqual([502, "port-unavailable"]);
 
       // Closed: no more tokens for it.
-      expect((await hangar(s, ["port", "close", name(), "8080"])).code).toBe(0);
+      expect((await islet(s, ["port", "close", name(), "8080"])).code).toBe(0);
       expect((await alice("POST", `/v1/environments/${s.env.envId}:connect`, { runtime: "p8080" })).status).toBe(404);
-      const listed = await hangar(s, ["port", "list", name(), "--json"]);
+      const listed = await islet(s, ["port", "list", name(), "--json"]);
       expect((JSON.parse(listed.out) as { items: { port: number }[] }).items.map((p) => p.port)).toEqual([8099]);
     }, 120_000);
 
     it.skipIf(!expected.activityMtime)("a running command touches the busy signal", async () => {
       const before = expected.activityMtime!(s) ?? 0;
       await Bun.sleep(1100);
-      const result = await hangar(s, ["run", name(), "--", "sleep", "1"]);
+      const result = await islet(s, ["run", name(), "--", "sleep", "1"]);
       expect(result.code).toBe(0);
       expect(expected.activityMtime!(s)).toBeGreaterThan(before);
     }, 30_000);
@@ -387,7 +387,7 @@ function checks(label: string, setup: () => Promise<System>, expected: Checks) {
       const renamed = `${prefix}-r`.slice(0, 20);
       expect((await alice("PATCH", `/v1/environments/${s.env.envId}`, { name: renamed })).status).toBe(200);
       s.env = { ...s.env, name: renamed };
-      const result = await hangar(s, ["run", renamed, "--", "sh", "-c", 'echo "$ISLET_ENV_NAME"; sh -lc \'echo "$ISLET_ENV_NAME"\'']);
+      const result = await islet(s, ["run", renamed, "--", "sh", "-c", 'echo "$ISLET_ENV_NAME"; sh -lc \'echo "$ISLET_ENV_NAME"\'']);
       expect(result.out).toBe(`${renamed}\n${renamed}\n`);
     }, 30_000);
   });
@@ -481,7 +481,7 @@ function kubernetesClient(): ProviderClient {
   const forward = async (envId: string): Promise<number> => {
     const known = forwards.get(envId);
     if (known && known.child.exitCode === null) return known.port;
-    const child = spawn("kubectl", ["--kubeconfig", kubeconfig!, "-n", namespace, "port-forward", `pod/hangar-${envId}`, ":7022"], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("kubectl", ["--kubeconfig", kubeconfig!, "-n", namespace, "port-forward", `pod/islet-${envId}`, ":7022"], { stdio: ["ignore", "pipe", "pipe"] });
     const port = await new Promise<number>((resolve, reject) => {
       child.stdout!.on("data", (chunk) => {
         const match = /127\.0\.0\.1:(\d+)/.exec(String(chunk));

@@ -100,7 +100,7 @@ describe.skipIf(!kubeconfig)("disks on a real cluster", () => {
       expect(refused).toMatchObject({ code: "unsupported", retryable: false });
       expect(refused!.message).toBe(probe.results[`fork.${method}`]!.reason!);
     }
-    const objects = (await admin.request<{ items?: KubeObject[] }>("GET", `${paths.secrets(namespace)}?labelSelector=hangar.dev%2Frole%3Denvironment`)).items ?? [];
+    const objects = (await admin.request<{ items?: KubeObject[] }>("GET", `${paths.secrets(namespace)}?labelSelector=islet.dev%2Frole%3Denvironment`)).items ?? [];
     expect(objects.map((o) => o.metadata.labels?.["islet.dev/env-id"]).filter((id) => id !== source && made.every((m) => m.envId !== id))).toEqual([]);
   }, 180_000);
 

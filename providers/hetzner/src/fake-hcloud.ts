@@ -200,7 +200,7 @@ export async function startFakeHcloud(options: FakeHcloudOptions = {}): Promise<
     writeFileSync(join(bin, "islet-docker"), realDocker ? `#!/bin/sh\nexec docker "$@"\n` : `#!/bin/sh\nexec "${process.execPath}" "${fakeDockerCli}" "$@"\n`);
     chmodSync(join(bin, "islet-docker"), 0o755);
     const at = s.userData.indexOf(HELPERS_MARK);
-    // A server with no helpers (the NAT server): nothing of Hangar's runs there.
+    // A server with no helpers (the NAT server): nothing of Islet's runs there.
     if (at < 0) {
       s.booted = true;
       return;

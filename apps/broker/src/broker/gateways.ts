@@ -15,7 +15,7 @@ export const GATEWAY_TOKEN_PREFIX = "hgw_";
 /** The audience of the broker's check token: never an envId, so it opens no environment. */
 export const CHECK_AUDIENCE = "islet-gateway-check";
 /** Where a gateway answers the broker's check. */
-export const CHECK_PATH = "/.hangar/check";
+export const CHECK_PATH = "/.islet/check";
 
 const sha256Hex = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -34,7 +34,7 @@ export const GATEWAY_CHECK_FAILED =
   "the gateway did not pass the check: start it with this registration's token, at this address, reachable from the broker at a public address (or one broker.yaml's gateways.allowPrivate allows), then check again";
 
 /** The gateway's answer to a check: the nonce, keyed by (the hash of) its token, which only it and the broker hold. */
-export const checkProof = (tokenHash: string, nonce: string) => createHmac("sha256", tokenHash).update(`hangar gateway check\0${nonce}`).digest("base64url");
+export const checkProof = (tokenHash: string, nonce: string) => createHmac("sha256", tokenHash).update(`islet gateway check\0${nonce}`).digest("base64url");
 
 /**
  * Gateways people run themselves (next.md section 11, bring-your-own gateway): registered to a user or an
@@ -72,7 +72,7 @@ export class Gateways {
         createdBy: user.id,
       });
       const broker = this.#o.publicUrl.replace(/\/$/, "");
-      return { ...view(row), token, command: `ISLET_GATEWAY_TOKEN=<token> hangar gateway start --broker ${broker} --listen 0.0.0.0:8081` };
+      return { ...view(row), token, command: `ISLET_GATEWAY_TOKEN=<token> islet gateway start --broker ${broker} --listen 0.0.0.0:8081` };
     }, () => owner);
   }
 

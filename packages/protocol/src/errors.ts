@@ -19,7 +19,7 @@ const HTTP_STATUS: Record<ErrorCode, number> = {
   internal: 500,
 };
 
-/** The one error type every Hangar component throws and every transport serializes. */
+/** The one error type every Islet component throws and every transport serializes. */
 export class IsletError extends Error {
   readonly code: ErrorCode;
   readonly path: string | undefined;

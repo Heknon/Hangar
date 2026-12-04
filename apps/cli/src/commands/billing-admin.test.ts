@@ -3,12 +3,12 @@ import { acme, cleanup, KEY, PRICES, setup } from "../../../broker/src/billing/t
 import { TOKENS } from "../../../broker/src/testkit.ts";
 import { cli } from "../test-helpers.ts";
 
-/** hangar admin billing, against a cloud-mode broker and the fake of Paddle: an operator's path for a subscription Hangar refused. */
+/** islet admin billing, against a cloud-mode broker and the fake of Paddle: an operator's path for a subscription Islet refused. */
 
 afterEach(cleanup);
 setDefaultTimeout(30_000);
 
-describe("hangar admin billing", () => {
+describe("islet admin billing", () => {
   it("lists a conflict, binds its subscription to an org and resolves another", async () => {
     const t = await setup();
     await acme(t);
@@ -50,6 +50,6 @@ describe("hangar admin billing", () => {
     // A verb it does not have.
     const unknown = await cli(["admin", "billing", "refund"], as(TOKENS.root));
     expect(unknown.code).toBe(2);
-    expect(unknown.err).toContain("hangar admin billing has no refund");
+    expect(unknown.err).toContain("islet admin billing has no refund");
   });
 });

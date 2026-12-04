@@ -58,7 +58,7 @@ export function ProvidersPage() {
     }
   };
   const remove = async (p: ProviderView) => {
-    if (!(await confirm(`Remove ${p.name}?`, <p>Hangar forgets the cluster and its credentials. Nothing on the cluster is deleted.{p.environments ? ` It still runs ${p.environments} environment${p.environments === 1 ? "" : "s"}; delete those first.` : ""}</p>, "Remove"))) return;
+    if (!(await confirm(`Remove ${p.name}?`, <p>Islet forgets the cluster and its credentials. Nothing on the cluster is deleted.{p.environments ? ` It still runs ${p.environments} environment${p.environments === 1 ? "" : "s"}; delete those first.` : ""}</p>, "Remove"))) return;
     try {
       await api.providers.remove(p.name);
       list.set((all = []) => all.filter((x) => x.name !== p.name));
@@ -86,7 +86,7 @@ export function ProvidersPage() {
         <Loading />
       ) : list.data.length === 0 ? (
         <Empty title="No providers" action={<Button variant="primary" icon="plus" onClick={() => navigate("/providers/new")}>Add provider</Button>}>
-          <p>Add one with credentials of its own: the form shows how to create them, and Hangar tests the connection before saving.</p>
+          <p>Add one with credentials of its own: the form shows how to create them, and Islet tests the connection before saving.</p>
         </Empty>
       ) : (
         <div className="table-wrap">

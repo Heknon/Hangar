@@ -79,8 +79,8 @@ const alice = () => as(TOKENS.alice);
 async function create(provider: "a" | "b" | "c", name: string, token = TOKENS.alice, extra: Record<string, unknown> = {}) {
   const response = await as(token)<{ envId: string }>("POST", "/v1/environments", { name, provider, ...extra });
   expect(response.status).toBe(202);
-  const call = spies[provider].calls.filter((c) => c.verb === "create").at(-1)!.request as { hangar?: { token: string } };
-  return { envId: response.body.envId, credential: call.hangar!.token };
+  const call = spies[provider].calls.filter((c) => c.verb === "create").at(-1)!.request as { islet?: { token: string } };
+  return { envId: response.body.envId, credential: call.islet!.token };
 }
 /** The environment's own calls, with its credential. */
 const env = (credential: string) => async <T>(method: string, path: string, body?: unknown) => {
@@ -148,12 +148,12 @@ describe("networks", () => {
     expect((await as(TOKENS.bob)("POST", `/v1/environments/${bobs.envId}/shares`, { with: "alice", role: "admin" })).status).toBe(200);
     for (const ref of ["dup-web", "dup-db"]) expect((await alice()("POST", "/v1/networks/dup/members", { env: ref })).status).toBe(200);
     const clash = await alice()<{ error: { message: string } }>("POST", "/v1/networks/dup/members", { env: "bob/dup-db" });
-    expect([clash.status, clash.body.error.message]).toEqual([409, expect.stringContaining("network dup already has a member named dup-db (dup-db), and both would be dup-db.dup.hangar")]);
+    expect([clash.status, clash.body.error.message]).toEqual([409, expect.stringContaining("network dup already has a member named dup-db (dup-db), and both would be dup-db.dup.islet")]);
     // Nor can a member be renamed to another's name; each peer has one host and one address.
     const renamed = await alice()<{ error: { message: string } }>("PATCH", `/v1/environments/${web.envId}`, { name: "dup-db" });
     expect([renamed.status, renamed.body.error.message]).toEqual([409, expect.stringContaining("already has a member named dup-db")]);
     const view = EnvironmentNetwork.parse((await env(web.credential)("GET", "/v1/environment/network")).body);
-    expect(view.peers.map((p) => p.host)).toEqual(["dup-db.dup.hangar"]);
+    expect(view.peers.map((p) => p.host)).toEqual(["dup-db.dup.islet"]);
   });
 
   it("publish a port to one network: members of its other networks cannot reach it (review S4)", async () => {
@@ -174,13 +174,13 @@ describe("networks", () => {
     expect(published.body).toEqual({ items: [5432], networks: [{ id: expect.any(String), name: "n-one", ports: [5432] }, { id: expect.any(String), name: "n-two", org: "portorg", ports: [] }] });
     // Bob's org environment shares only n-two with it: it sees no port of r's; alice's a1, in n-one, does.
     const fromB = EnvironmentNetwork.parse((await env(b1.credential)("GET", "/v1/environment/network")).body);
-    expect(fromB.peers.map((p) => [p.host, p.ports])).toEqual([["pp-r.n-two.hangar", []]]);
+    expect(fromB.peers.map((p) => [p.host, p.ports])).toEqual([["pp-r.n-two.islet", []]]);
     const fromA = EnvironmentNetwork.parse((await env(a1.credential)("GET", "/v1/environment/network")).body);
-    expect(fromA.peers.map((p) => [p.host, p.ports])).toEqual([["pp-r.n-one.hangar", [5432]]]);
+    expect(fromA.peers.map((p) => [p.host, p.ports])).toEqual([["pp-r.n-one.islet", [5432]]]);
     // r's own runtime is told which of its ports each peer may reach.
     const own = EnvironmentNetwork.parse((await env(r.credential)("GET", "/v1/environment/network")).body);
     expect(own.published).toEqual([5432]);
-    expect(Object.fromEntries(own.peers.map((p) => [p.host, p.allowed]))).toEqual({ "pp-a1.n-one.hangar": [5432], "pp-b1.n-two.hangar": [] });
+    expect(Object.fromEntries(own.peers.map((p) => [p.host, p.allowed]))).toEqual({ "pp-a1.n-one.islet": [5432], "pp-b1.n-two.islet": [] });
     expect((await alice()<Network>("GET", "/v1/networks/portorg%2Fn-two")).body.members.find((m) => m.envId === r.envId)!.ports).toEqual([]);
     // Taken out of n-one, its ports there go too; unpublishing names the network, or takes it from all.
     await alice()("POST", `/v1/environments/${r.envId}/network-ports`, { port: 8080, network: "portorg/n-two" });
@@ -255,9 +255,9 @@ describe("networks", () => {
     const view = EnvironmentNetwork.parse(seen.body);
     expect(view.networks).toEqual(["app"]);
     const peer = view.peers.find((p) => p.envId === db.envId)!;
-    expect(peer).toMatchObject({ network: "app", host: "db.app.hangar", ports: [5432], key: KEY_B });
+    expect(peer).toMatchObject({ network: "app", host: "db.app.islet", ports: [5432], key: KEY_B });
     expect(peer.address).toMatch(/^127\.77\.0\.[0-9]+$/);
-    expect(view.peers.find((p) => p.envId === other.envId)).toMatchObject({ host: "worker.app.hangar", ports: [] });
+    expect(view.peers.find((p) => p.envId === other.envId)).toMatchObject({ host: "worker.app.islet", ports: [] });
     // The relay is the environments' gateway URL, path form; both providers name lan-1, so the direct address too.
     expect(peer.relay!.url).toBe(`wss://gw-internal.test/e/${db.envId}/control/`);
     expect(peer.direct.map((r) => r.url)).toEqual([`ws://${db.envId}.lan-1.memory.invalid:7022/`]);
@@ -272,7 +272,7 @@ describe("networks", () => {
     expect(again.peers.find((p) => p.envId === db.envId)!.address).toBe(peer.address);
     const fromDb = EnvironmentNetwork.parse((await env(db.credential)("GET", "/v1/environment/network")).body);
     expect(fromDb.published).toEqual([5432]);
-    expect(fromDb.peers.find((p) => p.envId === web.envId)).toMatchObject({ host: "web.app.hangar", key: KEY_A });
+    expect(fromDb.peers.find((p) => p.envId === web.envId)).toMatchObject({ host: "web.app.islet", key: KEY_A });
 
     // Paths the dialing side measured show in the network's status, only for real peers.
     expect((await env(web.credential)("POST", "/v1/environment/network/paths", { items: [{ envId: db.envId, path: "direct", latencyMs: 2 }, { envId: "env-notapeer", path: "relay" }] })).status).toBe(200);
@@ -329,7 +329,7 @@ describe("workload identity", () => {
     expect(JSON.stringify(payload)).not.toContain('"a"');
     expect(answer.body.expiresAt).toBe(new Date((payload.exp as number) * 1000).toISOString());
     // Default audience; a bad one is refused; a user's token is not an environment's credential.
-    expect(decodeJwt((await env(credential)<IdentityTokenResponse>("POST", "/v1/environment/identity-token", {})).body.token).aud).toBe("hangar");
+    expect(decodeJwt((await env(credential)<IdentityTokenResponse>("POST", "/v1/environment/identity-token", {})).body.token).aud).toBe("islet");
     expect((await env(credential)("POST", "/v1/environment/identity-token", { audience: "has space" })).status).toBe(400);
     expect((await env(TOKENS.alice)("POST", "/v1/environment/identity-token", {})).status).toBe(401);
   });
@@ -449,10 +449,10 @@ describe("move", () => {
     const moved = await alice()<MoveResult>("POST", `/v1/environments/mover:move`, { provider: "b" });
     expect(moved.status).toBe(200);
     expect(moved.body).toMatchObject({ envId: src.envId, name: "mover", from: "a", to: "b" });
-    const created = spies.b.calls.filter((c) => c.verb === "create").at(-1)!.request as { envId: string; hangar: { restore?: boolean; token: string } };
-    expect([created.envId, created.hangar.restore]).toEqual([src.envId, true]);
+    const created = spies.b.calls.filter((c) => c.verb === "create").at(-1)!.request as { envId: string; islet: { restore?: boolean; token: string } };
+    expect([created.envId, created.islet.restore]).toEqual([src.envId, true]);
     // The target restores the snapshot it was given, with its new credential (the old one no longer works).
-    const restore = await fetch(`${t.url}/v1/environment/snapshot`, { headers: { authorization: `Bearer ${created.hangar.token}` } });
+    const restore = await fetch(`${t.url}/v1/environment/snapshot`, { headers: { authorization: `Bearer ${created.islet.token}` } });
     expect(restore.status).toBe(200);
     expect(await restore.text()).toBe("archive");
     expect((await fetch(`${t.url}/v1/environment/snapshot`, { headers: { authorization: `Bearer ${src.credential}` } })).status).toBe(401);
@@ -464,7 +464,7 @@ describe("move", () => {
     expect((await as(TOKENS.bob)("GET", `/v1/environments/${src.envId}`)).status).toBe(200);
     expect((await alice()<{ items: { port: number }[] }>("GET", `/v1/environments/${src.envId}/ports`)).body.items.map((p) => p.port)).toEqual([3000]);
     expect((await alice()<{ items: number[] }>("GET", `/v1/environments/${src.envId}/network-ports`)).body.items).toEqual([8080]);
-    expect((await alice()<Network>("GET", "/v1/networks/mv")).body.members).toEqual([expect.objectContaining({ envId: src.envId, provider: "b", host: "mover.mv.hangar" })]);
+    expect((await alice()<Network>("GET", "/v1/networks/mv")).body.members).toEqual([expect.objectContaining({ envId: src.envId, provider: "b", host: "mover.mv.islet" })]);
     expect(readAudit(t.dataDir).filter((e) => e.envId === src.envId && e.action === "move").map((e) => e.result)).toEqual(["forbidden", "ok", "conflict", "unsupported_field", "ok"]);
   });
 
@@ -482,7 +482,7 @@ describe("move", () => {
   });
 
   it("an org's environment goes onto a person's own provider only by an org admin", async () => {
-    // bob is a member of acme; he may move acme's environments between Hangar's providers, not onto his own.
+    // bob is a member of acme; he may move acme's environments between Islet's providers, not onto his own.
     // (A user-defined provider needs a cluster: resolve stands one in.)
     const providers = t.broker.providers;
     const resolve = providers.resolve.bind(providers);

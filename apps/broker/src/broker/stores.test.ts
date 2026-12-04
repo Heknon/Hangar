@@ -55,7 +55,7 @@ async function setup(options: { cloud?: boolean; limit?: number; allowPrivate?: 
     ...memory,
     async create(request) {
       const out = await memory.create(request);
-      if (request.hangar) tokens.set(out.envId, request.hangar.token);
+      if (request.islet) tokens.set(out.envId, request.islet.token);
       return out;
     },
   });
@@ -111,7 +111,7 @@ async function setup(options: { cloud?: boolean; limit?: number; allowPrivate?: 
   return { ...broker, dataDir, alice, bob, carol, upload, uploadRaw, restore, hosted };
 }
 
-const bucketInput = (extra: Record<string, unknown> = {}) => ({ name: "mine", endpoint, bucket: "alice-snaps", prefix: "hangar/", accessKeyId: KEY, secretAccessKey: SECRET, ...extra });
+const bucketInput = (extra: Record<string, unknown> = {}) => ({ name: "mine", endpoint, bucket: "alice-snaps", prefix: "islet/", accessKeyId: KEY, secretAccessKey: SECRET, ...extra });
 /** Reads an object straight from MinIO, past the broker. */
 const object = (bucket: string, key: string) => s3Store({ endpoint, region: "us-east-1", bucket, prefix: "", forcePathStyle: true, credentials: () => ({ accessKeyId: KEY, secretAccessKey: SECRET }) }).get(key);
 
@@ -179,7 +179,7 @@ describe.skipIf(!dockerOk)("buckets of your own, on a real S3-compatible server"
     expect(created.status).toBe(201);
     expect(created.body.ref).toMatch(/^bucket:st-[A-Za-z0-9]{12}$/);
     expect(created.body.ref).toBe(`bucket:${created.body.id}`);
-    expect(created.body).toMatchObject({ name: "mine", owner: "alice", bucket: "alice-snaps", prefix: "hangar/", snapshots: 0 });
+    expect(created.body).toMatchObject({ name: "mine", owner: "alice", bucket: "alice-snaps", prefix: "islet/", snapshots: 0 });
     expect(JSON.stringify(created.body)).not.toContain(SECRET);
     const raw = await t.broker.store.db.query<{ credentials: string }>("select credentials from snapshot_stores");
     expect(raw.rows[0]!.credentials).not.toContain(SECRET);
@@ -191,7 +191,7 @@ describe.skipIf(!dockerOk)("buckets of your own, on a real S3-compatible server"
     expect(snapshot.store).toBe(created.body.ref);
     const row = (await t.broker.store.getSnapshot(snapshot.id))!;
     // In the bucket, under its prefix; not in the broker's own store.
-    expect((await object("alice-snaps", `hangar/${row.key}`))?.toString()).toBe("state of app");
+    expect((await object("alice-snaps", `islet/${row.key}`))?.toString()).toBe("state of app");
     expect(await (await t.broker.stores.open(undefined))!.get(row.key)).toBeUndefined();
 
     // Bob has no bucket: his go to the broker's store, as before.
@@ -212,7 +212,7 @@ describe.skipIf(!dockerOk)("buckets of your own, on a real S3-compatible server"
     // A bucket that still holds snapshots stays; deleting the snapshot deletes its object.
     expect((await t.alice("DELETE", "/v1/stores/mine")).body.error?.code).toBe("conflict");
     expect((await t.alice("DELETE", `/v1/snapshots/${snapshot.id}`)).status).toBe(200);
-    expect(await object("alice-snaps", `hangar/${row.key}`)).toBeUndefined();
+    expect(await object("alice-snaps", `islet/${row.key}`)).toBeUndefined();
     expect((await t.bob("DELETE", "/v1/stores/mine")).status).toBe(404);
     expect((await t.alice("DELETE", "/v1/stores/mine")).status).toBe(200);
     expect((await t.upload(env.envId, "after")).store).toBe("filesystem");
@@ -253,7 +253,7 @@ describe.skipIf(!dockerOk)("buckets of your own, on a real S3-compatible server"
     expect(answer.status).toBe(409);
     expect(((await answer.json()) as { error: { message: string } }).error.message).toBe("the snapshot's bucket was removed while the snapshot was being stored; it was not kept");
     expect(await t.broker.store.listSnapshots(env.envId)).toEqual([]);
-    expect(await object("alice-snaps", `hangar/${key}`)).toBeUndefined();
+    expect(await object("alice-snaps", `islet/${key}`)).toBeUndefined();
     // A bucket added again under that name holds nothing of the old one's.
     expect((await t.alice<StoreView>("POST", "/v1/stores", bucketInput())).body.snapshots).toBe(0);
   }, MINIO_MS);
@@ -309,7 +309,7 @@ describe.skipIf(!dockerOk)("buckets of your own, on a real S3-compatible server"
     expect(await t.broker.snapshots.prune()).toEqual(["snap-aliceold2xxxxxx"]);
     const autoRow = (await t.broker.store.getSnapshot(auto.id))!;
     expect((await t.alice("DELETE", `/v1/snapshots/${auto.id}`)).status).toBe(200);
-    expect(await object("alice-snaps", `hangar/${autoRow.key}`)).toBeUndefined();
+    expect(await object("alice-snaps", `islet/${autoRow.key}`)).toBeUndefined();
 
     // Forgetting is for a snapshot its bucket failed: this one's works.
     expect((await t.alice("DELETE", `/v1/snapshots/${named.id}?forget=true`)).body.error).toMatchObject({ code: "conflict", message: expect.stringContaining("has not failed to delete it") });
@@ -321,7 +321,7 @@ describe.skipIf(!dockerOk)("buckets of your own, on a real S3-compatible server"
     expect(forgot.status).toBe(200);
     expect(forgot.body.message).toBe(`forgot snapshot ${named.id}; its archive may remain in Bucket mine, at ${namedRow.key}`);
     expect(await t.broker.store.getSnapshot(named.id)).toBeUndefined();
-    expect((await object("alice-snaps", `hangar/${namedRow.key}`))?.toString()).toBe("keep me");
+    expect((await object("alice-snaps", `islet/${namedRow.key}`))?.toString()).toBe("keep me");
   }, MINIO_MS);
 
   it("a bucket holding snapshots keeps where it is; a change racing an upload refuses the upload and takes its archive back (review 6a N2)", async () => {
@@ -486,7 +486,7 @@ describe("the hosted store and its quota", () => {
     const env = (await t.alice<Environment>("POST", "/v1/environments", { name: "app" })).body;
     const hosted = await t.upload(env.envId, "x".repeat(60));
     const refused = await t.alice("DELETE", `/v1/snapshots/${hosted.id}?forget=true`);
-    expect([refused.status, refused.body.error?.message]).toEqual([409, `snapshot ${hosted.id} is in the hosted store, which Hangar deletes from itself: delete it instead`]);
+    expect([refused.status, refused.body.error?.message]).toEqual([409, `snapshot ${hosted.id} is in the hosted store, which Islet deletes from itself: delete it instead`]);
     const quota = async () => (await t.alice<StorageUsage>("GET", "/v1/storage")).body.quotas.find((q) => q.owner === "alice")!.usedBytes;
     expect(await quota()).toBe(60);
     // One in a bucket that is no longer set up: its owner may forget it; someone they shared it with as an admin, or an
@@ -513,7 +513,7 @@ describe("the hosted store and its quota", () => {
     expect((await t.upload(env.envId, "self-hosted")).store).toBe("filesystem");
     const usage = (await t.alice<StorageUsage>("GET", "/v1/storage")).body;
     expect(usage.quotas).toEqual([]);
-    expect(usage.defaultStore).toBe("This Hangar's store");
+    expect(usage.defaultStore).toBe("This Islet's store");
   });
 });
 
@@ -567,7 +567,7 @@ describe("storage usage", () => {
       ["none", 0, 0],
     ]);
     expect(usage.items.find((i) => i.name === "gone")!.state).toBe("deleted");
-    expect(usage.items.find((i) => i.name === "big")).toMatchObject({ owner: "alice", stores: ["This Hangar's store"], diskSnapshots: 0, lastSnapshotAt: expect.any(String) });
+    expect(usage.items.find((i) => i.name === "big")).toMatchObject({ owner: "alice", stores: ["This Islet's store"], diskSnapshots: 0, lastSnapshotAt: expect.any(String) });
     expect(usage.totalBytes).toBe(555);
     expect(none.envId).toBeDefined();
     const sorted = async (sort: string) => (await t.alice<StorageUsage>("GET", `/v1/storage?sort=${sort}`)).body.items.map((i) => i.name);

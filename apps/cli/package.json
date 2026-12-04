@@ -7,7 +7,7 @@
     ".": "./src/index.ts"
   },
   "bin": {
-    "hangar": "./src/bin.ts"
+    "islet": "./src/bin.ts"
   },
   "scripts": {
     "build": "bun src/build.ts"

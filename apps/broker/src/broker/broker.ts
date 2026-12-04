@@ -183,7 +183,7 @@ const GONE_RETRY_MS = 60_000;
 type GoneCheck = { state: Status["state"] } | { error: unknown };
 
 /**
- * What a provider is asked to start: the runtimes requested, and the control runtime (`hangar shell`, `run`,
+ * What a provider is asked to start: the runtimes requested, and the control runtime (`islet shell`, `run`,
  * `ssh`), which every environment has. The environment's own record keeps what was requested.
  */
 /**
@@ -194,12 +194,12 @@ type GoneCheck = { state: Status["state"] } | { error: unknown };
 const noControl = (ref: string) =>
   new IsletError(
     "not_found",
-    `${ref} has no control runtime, which hangar shell, run and ssh need: it was created before Hangar had one, or with an older bundle. To add one, recreate it: hangar pause ${ref} --level archive, then hangar resume ${ref} (it keeps its snapshot's files), or create a new environment`,
+    `${ref} has no control runtime, which islet shell, run and ssh need: it was created before Islet had one, or with an older bundle. To add one, recreate it: islet pause ${ref} --level archive, then islet resume ${ref} (it keeps its snapshot's files), or create a new environment`,
   );
 
 
 /**
- * The spec a provider is given: forwardPorts is Hangar's (previews through the gateway, the same on every
+ * The spec a provider is given: forwardPorts is Islet's (previews through the gateway, the same on every
  * provider), so no provider publishes those ports on a host of its own.
  */
 function forProvider<S extends object>(spec: S): S {
@@ -481,10 +481,10 @@ const ARCHIVE_WAIT_MS = 3 * 60_000;
 /** How soon the reaper looks again at a pause step that is due while the environment is still pausing. */
 const ESCALATION_RETRY_MS = 60_000;
 /** A spec with any credential taken out of its repo URL (rows stored before such URLs were refused). */
-function withoutRepoCredentials<S extends { customizations: { hangar: { repo?: { url: string } | undefined } } }>(spec: S): S {
-  const repo = spec.customizations.hangar.repo;
+function withoutRepoCredentials<S extends { customizations: { islet: { repo?: { url: string } | undefined } } }>(spec: S): S {
+  const repo = spec.customizations.islet.repo;
   if (!repo || withoutUserinfo(repo.url) === repo.url) return spec;
-  return { ...spec, customizations: { ...spec.customizations, hangar: { ...spec.customizations.hangar, repo: { ...repo, url: withoutUserinfo(repo.url) } } } };
+  return { ...spec, customizations: { ...spec.customizations, islet: { ...spec.customizations.islet, repo: { ...repo, url: withoutUserinfo(repo.url) } } } };
 }
 
 /** How long the lifecycle lease lasts unless its holder renews it (every third of it, while it works). */
@@ -504,7 +504,7 @@ const LEASE_WAIT_MS = 3000;
 /** How long an archive keeps trying a delete its provider keeps failing before it keeps the disk instead. */
 const ARCHIVE_DELETE_GIVE_UP_MS = 15 * 60_000;
 
-/** The Hangar API as a service: HTTP handlers, the CLI and MCP tools all call these methods. */
+/** The Islet API as a service: HTTP handlers, the CLI and MCP tools all call these methods. */
 /** Why a pair is relayed, for a network's members who are not its admins: the runtime's words name private addresses. */
 const GENERIC_PATH_REASON = "the direct connection did not work, so the relay carries it; the network's admins see why";
 
@@ -944,7 +944,7 @@ export class Broker {
     const oidc = this.accounts.cliOidc;
     const password = this.accounts.passwordLogin;
     return {
-      name: "hangar",
+      name: "islet",
       instanceName: this.config.instanceName,
       protocols: [PROTOCOL],
       apiBase: `${this.config.publicUrl.replace(/\/$/, "")}/v1`,
@@ -1031,7 +1031,7 @@ export class Broker {
       // What the provider cannot meet is refused here too, the same way for every provider, before it is asked.
       const unmet = unmetFields(spec, await this.providers.capabilities(provider.client), provider.name, this.#unmetOptions);
       if (unmet[0]) throw new IsletError("unsupported_field", unmet[0].reason, { path: unmet[0].field });
-      // forwardPorts are Hangar's to meet (previews), so Hangar says what it cannot preview.
+      // forwardPorts are Islet's to meet (previews), so Islet says what it cannot preview.
       checkForwardPorts(spec.forwardPorts);
 
       const row = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: request.labels, template: template?.name, requestId, owner, ...(restoreFrom ? { restoreFrom } : {}) });
@@ -1048,11 +1048,11 @@ export class Broker {
   ) {
     if (request.repo) refuseRepoCredentials(request.repo.url);
     const repoSpec = request.spec ?? (request.repo && request.useRepoConfig !== false ? await this.#readRepo(user.id, request.repo) : undefined);
-    const layers = await this.templates.layers(user, request.template ?? repoSpec?.customizations?.hangar?.template);
+    const layers = await this.templates.layers(user, request.template ?? repoSpec?.customizations?.islet?.template);
     const { defaults, template } = layers;
     const requestLayer: Spec = {
       customizations: {
-        hangar: {
+        islet: {
           ...(request.repo ? { repo: { url: request.repo.url, ...(request.repo.ref ? { ref: request.repo.ref } : {}) } } : {}),
           ...(request.runtimes?.length ? { runtimes: request.runtimes.map((r) => runtimeRef(parseRuntimeRef(r))) } : {}),
         },
@@ -1061,7 +1061,7 @@ export class Broker {
     const overrides = await this.store.getOverrides(user.id);
     const resolved = withSpanSync("resolve spec", {}, () => resolveSpec({ defaults, template, repo: repoSpec, user: overrides, request: requestLayer }));
     // Whichever layer named the repo (a template, the user's overrides, a spec given whole), not only the request.
-    const resolvedRepo = resolved.spec.customizations?.hangar?.repo?.url;
+    const resolvedRepo = resolved.spec.customizations?.islet?.repo?.url;
     if (resolvedRepo) refuseRepoCredentials(resolvedRepo);
     const runtimes = this.#runtimes(resolved.spec);
     const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes }));
@@ -1099,7 +1099,7 @@ export class Broker {
             } catch (cause) {
               // The provider's own error text is the operator's business (hosts, credentials): logged, not returned.
               this.logger.warn("Spec check could not ask a provider for its capabilities", { error: cause });
-              return { ...base, ok: false, unsupported: [], error: "Hangar could not reach this provider to ask what it can run. Try again shortly, or pick another provider." };
+              return { ...base, ok: false, unsupported: [], error: "Islet could not reach this provider to ask what it can run. Try again shortly, or pick another provider." };
             }
             const unsupported = unmetFields(spec!, capabilities, target.name, this.#unmetOptions);
             // Its price, from the first pricing source that answers: New Environment shows it per provider.
@@ -1116,7 +1116,7 @@ export class Broker {
           }),
         )
       : [];
-    const region = spec?.customizations.hangar.region;
+    const region = spec?.customizations.islet.region;
     const notes = region && !isPortableRegion(region) ? [{ severity: "warning" as const, text: `${region} is not a portable region (eu, us, asia, or narrowed like eu-de), so only providers that know that location run this spec.` }] : [];
     return { ok: !error, ...(error ? { error } : {}), ...(spec ? { resolved: spec, specHash: specHash(spec) } : {}), notes, providers };
   }
@@ -1205,7 +1205,7 @@ export class Broker {
     const access = this.#envAccess();
     // Starting from a snapshot: its restore step waits for the credential and the snapshot recorded below, which
     // can only be once the provider has said its envId, rather than start empty if it asks first.
-    if (access && (input.restore || input.restoreFrom)) access.hangar = { ...access.hangar, restore: true };
+    if (access && (input.restore || input.restoreFrom)) access.islet = { ...access.islet, restore: true };
     // Create-to-ready counts from before the provider's create, which can take most of it.
     const since = new Date(this.#now()).toISOString();
     const created = await provider.client.call("create", {
@@ -1218,17 +1218,17 @@ export class Broker {
       secrets,
       assertion: this.#assertion(),
       ...(git ? { git } : {}),
-      ...(access ? { hangar: access.hangar } : {}),
+      ...(access ? { islet: access.islet } : {}),
       ...this.#telemetry(),
       context: this.#context(input.name),
       ...(input.source ? { source: input.source } : {}),
     });
     if (!PROVIDER_ENV_ID.test(created.envId)) {
       await provider.client.call("delete", { envId: created.envId }).catch(() => undefined);
-      throw new IsletError("internal", `provider ${provider.name} returned an envId that does not start with env-, which Hangar refuses: ids and names must never look alike`);
+      throw new IsletError("internal", `provider ${provider.name} returned an envId that does not start with env-, which Islet refuses: ids and names must never look alike`);
     }
     const at = new Date(this.#now()).toISOString();
-    const lifecycle = spec.customizations.hangar.lifecycle;
+    const lifecycle = spec.customizations.islet.lifecycle;
     const insert = (name: string) => this.store.insertEnv({
       envId: created.envId,
       name,
@@ -1631,7 +1631,7 @@ export class Broker {
       secrets,
       assertion: this.#assertion(),
       ...(git ? { git } : {}),
-      ...(access ? { hangar: access.hangar } : {}),
+      ...(access ? { islet: access.islet } : {}),
       ...this.#telemetry(),
       context: this.#context(row.name),
     });
@@ -1666,7 +1666,7 @@ export class Broker {
   #rowLevels(row: EnvRow, offered: PauseDescriptor[]): PauseDescriptor[] {
     // What each costs an hour for this environment's spec (next.md section 5), carried into the pause record.
     const levels = this.costs.levelsWithCost(row.cost, offered);
-    if (row.spec.customizations.hangar.lifecycle?.persistent !== false) return levels;
+    if (row.spec.customizations.islet.lifecycle?.persistent !== false) return levels;
     const wiped = { severity: "warning" as const, text: "This environment's disk is wiped when it pauses (lifecycle.persistent: false)." };
     return levels.map((level) => (level.survives === "disk" ? { ...level, notes: [...level.notes, wiped] } : level));
   }
@@ -1820,7 +1820,7 @@ export class Broker {
 
   /** When the `lifecycle.pause` step after `step` is due, from when this one began. */
   #nextStepAt(row: EnvRow, step: number, since: string): string | undefined {
-    const after = row.spec.customizations.hangar.lifecycle?.pause?.[step + 1]?.after;
+    const after = row.spec.customizations.islet.lifecycle?.pause?.[step + 1]?.after;
     return after ? new Date(Date.parse(since) + parseDuration(after)).toISOString() : undefined;
   }
 
@@ -1860,7 +1860,7 @@ export class Broker {
     const nowIso = new Date(this.#now()).toISOString();
     const deletingSince = record.archive.deletingSince ?? nowIso;
     await this.store.setPause(row.envId, { ...record, archive: { ...record.archive, snapshot: snapshotId, deleting: true, deletingSince } }, nowIso);
-    const shared = row.spec.customizations.hangar.volume?.scope;
+    const shared = row.spec.customizations.islet.volume?.scope;
     try {
       await provider.call("delete", { envId: row.envId, ...(shared && shared !== "environment" ? { keepDisk: true } : {}) }).catch((error: unknown) => {
         if (!(error instanceof IsletError && error.code === "not_found")) throw error;
@@ -1911,7 +1911,7 @@ export class Broker {
             return;
           }
           const step = (row.pause?.step ?? 0) + 1;
-          const next = row.spec.customizations.hangar.lifecycle?.pause?.[step];
+          const next = row.spec.customizations.islet.lifecycle?.pause?.[step];
           // Nothing more to do: no later step, or the user resumed it.
           if (!next || row.desiredState !== "paused") {
             await this.store.setPause(row.envId, row.pause, undefined);
@@ -1988,14 +1988,14 @@ export class Broker {
     return this.#verb(user, "connect", ref, async (row) => {
       const envId = row.envId;
       if (row.pause?.archived) throw new IsletError("conflict", `environment ${envId} is archived; resume it first`);
-      if (runtime === CONTROL_RUNTIME && row.desiredState === "paused") throw new IsletError("conflict", `${ref} is paused; resume it first: hangar resume ${ref}`);
+      if (runtime === CONTROL_RUNTIME && row.desiredState === "paused") throw new IsletError("conflict", `${ref} is paused; resume it first: islet resume ${ref}`);
       // Before the provider: an unusable gateway of the owner's says so whatever the environment's state.
       const gateway = await this.#gatewayFor(row);
       const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId });
       const expiresAt = new Date(this.#now() + TOKEN_TTL_MS);
       const out: Endpoint[] = [];
       const notes: string[] = [];
-      // Always-on runtimes (control) are Hangar's own: connect lists one only to a caller that names it (hangar shell).
+      // Always-on runtimes (control) are Islet's own: connect lists one only to a caller that names it (islet shell).
       const own = new Set([CONTROL_RUNTIME, ...this.runtimes.filter((r) => r.always).map((r) => r.name)]);
       for (const endpoint of endpoints) {
         if (runtime ? endpoint.runtime !== runtime : own.has(endpoint.runtime)) continue;
@@ -2003,7 +2003,7 @@ export class Broker {
           // An ssh address is used on the caller's machine: its proxyCommand is a local command, its jump a host
           // to log in through. Only the operator's providers, or a user's own provider for that user, choose those.
           if (row.providerScope === "user" && row.providerOwner !== user.id && (endpoint.proxyCommand || endpoint.jump)) {
-            notes.push(`the ssh address of ${ref} comes from its owner's own provider and needs a command run on this machine, so it is left out; hangar ssh goes through Hangar's gateway instead`);
+            notes.push(`the ssh address of ${ref} comes from its owner's own provider and needs a command run on this machine, so it is left out; islet ssh goes through Islet's gateway instead`);
             continue;
           }
           out.push(endpoint);
@@ -2028,7 +2028,7 @@ export class Broker {
    */
   async runAccess(user: Principal, ref: string): Promise<{ envId: string } & ControlAccess> {
     return this.#verb(user, "run", ref, async (row) => {
-      if (row.pause?.archived || row.desiredState === "paused") throw new IsletError("conflict", `${ref} is paused; resume it first: hangar resume ${ref}`);
+      if (row.pause?.archived || row.desiredState === "paused") throw new IsletError("conflict", `${ref} is paused; resume it first: islet resume ${ref}`);
       const access = await this.#controlAccess(row, user.id, "run");
       await this.store.touch([row.envId], new Date(this.#now()).toISOString());
       return { envId: row.envId, ...access };
@@ -2040,7 +2040,7 @@ export class Broker {
    * open a tcp channel to that port only. The port must be exposed; the caller may connect to the environment.
    */
   async #previewAccess(user: Principal, ref: string, row: EnvRow, port: number): Promise<ConnectResponse> {
-    if (row.pause?.archived || row.desiredState === "paused") throw new IsletError("conflict", `${ref} is paused; resume it first: hangar resume ${ref}`);
+    if (row.pause?.archived || row.desiredState === "paused") throw new IsletError("conflict", `${ref} is paused; resume it first: islet resume ${ref}`);
     if (!(await this.ports.get(row.envId, port))) throw notExposed(ref, port);
     const runtime = `p${port}`;
     // Through the gateway that serves the environment: a registered one, for its owner's providers.
@@ -2077,7 +2077,7 @@ export class Broker {
    */
   async #linksServed(row: EnvRow): Promise<void> {
     if (await this.#registeredGateway(row)) {
-      throw new IsletError("unsupported_field", "share links go through Hangar's own gateway, and this environment is served by your own gateway; open its previews signed in instead", { path: "visibility" });
+      throw new IsletError("unsupported_field", "share links go through Islet's own gateway, and this environment is served by your own gateway; open its previews signed in instead", { path: "visibility" });
     }
   }
 
@@ -2308,7 +2308,7 @@ export class Broker {
 
   /**
    * Refuses `name` for `envId` where another member of one of its networks (or of `networks`, joining) has it: both
-   * would be `<name>.<network>.hangar` to their peers, and the hosts file would give one of them.
+   * would be `<name>.<network>.islet` to their peers, and the hosts file would give one of them.
    */
   async #namedInNetworks(envId: string, name: string, networks?: NetworkRow[]): Promise<void> {
     for (const network of networks ?? (await this.networks.of(envId))) {
@@ -2317,7 +2317,7 @@ export class Broker {
         const other = await this.store.getEnv(member.envId);
         if (!other || other.state === "deleted" || other.name !== name) continue;
         const whose = other.owner === network.owner ? other.name : `${orgSlugOf(other.owner) ?? other.owner}/${other.name}`;
-        throw new IsletError("conflict", `network ${network.name} already has a member named ${name} (${whose}), and both would be ${peerHost(name, network.name)} to their peers; rename one of them first (hangar rename)`, { path: "env", retryable: false });
+        throw new IsletError("conflict", `network ${network.name} already has a member named ${name} (${whose}), and both would be ${peerHost(name, network.name)} to their peers; rename one of them first (islet rename)`, { path: "env", retryable: false });
       }
     }
   }
@@ -2334,7 +2334,7 @@ export class Broker {
     const networks = await this.networks.of(row.envId);
     if (ref === undefined) {
       if (networks.length === 1) return networks[0]!;
-      if (!networks.length) throw new IsletError("conflict", `${row.name} is in no network; add it to one first: hangar network add <network> ${row.name}`, { retryable: false });
+      if (!networks.length) throw new IsletError("conflict", `${row.name} is in no network; add it to one first: islet network add <network> ${row.name}`, { retryable: false });
       throw new IsletError("invalid_spec", `${row.name} is in networks ${networks.map((n) => n.name).join(", ")}: say which one the port is for (--network)`, { path: "network" });
     }
     addEnvironmentNames([ref]);
@@ -2687,7 +2687,7 @@ export class Broker {
       .map(([name, secret]) => ({ name, from: secret.from.split(":")[0]! }));
   }
 
-  /** Storage volumes this user may name in `customizations.hangar.storage`. */
+  /** Storage volumes this user may name in `customizations.islet.storage`. */
   storageVolumes(user: Principal): { name: string; scope: string; access: string; size?: string }[] {
     return Object.entries(this.policy.storage)
       .filter(([, v]) => v.allow.includes("*") || v.allow.includes(user.id))
@@ -2712,7 +2712,7 @@ export class Broker {
       const overrides = await this.store.getOverrides(user.id);
       const source = parsed;
       const resolved = withSpanSync("resolve spec", {}, () => resolveSpec({ defaults: this.templates.operatorDefaults, template: { name: "(this template)", spec: source }, user: overrides }));
-      delete resolved.spec.customizations.hangar.template;
+      delete resolved.spec.customizations.islet.template;
       const spec = withSpanSync("check policy", {}, () => checkPolicy(resolved.spec, this.policy, { user: user.id, runtimes: this.#runtimes(resolved.spec) }));
       out = { ok: true, resolved: spec, specHash: specHash(spec), unsupported: [], ...this.#previewExtras(spec) };
     } catch (error) {
@@ -2735,22 +2735,22 @@ export class Broker {
 
   /** What the builder shows next to the spec: the instructions as agents will read them, and the operator's package defaults. */
   #previewExtras(spec: ResolvedSpec): Pick<SpecPreviewResponse, "instructions" | "artifactory"> {
-    const hangar = spec.customizations.hangar;
-    const artifactory = hangar.operator?.artifactory;
+    const islet = spec.customizations.islet;
+    const artifactory = islet.operator?.artifactory;
     const describe = (value: { default: string | Record<string, string> } | undefined) =>
       !value ? "not configured" : typeof value.default === "string" ? value.default : Object.entries(value.default).map(([release, repo]) => `${repo} (${release})`).join(", ") || "chosen by the image's release";
     const placeholders: Record<string, string> = {
       "artifactory.url": artifactory?.url ?? "not configured",
-      "network.profile": hangar.network ?? "the default",
+      "network.profile": islet.network ?? "the default",
       forges: this.forges.allowedHosts({ spec }).join(", ") || "none connected",
       osPackages:
-        hangar.operator?.osPackages === "allow"
+        islet.operator?.osPackages === "allow"
           ? "allowed with `sudo apt-get install` / `sudo dnf install` when the environment starts as root and the image has sudo; otherwise not available here, so OS packages must come with the image or the template"
           : "not allowed by policy here, so OS packages must come with the image or the template (ask your operator)",
       workspace: spec.workspaceFolder ?? "/workspace",
     };
     for (const ecosystem of ["pypi", "npm", "docker", "apt", "rpm", "maven", "go"] as const) placeholders[`artifactory.${ecosystem}.default`] = describe(artifactory?.ecosystems[ecosystem]);
-    const text = typeof hangar.instructions === "string" ? hangar.instructions : undefined;
+    const text = typeof islet.instructions === "string" ? islet.instructions : undefined;
     const policyArtifactory = this.policy.artifactory;
     return {
       ...(text ? { instructions: { text: `${INSTRUCTIONS_TITLE}\n\n${fillPlaceholders(text, placeholders)}`, ...(operatorInstructions(this.policy) ? { operator: operatorInstructions(this.policy)! } : {}), placeholders } } : {}),
@@ -3109,7 +3109,7 @@ export class Broker {
       return { kind: "org", subject: slug };
     }
     if (!options.existing && !(await this.store.getUser(subject))) {
-      throw new IsletError("not_found", `nobody called ${subject} has signed in to this Hangar yet; they need to sign in once before you can share with them`, { path: "with" });
+      throw new IsletError("not_found", `nobody called ${subject} has signed in to this Islet yet; they need to sign in once before you can share with them`, { path: "with" });
     }
     if (!options.existing && sameOrg) {
       const theirs = await this.orgs.memberships(subject);
@@ -3332,8 +3332,8 @@ export class Broker {
   /** A snapshot of `row` by id or name, or not_found naming the environment. */
   async #snapshotOf(row: EnvRow, ref: string): Promise<SnapshotRow> {
     const found = await this.store.findSnapshot(row.envId, ref);
-    if (!found) throw new IsletError("not_found", `${row.name} has no snapshot ${ref}; hangar snapshot list ${row.name} shows its snapshots`, { path: "snapshot" });
-    if (found.failed) throw new IsletError("conflict", `snapshot ${ref} of ${row.name} failed (${found.failed}), so there is nothing to restore or fork from; delete it: hangar snapshot delete ${row.name} ${ref}`, { path: "snapshot" });
+    if (!found) throw new IsletError("not_found", `${row.name} has no snapshot ${ref}; islet snapshot list ${row.name} shows its snapshots`, { path: "snapshot" });
+    if (found.failed) throw new IsletError("conflict", `snapshot ${ref} of ${row.name} failed (${found.failed}), so there is nothing to restore or fork from; delete it: islet snapshot delete ${row.name} ${ref}`, { path: "snapshot" });
     return found;
   }
 
@@ -3348,12 +3348,12 @@ export class Broker {
     addPersonal([request.name]);
     return this.#verb(user, "snapshot.save", ref, (found) => this.#leased(found.envId, async (row) => {
       const existing = (await this.snapshots.list(row.envId)).find((s) => s.name === request.name);
-      if (existing) throw new IsletError("conflict", `${row.name} already has a snapshot named ${request.name}; pick another name, or delete it first: hangar snapshot delete ${row.name} ${request.name}`, { path: "name" });
+      if (existing) throw new IsletError("conflict", `${row.name} already has a snapshot named ${request.name}; pick another name, or delete it first: islet snapshot delete ${row.name} ${request.name}`, { path: "name" });
       const quota = this.policy.snapshots.named;
       // A named snapshot is the environment's owner's (a person's, or an org's), whoever saves it: it counts toward
       // the owner's quota, and goes with the environment unless kept, as its other snapshots do.
       const whose = row.owner === user.id ? "you have" : `${orgSlugOf(row.owner) ? `org ${orgSlugOf(row.owner)}` : "its owner"} has`;
-      const full = (count: number) => new IsletError("quota_exceeded", `${whose} ${count} named snapshots, the most policy allows (snapshots.named.max); delete one first: hangar snapshot list ${row.name}`);
+      const full = (count: number) => new IsletError("quota_exceeded", `${whose} ${count} named snapshots, the most policy allows (snapshots.named.max); delete one first: islet snapshot list ${row.name}`);
       // Checked before anything is taken, and again, under a lock on the owner, as the name is given.
       const used = await this.store.namedSnapshotUsage(row.owner);
       if (used.count >= quota.max) throw full(used.count);
@@ -3383,7 +3383,7 @@ export class Broker {
       const after = await this.store.namedSnapshotUsage(row.owner);
       if (saved.kind !== "disk" && after.bytes > parseSize(quota.maxBytes)) {
         await this.snapshots.remove(saved).catch(() => undefined);
-        throw new IsletError("quota_exceeded", `named snapshots would take ${formatBytes(after.bytes)}, over the ${quota.maxBytes} policy allows (snapshots.named.maxBytes); free ${formatBytes(after.bytes - parseSize(quota.maxBytes))} by deleting one: hangar snapshot list ${row.name}`);
+        throw new IsletError("quota_exceeded", `named snapshots would take ${formatBytes(after.bytes)}, over the ${quota.maxBytes} policy allows (snapshots.named.maxBytes); free ${formatBytes(after.bytes - parseSize(quota.maxBytes))} by deleting one: islet snapshot list ${row.name}`);
       }
       const view = snapshotView(saved);
       await this.#event(row, "env.snapshot", { snapshot: { id: view.id, name: view.name, kind: view.kind, ...(view.pending ? { pending: true } : {}) } });
@@ -3402,18 +3402,18 @@ export class Broker {
     }
     // Paused (or archived): what it had when it paused is its newest snapshot.
     const newest = (await this.snapshots.list(row.envId)).find((s) => (s.kind ?? "light") === "light");
-    if (!newest) throw new IsletError("conflict", `${row.name} is ${row.state} and has no snapshot to keep under a name; resume it first: hangar resume ${row.name}`);
+    if (!newest) throw new IsletError("conflict", `${row.name} is ${row.state} and has no snapshot to keep under a name; resume it first: islet resume ${row.name}`);
     return this.snapshots.copyAs(newest, name, namedMax);
   }
 
   async #saveDisk(row: EnvRow, name: string, namedMax: number): Promise<SnapshotRow> {
-    if (row.pause?.archived) throw new IsletError("conflict", `${row.name} is archived and has no disk; a light snapshot keeps what it has: hangar snapshot save ${row.name} ${name}`, { path: "kind" });
+    if (row.pause?.archived) throw new IsletError("conflict", `${row.name} is archived and has no disk; a light snapshot keeps what it has: islet snapshot save ${row.name} ${name}`, { path: "kind" });
     const client = await this.providers.forEnv(row);
     const capabilities = await this.providers.capabilities(client);
     const check = capabilities.snapshots?.disk ? (await this.#probeFor(row, client))?.results["snapshots.disk"] : undefined;
     if (!check?.available) {
       const why = !capabilities.snapshots?.disk ? "its provider does not take disk snapshots" : (check?.reason ?? "its provider's probe did not find disk snapshots available");
-      throw new IsletError("unsupported", `${row.name} cannot take a disk snapshot: ${why}. A light snapshot keeps the workspace and agent history: hangar snapshot save ${row.name} ${name}`, { path: "kind" });
+      throw new IsletError("unsupported", `${row.name} cannot take a disk snapshot: ${why}. A light snapshot keeps the workspace and agent history: islet snapshot save ${row.name} ${name}`, { path: "kind" });
     }
     const id = newSnapshotId();
     let taken;
@@ -3422,7 +3422,7 @@ export class Broker {
     } catch (error) {
       if (!(error instanceof IsletError && error.code === "unsupported")) throw error;
       await this.#drifted(row, client, "snapshots.disk", error);
-      throw new IsletError("unsupported", `${row.name} cannot take a disk snapshot after all: ${error.message}. A light snapshot keeps the workspace and agent history: hangar snapshot save ${row.name} ${name}`, { path: "kind" });
+      throw new IsletError("unsupported", `${row.name} cannot take a disk snapshot after all: ${error.message}. A light snapshot keeps the workspace and agent history: islet snapshot save ${row.name} ${name}`, { path: "kind" });
     }
     const record = { id, envId: row.envId, owner: row.owner, size: taken.size ?? 0, reason: "manual", createdAt: new Date(this.#now()).toISOString(), name, handle: taken.handle, ...(taken.state === "pending" ? { pending: true } : {}) };
     try {
@@ -3446,7 +3446,7 @@ export class Broker {
       const snapshot = await this.#snapshotOf(row, request.snapshot);
       const client = await this.providers.forEnv(row);
       if (snapshot.kind === "disk") {
-        if (row.pause?.archived) throw new IsletError("conflict", `${row.name} is archived and has no disk to restore onto; fork from the snapshot instead: hangar fork ${row.name} <new-name> --from ${request.snapshot}`);
+        if (row.pause?.archived) throw new IsletError("conflict", `${row.name} is archived and has no disk to restore onto; fork from the snapshot instead: islet fork ${row.name} <new-name> --from ${request.snapshot}`);
         await client.call("pause", { envId: row.envId });
         let restored = false;
         try {
@@ -3468,7 +3468,7 @@ export class Broker {
         } catch (error) {
           await this.#keepArchived(row, client, snapshot.id, error);
           const failed = IsletError.wrap(error);
-          throw new IsletError(failed.code, `${failed.message}; ${row.name} is kept, paused at archive on the snapshot it was restoring: hangar resume ${row.name} brings it back, or restore again`, { retryable: true });
+          throw new IsletError(failed.code, `${failed.message}; ${row.name} is kept, paused at archive on the snapshot it was restoring: islet resume ${row.name} brings it back, or restore again`, { retryable: true });
         }
       }
       const now = (await this.store.getEnv(row.envId))!;
@@ -3512,7 +3512,7 @@ export class Broker {
       }
     }
     await this.store.setState(row.envId, state);
-    return new IsletError(failed.code, `${failed.message}; ${row.name} is stopped on ${disk}: hangar resume ${row.name} starts it`, { retryable: failed.retryable });
+    return new IsletError(failed.code, `${failed.message}; ${row.name} is stopped on ${disk}: islet resume ${row.name} starts it`, { retryable: failed.retryable });
   }
 
   /** The environment comes back under its own envId on a fresh disk that restores `snapshot`, as an archive's resume does. */
@@ -3533,7 +3533,7 @@ export class Broker {
       secrets,
       assertion: this.#assertion(),
       ...(git ? { git } : {}),
-      ...(access ? { hangar: access.hangar } : {}),
+      ...(access ? { islet: access.islet } : {}),
       ...this.#telemetry(),
       context: this.#context(row.name),
     });
@@ -3690,7 +3690,7 @@ export class Broker {
 
   /**
    * Whether an environment owned by `owner` may be placed on `target`: org data stays in its org, so an org's
-   * environment goes onto a person's own provider (their infrastructure, not Hangar's or the org's) only by an
+   * environment goes onto a person's own provider (their infrastructure, not Islet's or the org's) only by an
    * admin of that org, as moving it out of the org is.
    */
   async #placeable(user: Principal, owner: string, target: Awaited<ReturnType<Providers["resolve"]>>, what: string): Promise<void> {
@@ -3698,13 +3698,13 @@ export class Broker {
     if (!slug || target.scope !== "user" || target.owner === owner) return;
     const role = user.admin ? "owner" : (await this.orgs.memberships(user.id)).get(slug);
     if (role === "admin" || role === "owner") return;
-    throw new IsletError("forbidden", `${what} is org ${slug}'s, and org data stays in ${slug}: putting it on your own provider ${target.name} needs ${slug}'s admin role; use one of Hangar's providers, or ask an admin of ${slug}`, { path: "provider" });
+    throw new IsletError("forbidden", `${what} is org ${slug}'s, and org data stays in ${slug}: putting it on your own provider ${target.name} needs ${slug}'s admin role; use one of Islet's providers, or ask an admin of ${slug}`, { path: "provider" });
   }
 
   /** `spec` with the overrides a fork or move asked for (a region), checked against what `target` can meet. */
   async #overridden(spec: ResolvedSpec, overrides: { region?: string | undefined } | undefined, target: Awaited<ReturnType<Providers["resolve"]>>): Promise<ResolvedSpec> {
-    const hangar = spec.customizations.hangar;
-    const changed: ResolvedSpec = overrides?.region ? { ...spec, customizations: { ...spec.customizations, hangar: { ...hangar, region: overrides.region } } } : spec;
+    const islet = spec.customizations.islet;
+    const changed: ResolvedSpec = overrides?.region ? { ...spec, customizations: { ...spec.customizations, islet: { ...islet, region: overrides.region } } } : spec;
     const unmet = unmetFields(changed, await this.providers.capabilities(target.client), target.name, this.#unmetOptions);
     if (unmet[0]) throw new IsletError("unsupported_field", unmet[0].reason, { path: unmet[0].field });
     return changed;
@@ -3712,7 +3712,7 @@ export class Broker {
 
   /**
    * POST /v1/environments/{id}:move (next.md section 19): to another provider, keeping the envId, name, shares,
-   * exposed and published ports, network memberships and identity subject (everything Hangar keys by envId).
+   * exposed and published ports, network memberships and identity subject (everything Islet keys by envId).
    *
    * What is refused, the dry run included: a target that cannot keep a foreign envId (`adoptsEnvId`) or not this
    * one (its `envIds`), one that
@@ -3733,7 +3733,7 @@ export class Broker {
       if (held.state === "deleted") throw new IsletError("not_found", `environment ${ref} not found`);
       const target = await this.providers.resolve(user, request.provider);
       if (target.scope === held.providerScope && target.owner === held.providerOwner && target.name === held.provider) {
-        throw new IsletError("conflict", `${held.name} is already on ${held.provider}; a region of the same provider is a fork: hangar fork ${held.name} <name> --region <region>`, { path: "provider", retryable: false });
+        throw new IsletError("conflict", `${held.name} is already on ${held.provider}; a region of the same provider is a fork: islet fork ${held.name} <name> --region <region>`, { path: "provider", retryable: false });
       }
       // A copy a move left behind goes first (a dry run only says so).
       const { row, pending } = await this.#oldCopyGone(held, target, !!request.dryRun);
@@ -3741,22 +3741,22 @@ export class Broker {
         throw new IsletError("forbidden", `this token's limits do not allow environments on provider ${target.name}`, { path: "provider" });
       }
       await this.#placeable(user, row.owner, target, row.name);
-      // A person's environment stays on infrastructure its owner chose: Hangar's providers, or the owner's own.
+      // A person's environment stays on infrastructure its owner chose: Islet's providers, or the owner's own.
       if (!orgSlugOf(row.owner) && target.scope === "user" && target.owner !== row.owner) {
-        throw new IsletError("forbidden", `${row.name} is ${row.owner}'s, and ${target.name} is your own provider: only its owner moves it onto a provider of their own. Move it to one of Hangar's providers, or ask ${row.owner}`, { path: "provider" });
+        throw new IsletError("forbidden", `${row.name} is ${row.owner}'s, and ${target.name} is your own provider: only its owner moves it onto a provider of their own. Move it to one of Islet's providers, or ask ${row.owner}`, { path: "provider" });
       }
       const capabilities = await this.providers.capabilities(target.client);
       if (!capabilities.adoptsEnvId) {
-        throw new IsletError("unsupported", `provider ${target.name} cannot take a moved environment: it cannot keep ${row.name}'s envId, which its shares, ports, networks and identity hang on. Fork it there instead: hangar fork ${row.name} <name> --provider ${target.name}`, { path: "provider", retryable: false });
+        throw new IsletError("unsupported", `provider ${target.name} cannot take a moved environment: it cannot keep ${row.name}'s envId, which its shares, ports, networks and identity hang on. Fork it there instead: islet fork ${row.name} <name> --provider ${target.name}`, { path: "provider", retryable: false });
       }
       // The target says which envIds it takes; one it would refuse is refused here, before anything is made there.
       if (!envIdAdoptable(capabilities.envIds, row.envId)) {
-        throw new IsletError("unsupported", `provider ${target.name} cannot take ${row.name}'s envId ${row.envId}, which its shares, ports, networks and identity hang on: it takes ${envIdFormsText(capabilities.envIds)}. Fork it there instead: hangar fork ${row.name} <name> --provider ${target.name}`, { path: "provider", retryable: false });
+        throw new IsletError("unsupported", `provider ${target.name} cannot take ${row.name}'s envId ${row.envId}, which its shares, ports, networks and identity hang on: it takes ${envIdFormsText(capabilities.envIds)}. Fork it there instead: islet fork ${row.name} <name> --provider ${target.name}`, { path: "provider", retryable: false });
       }
       await this.#movableWithin(row, target);
       const zones = (await this.store.zonesOfEnv(row.envId)).filter((zone) => !["released", "denied", "failed"].includes(zone.state));
       if (zones.length) {
-        throw new IsletError("conflict", `${row.name} has ${zones.length === 1 ? "a zone" : `${zones.length} zones`} (${zones.map((z) => z.zoneId).join(", ")}) on ${row.provider}, which a move cannot take along; release ${zones.length === 1 ? "it" : "them"} first (hangar zone release <zone>, inside it), then move it`, { retryable: false });
+        throw new IsletError("conflict", `${row.name} has ${zones.length === 1 ? "a zone" : `${zones.length} zones`} (${zones.map((z) => z.zoneId).join(", ")}) on ${row.provider}, which a move cannot take along; release ${zones.length === 1 ? "it" : "them"} first (islet zone release <zone>, inside it), then move it`, { retryable: false });
       }
       const spec = await this.#overridden(row.spec, request.overrides, target);
       this.snapshots.mustBeEnabled();
@@ -3828,7 +3828,7 @@ export class Broker {
           secrets,
           assertion: this.#assertion(),
           ...(git ? { git } : {}),
-          ...(access ? { hangar: { ...access.hangar, restore: true } } : {}),
+          ...(access ? { islet: { ...access.islet, restore: true } } : {}),
           ...this.#telemetry(),
           context: this.#context(row.name),
         });
@@ -3857,7 +3857,7 @@ export class Broker {
         if (other.envId === row.envId) continue;
         const peer = await this.store.getEnv(other.envId);
         if (peer && peer.state !== "deleted" && `${peer.providerScope}/${peer.providerOwner}/${peer.provider}` !== key) {
-          throw new IsletError("forbidden", `policy keeps each network to one provider (networks.crossProvider: false), and ${row.name}'s network ${network.name} has environments on ${peer.provider}; take it out first (hangar network remove ${network.name} ${row.name}), or move them all`, { path: "provider" });
+          throw new IsletError("forbidden", `policy keeps each network to one provider (networks.crossProvider: false), and ${row.name}'s network ${network.name} has environments on ${peer.provider}; take it out first (islet network remove ${network.name} ${row.name}), or move them all`, { path: "provider" });
         }
       }
     }
@@ -3870,8 +3870,8 @@ export class Broker {
     throw new IsletError(
       "conflict",
       what === "move"
-        ? `${row.name} is ${row.state} and has no snapshot to move from; resume it (hangar resume ${row.name}) and move it while it runs: the move pauses it and moves what it had then`
-        : `${row.name} is ${row.state} and has no snapshot to fork from; resume it so one can be taken: hangar resume ${row.name}`,
+        ? `${row.name} is ${row.state} and has no snapshot to move from; resume it (islet resume ${row.name}) and move it while it runs: the move pauses it and moves what it had then`
+        : `${row.name} is ${row.state} and has no snapshot to fork from; resume it so one can be taken: islet resume ${row.name}`,
       { retryable: false },
     );
   }
@@ -3889,7 +3889,7 @@ export class Broker {
       const taken = (await this.snapshots.list(row.envId)).find((s) => (s.kind ?? "light") === "light" && s.reason === "pause" && !before.has(s.id) && !s.failed);
       if (taken) return taken;
       if (Date.now() >= deadline) {
-        throw new IsletError("conflict", `${row.name} took no snapshot as it paused, so moving it would lose what it wrote last; it stays on ${row.provider} and runs again. Its logs may say why (hangar logs ${row.name})`, { retryable: false });
+        throw new IsletError("conflict", `${row.name} took no snapshot as it paused, so moving it would lose what it wrote last; it stays on ${row.provider} and runs again. Its logs may say why (islet logs ${row.name})`, { retryable: false });
       }
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
@@ -3994,7 +3994,7 @@ export class Broker {
     if (await this.#deleteOldCopy(row, record, false)) return { row: (await this.store.getEnv(row.envId)) ?? row };
     const failed = (await this.store.getEnv(row.envId))?.move ?? record;
     const why = failed.error ? ` (${failed.error})` : "";
-    const when = failed.retryAt ? `; Hangar tries again at ${failed.retryAt}` : "";
+    const when = failed.retryAt ? `; Islet tries again at ${failed.retryAt}` : "";
     throw new IsletError(
       "conflict",
       there
@@ -4029,7 +4029,7 @@ export class Broker {
   /**
    * Deletes a copy a move left behind (#leftOn). Until it goes, the record stays (the environment shows it as a
    * problem) and recovery tries again, waiting longer each time (`counted`; a user's move does not count). One
-   * whose provider is no longer configured cannot be deleted by Hangar ever: the record is dropped, so the
+   * whose provider is no longer configured cannot be deleted by Islet ever: the record is dropped, so the
    * environment moves again, and the audit log says the copy was abandoned there, for the operator.
    */
   async #deleteOldCopy(row: EnvRow, record: MoveRecord, counted: boolean): Promise<boolean> {
@@ -4047,7 +4047,7 @@ export class Broker {
         this.#audit({ ts: new Date(this.#now()).toISOString(), user: "system", action: "move.abandon", envId: row.envId, specHash: row.specHash, result: where.scope === "user" ? `user provider ${where.name}` : `provider ${where.name}` });
         return true;
       }
-      const failed = this.#failedDelete({ ...record, missingSince }, new IsletError("backend_unavailable", `its provider is not configured; if it is not by ${new Date(abandonAt).toISOString()}, Hangar gives the copy up`), counted);
+      const failed = this.#failedDelete({ ...record, missingSince }, new IsletError("backend_unavailable", `its provider is not configured; if it is not by ${new Date(abandonAt).toISOString()}, Islet gives the copy up`), counted);
       await this.store.setMove(row.envId, failed);
       this.logger.warn("A moved environment's old copy was not deleted; recovery tries again", { env_id: row.envId, attempt: failed.attempts ?? 0 });
       return false;
@@ -4163,7 +4163,7 @@ export class Broker {
   async zoneApprovals(user: Principal) {
     const items = await Promise.all(
       (await this.zones.approvals(user)).map(async (a) => {
-        const repo = (await this.store.getEnv(a.envId))?.spec.customizations.hangar.repo?.url;
+        const repo = (await this.store.getEnv(a.envId))?.spec.customizations.islet.repo?.url;
         const zone = await this.store.getZone(a.zoneId);
         const view = zone && (await this.zones.view(zone));
         return {
@@ -4240,7 +4240,7 @@ export class Broker {
         );
       } else if (over(lastActiveAt, idleMs) && ACTIVE.has(reported.state)) {
         // The first `lifecycle.pause` step, at its level when the provider offers it.
-        const first = row.spec.customizations.hangar.lifecycle?.pause?.[0]?.level;
+        const first = row.spec.customizations.islet.lifecycle?.pause?.[0]?.level;
         const offered = first && (await this.#pauseLevels(row)).some((level) => level.level === first) ? first : undefined;
         // Still idle and running, on the row as it is under the lease (a resume or activity since wins). Only a
         // pause that happened is audited and counted.
@@ -4508,11 +4508,11 @@ export class Broker {
   }
 
   /** A fresh environment credential, when there is anything for it to fetch (tokens, snapshots, zones, networks, identity). Only its hash is stored. */
-  #envAccess(): { hangar: IsletAccess; hash: string } | undefined {
+  #envAccess(): { islet: IsletAccess; hash: string } | undefined {
     if (!this.config.forges.length && !this.policy.artifactory && !this.snapshots.enabled && !this.zones.possible && !this.policy.networks.enabled && !this.policy.identity.enabled) return undefined;
     const token = `${ENV_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
     addSecrets([token]);
-    return { hangar: { url: (this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, ""), token }, hash: sha256Hex(token) };
+    return { islet: { url: (this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, ""), token }, hash: sha256Hex(token) };
   }
 
   /** Secrets re-resolved and, unless it is still running, the environment credential rotated: the previous one stops working. */
@@ -4525,13 +4525,13 @@ export class Broker {
       secrets,
       assertion: this.#assertion(),
       ...(git ? { git } : {}),
-      ...(access ? { hangar: access.hangar } : {}),
+      ...(access ? { islet: access.islet } : {}),
       ...this.#telemetry(),
       context: this.#context(row.name),
     };
   }
 
-  /** What an environment is told about itself (ISLET_ENV_NAME, ISLET_URL): its name, and the URL it reaches Hangar on. */
+  /** What an environment is told about itself (ISLET_ENV_NAME, ISLET_URL): its name, and the URL it reaches Islet on. */
   #context(name: string): { name: string; url: string } {
     return { name, url: (this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, "") };
   }
@@ -4564,7 +4564,7 @@ export class Broker {
    * any. A name this broker does not offer is refused with the ones it does.
    */
   #runtimes(spec: ResolvedSpec): RuntimeRequest[] {
-    return this.#offered(chosenRuntimes(spec.customizations.hangar.runtimes, this.#defaultRuntimes()));
+    return this.#offered(chosenRuntimes(spec.customizations.islet.runtimes, this.#defaultRuntimes()));
   }
 
   /**
@@ -4614,7 +4614,7 @@ export class Broker {
     // The user's credential for the repo's host clones it, under a reserved name specs cannot declare.
     // The owner's values are secrets of this call only: redacted from whatever it writes, never kept.
     addSecrets(Object.values(secrets));
-    const repo = spec.customizations.hangar.repo;
+    const repo = spec.customizations.islet.repo;
     const credential = repo ? await this.#repoCredential(user, repo.url) : undefined;
     addSecrets([credential?.token]);
     if (!credential) return { secrets };
@@ -4715,7 +4715,7 @@ export class Broker {
       throw new IsletError("forbidden", `${source.name} is org ${slug}'s, and so is ${copy}, which only ${slug}'s members can make; ask one of them`);
     }
     if (role === "owner" || role === "admin") return asked!;
-    const how = what === "fork" ? "fork it without personal (hangar fork, no --personal)" : "create it without personal or org";
+    const how = what === "fork" ? "fork it without personal (islet fork, no --personal)" : "create it without personal or org";
     throw new IsletError("forbidden", `${source.name} is org ${slug}'s, and ${copy} stays in ${slug}: making it ${wanted.personal ? "your own" : `${wanted.org}'s`} needs ${slug}'s admin role. To keep it in ${slug}, ${how}; or ask an admin of ${slug}`, { path: wanted.personal ? "personal" : "org" });
   }
 
@@ -4842,7 +4842,7 @@ export class Broker {
     const leftBehind: Problem | undefined = row.move?.phase === "abandoned"
       ? {
           code: "backend_unavailable",
-          message: `A move left a copy of it on your provider ${row.move.targetLeft ? row.move.target.name : row.move.source.name}, which is no longer set up in Hangar, so Hangar cannot delete it; if that copy still runs, delete it there`,
+          message: `A move left a copy of it on your provider ${row.move.targetLeft ? row.move.target.name : row.move.source.name}, which is no longer set up in Islet, so Islet cannot delete it; if that copy still runs, delete it there`,
           retryable: false,
           phase: "move",
           since: row.move.since,
@@ -4851,8 +4851,8 @@ export class Broker {
       ? {
           code: "backend_unavailable",
           message: row.move.phase === "source_delete"
-            ? `Moved to ${row.provider}, but its old copy on ${row.move.source.name} was not deleted yet; Hangar tries again`
-            : `A move to ${row.move.target.name} was rolled back, but the copy it started there was not deleted yet; Hangar tries again`,
+            ? `Moved to ${row.provider}, but its old copy on ${row.move.source.name} was not deleted yet; Islet tries again`
+            : `A move to ${row.move.target.name} was rolled back, but the copy it started there was not deleted yet; Islet tries again`,
           retryable: true,
           phase: "move",
           since: row.move.since,
@@ -4888,7 +4888,7 @@ export class Broker {
       provider: row.provider,
       ...(row.template ? { template: row.template } : {}),
       // Stored before credentials in repo URLs were refused: never shown with one.
-      ...(row.spec.customizations.hangar.repo ? { repo: { ...row.spec.customizations.hangar.repo, url: withoutUserinfo(row.spec.customizations.hangar.repo.url) } } : {}),
+      ...(row.spec.customizations.islet.repo ? { repo: { ...row.spec.customizations.islet.repo, url: withoutUserinfo(row.spec.customizations.islet.repo.url) } } : {}),
       ...(row.deletedAt ? { deletedAt: row.deletedAt } : {}),
       ...(row.deletedBy ? { deletedBy: row.deletedBy } : {}),
       ...(row.deletedReason ? { deletedReason: row.deletedReason } : {}),

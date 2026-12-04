@@ -5,7 +5,7 @@ import type { KubeObject } from "./kube.ts";
 
 /**
  * Plain, namespaced Kubernetes objects only: Pods, PersistentVolumeClaims, Secrets, Services and
- * NetworkPolicies. No CRDs and no cluster-scoped rights, so a namespace admin can run Hangar.
+ * NetworkPolicies. No CRDs and no cluster-scoped rights, so a namespace admin can run Islet.
  */
 export const paths = {
   secrets: (ns: string) => `/api/v1/namespaces/${ns}/secrets`,
@@ -60,8 +60,8 @@ export const DISK = "islet-disk";
 /** Marker the provider writes next to inputs.json when it delivers them through exec. */
 export const DELIVERED = `${RUN_DIR}/.inputs-delivered`;
 
-export const objectName = (envId: string) => `hangar-${envId}`;
-export const inputsSecretName = (envId: string) => `hangar-${envId}-inputs`;
+export const objectName = (envId: string) => `islet-${envId}`;
+export const inputsSecretName = (envId: string) => `islet-${envId}-inputs`;
 export const diskName = (podName: string) => `${podName}-disk`;
 export const ownerHash = (owner: string) => sha256(owner).slice(0, 16);
 
@@ -105,10 +105,10 @@ export function podInputs(spec: ResolvedSpec, config: KubernetesConfig) {
   if (spec.features && Object.keys(spec.features).length > 0) {
     throw new IsletError("unsupported_field", "the kubernetes provider cannot install features at start; bake them into the image", { path: "features" });
   }
-  const hangar = spec.customizations.hangar;
-  const profileName = hangar.network ?? config.defaultNetworkProfile;
+  const islet = spec.customizations.islet;
+  const profileName = islet.network ?? config.defaultNetworkProfile;
   if (profileName !== undefined && !config.networkProfiles[profileName]) {
-    throw new IsletError("unsupported_field", `network profile ${profileName} is not configured on this provider`, { path: "customizations.hangar.network" });
+    throw new IsletError("unsupported_field", `network profile ${profileName} is not configured on this provider`, { path: "customizations.islet.network" });
   }
   return {
     image: spec.image,
@@ -117,13 +117,13 @@ export function podInputs(spec: ResolvedSpec, config: KubernetesConfig) {
     workspaceFolder: spec.workspaceFolder ?? "/workspace",
     remoteUser: spec.remoteUser,
     // The environment contract's architecture, held by a node selector so the pod lands on such a node.
-    arch: hangar.arch,
+    arch: islet.arch,
     // Persistent unless the spec opts out: an idle stop must not wipe the workspace and the harness's state.
-    persistent: hangar.lifecycle?.persistent !== false || hangar.volume !== undefined,
+    persistent: islet.lifecycle?.persistent !== false || islet.volume !== undefined,
     network: profileName,
-    volume: hangar.volume,
+    volume: islet.volume,
     // create puts the requested runtimes here, so a pod template (and warm pool) is per runtime set.
-    components: neededComponents(hangar, hangar.runtimes ?? []).map((name) => (hangar.tools?.[name] ? `${name}=${hangar.tools[name]}` : name)),
+    components: neededComponents(islet, islet.runtimes ?? []).map((name) => (islet.tools?.[name] ? `${name}=${islet.tools[name]}` : name)),
   };
 }
 
@@ -151,19 +151,19 @@ export const envPrefix = (envId: string) => `envs/${envId}/`;
 
 /** Where an environment's disk lives: a claim of its own, or its directory on a shared volume. */
 export function diskPlan(spec: ResolvedSpec, podName: string, envId: string): { claim: string; prefix?: string; shared: boolean; exclusive: boolean } | undefined {
-  const hangar = spec.customizations.hangar;
-  if (hangar.lifecycle?.persistent === false && hangar.volume) {
-    throw new IsletError("invalid_spec", "a storage volume keeps the workspace across stops; it cannot be combined with lifecycle.persistent: false", { path: "customizations.hangar.storage" });
+  const islet = spec.customizations.islet;
+  if (islet.lifecycle?.persistent === false && islet.volume) {
+    throw new IsletError("invalid_spec", "a storage volume keeps the workspace across stops; it cannot be combined with lifecycle.persistent: false", { path: "customizations.islet.storage" });
   }
-  const volume = hangar.volume;
+  const volume = islet.volume;
   if (volume && volume.scope !== "environment") {
     return { claim: volumeClaimName(volume.name, volume.key ?? ""), prefix: envPrefix(envId), shared: true, exclusive: volume.access === "exclusive" };
   }
-  if (hangar.lifecycle?.persistent === false) return undefined;
+  if (islet.lifecycle?.persistent === false) return undefined;
   return { claim: diskName(podName), shared: false, exclusive: false };
 }
 
-/** The pod shape hash: one warm pool per Hangar template × shape. */
+/** The pod shape hash: one warm pool per Islet template × shape. */
 export function shapeHash(spec: ResolvedSpec, config: KubernetesConfig): string {
   const { bundleImage, restricted, runAsUser, isolation, runtimeClassName, storageClass, defaultStorage } = config;
   // The script is in the hash so a change to how components are chosen rolls new pod templates.
@@ -231,7 +231,7 @@ export function podSpec(spec: ResolvedSpec, config: KubernetesConfig, options: P
     restartPolicy: "Always",
     ...(pod.arch ? { nodeSelector: { "kubernetes.io/arch": pod.arch } } : {}),
     // With snapshots, stopping runs one before the pod exits (runtimes down, then up to 20 s to upload).
-    terminationGracePeriodSeconds: spec.customizations.hangar.snapshots ? 40 : 10,
+    terminationGracePeriodSeconds: spec.customizations.islet.snapshots ? 40 : 10,
     securityContext: podSecurity,
     ...(config.imagePullSecrets.length ? { imagePullSecrets: config.imagePullSecrets.map((name) => ({ name })) } : {}),
     initContainers: [
@@ -259,7 +259,7 @@ export function podSpec(spec: ResolvedSpec, config: KubernetesConfig, options: P
         name: MAIN,
         image: pod.image,
         imagePullPolicy: config.imagePullPolicy,
-        command: ["/opt/islet/bin/hangar", "environment", "boot"],
+        command: ["/opt/islet/bin/islet", "environment", "boot"],
         env,
         resources,
         securityContext: containerSecurity,
@@ -305,7 +305,7 @@ export function diskClaim(
   labels: Record<string, string>,
   from?: { dataSource: { apiGroup?: string; kind: string; name: string }; storageClassName?: string | undefined; minStorage?: string | undefined },
 ): KubeObject {
-  const volume = spec.customizations.hangar.volume;
+  const volume = spec.customizations.islet.volume;
   const wanted = volume?.size ?? spec.hostRequirements?.storage ?? config.defaultStorage;
   const storageClass = from?.storageClassName ?? volume?.class ?? config.storageClass;
   const size = quantity(wanted);
@@ -325,7 +325,7 @@ export function diskClaim(
 
 /** A volume shared by every environment of a template or a user. It outlives them: operators remove it. */
 export function volumeClaim(name: string, spec: ResolvedSpec, config: KubernetesConfig): KubeObject {
-  const volume = spec.customizations.hangar.volume!;
+  const volume = spec.customizations.islet.volume!;
   const claim = diskClaim(name, spec, config, { [LABEL.managed]: "true" });
   return {
     ...claim,
@@ -424,7 +424,7 @@ export interface InputsFile {
   secrets: Record<string, string>;
   assertion?: AssertionConfig;
   git?: GitCredential;
-  hangar?: IsletAccess;
+  islet?: IsletAccess;
   telemetry?: EnvironmentTelemetry;
   context?: { name?: string; url?: string; region?: string };
 }

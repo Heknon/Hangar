@@ -12,7 +12,7 @@ const capabilities = (extra: Record<string, unknown> = {}): Capabilities =>
     placement: { regions: ["eu-de", "eu-fr", "fsn1"], arch: ["amd64"], capacity: ["on-demand"] },
     ...extra,
   });
-const spec = (hangar: Record<string, unknown> = {}, extra: Partial<Spec> = {}): Spec => ({ image: "x", customizations: { hangar }, ...extra });
+const spec = (islet: Record<string, unknown> = {}, extra: Partial<Spec> = {}): Spec => ({ image: "x", customizations: { islet }, ...extra });
 
 describe("the environment contract against a provider's capabilities", () => {
   it("tells portable regions from a provider's own location names", () => {
@@ -37,15 +37,15 @@ describe("the environment contract against a provider's capabilities", () => {
       "hostRequirements.cpus",
       "hostRequirements.memory",
       "hostRequirements.gpu",
-      "customizations.hangar.arch",
-      "customizations.hangar.capacity",
-      "customizations.hangar.region",
+      "customizations.islet.arch",
+      "customizations.islet.capacity",
+      "customizations.islet.region",
     ]);
-    expect(unmet.find((u) => u.field === "customizations.hangar.region")!.reason).toBe("the box provider places environments in eu-de, eu-fr, fsn1, not us");
-    expect(unmet.find((u) => u.field === "customizations.hangar.arch")!.reason).toBe("the box provider runs amd64, not arm64");
-    // Fields Hangar does not know are the provider's to take or refuse at create.
+    expect(unmet.find((u) => u.field === "customizations.islet.region")!.reason).toBe("the box provider places environments in eu-de, eu-fr, fsn1, not us");
+    expect(unmet.find((u) => u.field === "customizations.islet.arch")!.reason).toBe("the box provider runs amd64, not arm64");
+    // Fields Islet does not know are the provider's to take or refuse at create.
     expect(unmetFields({ ...spec(), $schema: "x" } as Spec, capabilities())).toEqual([]);
-    // forwardPorts is Hangar's own (previews through the gateway): met on every provider.
+    // forwardPorts is Islet's own (previews through the gateway): met on every provider.
     expect(unmetFields(spec({}, { forwardPorts: [3000] }), capabilities())).toEqual([]);
   });
 

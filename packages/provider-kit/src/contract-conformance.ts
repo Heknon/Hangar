@@ -94,7 +94,7 @@ export async function runContractConformance(client: ProviderClient, options: Co
   const capabilities = await client.call("capabilities", {});
   const { placement } = capabilities;
   const withIslet = (fields: Record<string, unknown>, extra: Partial<ResolvedSpec> = {}): ResolvedSpec => {
-    const spec = { ...options.spec, ...extra, customizations: { ...options.spec.customizations, hangar: { ...options.spec.customizations.hangar, ...fields } } } as ResolvedSpec;
+    const spec = { ...options.spec, ...extra, customizations: { ...options.spec.customizations, islet: { ...options.spec.customizations.islet, ...fields } } } as ResolvedSpec;
     return spec;
   };
   const request = (spec: ResolvedSpec) => ({
@@ -119,10 +119,10 @@ export async function runContractConformance(client: ProviderClient, options: Co
 
   await step("refuses before create an architecture, capacity or region it cannot meet", async () => {
     const arch = (["amd64", "arm64"] as const).find((a) => !placement.arch.includes(a));
-    if (arch) await refused(`arch ${arch}`, withIslet({ arch }), "customizations.hangar.arch");
-    if (!placement.capacity.includes("spot")) await refused("spot capacity", withIslet({ capacity: "spot" satisfies Capacity }), "customizations.hangar.capacity");
+    if (arch) await refused(`arch ${arch}`, withIslet({ arch }), "customizations.islet.arch");
+    if (!placement.capacity.includes("spot")) await refused("spot capacity", withIslet({ capacity: "spot" satisfies Capacity }), "customizations.islet.capacity");
     const region = ["asia", "us", "eu"].find((r) => !pickRegion(r, placement.regions));
-    if (region) await refused(`region ${region}`, withIslet({ region }), "customizations.hangar.region");
+    if (region) await refused(`region ${region}`, withIslet({ region }), "customizations.islet.region");
     const { items } = await client.call("list", { owner: "conformance", labels: { "islet.dev/conformance": "contract" } });
     if (items.length) throw new Error(`a refused create left ${items.map((i) => i.envId).join(", ")}`);
   });

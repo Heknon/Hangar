@@ -65,11 +65,11 @@ export function supervise(entry: RuntimeEntry, context: RuntimeContext) {
     if (!everHealthy) earlyExits++;
     if (Date.now() - startedAt > STABLE_MS) attempt = 0;
     if (earlyExits >= MAX_EARLY_EXITS) {
-      appendLog(logPath, `hangar: ${manifest.name} exited with ${code} before becoming healthy; giving up`);
+      appendLog(logPath, `islet: ${manifest.name} exited with ${code} before becoming healthy; giving up`);
       return;
     }
     const delay = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** attempt++);
-    appendLog(logPath, `hangar: ${manifest.name} exited with ${code}; restarting in ${delay / 1000}s`);
+    appendLog(logPath, `islet: ${manifest.name} exited with ${code}; restarting in ${delay / 1000}s`);
     setTimeout(() => void launch(), delay).unref();
   };
 
@@ -81,7 +81,7 @@ export function supervise(entry: RuntimeEntry, context: RuntimeContext) {
       if (code !== 0) return scheduleRestart(code, startedAt);
     }
     const argv = manifest.start!.command.map((part) => substitute(part, env));
-    appendLog(logPath, `hangar: starting ${argv.join(" ")}`);
+    appendLog(logPath, `islet: starting ${argv.join(" ")}`);
     const current = spawnLogged({ ...common, argv });
     child = current;
     void exitCode(current).then((code) => {
@@ -103,7 +103,7 @@ export function supervise(entry: RuntimeEntry, context: RuntimeContext) {
     },
     /** The last line the runtime itself logged, skipping the supervisor's own. */
     get lastError(): string | undefined {
-      return tailLines(logPath, 50).filter((line) => line.trim() && !line.startsWith("hangar: ")).at(-1);
+      return tailLines(logPath, 50).filter((line) => line.trim() && !line.startsWith("islet: ")).at(-1);
     },
     start() {
       if (manifest.start) void launch();

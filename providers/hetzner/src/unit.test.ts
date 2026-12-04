@@ -32,11 +32,11 @@ describe("hetzner errors", () => {
 
 describe("hetzner keys and labels", () => {
   it("derives each request's SSH key the same way in every process, in OpenSSH's formats", () => {
-    const a = envSshKey(KEY, "hangar", "env-1", "req-1");
-    expect(envSshKey(KEY, "hangar", "env-1", "req-1")).toEqual(a);
-    expect(envSshKey(KEY, "hangar", "env-1", "req-2").publicKey).not.toBe(a.publicKey);
-    expect(envSshKey("another-key-0123456789", "hangar", "env-1", "req-1").publicKey).not.toBe(a.publicKey);
-    expect(a.publicKey).toMatch(/^ssh-ed25519 [A-Za-z0-9+/]+=* islet-hangar$/);
+    const a = envSshKey(KEY, "islet", "env-1", "req-1");
+    expect(envSshKey(KEY, "islet", "env-1", "req-1")).toEqual(a);
+    expect(envSshKey(KEY, "islet", "env-1", "req-2").publicKey).not.toBe(a.publicKey);
+    expect(envSshKey("another-key-0123456789", "islet", "env-1", "req-1").publicKey).not.toBe(a.publicKey);
+    expect(a.publicKey).toMatch(/^ssh-ed25519 [A-Za-z0-9+/]+=* islet-islet$/);
     const dir = mkdtempSync(join(tmpdir(), "hz-unit-"));
     try {
       writeFileSync(join(dir, "id"), a.privateKey, { mode: 0o600 });
@@ -48,24 +48,24 @@ describe("hetzner keys and labels", () => {
   });
 
   it("checks a host key's proof against its nonce, in constant time", () => {
-    const nonce = enrollNonce(KEY, "hangar", "islet-abc-1");
+    const nonce = enrollNonce(KEY, "islet", "islet-abc-1");
     expect(nonce).toMatch(/^[0-9a-f]{64}$/);
     const blob = "AAAAC3NzaC1lZDI1NTE5AAAAIOv0w5L6Y6S1e4kN6WxkW9y8yHq1i0rCqjvC6kZ9mR3p";
     expect(proofMatches(nonce, blob, enrollProof(nonce, blob))).toBe(true);
     expect(proofMatches(nonce, `${blob.slice(0, -1)}q`, enrollProof(nonce, blob))).toBe(false);
-    expect(proofMatches(enrollNonce(KEY, "hangar", "islet-abc-2"), blob, enrollProof(nonce, blob))).toBe(false);
+    expect(proofMatches(enrollNonce(KEY, "islet", "islet-abc-2"), blob, enrollProof(nonce, blob))).toBe(false);
     expect(proofMatches(nonce, blob, "not hex")).toBe(false);
   });
 
   it("keeps a definition sealed in valid labels and reads it back only with the provider's key and prefix", () => {
     const doc = { envId: "env-1", owner: "alice@example.com", labels: { team: "a", "a long label": "x".repeat(300) }, runtimes: [{ name: "echo" }] };
-    const labels = encodeDoc(doc, KEY, "hangar");
+    const labels = encodeDoc(doc, KEY, "islet");
     for (const [key, value] of Object.entries(labels)) {
       expect(key).toMatch(/^islet-doc-\d{2}$/);
       expect(value).toMatch(LABEL_VALUE);
       expect(value.length).toBeLessThanOrEqual(63);
     }
-    expect(decodeDoc(labels, KEY, "hangar")).toEqual(doc);
+    expect(decodeDoc(labels, KEY, "islet")).toEqual(doc);
     // Sealed: the labels alone do not inflate to the document, as a plain one would.
     const text = Object.keys(labels).sort().map((k) => labels[k]!.slice(1, -1)).join("");
     let inflated = "";
@@ -76,12 +76,12 @@ describe("hetzner keys and labels", () => {
     }
     expect(inflated).not.toContain("alice");
     expect(Buffer.from(text, "base64url").toString("latin1")).not.toContain("alice");
-    expect(decodeDoc(labels, "another-key-0123456789", "hangar")).toBeUndefined();
+    expect(decodeDoc(labels, "another-key-0123456789", "islet")).toBeUndefined();
     expect(decodeDoc(labels, KEY, "other")).toBeUndefined();
     // A plain document (as before sealing) does not read.
-    expect(decodeDoc({ "islet-doc-00": `a${deflateRawSync(Buffer.from(JSON.stringify(doc))).toString("base64url").slice(0, 61)}a` }, KEY, "hangar")).toBeUndefined();
-    expect(decodeDoc({ "islet-doc-00": "a!!a" }, KEY, "hangar")).toBeUndefined();
-    expect(decodeDoc({}, KEY, "hangar")).toBeUndefined();
+    expect(decodeDoc({ "islet-doc-00": `a${deflateRawSync(Buffer.from(JSON.stringify(doc))).toString("base64url").slice(0, 61)}a` }, KEY, "islet")).toBeUndefined();
+    expect(decodeDoc({ "islet-doc-00": "a!!a" }, KEY, "islet")).toBeUndefined();
+    expect(decodeDoc({}, KEY, "islet")).toBeUndefined();
   });
 
   it("makes owner and template labels opaque and keyed", () => {
@@ -94,27 +94,27 @@ describe("hetzner keys and labels", () => {
 
 describe("hetzner user data", () => {
   it("installs the helpers, locks SSH to the forced command, blocks the metadata service, and carries no secret", () => {
-    const nonce = enrollNonce(KEY, "hangar", "islet-abc-1");
+    const nonce = enrollNonce(KEY, "islet", "islet-abc-1");
     const script = userData({ nonce });
     expect(script.startsWith("#!/bin/sh\n")).toBe(true);
     expect(script).toContain(HELPERS_MARK);
     expect(script).toContain("PermitRootLogin forced-commands-only");
     expect(script).toContain('restrict,command=\\"$BIN/islet-ssh-exec\\"');
     expect(script).toContain("169.254.169.254");
-    expect(script).toContain("table inet hangar_imds");
+    expect(script).toContain("table inet islet_imds");
     // The nonce is scrubbed from cloud-init's copies once the proof is written.
     expect(script).toContain(`sed -i 's/${nonce}/used/g'`);
     expect(script).not.toContain(KEY);
     expect(script).not.toContain("ip route replace default");
-    expect(script).not.toContain("hangar_net");
+    expect(script).not.toContain("islet_net");
     const inNetwork = userData({ nonce, gateway: "10.88.0.1", network: { range: "10.88.0.0/16", allowFrom: ["203.0.113.7/32", "2001:db8::/64"], direct: true } });
     expect(inNetwork).toContain("ip route replace default via 10.88.0.1");
-    // In the Network only the gateway and Hangar's addresses reach SSH; other environments only published ports.
+    // In the Network only the gateway and Islet's addresses reach SSH; other environments only published ports.
     expect(inNetwork).toContain("ip saddr != 10.88.0.0/16 accept");
     expect(inNetwork).toContain("ip saddr 10.88.0.1 accept");
     expect(inNetwork).toContain("ip saddr { 203.0.113.7/32 } accept");
     expect(inNetwork).toContain("tcp dport 32768-60999 accept");
-    expect(inNetwork.indexOf("islet-net.service")).toBeLessThan(inNetwork.indexOf("/etc/ssh/sshd_config.d/00-hangar.conf"));
+    expect(inNetwork.indexOf("islet-net.service")).toBeLessThan(inNetwork.indexOf("/etc/ssh/sshd_config.d/00-islet.conf"));
     expect(networkRules({ range: "10.88.0.0/16", gateway: "10.88.0.1", allowFrom: [], direct: false })).not.toContain("dport");
     expect(Buffer.byteLength(inNetwork)).toBeLessThan(32 * 1024);
     const nat = natUserData("10.88.0.0/16");
@@ -135,9 +135,9 @@ describe("hetzner state directory", () => {
     process.env.XDG_STATE_HOME = home;
     try {
       make(undefined);
-      const [dir] = readdirSync(join(home, "hangar"));
+      const [dir] = readdirSync(join(home, "islet"));
       expect(dir).toMatch(/^hz-[0-9a-f]{8}$/);
-      expect(statSync(join(home, "hangar", dir!)).mode & 0o777).toBe(0o700);
+      expect(statSync(join(home, "islet", dir!)).mode & 0o777).toBe(0o700);
     } finally {
       if (saved === undefined) delete process.env.XDG_STATE_HOME;
       else process.env.XDG_STATE_HOME = saved;

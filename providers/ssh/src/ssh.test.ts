@@ -84,8 +84,8 @@ function fakeHost(name: string) {
   return { containers, state, runner };
 }
 
-const host = (name: string, extra: Partial<SshHost> = {}) => ({ name, address: `${name}.internal`, user: "hangar", publishHost: `${name}.lan`, ...extra });
-const spec = { image: "img", customizations: { hangar: { schemaVersion: 1 as const } } };
+const host = (name: string, extra: Partial<SshHost> = {}) => ({ name, address: `${name}.internal`, user: "islet", publishHost: `${name}.lan`, ...extra });
+const spec = { image: "img", customizations: { islet: { schemaVersion: 1 as const } } };
 
 function setup(hostsExtra: Partial<SshHost>[] = [{}, {}], extra: object = {}) {
   const fakes = new Map(hostsExtra.map((_, i) => [`h${i}`, fakeHost(`h${i}`)]));
@@ -102,7 +102,7 @@ const create = (patch: object = {}) => ({ requestId: `r${n++}`, owner: "alice", 
 describe("quoting and argv", () => {
   it("quotes arguments for the remote shell", () => {
     expect(shellQuote("ps")).toBe("ps");
-    expect(shellQuote("label=dev.hangar.owner=alice")).toBe("label=dev.hangar.owner=alice");
+    expect(shellQuote("label=dev.islet.owner=alice")).toBe("label=dev.islet.owner=alice");
     expect(shellQuote("")).toBe("''");
     expect(shellQuote("{{.Names}}")).toBe("'{{.Names}}'");
     expect(shellQuote("it's $(rm -rf /)")).toBe(`'it'\\''s $(rm -rf /)'`);
@@ -118,7 +118,7 @@ describe("quoting and argv", () => {
     const config = parseConfig({ hosts: [host("a", { port: 2200, identityFile: "/k" })], bundleDir: "/b", knownHostsFile: "/kh", controlDir: "/cm" });
     const argv = sshArgv(config.hosts[0]!, config, ["podman", "ps", "--format", "{{.Names}}"]);
     expect(argv).toEqual(expect.arrayContaining(["BatchMode=yes", "StrictHostKeyChecking=yes", "UserKnownHostsFile=/kh", "ControlMaster=auto", "ControlPath=/cm/%C", "-i", "/k"]));
-    expect(argv.slice(-7, -2)).toEqual(["-p", "2200", "-l", "hangar", "--"]);
+    expect(argv.slice(-7, -2)).toEqual(["-p", "2200", "-l", "islet", "--"]);
     expect(argv.slice(-2)).toEqual(["a.internal", "podman ps --format '{{.Names}}'"]);
   });
 
@@ -150,7 +150,7 @@ describe("config", () => {
     const dir = mkdtempSync(join(tmpdir(), "islet-test-ssh-cfg-"));
     try {
       const file = join(dir, "ssh.yaml");
-      writeFileSync(file, "hosts:\n  - { name: a, address: 10.0.0.1, user: hangar, publishHost: 10.0.0.1, bin: docker, maxEnvs: 3 }\nbundleDir: /opt/b\nknownHostsFile: /kh\n");
+      writeFileSync(file, "hosts:\n  - { name: a, address: 10.0.0.1, user: islet, publishHost: 10.0.0.1, bin: docker, maxEnvs: 3 }\nbundleDir: /opt/b\nknownHostsFile: /kh\n");
       const { config, positionals, serve } = configFromArgs(["--config", file, "--ca-key", "/ca", "status", "--serve", "7400"], { ISLET_SSH_KNOWN_HOSTS: "/env-kh" });
       expect(config).toMatchObject({ bundleDir: "/opt/b", knownHostsFile: "/env-kh", caKey: "/ca", background: true, hosts: [{ name: "a", bin: "docker", maxEnvs: 3 }] });
       expect(positionals).toEqual(["status"]);
@@ -229,10 +229,10 @@ describe("ssh provider over fake hosts", () => {
     const { fakes, client } = setup([{}, {}, {}]);
     fakes.get("h0")!.state.arch = "aarch64";
     expect((await client.call("capabilities", {})).placement.arch.sort()).toEqual(["amd64", "arm64"]);
-    const arm = (patch: object = {}) => create({ spec: { ...spec, customizations: { hangar: { ...spec.customizations.hangar, arch: "arm64" } } }, ...patch });
+    const arm = (patch: object = {}) => create({ spec: { ...spec, customizations: { islet: { ...spec.customizations.islet, arch: "arm64" } } }, ...patch });
     // h0 fills up while the amd64 hosts stay empty: arm64 still goes there, amd64 never does.
     for (let i = 0; i < 3; i++) expect(parseEnvId((await client.call("create", arm())).envId)!.host).toBe("h0");
-    const amd = await client.call("create", create({ spec: { ...spec, customizations: { hangar: { ...spec.customizations.hangar, arch: "amd64" } } } }));
+    const amd = await client.call("create", create({ spec: { ...spec, customizations: { islet: { ...spec.customizations.islet, arch: "amd64" } } } }));
     expect(parseEnvId(amd.envId)!.host).not.toBe("h0");
     // Too full is quota_exceeded, not "no such architecture".
     const { fakes: small, client: full } = setup([{ maxEnvs: 1 }, {}]);
@@ -241,7 +241,7 @@ describe("ssh provider over fake hosts", () => {
     await expect(full.call("create", arm())).rejects.toMatchObject({ code: "quota_exceeded" });
     // An architecture no host has is refused before anything is made.
     const { client: amdOnly } = setup();
-    await expect(amdOnly.call("create", arm())).rejects.toMatchObject({ code: "unsupported_field", path: "customizations.hangar.arch" });
+    await expect(amdOnly.call("create", arm())).rejects.toMatchObject({ code: "unsupported_field", path: "customizations.islet.arch" });
   });
 
   it("lists across hosts, skipping an unreachable one, whose verbs are backend_unavailable", async () => {
@@ -290,7 +290,7 @@ describe("ssh provider over fake hosts", () => {
       const [container] = [...fakes.get("h0")!.containers.values()];
       const caPub = execFileSync("ssh-keygen", ["-y", "-f", caKey], { encoding: "utf8" }).trim();
       expect(container!.env).toContain(`${USER_CA_ENV}=${caPub}`);
-      expect(container!.name).toBe(containerName("hangar", parseEnvId(envId)!.inner));
+      expect(container!.name).toBe(containerName("islet", parseEnvId(envId)!.inner));
       expect(container!.labels[LABEL.runtimes]).toContain("sshd");
 
       const { endpoints } = await client.call("connect", { envId });

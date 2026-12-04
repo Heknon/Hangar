@@ -57,7 +57,7 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", () => {
 
   it("keeps the workspace across stop/start and never leaks secrets into Docker metadata", async () => {
     const client = inProcessClient(dockerProvider({ bundleDir, namePrefix: prefix }, { logger }));
-    const secretSpec = { ...spec, customizations: { hangar: { ...spec.customizations.hangar, secrets: ["llm-key"] } } };
+    const secretSpec = { ...spec, customizations: { islet: { ...spec.customizations.islet, secrets: ["llm-key"] } } };
     const { envId } = await client.call("create", request({ spec: secretSpec, secrets: { "llm-key": "sk-e2e-never-in-labels" } }));
     const name = `${prefix}-${envId}`;
     await waitForState(client, envId, ["ready"], { timeoutMs: 30_000 });
@@ -97,7 +97,7 @@ describe.skipIf(!dockerAvailable)("docker provider against real Docker", () => {
   });
 
   it("passes cross-provider conformance: two docker providers on one bridge reach each other's direct address, and moves", async () => {
-    // Two providers on one daemon, as two Hangar providers would be: each its own prefix, the same bridge.
+    // Two providers on one daemon, as two Islet providers would be: each its own prefix, the same bridge.
     const a = inProcessClient(dockerProvider({ bundleDir, namePrefix: `${prefix}-a`, directNetwork: "e2e-bridge" }, { logger }));
     const b = inProcessClient(dockerProvider({ bundleDir, namePrefix: `${prefix}-b`, directNetwork: "e2e-bridge" }, { logger }));
     const results = await runCrossProviderConformance(a, b, {

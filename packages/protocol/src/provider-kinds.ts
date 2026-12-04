@@ -3,7 +3,7 @@ import { z } from "zod";
 /**
  * Provider kinds as data (next.md section 9): each kind of user provider says what its settings are, how to
  * set its backend up and what access it needs, and clients render that. The console's wizard and
- * `hangar provider add` know no kind: a new kind is a new entry the broker serves, with no client change.
+ * `islet provider add` know no kind: a new kind is a new entry the broker serves, with no client change.
  *
  * GET /v1/provider-kinds → { items: ProviderKindView[] }
  */

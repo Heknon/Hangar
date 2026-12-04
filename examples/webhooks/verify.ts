@@ -1,4 +1,4 @@
-// A Hangar webhook receiver in TypeScript (Bun or Node), with nothing but the standard library.
+// An Islet webhook receiver in TypeScript (Bun or Node), with nothing but the standard library.
 //
 //   ISLET_WEBHOOK_SECRET=whsec_... PORT=8000 bun examples/webhooks/verify.ts
 //

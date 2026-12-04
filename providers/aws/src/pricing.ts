@@ -39,7 +39,7 @@ export interface AwsLivePricingOptions {
   transport?: AwsClientOptions["transport"];
   /** Endpoint overrides (a fake's): `pricing` and `ec2`. */
   endpoints?: Record<string, string>;
-  /** The skus priced; default every AWS size Hangar picks from. */
+  /** The skus priced; default every AWS size Islet picks from. */
   types?: readonly string[];
   /** How many Price List questions are in flight at once (default 6). */
   concurrency?: number;

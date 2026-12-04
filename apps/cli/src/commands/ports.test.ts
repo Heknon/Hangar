@@ -13,7 +13,7 @@ import { startBroker, startGateway, type RunningBroker, type RunningGateway } fr
 import { GATEWAY_SECRET, principal, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../../../broker/src/testkit.ts";
 
 /**
- * hangar port as a person runs it: the CLI as its own process against a real broker and gateway (previews at a
+ * islet port as a person runs it: the CLI as its own process against a real broker and gateway (previews at a
  * path), and the bundle's control server for the environment; a TCP server on this machine stands for an app
  * listening inside it.
  */
@@ -115,7 +115,7 @@ afterAll(async () => {
 
 const cliEnv = () => ({ ...process.env, ISLET_URL: broker.url, ISLET_TOKEN: TOKENS.alice, HOME: dir, ISLET_CONFIG: join(dir, "config.json") });
 
-function hangar(args: string[]) {
+function islet(args: string[]) {
   return new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
     const child = spawn(process.execPath, [BIN, ...args], { env: cliEnv(), stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
@@ -126,7 +126,7 @@ function hangar(args: string[]) {
   });
 }
 
-/** hangar port forward, left running; `stop` sends Ctrl-C. */
+/** islet port forward, left running; `stop` sends Ctrl-C. */
 function forwarding(args: string[]) {
   const child: ChildProcess = spawn(process.execPath, [BIN, "port", "forward", ...args], { env: cliEnv(), stdio: ["ignore", "pipe", "pipe"] });
   let err = "";
@@ -162,71 +162,71 @@ function exchange(port: number, data: string | Buffer) {
   });
 }
 
-describe("hangar port preview, list and close", () => {
+describe("islet port preview, list and close", () => {
   it("exposes a port and prints its preview URL and the next step, as text and as JSON", async () => {
-    const result = await hangar(["port", "preview", envName, String(appPort)]);
+    const result = await islet(["port", "preview", envName, String(appPort)]);
     expect(result.code).toBe(0);
     const url = new RegExp(`/e/env-[a-z0-9-]+/p${appPort}/`);
     expect(result.out).toMatch(new RegExp(`^Preview of port ${appPort} of ${envName}, for people who may connect to it:\\nhttp://127\\.0\\.0\\.1:\\d+${url.source}\\nnext: open the URL in a browser, or share it with --link 1h\\n$`));
-    const json = await hangar(["port", "preview", envName, String(appPort), "--json"]);
+    const json = await islet(["port", "preview", envName, String(appPort), "--json"]);
     expect(JSON.parse(json.out)).toMatchObject({ port: appPort, visibility: "private", protocol: "http", source: "user", links: [] });
   });
 
   it("says why a share link cannot be made where previews have no hostnames of their own", async () => {
-    const result = await hangar(["port", "preview", envName, String(appPort), "--link", "1h"]);
+    const result = await islet(["port", "preview", envName, String(appPort), "--link", "1h"]);
     expect(result.code).toBe(1);
     expect(result.err).toContain("share links need previews on their own hostnames");
-    expect((await hangar(["port", "preview", envName, String(appPort), "--link", "soon"])).code).toBe(2);
+    expect((await islet(["port", "preview", envName, String(appPort), "--link", "soon"])).code).toBe(2);
   });
 
   it("makes a port private with --private, and takes --link or --private, not both", async () => {
-    const result = await hangar(["port", "preview", envName, String(appPort), "--private", "--json"]);
+    const result = await islet(["port", "preview", envName, String(appPort), "--private", "--json"]);
     expect(result.code).toBe(0);
     expect(JSON.parse(result.out)).toMatchObject({ port: appPort, visibility: "private" });
-    const both = await hangar(["port", "preview", envName, String(appPort), "--private", "--link", "1h"]);
+    const both = await islet(["port", "preview", envName, String(appPort), "--private", "--link", "1h"]);
     expect(both.code).toBe(2);
     expect(both.err).toContain("--link and --private");
   });
 
   it("lists the exposed ports, and says what to do when there are none", async () => {
-    const listed = await hangar(["port", "list", envName]);
+    const listed = await islet(["port", "list", envName]);
     expect(listed.code).toBe(0);
-    expect(listed.out).toMatch(new RegExp(`^PORT\\s+OPEN TO\\s+URL\\n${appPort}\\s+private\\s+http://\\S+\\nnext: hangar port forward ${envName} <port> to reach one from this machine\\n$`));
-    expect(JSON.parse((await hangar(["port", "list", envName, "--json"])).out).items).toHaveLength(1);
+    expect(listed.out).toMatch(new RegExp(`^PORT\\s+OPEN TO\\s+URL\\n${appPort}\\s+private\\s+http://\\S+\\nnext: islet port forward ${envName} <port> to reach one from this machine\\n$`));
+    expect(JSON.parse((await islet(["port", "list", envName, "--json"])).out).items).toHaveLength(1);
     const other = (await broker.broker.create(principal("alice"), { name: "bare-env" })).name;
-    expect((await hangar(["port", "list", other])).out).toBe(`${other} exposes no ports.\nnext: hangar port preview ${other} <port>\n`);
+    expect((await islet(["port", "list", other])).out).toBe(`${other} exposes no ports.\nnext: islet port preview ${other} <port>\n`);
   });
 
   it("closes a port, and says so when it was not exposed", async () => {
-    await hangar(["port", "preview", envName, "4321"]);
-    const closed = await hangar(["port", "close", envName, "4321"]);
-    expect(closed).toMatchObject({ code: 0, out: `Closed port 4321 of ${envName}: its preview no longer answers, and its share links are revoked.\nnext: hangar port list ${envName}\n` });
-    await hangar(["port", "preview", envName, "4322"]);
-    expect(JSON.parse((await hangar(["port", "close", envName, "4322", "--json"])).out)).toEqual({ port: 4322, closed: true });
-    const again = await hangar(["port", "close", envName, "4321"]);
+    await islet(["port", "preview", envName, "4321"]);
+    const closed = await islet(["port", "close", envName, "4321"]);
+    expect(closed).toMatchObject({ code: 0, out: `Closed port 4321 of ${envName}: its preview no longer answers, and its share links are revoked.\nnext: islet port list ${envName}\n` });
+    await islet(["port", "preview", envName, "4322"]);
+    expect(JSON.parse((await islet(["port", "close", envName, "4322", "--json"])).out)).toEqual({ port: 4322, closed: true });
+    const again = await islet(["port", "close", envName, "4321"]);
     expect(again.code).toBe(3);
-    expect(again.err).toBe(`error not_found: port 4321 of ${envName} is not exposed; preview it first: hangar port preview ${envName} 4321\n`);
+    expect(again.err).toBe(`error not_found: port 4321 of ${envName} is not exposed; preview it first: islet port preview ${envName} 4321\n`);
   });
 
   it("refuses a port that is not a number, or none at all, with the usage", async () => {
     for (const args of [["port", "preview", envName, "web"], ["port", "preview", envName, "70000"], ["port", "close"]]) {
-      const result = await hangar(args);
+      const result = await islet(args);
       expect(result.code, args.join(" ")).toBe(2);
       expect(result.err).toMatch(/^error usage: /);
     }
-    expect((await hangar(["port", "preview", envName, "7022"])).err).toContain("the control runtime's own");
+    expect((await islet(["port", "preview", envName, "7022"])).err).toContain("the control runtime's own");
   });
 });
 
-describe("hangar new", () => {
+describe("islet new", () => {
   it("names the preview of each port the template forwards", async () => {
-    const result = await hangar(["new", "vite-env", "--template", "web"]);
+    const result = await islet(["new", "vite-env", "--template", "web"]);
     expect(result.code, result.err).toBe(0);
-    expect(result.out).toMatch(/^vite-env is ready on local\npreview: port 5173 at http:\/\/127\.0\.0\.1:\d+\/e\/env-[a-z0-9-]+\/p5173\/\nnext: hangar shell vite-env\n$/);
+    expect(result.out).toMatch(/^vite-env is ready on local\npreview: port 5173 at http:\/\/127\.0\.0\.1:\d+\/e\/env-[a-z0-9-]+\/p5173\/\nnext: islet shell vite-env\n$/);
   });
 });
 
-describe("hangar port forward", () => {
+describe("islet port forward", () => {
   it("carries bytes both ways, for several connections at once, until Ctrl-C", async () => {
     const local = await freePort();
     const f = forwarding([envName, String(appPort), "--local-port", String(local)]);
@@ -254,7 +254,7 @@ describe("hangar port forward", () => {
     await f.until(/Forwarding/, "the listener");
     expect(await exchange(local, "anyone?")).toBe("");
     await f.until(/connection 1:/, "the refusal");
-    expect(f.err()).toContain(`connection 1: nothing listens on port ${closedPort} inside the environment; start it in the environment (hangar shell ${envName}) and connect again\n`);
+    expect(f.err()).toContain(`connection 1: nothing listens on port ${closedPort} inside the environment; start it in the environment (islet shell ${envName}) and connect again\n`);
     expect(await exchange(local, "still?")).toBe("");
     await f.until(/connection 2:/, "the second refusal");
     expect(await f.stop()).toBe(0);
@@ -268,11 +268,11 @@ describe("hangar port forward", () => {
     expect(await f.exited).toBe(1);
     expect(f.err()).toBe(`error conflict: localhost:${port} is already in use on this machine; pick another with --local-port\n`);
     taken.close();
-    expect((await hangar(["port", "forward", envName, String(appPort), "--json"])).code).toBe(2);
+    expect((await islet(["port", "forward", envName, String(appPort), "--json"])).code).toBe(2);
   });
 
   it("fails before listening when the environment cannot be reached", async () => {
-    const result = await hangar(["port", "forward", "no-such-env", "5432"]);
+    const result = await islet(["port", "forward", "no-such-env", "5432"]);
     expect(result.code).toBe(3);
     expect(result.err).toContain("no-such-env");
   });

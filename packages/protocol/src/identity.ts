@@ -13,7 +13,7 @@ export const IDENTITY_TOKEN_TTL_SECONDS = 15 * 60;
 /** The control runtime asks for a fresh one when this much of it is left. */
 export const IDENTITY_REFRESH_SECONDS = 5 * 60;
 /** The audience of the token the control runtime keeps fresh in the environment, when none is asked for. */
-export const IDENTITY_DEFAULT_AUDIENCE = "hangar";
+export const IDENTITY_DEFAULT_AUDIENCE = "islet";
 /** Where the issuer's keys are, under the issuer URL. */
 export const IDENTITY_JWKS_PATH = "/.well-known/identity-jwks.json";
 

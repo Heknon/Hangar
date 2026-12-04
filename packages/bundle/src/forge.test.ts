@@ -13,10 +13,10 @@ const items: EnvironmentForgeToken[] = [
   { host: "gitlab.test", kind: "gitlab", token: "glo-one", username: "oauth2", account: "alice-gl", apiHost: "gitlab.test", expiresAt: "2026-11-01T12:00:00.000Z" },
   { host: "github.test", kind: "github", token: "gho-one", username: "x-access-token", account: "alice-gh" },
 ];
-const tools = join(import.meta.dirname, "..", "dist", "opt", "hangar", "tools", "bin");
+const tools = join(import.meta.dirname, "..", "dist", "opt", "islet", "tools", "bin");
 
 function helperIn(dir: string): string {
-  const path = join(dir, "git-credential-hangar");
+  const path = join(dir, "git-credential-islet");
   writeFileSync(path, GIT_CREDENTIAL_HELPER, { mode: 0o755 });
   return path;
 }
@@ -51,13 +51,13 @@ describe("forge files", () => {
     expect(glabConfig([])).toBe("check_update: false\ngit_protocol: https\nhosts: {}\n");
 
     const paths = forgePaths(join(temp(), "forge"));
-    writeForgeFiles(paths, items, "/opt/islet/bin/git-credential-hangar", undefined);
+    writeForgeFiles(paths, items, "/opt/islet/bin/git-credential-islet", undefined);
     const mode = (path: string) => (statSync(path).mode & 0o777).toString(8);
     expect([paths.dir, paths.gh, paths.glab].map(mode)).toEqual(["700", "700", "700"]);
     for (const file of [join(paths.gh, "hosts.yml"), join(paths.gh, "config.yml"), join(paths.glab, "config.yml"), paths.credentials, paths.gitconfig]) expect(mode(file)).toBe("600");
     expect(readFileSync(paths.credentials, "utf8")).toBe("gitlab.test\toauth2\tglo-one\ngithub.test\tx-access-token\tgho-one\n");
     expect(readFileSync(paths.gitconfig, "utf8")).toBe(
-      `[credential "https://gitlab.test"]\n\thelper = /opt/islet/bin/git-credential-hangar\n[credential "https://github.test"]\n\thelper = /opt/islet/bin/git-credential-hangar\n`,
+      `[credential "https://gitlab.test"]\n\thelper = /opt/islet/bin/git-credential-islet\n[credential "https://github.test"]\n\thelper = /opt/islet/bin/git-credential-islet\n`,
     );
   });
 
@@ -80,7 +80,7 @@ describe("forge files", () => {
     writeFileSync(path, "[core]\n\tautocrlf = false");
     includeInSystemGitconfig(path, "/run/islet/forge/gitconfig");
     includeInSystemGitconfig(path, "/run/islet/forge/gitconfig");
-    expect(readFileSync(path, "utf8")).toBe("[core]\n\tautocrlf = false\n# Added by Hangar: forge credentials from the credential agent.\n[include]\n\tpath = /run/islet/forge/gitconfig\n");
+    expect(readFileSync(path, "utf8")).toBe("[core]\n\tautocrlf = false\n# Added by Islet: forge credentials from the credential agent.\n[include]\n\tpath = /run/islet/forge/gitconfig\n");
   });
 
   it("the git credential helper answers get over https for known hosts only", () => {

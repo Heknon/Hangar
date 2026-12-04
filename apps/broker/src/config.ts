@@ -128,7 +128,7 @@ const UserProviders = z.strictObject({
   bundleImage: z.string().default("ghcr.io/heknon/islet-bundle:0.1.0"),
   /** Who may reach environments on user clusters (the gateway's pods there). */
   gateway: Selector.default({
-    namespaceSelector: { "kubernetes.io/metadata.name": "hangar" },
+    namespaceSelector: { "kubernetes.io/metadata.name": "islet" },
     podSelector: { "app.kubernetes.io/name": "islet-gateway" },
   }),
   /** Let users skip TLS verification and use plain-http API servers. Development only. */
@@ -240,12 +240,12 @@ export type RuntimeInfo = z.output<typeof RuntimeInfo>;
 
 /** What a bundle built with every runtime carries; `bundleManifest` takes the list from the bundle itself instead. */
 export const DEFAULT_RUNTIMES: RuntimeInfo[] = [
-  { name: "control", version: "0.1.0", kind: "ws", description: "Hangar's own channel into the environment (run, shell, tcp).", hidden: true, always: true, root: false },
+  { name: "control", version: "0.1.0", kind: "ws", description: "Islet's own channel into the environment (run, shell, tcp).", hidden: true, always: true, root: false },
   { name: "echo", version: "0.1.0", kind: "ws", hidden: true, always: false, root: false },
   { name: "agents", version: "0.1.0", kind: "none", description: "Claude Code, Codex and OpenCode, set up with the environment's MCP servers and skills.", hidden: false, always: false, root: false },
   { name: "t3-server", version: "0.1.13", kind: "ws", description: "T3 Code's server: connect from the T3 Code app.", hidden: false, always: false, root: false, requires: ["agents"] },
   { name: "code-server", version: "4.146.0", kind: "ws", description: "VS Code in the browser, opened on the workspace.", hidden: false, always: false, root: false },
-  { name: "sshd", version: "0.1.0", kind: "ssh", description: "The image's OpenSSH server, for hangar ssh and editors' Remote-SSH.", hidden: false, always: false, root: true },
+  { name: "sshd", version: "0.1.0", kind: "ssh", description: "The image's OpenSSH server, for islet ssh and editors' Remote-SSH.", hidden: false, always: false, root: true },
 ];
 
 /** Test runtimes a bundle carries that consoles do not offer. */
@@ -297,7 +297,7 @@ const PaddleConfig = z.strictObject({
   toleranceSeconds: z.number().int().min(1).max(3600).default(5),
   /**
    * The client-side token (`test_…` or `live_…`, public by design) the payment link page loads Paddle.js with. Paddle
-   * opens a checkout on the account's default payment link, which must be this Hangar's /v1/billing/paddle/pay on a
+   * opens a checkout on the account's default payment link, which must be this Islet's /v1/billing/paddle/pay on a
    * domain approved in Paddle (billing.md, "Turning payments on").
    */
   clientToken: z.string().regex(/^(test|live)_[A-Za-z0-9]{8,64}$/, "a Paddle client-side token: test_… or live_…").optional(),
@@ -369,7 +369,7 @@ export const BrokerConfig = z.strictObject({
   /**
    * Start though gatewayUrl and publicUrl share a host name. Cookies ignore ports, so an environment's app served
    * there could be sent the console's session cookie: only for a broker whose console nobody signs in to (the CLI's
-   * single-user `hangar server`, tests), or where the operator has decided that risk is theirs.
+   * single-user `islet server`, tests), or where the operator has decided that risk is theirs.
    */
   allowSharedHost: z.boolean().default(false),
   /** When set, connect returns `<scheme>://<envId>--<runtime>.<suffix>[:port]/` instead of the path form. */
@@ -524,7 +524,7 @@ export const BrokerConfig = z.strictObject({
   userProviders: UserProviders.default({
     enabled: false,
     bundleImage: "ghcr.io/heknon/islet-bundle:0.1.0",
-    gateway: { namespaceSelector: { "kubernetes.io/metadata.name": "hangar" }, podSelector: { "app.kubernetes.io/name": "islet-gateway" } },
+    gateway: { namespaceSelector: { "kubernetes.io/metadata.name": "islet" }, podSelector: { "app.kubernetes.io/name": "islet-gateway" } },
     allowInsecureTls: false,
     networkProfiles: {},
     brokerEgress: [],
@@ -545,7 +545,7 @@ export const BrokerConfig = z.strictObject({
             endpoint: z.url(),
             region: z.string().default("us-east-1"),
             bucket: z.string().min(1),
-            prefix: z.string().default("hangar/snapshots/"),
+            prefix: z.string().default("islet/snapshots/"),
             forcePathStyle: z.boolean().default(true),
             accessKeyIdEnv: z.string().default("AWS_ACCESS_KEY_ID"),
             secretAccessKeyEnv: z.string().default("AWS_SECRET_ACCESS_KEY"),
@@ -574,7 +574,7 @@ export const BrokerConfig = z.strictObject({
           endpoint: z.url(),
           region: z.string().default("us-east-1"),
           bucket: z.string().min(1),
-          prefix: z.string().default("hangar/hosted/"),
+          prefix: z.string().default("islet/hosted/"),
           forcePathStyle: z.boolean().default(true),
           accessKeyIdEnv: z.string().default("HOSTED_SNAPSHOTS_ACCESS_KEY_ID"),
           secretAccessKeyEnv: z.string().default("HOSTED_SNAPSHOTS_SECRET_ACCESS_KEY"),

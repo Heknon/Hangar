@@ -69,7 +69,7 @@ function hooked(name: string, hook: Hook, onPause?: () => Promise<void>) {
 }
 type Hooked = ReturnType<typeof hooked>;
 const latestToken = (spy: Hooked["spy"]) =>
-  (spy.calls.filter((c) => (c.verb === "create" || c.verb === "resume") && (c.request as { hangar?: unknown }).hangar).at(-1)!.request as { hangar: { token: string } }).hangar.token;
+  (spy.calls.filter((c) => (c.verb === "create" || c.verb === "resume") && (c.request as { islet?: unknown }).islet).at(-1)!.request as { islet: { token: string } }).islet.token;
 async function upload(url: string, credential: string, reason: string, body: string) {
   const response = await fetch(`${url}/v1/environment/snapshot?reason=${reason}`, { method: "PUT", headers: { authorization: `Bearer ${credential}`, "content-type": "application/gzip" }, body });
   expect(response.status).toBe(201);
@@ -305,7 +305,7 @@ for (const backend of [pglite, postgres]) {
         try {
           const refused = await alice<{ error: { code: string; message: string } }>("POST", `/v1/environments/${env}:move`, { provider: "d" });
           expect([refused.status, refused.body.error.code]).toEqual([409, "conflict"]);
-          expect(refused.body.error.message).toStartWith("twohomes's old copy on a is not deleted yet (connection reset); it moves again once that is done; Hangar tries again at ");
+          expect(refused.body.error.message).toStartWith("twohomes's old copy on a is not deleted yet (connection reset); it moves again once that is done; Islet tries again at ");
           expect(await where(d.inner, env)).toBe("gone (not_found)");
           failing.on = false;
           expect((await alice("POST", `/v1/environments/${env}:move`, { provider: "d" })).status).toBe(200);
@@ -321,7 +321,7 @@ for (const backend of [pglite, postgres]) {
         try {
           const refused = await alice<{ error: { message: string } }>("POST", `/v1/environments/${env}:move`, { provider: "a" });
           expect(refused.status).toBe(409);
-          expect(refused.body.error.message).toStartWith("twohomes's old copy on a is not deleted yet (connection reset), so it cannot move back there until it is; Hangar tries again at ");
+          expect(refused.body.error.message).toStartWith("twohomes's old copy on a is not deleted yet (connection reset), so it cannot move back there until it is; Islet tries again at ");
           failing.on = false;
           expect((await alice("POST", `/v1/environments/${env}:move`, { provider: "a" })).status).toBe(200);
           expect((await broker.broker.store.getEnv(env))!.provider).toBe("a");
@@ -381,7 +381,7 @@ for (const backend of [pglite, postgres]) {
           await later.broker.recover();
           // Missing for the first time: kept, and it says by when.
           const kept = (await later.broker.store.getEnv(env))!.move!;
-          expect([kept.phase, kept.missingSince, kept.error]).toEqual(["source_delete", "2026-12-01T12:00:00.000Z", "its provider is not configured; if it is not by 2026-12-02T12:00:00.000Z, Hangar gives the copy up"]);
+          expect([kept.phase, kept.missingSince, kept.error]).toEqual(["source_delete", "2026-12-01T12:00:00.000Z", "its provider is not configured; if it is not by 2026-12-02T12:00:00.000Z, Islet gives the copy up"]);
           expect((await later.broker.store.getEnv(other))!.move?.missingSince).toBe("2026-12-01T12:00:00.000Z");
           expect((await api(later.url, TOKENS.alice)("POST", `/v1/environments/${env}:move`, { provider: "d" })).status).toBe(409);
           expect(readAudit(dataDir).filter((e) => e.action === "move.abandon")).toEqual([]);
@@ -409,13 +409,13 @@ for (const backend of [pglite, postgres]) {
           const record = (await broker.broker.store.getEnv(env))!.move!;
           await broker.broker.store.setMove(env, { ...record, source: { scope: "user", owner: "alice", name: "gone-cluster" }, retryAt: undefined });
           const refused = await alice<{ error: { message: string } }>("POST", `/v1/environments/${env}:move`, { provider: "d" });
-          expect([refused.status, refused.body.error.message]).toEqual([409, expect.stringContaining("(its provider is not configured; if it is not by 2026-12-02T10:00:00.000Z, Hangar gives the copy up)")]);
+          expect([refused.status, refused.body.error.message]).toEqual([409, expect.stringContaining("(its provider is not configured; if it is not by 2026-12-02T10:00:00.000Z, Islet gives the copy up)")]);
           advance(24 * 3_600_000);
           await broker.broker.recover();
-          // Hangar cannot delete it, and nobody else can see it: the environment tells its owner.
+          // Islet cannot delete it, and nobody else can see it: the environment tells its owner.
           expect((await broker.broker.store.getEnv(env))!.move?.phase).toBe("abandoned");
           const view = await alice<{ problem?: { message: string; retryable: boolean } }>("GET", `/v1/environments/${env}`);
-          expect(view.body.problem).toMatchObject({ retryable: false, message: "A move left a copy of it on your provider gone-cluster, which is no longer set up in Hangar, so Hangar cannot delete it; if that copy still runs, delete it there" });
+          expect(view.body.problem).toMatchObject({ retryable: false, message: "A move left a copy of it on your provider gone-cluster, which is no longer set up in Islet, so Islet cannot delete it; if that copy still runs, delete it there" });
           expect(readAudit(dataDir).filter((e) => e.action === "move.abandon").map((e) => e.result)).toEqual(["user provider gone-cluster"]);
           // Recovery leaves it be; a move goes, and the problem with it.
           await broker.broker.recover();
@@ -487,7 +487,7 @@ for (const backend of [pglite, postgres]) {
           const moved = await alice<{ error: { message: string } }>("POST", `/v1/environments/${env}:move`, { provider: "c" });
           expect([moved.status, moved.body.error.message]).toEqual([503, "orphan did not start on c: boom; it stays where it was"]);
           flags.failStatus = false;
-          const targetToken = (c.calls.find((call) => call.verb === "create")!.request as { hangar: { token: string } }).hangar.token;
+          const targetToken = (c.calls.find((call) => call.verb === "create")!.request as { islet: { token: string } }).islet.token;
           // The target's copy is still there, but its credential works no more.
           expect(await where(cInner, env)).toBe("ready");
           expect([await mint(broker.url, targetToken), await put(broker.url, targetToken, "from-the-orphan")]).toEqual([401, 401]);
@@ -495,7 +495,7 @@ for (const backend of [pglite, postgres]) {
           const row = (await broker.broker.store.getEnv(env))!;
           expect([row.provider, row.state, row.move?.phase, row.move?.error, row.move?.attempts]).toEqual(["a", "paused", "target_delete", "connection reset", 1]);
           const view = await alice<{ problem?: { message: string } }>("GET", `/v1/environments/${env}`);
-          expect(view.body.problem?.message).toBe("A move to c was rolled back, but the copy it started there was not deleted yet; Hangar tries again");
+          expect(view.body.problem?.message).toBe("A move to c was rolled back, but the copy it started there was not deleted yet; Islet tries again");
           // Recovery deletes it once its time comes.
           flags.failDelete = false;
           clock += 60_000;

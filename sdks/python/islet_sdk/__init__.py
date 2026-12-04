@@ -1,11 +1,11 @@
-"""A client for the Hangar API, generated from its OpenAPI document. The standard library only.
+"""A client for the Islet API, generated from its OpenAPI document. The standard library only.
 
-    from hangar_sdk import Hangar
+    from islet_sdk import Islet
 
-    hangar = Hangar("https://islet.example.com", token=os.environ["ISLET_TOKEN"])
-    env = hangar.environments.create({"name": "ci-42", "template": "default"})
-    hangar.environments.wait_for(env["envId"], "ready")
-    result = hangar.environments.run(env["envId"], ["make", "test"])
+    islet = Islet("https://islet.example.com", token=os.environ["ISLET_TOKEN"])
+    env = islet.environments.create({"name": "ci-42", "template": "default"})
+    islet.environments.wait_for(env["envId"], "ready")
+    result = islet.environments.run(env["envId"], ["make", "test"])
     print(result.exit_code, result.stdout)
 
 `AsyncIslet` has the same methods as coroutines. Every operation in the document is also `call(operation_id, ...)`.
@@ -34,7 +34,7 @@ __all__ = [
     "AsyncIslet",
     "DEFAULT_RETRIES",
     "DEFAULT_TIMEOUT",
-    "Hangar",
+    "Islet",
     "IsletError",
     "OPERATIONS",
     "RunResult",
@@ -93,7 +93,7 @@ class RunResult:
 Query = Mapping[str, "str | int | bool | Iterable[str] | None"]
 
 
-class Hangar:
+class Islet:
     def __init__(self, url: str, token: str | None = None, *, timeout: float = DEFAULT_TIMEOUT, retries: int = DEFAULT_RETRIES, headers: Mapping[str, str] | None = None):
         self.base_url = url.rstrip("/")
         self.timeout = timeout
@@ -287,7 +287,7 @@ def _text(value: Any) -> str:
 
 
 class _Environments:
-    def __init__(self, client: Hangar):
+    def __init__(self, client: Islet):
         self._c = client
 
     def list(self, **query: Any) -> types.EnvironmentPage:
@@ -393,7 +393,7 @@ class _Environments:
 
 
 class _Webhooks:
-    def __init__(self, client: Hangar):
+    def __init__(self, client: Islet):
         self._c = client
 
     def list(self) -> list[types.Webhook]:
@@ -426,7 +426,7 @@ class _Webhooks:
 
 
 class _Zones:
-    def __init__(self, client: Hangar):
+    def __init__(self, client: Islet):
         self._c = client
 
     def list(self, env: str) -> list[types.Zone]:
@@ -471,7 +471,7 @@ async def _iterate(target: Any, *args: Any, **kwargs: Any) -> AsyncIterator[Any]
 
 
 class AsyncIslet(_Async):
-    """`Hangar`, with every call a coroutine: `await hangar.environments.get("web")`, `async for env in hangar.environments.all()`."""
+    """`Islet`, with every call a coroutine: `await islet.environments.get("web")`, `async for env in islet.environments.all()`."""
 
     def __init__(self, url: str, token: str | None = None, **options: Any):
-        super().__init__(Hangar(url, token, **options))
+        super().__init__(Islet(url, token, **options))

@@ -20,8 +20,8 @@ const check = mock(async ({ template, runtimes = [] }: { template: string; runti
   if (failChecks) throw new Error("broker down");
   // us-arm runs environments as a regular user: sshd is unmet there.
   const unmet = (provider: string, ok: boolean) => [
-    ...(ok ? [] : [{ field: "customizations.hangar.arch", reason: "local runs amd64 only" }]),
-    ...(provider === "us-arm" && runtimes.includes("sshd") ? [{ field: "customizations.hangar.runtimes", reason: "the sshd runtime needs root, and the us-arm provider runs environments as a non-root user" }] : []),
+    ...(ok ? [] : [{ field: "customizations.islet.arch", reason: "local runs amd64 only" }]),
+    ...(provider === "us-arm" && runtimes.includes("sshd") ? [{ field: "customizations.islet.runtimes", reason: "the sshd runtime needs root, and the us-arm provider runs environments as a non-root user" }] : []),
   ];
   return {
     providers: Object.entries(verdicts[template]!).map(([provider, ok]) => ({ provider, ok: !unmet(provider, ok).length, unsupported: unmet(provider, ok) })),
@@ -47,7 +47,7 @@ mock.module("../lib/shared.ts", () => ({
 const realApi = { ...(await import("../lib/api.ts")) };
 mock.module("../lib/api.ts", () => {
   const real = realApi;
-  const shared = (name: string, hangar?: object) => ({ ref: name, name, scope: "shared", description: "", ...(hangar ? { source: JSON.stringify({ image: "x", customizations: { hangar } }) } : {}) });
+  const shared = (name: string, islet?: object) => ({ ref: name, name, scope: "shared", description: "", ...(islet ? { source: JSON.stringify({ image: "x", customizations: { islet } }) } : {}) });
   return {
     ...real,
     api: {
@@ -58,7 +58,7 @@ mock.module("../lib/api.ts", () => {
           shared("arm-build"),
           shared("web", { runtimes: ["t3-server@>=0.1"] }),
           shared("locked", { runtimes: ["agents"], locked: ["runtimes"] }),
-          shared("locked-long", { runtimes: ["code-server"], locked: ["customizations.hangar.runtimes"] }),
+          shared("locked-long", { runtimes: ["code-server"], locked: ["customizations.islet.runtimes"] }),
           shared("broken"),
         ],
       },

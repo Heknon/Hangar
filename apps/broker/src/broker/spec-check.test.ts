@@ -19,12 +19,12 @@ async function setup() {
   return { ...broker, eu, us, alice: api(broker.url, TOKENS.alice) };
 }
 
-const hangar = (fields: Record<string, unknown>) => ({ template: "default", spec: { customizations: { hangar: fields } } });
+const islet = (fields: Record<string, unknown>) => ({ template: "default", spec: { customizations: { islet: fields } } });
 
 describe("checking a spec against the environment contract", () => {
   it("answers for every provider the caller can use: where it runs, and why not elsewhere", async () => {
     const t = await setup();
-    const { body } = await t.alice<SpecCheckResponse>("POST", "/v1/specs:check", hangar({ region: "eu", arch: "amd64" }));
+    const { body } = await t.alice<SpecCheckResponse>("POST", "/v1/specs:check", islet({ region: "eu", arch: "amd64" }));
     expect(body.ok).toBe(true);
     expect(body.notes).toEqual([]);
     expect(body.providers).toEqual([
@@ -35,8 +35,8 @@ describe("checking a spec against the environment contract", () => {
         scope: "shared",
         ok: false,
         unsupported: [
-          { field: "customizations.hangar.arch", reason: "the us provider runs arm64, not amd64" },
-          { field: "customizations.hangar.region", reason: "the us provider places environments in us-east, use1, not eu" },
+          { field: "customizations.islet.arch", reason: "the us provider runs arm64, not amd64" },
+          { field: "customizations.islet.region", reason: "the us provider places environments in us-east, use1, not eu" },
         ],
       },
     ]);
@@ -46,26 +46,26 @@ describe("checking a spec against the environment contract", () => {
 
   it("answers for one provider, notes a region that is not portable, and reports spec problems without throwing", async () => {
     const t = await setup();
-    const one = (await t.alice<SpecCheckResponse>("POST", "/v1/specs:check", { ...hangar({ region: "use1" }), provider: "us" })).body;
+    const one = (await t.alice<SpecCheckResponse>("POST", "/v1/specs:check", { ...islet({ region: "use1" }), provider: "us" })).body;
     expect(one.providers.map((p) => [p.provider, p.ok, p.placement?.region])).toEqual([["us", true, "use1"]]);
     expect(one.notes).toEqual([{ severity: "warning", text: expect.stringContaining("use1 is not a portable region") }]);
 
     const denied = (await t.alice<SpecCheckResponse>("POST", "/v1/specs:check", { spec: { image: "docker.io/evil:1" } })).body;
     expect(denied).toMatchObject({ ok: false, error: { code: "policy_denied", path: "image" }, providers: [] });
-    expect((await t.alice("POST", "/v1/specs:check", { ...hangar({}), provider: "nope" })).status).toBe(400);
-    const malformed = await t.alice("POST", "/v1/specs:check", hangar({ region: "Not A Region" }));
+    expect((await t.alice("POST", "/v1/specs:check", { ...islet({}), provider: "nope" })).status).toBe(400);
+    const malformed = await t.alice("POST", "/v1/specs:check", islet({ region: "Not A Region" }));
     expect([malformed.status, malformed.body.error?.code]).toEqual([400, "invalid_spec"]);
   });
 
   it("refuses at create what the provider cannot meet, before the provider is asked, and reports where it placed the rest", async () => {
     const t = await setup();
-    const refused = await t.alice("POST", "/v1/environments", { ...hangar({ region: "us" }), provider: "eu" });
-    expect([refused.status, refused.body.error?.code, refused.body.error?.path]).toEqual([400, "unsupported_field", "customizations.hangar.region"]);
+    const refused = await t.alice("POST", "/v1/environments", { ...islet({ region: "us" }), provider: "eu" });
+    expect([refused.status, refused.body.error?.code, refused.body.error?.path]).toEqual([400, "unsupported_field", "customizations.islet.region"]);
     expect(t.eu.calls.filter((c) => c.verb === "create")).toEqual([]);
 
-    const env = (await t.alice<Environment>("POST", "/v1/environments", { ...hangar({ region: "eu" }), name: "my-app" })).body;
+    const env = (await t.alice<Environment>("POST", "/v1/environments", { ...islet({ region: "eu" }), name: "my-app" })).body;
     const create = t.eu.calls.find((c) => c.verb === "create")!.request as VerbRequest<"create">;
-    // The environment is told its name and the Hangar URL it reaches; the provider adds the region it picked.
+    // The environment is told its name and the Islet URL it reaches; the provider adds the region it picked.
     expect(create.context).toEqual({ name: "my-app", url: "https://islet.test" });
     expect((await t.alice<Environment>("GET", `/v1/environments/${env.envId}`)).body.placement).toEqual({ region: "eu-de", arch: "amd64", capacity: "on-demand" });
   });
@@ -75,7 +75,7 @@ describe("checking a spec against the environment contract", () => {
     t.us.call = async () => {
       throw new IsletError("backend_unavailable", "dial tcp 10.0.0.7:443: secret-host.internal refused");
     };
-    const { body } = await t.alice<SpecCheckResponse>("POST", "/v1/specs:check", hangar({}));
+    const { body } = await t.alice<SpecCheckResponse>("POST", "/v1/specs:check", islet({}));
     const us = body.providers.find((p) => p.provider === "us")!;
     expect(us).toMatchObject({ ok: false, error: expect.stringContaining("could not reach this provider") });
     expect(JSON.stringify(body)).not.toContain("secret-host");

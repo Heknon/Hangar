@@ -14,7 +14,7 @@ export function AccountPage() {
   const user = me.data ?? loadSession()?.user;
   return (
     <div className="page">
-      <PageHeader title="Account" description="Who you are on this Hangar, the forge accounts environments act as, API tokens for the CLI and harnesses, your credentials and personal overrides." />
+      <PageHeader title="Account" description="Who you are on this Islet, the forge accounts environments act as, API tokens for the CLI and harnesses, your credentials and personal overrides." />
       {user && (
         <dl className="profile" aria-label="Profile">
           <dt>Name</dt>
@@ -69,7 +69,7 @@ function Tokens() {
             API tokens
           </h2>
           <p className="muted small">
-            For the <code>hangar</code> CLI, T3 Code and CI. A token acts as you; revoke it when a device is lost.
+            For the <code>islet</code> CLI, T3 Code and CI. A token acts as you; revoke it when a device is lost.
           </p>
         </div>
         <Button icon="plus" onClick={() => setCreating(true)}>
@@ -83,7 +83,7 @@ function Tokens() {
       ) : list.data.length === 0 ? (
         <Empty title="No API tokens">
           <p>
-            Create one, then sign in from a terminal with <code>hangar login {location.origin} --token …</code>
+            Create one, then sign in from a terminal with <code>islet login {location.origin} --token …</code>
           </p>
         </Empty>
       ) : (
@@ -199,13 +199,13 @@ function CreateTokenDialog({ open, onClose, onCreated }: { open: boolean; onClos
       setBusy(false);
     }
   };
-  const command = secret ? `hangar login ${location.origin} --token ${secret}` : "";
+  const command = secret ? `islet login ${location.origin} --token ${secret}` : "";
   return (
     <Dialog
       open={open}
       onClose={close}
       title={secret ? "Copy your token now" : "New API token"}
-      description={secret ? "It's shown only once. Hangar stores only a hash." : undefined}
+      description={secret ? "It's shown only once. Islet stores only a hash." : undefined}
       size="md"
       footer={
         secret ? (
@@ -308,7 +308,7 @@ function Password() {
           <h2 id="password-title" className="section-title">
             Password
           </h2>
-          <p className="muted small">For a Hangar account. A directory or company sign-in changes its password there; this form says so.</p>
+          <p className="muted small">For an Islet account. A directory or company sign-in changes its password there; this form says so.</p>
         </div>
       </header>
       <form onSubmit={submit} className="stack-sm narrow">
@@ -339,7 +339,7 @@ function Retention() {
           <h2 id="retention-title" className="section-title">
             Retention
           </h2>
-          <p className="muted small">How long Hangar keeps what you delete. Your orgs choose their own on their pages.</p>
+          <p className="muted small">How long Islet keeps what you delete. Your orgs choose their own on their pages.</p>
         </div>
       </header>
       {view.error !== undefined && !view.data ? <ErrorState error={view.error} onRetry={view.reload} /> : !view.data ? <Loading /> : <RetentionForm view={view.data} save={(s) => api.retention.put(s)} onSaved={(v) => view.set(() => v)} />}
@@ -409,7 +409,7 @@ export function RetentionForm({ view, save, onSaved, readOnly }: { view: Retenti
   );
 }
 
-/** Operator admins: a one-time link that sets up a Hangar account (or resets its password). */
+/** Operator admins: a one-time link that sets up an Islet account (or resets its password). */
 function Invites() {
   const id = useId();
   const [user, setUser] = useState("");
@@ -443,7 +443,7 @@ function Invites() {
           <h2 id="invites-title" className="section-title">
             Invite someone
           </h2>
-          <p className="muted small">A one-time link to set a password for a Hangar account. Send it privately; it works once.</p>
+          <p className="muted small">A one-time link to set a password for an Islet account. Send it privately; it works once.</p>
         </div>
       </header>
       <form onSubmit={submit} className="stack-sm">
@@ -615,7 +615,7 @@ function CredentialDialog({ name, onClose, onSaved }: { name: string | null; onC
 
 const OVERRIDES_HINT = `{
   // Personal layer, applied over every template you use.
-  // Allowed: remoteEnv, customizations.hangar.mcp, .skills and .instructions (markdown every agent reads, after the template's).
+  // Allowed: remoteEnv, customizations.islet.mcp, .skills and .instructions (markdown every agent reads, after the template's).
 }
 `;
 
@@ -655,7 +655,7 @@ function Overrides() {
           <h2 id="overrides-title" className="section-title">
             Personal overrides
           </h2>
-          <p className="muted small">A devcontainer.json layer merged over every template you use: extra MCP servers, skills, remote env vars and your own agent instructions (<code>customizations.hangar.instructions</code>). Saved as JSON; comments aren't kept.</p>
+          <p className="muted small">A devcontainer.json layer merged over every template you use: extra MCP servers, skills, remote env vars and your own agent instructions (<code>customizations.islet.instructions</code>). Saved as JSON; comments aren't kept.</p>
         </div>
       </header>
       {remote.error !== undefined && !remote.data ? (

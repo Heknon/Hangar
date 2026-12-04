@@ -3,7 +3,7 @@
   "image": "mirror.gcr.io/library/buildpack-deps:bookworm-scm",
   "remoteUser": "dev",
   "customizations": {
-    "hangar": {
+    "islet": {
       "schemaVersion": 1,
       "agents": ["claude-code", "codex", "opencode"],
       "lifecycle": { "idleTimeout": "2h", "ttl": "14d" },

@@ -337,7 +337,7 @@ export class Providers {
   }
 
   /**
-   * POST /v1/providers/{name}:check: probe a provider again now (`hangar provider check`, the console's
+   * POST /v1/providers/{name}:check: probe a provider again now (`islet provider check`, the console's
    * Re-check), and store what it found. A user's own provider is its owner's to check; a shared one, whose
    * probe makes test objects on the operator's cluster, an admin's.
    */

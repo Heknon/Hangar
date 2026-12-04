@@ -1,7 +1,7 @@
 [project]
 name = "islet-sdk"
 version = "0.1.0"
-description = "A client for the Hangar API, generated from its OpenAPI document."
+description = "A client for the Islet API, generated from its OpenAPI document."
 requires-python = ">=3.11"
 dependencies = []
 
@@ -10,4 +10,4 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["hangar_sdk"]
+packages = ["islet_sdk"]

@@ -6,7 +6,7 @@ import { Arch, IsletError, Region } from "@islet/protocol";
 
 export const DockerConfig = z.strictObject({
   /** Prefix for containers, volumes and built images, so several providers can share a daemon. */
-  namePrefix: z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/).default("hangar"),
+  namePrefix: z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/).default("islet"),
   /** `docker` or `podman`; both take the same flags. */
   bin: z.string().default("docker"),
   /** A bundle directory on the docker host, bind-mounted read-only at /opt/islet. */
@@ -120,5 +120,5 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
 /** In a source checkout, default to the bundle built by `bun packages/bundle/src/build.ts`. */
 function localBundle(): string | undefined {
   const dir = resolve(import.meta.dirname, "../../../packages/bundle/dist/opt/islet");
-  return existsSync(resolve(dir, "bin/hangar")) ? dir : undefined;
+  return existsSync(resolve(dir, "bin/islet")) ? dir : undefined;
 }

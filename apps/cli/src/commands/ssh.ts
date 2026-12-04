@@ -16,10 +16,10 @@ import { sshArgs, writeSshFiles } from "./ssh-endpoint.ts";
 /** The sshd runtime's port inside every environment. */
 export const SSHD_PORT = 2222;
 
-export const sshUsage = `usage: hangar ssh [<env>] [--port <n>] [-- <ssh arguments…>]
-       hangar ssh setup [<env>] [--key <public key>] [--config <file>] [--json]
+export const sshUsage = `usage: islet ssh [<env>] [--port <n>] [-- <ssh arguments…>]
+       islet ssh setup [<env>] [--key <public key>] [--config <file>] [--json]
 
-SSH into the environment's sshd through Hangar's gateway, so nothing else
+SSH into the environment's sshd through Islet's gateway, so nothing else
 needs to be reachable. A provider's own ssh address is used directly when this
 machine can reach it.
 
@@ -45,7 +45,7 @@ export async function ssh(argv: string[], ctx: Ctx): Promise<number> {
     const env = await envArg(ctx, given, sshUsage, environments(client));
     return setup(env, ctx, client, { port, ...(values.key ? { key: values.key } : {}), ...(values.config ? { config: values.config } : {}) });
   }
-  if (values.json) throw new UsageError("only hangar ssh setup has JSON output; hangar ssh is a session", sshUsage);
+  if (values.json) throw new UsageError("only islet ssh setup has JSON output; islet ssh is a session", sshUsage);
   const [given] = positionals(rest, ["env"], sshUsage, 1);
   const env = await envArg(ctx, given, sshUsage, environments(client));
   if (values.stdio) return stdio(env, port, client);
@@ -78,7 +78,7 @@ async function stdio(env: string, port: number, client: BrokerClient): Promise<n
   stdin.pause();
   if (readerGone) return 0;
   if (failure && failure.code === "not_found" && /nothing listens/.test(failure.message)) {
-    throw new IsletError("not_found", `${failure.message}: the environment has no sshd there; add the sshd runtime to its template (customizations.hangar.runtimes), or start one and pass --port`);
+    throw new IsletError("not_found", `${failure.message}: the environment has no sshd there; add the sshd runtime to its template (customizations.islet.runtimes), or start one and pass --port`);
   }
   if (failure) throw failure;
   return 0;
@@ -119,7 +119,7 @@ export const SSH_USER = /^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/;
 
 export function loginUser(env: string, answer: string | undefined): string {
   if (!answer) throw new IsletError("internal", `${env} did not say which user to log in as`);
-  if (/^\d+$/.test(answer)) throw new IsletError("unsupported_field", `${env} runs as uid ${answer}, which has no user name in its image, and sshd can only log in a user it can look up; use hangar shell ${env} instead`);
+  if (/^\d+$/.test(answer)) throw new IsletError("unsupported_field", `${env} runs as uid ${answer}, which has no user name in its image, and sshd can only log in a user it can look up; use islet shell ${env} instead`);
   if (!SSH_USER.test(answer)) throw new IsletError("internal", `${env} answered with a user name that is not one (${JSON.stringify(answer.slice(0, 40))}); nothing was written`);
   return answer;
 }
@@ -138,23 +138,23 @@ function publicKeyFile(given: string | undefined, home: string): string {
   return found;
 }
 
-const alias = (env: string) => `hangar-${env.replaceAll("/", "-")}`;
-const START = (env: string) => `# hangar ssh setup ${env}: begin`;
-const END = (env: string) => `# hangar ssh setup ${env}: end`;
+const alias = (env: string) => `islet-${env.replaceAll("/", "-")}`;
+const START = (env: string) => `# islet ssh setup ${env}: begin`;
+const END = (env: string) => `# islet ssh setup ${env}: end`;
 
 /** The Host block for the environment `envId`, replacing the one an earlier setup wrote for it (a rename too). */
 export function writeHostBlock(file: string, envId: string, block: string): void {
   const current = existsSync(file) ? readFileSync(file, "utf8") : "";
   // Every block of ours for this environment goes: keyed by its envId, or one an earlier version keyed by its
   // name (whatever name, a sharee's too) whose HostName is this environment's.
-  const ours = /# hangar ssh setup (\S+): begin\n([\s\S]*?)# hangar ssh setup \1: end\n?/g;
+  const ours = /# islet ssh setup (\S+): begin\n([\s\S]*?)# islet ssh setup \1: end\n?/g;
   const kept = current.replace(ours, (block, key: string, body: string) => (key === envId || body.includes(`  HostName ${alias(envId)}\n`) ? "" : block));
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   // A Host block lasts until the next Host line: ours goes first, so it cannot swallow what follows.
   writeFileSync(file, `${block}\n${kept.replace(/^\n+/, "")}`, { mode: 0o600 });
 }
 
-/** `host` is what follows hangar- in the Host line: the name, or owner-name for someone else's environment. */
+/** `host` is what follows islet- in the Host line: the name, or owner-name for someone else's environment. */
 export function hostBlock(options: { host: string; envId: string; user: string; identity: string; proxy: string[] }): string {
   const { host, envId } = options;
   return [
@@ -180,7 +180,7 @@ async function resolveEnv(client: BrokerClient, env: string): Promise<{ envId: s
   return { envId: body.envId, name: body.name, owner: body.owner };
 }
 
-/** The Host alias after hangar-: the name for your own environment, owner-name for someone else's (their dev is not yours). */
+/** The Host alias after islet-: the name for your own environment, owner-name for someone else's (their dev is not yours). */
 async function hostFor(client: BrokerClient, found: { envId: string; name: string; owner: string }): Promise<string> {
   const me = (await (await client.fetch("GET", "/v1/me")).json()) as { id?: string };
   if (found.owner === me.id) return found.name;
@@ -234,7 +234,7 @@ function spawnSsh(ctx: Ctx, args: string[]): Promise<number> {
 async function interactive(env: string, ctx: Ctx, client: BrokerClient, port: number, extra: string[]): Promise<number> {
   // A provider's own ssh address, when this machine can reach it.
   const { endpoints, notes } = await client.json(ConnectResponse, "POST", `/v1/environments/${encodeURIComponent(env)}:connect`, { body: {} });
-  for (const note of notes ?? []) ctx.err(`hangar: ${note}\n`);
+  for (const note of notes ?? []) ctx.err(`islet: ${note}\n`);
   // Only an address that is one: the user and host go into ssh's argv.
   const direct = endpoints.find((each): each is SshEndpoint => each.kind === "ssh" && SSH_USER.test(each.user) && /^[A-Za-z0-9.:\[\]-]+$/.test(each.host) && !/[\r\n]/.test(each.hostKey ?? ""));
   if (direct && (direct.jump || direct.proxyCommand || (await reachable(direct.host, direct.port)))) {

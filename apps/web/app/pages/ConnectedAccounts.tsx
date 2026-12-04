@@ -169,7 +169,7 @@ export function ConnectedAccounts() {
   const disconnect = async (forge: ForgeView) => {
     const ok = await confirm(
       `Disconnect ${forge.label}?`,
-      <p>New and restarted environments stop getting {forge.label} tokens; running ones lose them within a few minutes. {forge.via === "oauth" ? "Hangar also revokes its access at the forge." : "Your token itself stays valid at the forge."}</p>,
+      <p>New and restarted environments stop getting {forge.label} tokens; running ones lose them within a few minutes. {forge.via === "oauth" ? "Islet also revokes its access at the forge." : "Your token itself stays valid at the forge."}</p>,
       "Disconnect",
     );
     if (!ok) return;
@@ -289,7 +289,7 @@ function ForgeTokenDialog({ forge, onClose, onSaved }: { forge: ForgeView | unde
       }
     >
       <form onSubmit={submit} className="stack-sm">
-        <Field label="Personal access token" htmlFor={`${id}-t`} error={error?.message} hint={`With the ${scopes} scopes. Hangar checks it with ${forge?.host ?? "the forge"} and never shows it again.`}>
+        <Field label="Personal access token" htmlFor={`${id}-t`} error={error?.message} hint={`With the ${scopes} scopes. Islet checks it with ${forge?.host ?? "the forge"} and never shows it again.`}>
           <TextInput id={`${id}-t`} type="password" className="mono" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} autoFocus />
         </Field>
       </form>
@@ -338,7 +338,7 @@ function ArtifactoryTokenDialog({ open, url, onClose, onSaved }: { open: boolean
       }
     >
       <form onSubmit={submit} className="stack-sm">
-        <Field label="Access or identity token" htmlFor={`${id}-t`} error={error?.path === "username" ? undefined : error?.message} hint={`From your Artifactory profile (Edit profile → Generate an identity token). Hangar checks it with ${url ?? "Artifactory"} and never shows it again.`}>
+        <Field label="Access or identity token" htmlFor={`${id}-t`} error={error?.path === "username" ? undefined : error?.message} hint={`From your Artifactory profile (Edit profile → Generate an identity token). Islet checks it with ${url ?? "Artifactory"} and never shows it again.`}>
           <TextInput id={`${id}-t`} type="password" className="mono" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} autoFocus />
         </Field>
         <Field label="Username" htmlFor={`${id}-u`} optional hint="Only needed when Artifactory can't tell from the token; pip, uv and docker send it with the token.">

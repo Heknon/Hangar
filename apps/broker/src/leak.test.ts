@@ -37,7 +37,7 @@ import { GATEWAY_SECRET, sandboxKind, tempDir, testConfig, testDb, testPolicy, t
  * gateway and a provider log, trace, count or answer: request headers, paths and bodies, stored
  * credentials and the secrets a template resolves, a provider's errors and logs, a sign-in backend's
  * error, a database error, a repo read, background passes (reaper, recovery restarting an environment
- * whose start fails), gateway tokens, a broker restart, and `hangar server start --local` run as the person
+ * whose start fails), gateway tokens, a broker restart, and `islet server start --local` run as the person
  * (their user name the instance's user, their home in its data path). The gateway and the provider are processes
  * of their own, so each has only its own redactor state. Spans are exported the production way, in
  * batches after the calls that made them. Nothing may come out of logs, spans or metrics in any form
@@ -131,7 +131,7 @@ const NAMES = {
   previewAnswer: "gecko-preview-answer",
   /** A paused environment its provider runs anyway: recovery's repair fails, with no request in flight. */
   drifted: "quartz-drift-pond",
-  /** An environment asked for on hangar server start --local. */
+  /** An environment asked for on islet server start --local. */
   local: "quiet-larch-local",
   /** A private image: its organisation and its name, at a registry policy allows. */
   privateOrg: "analytical-lab",
@@ -168,7 +168,7 @@ const NAMES = {
   webhookEnv: "tern-webhook-env",
   webhookStoredPath: "shearwater-stored-hook",
   webhookStoredQuery: "petrelline-stored-query",
-  /** Phase 6a: a bucket of the person's own (its name in Hangar, the bucket, its folder), one whose save fails, and a private endpoint refused. */
+  /** Phase 6a: a bucket of the person's own (its name in Islet, the bucket, its folder), one whose save fails, and a private endpoint refused. */
   storeName: "kelp-bucket-label",
   storeFailName: "kelp-failing-label",
   storeBucket: "otter-private-bucket",
@@ -248,7 +248,7 @@ let tracing: MemoryTracing;
 let collector: Awaited<ReturnType<typeof otlpCollector>>;
 let broker: RunningBroker;
 let gateway: ChildProcess | undefined;
-/** hangar server start --local, and its stderr: JSON log lines, and the lines it prints for the person. */
+/** islet server start --local, and its stderr: JSON log lines, and the lines it prints for the person. */
 let local: ChildProcess | undefined;
 const localLines: string[] = [];
 let localToken = "";
@@ -351,7 +351,7 @@ function call(name: string, method: string, path: string, body?: unknown, header
 }
 
 /** A template whose secret has no recognisable shape and a name no pattern knows: only the broker's scoped secrets stop it. */
-const templates = new Map([...testTemplates(), ["notes", { name: "notes", spec: { image: "registry.internal/base:1", customizations: { hangar: { secrets: ["motd"] } } } }]]);
+const templates = new Map([...testTemplates(), ["notes", { name: "notes", spec: { image: "registry.internal/base:1", customizations: { islet: { secrets: ["motd"] } } } }]]);
 const policy = testPolicy({ running: 20, total: 30 });
 policy.secrets.motd = { from: "user:motd", allow: ["*"] };
 // The image shapes the leak cases use: a Docker Hub repository, a registry with a port, single names.
@@ -564,7 +564,7 @@ async function phaseAws(): Promise<void> {
   for (let i = 0; i < 300 && (await call("aws-keyless-env-ready", "GET", `/v1/environments/${keylessId}`)).state !== "ready"; i++) await new Promise((r) => setTimeout(r, 50));
   await call("aws-keyless-env-delete", "DELETE", `/v1/environments/${keylessId}`);
   // A role made for someone else: STS refuses the person's token, and the test says which subject the role must pin.
-  awsFake.webIdentity = { ...awsFake.webIdentity, trust: trustFor(`hangar-${"0".repeat(32)}`) };
+  awsFake.webIdentity = { ...awsFake.webIdentity, trust: trustFor(`islet-${"0".repeat(32)}`) };
   await call("aws-keyless-refused", "POST", "/v1/providers:test", keyless);
   // KMS refuses to sign: the test fails without a token.
   kmsFake.denied = true;
@@ -641,7 +641,7 @@ function start(db: Db) {
         tokens: { [TOKEN]: { user: username, name: displayName }, [`${TOKEN}-admin`]: { user: username, name: displayName, admin: true }, [TOKENS.root]: { user: "root", admin: true } },
         providers: [
           { kind: "oidc", id: "idp", label: "Example IdP", issuer: idp.issuer, clientId: "islet-console", clientSecret: OIDC_CLIENT_SECRET, cliClientId: "islet-cli" },
-          { kind: "password", label: "Hangar account" },
+          { kind: "password", label: "Islet account" },
         ],
       },
       telemetry: { environmentEndpoint: "http://otel.internal:4318", metrics: { listen: { host: "127.0.0.1", port: 0 } } },
@@ -848,12 +848,12 @@ async function phaseSeven(): Promise<void> {
   await call("cost-spec-check", "POST", "/v1/specs:check", { spec: { image: `registry.internal/${NAMES.costImage}:1` }, provider: "leaky" });
   // The price list fails, repeating the spec (its image, its repo): a spec check and a create go on without a price.
   writeFileSync(failEstimate, "");
-  await call("cost-spec-check-fails", "POST", "/v1/specs:check", { spec: { image: `registry.internal/${NAMES.costImage}:2`, customizations: { hangar: { repo: { url: repoUrl } } } }, provider: "leaky" });
+  await call("cost-spec-check-fails", "POST", "/v1/specs:check", { spec: { image: `registry.internal/${NAMES.costImage}:2`, customizations: { islet: { repo: { url: repoUrl } } } }, provider: "leaky" });
   await call("cost-create-unpriced", "POST", "/v1/environments", { template: "default", name: NAMES.costUnpriced, labels: { task: NAMES.label } });
   rmSync(failEstimate);
   // A price list in another currency than policy's: not priced, and why; warned once.
   writeFileSync(euroEstimate, "");
-  await call("cost-spec-check-euro", "POST", "/v1/specs:check", { spec: { image: `registry.internal/${NAMES.costImage}:3`, customizations: { hangar: { repo: { url: repoUrl } } } }, provider: "leaky" });
+  await call("cost-spec-check-euro", "POST", "/v1/specs:check", { spec: { image: `registry.internal/${NAMES.costImage}:3`, customizations: { islet: { repo: { url: repoUrl } } } }, provider: "leaky" });
   await call("cost-create-euro", "POST", "/v1/environments", { template: "default", name: NAMES.costEuro, labels: { task: NAMES.label } });
   rmSync(euroEstimate);
   // A budget with a hard cap, spent past it: the job warns (its delivery fails, repeating the alert), and a create is refused.
@@ -1139,7 +1139,7 @@ async function phaseFive(): Promise<void> {
   await call("webhook-update", "PATCH", `/v1/webhooks/${id}`, { url: `${base}/${NAMES.webhookPath}/moved?team=${NAMES.webhookQuery}`, description: email });
   // Signed with the new secret and the rotated one, both secrets of the request.
   await call("webhook-test-moved", "POST", `/v1/webhooks/${id}:test`);
-  // An event its receiver fails every attempt at, a day and more of retries: Hangar pauses it, saying why.
+  // An event its receiver fails every attempt at, a day and more of retries: Islet pauses it, saying why.
   answer = 500;
   await broker.broker.webhooks.emit(String(hook.owner), "env.ready", { environment: { name: NAMES.webhookEnv } });
   for (let i = 0; i <= MAX_ATTEMPTS; i++) {
@@ -1214,7 +1214,7 @@ beforeAll(async () => {
   await call("template-by-name-encoded", "GET", `/v1/templates/${encodeURIComponent(`${displayName} ${email}`)}`);
   await call("template-create", "POST", "/v1/templates", { name: environmentName, description: `${email} ${homePath}`, spec: { image: `registry.internal/${username}/img:1` } });
   // Runtimes chosen at create, from a template the user named: the template's name is theirs, the runtime refused names theirs.
-  await call("template-create-source", "POST", "/v1/templates", { name: `${environmentName}-rt`, description: email, source: JSON.stringify({ image: "registry.internal/base:1", customizations: { hangar: { runtimes: ["code-server"] } } }) });
+  await call("template-create-source", "POST", "/v1/templates", { name: `${environmentName}-rt`, description: email, source: JSON.stringify({ image: "registry.internal/base:1", customizations: { islet: { runtimes: ["code-server"] } } }) });
   await call("create-own-template-runtimes", "POST", "/v1/environments", { template: `${username}/${environmentName}-rt`, runtimes: ["control"] });
   await call("runtime-unknown", "POST", "/v1/environments", { template: `${username}/${environmentName}-rt`, runtimes: [`${username}-runtime`] });
   await call("spec-check-runtimes", "POST", "/v1/specs:check", { template: `${username}/${environmentName}-rt`, runtimes: ["sshd", `${username}-runtime`] });
@@ -1305,7 +1305,7 @@ beforeAll(async () => {
   await call("create-short-live", "POST", "/v1/environments", { template: "default", name: NAMES.shortLive });
   await call("create-former", "POST", "/v1/environments", { template: "default", name: NAMES.formerName });
   await call("rename-former", "PATCH", path(NAMES.formerName), { name: NAMES.formerRenamed });
-  await call("spec-check", "POST", "/v1/specs:check", { template: "default", spec: { customizations: { hangar: { region: "zz-nowhere" } } } });
+  await call("spec-check", "POST", "/v1/specs:check", { template: "default", spec: { customizations: { islet: { region: "zz-nowhere" } } } });
 
   // Background passes, with the provider failing every status with all the fixtures in its error.
   writeFileSync(failStatus, "");
@@ -1487,7 +1487,7 @@ beforeAll(async () => {
   gateway.kill("SIGTERM");
   await new Promise((resolve) => gateway!.once("exit", resolve));
 
-  // `hangar server start --local`, as its own process: the person's user name is the instance's user, and
+  // `islet server start --local`, as its own process: the person's user name is the instance's user, and
   // their home is in the data directory's path. It needs Docker (it refuses to start without).
   if (dockerOk) {
     const localPort = await freePort();
@@ -1811,10 +1811,10 @@ describe("leak test: secrets and personal data", () => {
     expect(brokerLogger.text()).toContain("An environment's operation on AWS failed");
     expect(awsFake.buckets.has(NAMES.awsBucket)).toBe(true);
     // Keyless, its key in KMS: tokens STS took, a role that refuses the person's subject, KMS refusing to sign.
-    expect(responses["aws-keyless-test"]).toMatch(/^200 .*"ok":true.*Assumed the role with Hangar's identity token/);
+    expect(responses["aws-keyless-test"]).toMatch(/^200 .*"ok":true.*Assumed the role with Islet's identity token/);
     expect(responses["aws-keyless-provider"]).toMatch(/^201 .*"authMethod":"identity"/);
     expect(responses["aws-keyless-env-ready"]).toMatch(/^200 .*"state":"ready"/);
-    expect(responses["aws-keyless-refused"]).toMatch(/^200 .*"ok":false.*the subject provider:hangar-/);
+    expect(responses["aws-keyless-refused"]).toMatch(/^200 .*"ok":false.*the subject provider:islet-/);
     expect(responses["aws-keyless-kms-denied"]).toMatch(/^200 .*"ok":false.*could not sign a token/);
     expect(awsFake.webIdentityCalls.filter((c) => c.result === "ok").length).toBeGreaterThan(1);
     expect(awsFake.webIdentityCalls.map((c) => c.result)).toContain("AccessDenied");

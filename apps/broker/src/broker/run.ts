@@ -98,13 +98,13 @@ export function runFailure(failure: ControlFailure | undefined, at: string, ref:
     return new IsletError("backend_unavailable", `the gateway at ${at} did not accept the broker's token: it checks tokens against the broker's signing keys (its /.well-known/jwks.json), so the gateway's brokerUrl must reach this broker`);
   }
   if (failure?.at === "gateway") {
-    return new IsletError("backend_unavailable", `the environment's control runtime did not answer the gateway (it said ${failure.status}); it may be stopping, restarting or crashed: see hangar status ${ref}`);
+    return new IsletError("backend_unavailable", `the environment's control runtime did not answer the gateway (it said ${failure.status}); it may be stopping, restarting or crashed: see islet status ${ref}`);
   }
   if (failure?.at === "runtime" && failure.verdict === "assertion-rejected") {
-    return new IsletError("backend_unavailable", `the environment's control runtime did not accept the broker's token: the signing keys it was given (ISLET_ASSERTION_KEYS, or the broker's JWKS) do not hold the key the broker signs with now; it takes them when it starts, so hangar pause ${ref} and hangar resume ${ref} give it the current ones`);
+    return new IsletError("backend_unavailable", `the environment's control runtime did not accept the broker's token: the signing keys it was given (ISLET_ASSERTION_KEYS, or the broker's JWKS) do not hold the key the broker signs with now; it takes them when it starts, so islet pause ${ref} and islet resume ${ref} give it the current ones`);
   }
   if (failure?.at === "runtime") return new IsletError("backend_unavailable", `the environment's control runtime is busy (it said ${failure.status}); try again shortly`);
-  const answered = failure?.status ? ` (something there that is not Hangar's gateway answered ${failure.status})` : "";
+  const answered = failure?.status ? ` (something there that is not Islet's gateway answered ${failure.status})` : "";
   const hint = internalUrlSet ? "" : "; if the broker cannot reach the gateway there, set gatewayInternalUrl in its config";
   return new IsletError("backend_unavailable", `the broker could not reach the gateway at ${at}${answered}${hint}`);
 }

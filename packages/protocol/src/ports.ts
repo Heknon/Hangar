@@ -48,7 +48,7 @@ export const ExposedPort = z.object({
   /** The preview's URL, without a token. */
   url: z.string(),
   createdAt: z.string(),
-  /** `devcontainer.json`'s forwardPorts, or a person (`hangar port preview`, the console, the API). */
+  /** `devcontainer.json`'s forwardPorts, or a person (`islet port preview`, the console, the API). */
   source: z.enum(["forwardPorts", "user"]),
   /** Links that have not expired or been revoked. */
   links: z.array(PreviewLinkInfo),

@@ -2,7 +2,7 @@ import { runCli } from "@islet/provider-kit";
 import { memoryProvider } from "./index.ts";
 
 /**
- * `hangar provider serve memory <verb>`: the in-memory test provider, its state in ISLET_MEMORY_STATE. With
+ * `islet provider serve memory <verb>`: the in-memory test provider, its state in ISLET_MEMORY_STATE. With
  * ISLET_MEMORY_PRICING (`aws/us-east-1`) it prices environments from that cloud's bundled sheet.
  */
 export async function main(argv: string[]): Promise<void> {

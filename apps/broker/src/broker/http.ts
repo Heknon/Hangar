@@ -185,7 +185,7 @@ const BILLING_ROUTE = /^\/v1\/orgs\/([^/]+)\/billing(?::(checkout|portal)|\/(inv
 const BILLING_WEBHOOK_PATH = "/v1/billing/paddle";
 /** Paddle's default payment link: the page Paddle.js opens a checkout on (`?_ptxn=`), served with its own CSP. */
 const BILLING_PAY_PATH = "/v1/billing/paddle/pay";
-/** Operator admins (cloud mode with payments): the subscriptions Hangar's records refused, to look into. */
+/** Operator admins (cloud mode with payments): the subscriptions Islet's records refused, to look into. */
 const BILLING_CONFLICTS_PATH = "/v1/billing/conflicts";
 /** Operator admins: one conflict marked looked into, or a subscription bound to an org. */
 const BILLING_ADMIN_ROUTE = /^\/v1\/billing\/(?:conflicts\/([^/:]+):resolve|subscriptions\/([^/:]+):bind)$/;
@@ -497,12 +497,12 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
 /** Words that are part of routes, never something a user named. */
 const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "currency", "gateways", "gateway", "self", "telemetry-key", "check", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links", "networks", "network-ports", "network", "paths", "identity-token", "openid-configuration", "identity-jwks.json", "cost", "costs", "budgets", "user", "org", "template", "billing", "invoices", "subscriptions", "webhooks", "deliveries"]));
 
-/** Ids Hangar gave (environments, snapshots, zones, networks, webhooks and their deliveries): never something a user chose, and what errors name. */
+/** Ids Islet gave (environments, snapshots, zones, networks, webhooks and their deliveries): never something a user chose, and what errors name. */
 const ISLET_ID = /^(env|snap|z|net|wh|whd)-[a-z0-9-]+$/;
 
 /**
  * The names a user chose in a path (a template, a provider, a credential, an environment), decoded; they
- * stay out of this request's telemetry. Route words and Hangar's own ids are not names, so "environment
+ * stay out of this request's telemetry. Route words and Islet's own ids are not names, so "environment
  * env-abc123 not found" keeps its envId.
  */
 export function pathNames(path: string): string[] {
@@ -527,7 +527,7 @@ export function pathNames(path: string): string[] {
 const ID_ROUTES = new Set(["environments", "snapshots", "zones", "apps", "zone-requests", "networks", "webhooks", "deliveries"]);
 
 /** Where a failed request's error code is kept for its log line, span and metric. */
-const ERROR_CODE = Symbol("hangar error code");
+const ERROR_CODE = Symbol("islet error code");
 type WithCode = ServerResponse & { [ERROR_CODE]?: string };
 
 /** Methods that change nothing: a cookie-authenticated request needs no CSRF token for them. */
@@ -554,7 +554,7 @@ function sessionCookie(broker: Broker, session: { token: string; expiresAt: stri
  */
 function sameOriginOnly(req: IncomingMessage, broker: Broker): void {
   const refuse = () => {
-    throw new IsletError("forbidden", "sign in from this Hangar's own console page; a request from another site cannot sign anyone in");
+    throw new IsletError("forbidden", "sign in from this Islet's own console page; a request from another site cannot sign anyone in");
   };
   const origin = req.headers.origin;
   if (origin !== undefined) {
@@ -572,7 +572,7 @@ function sendSession(res: ServerResponse, broker: Broker, started: StartedSessio
   sendJson(res, 200, { user: started.user, expiresAt: started.expiresAt, csrf: broker.accounts.csrf(started.token) }, { "set-cookie": sessionCookie(broker, started) });
 }
 
-/** Thin HTTP mapping of the Hangar API onto `Broker` methods. */
+/** Thin HTTP mapping of the Islet API onto `Broker` methods. */
 export function createBrokerHandler(broker: Broker, options: HttpOptions) {
   /** Built on first ask: the routes do not change while the broker runs. */
   let openApi: ReturnType<typeof openApiDocument> | undefined;

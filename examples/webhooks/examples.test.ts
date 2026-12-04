@@ -115,7 +115,7 @@ describe("the webhook verification examples", () => {
     it.skipIf(!receiver.argv)(`${receiver.name}: accepts the broker's deliveries (through a rotation), and refuses a wrong secret, a replay and a malformed signature`, async () => {
       const alice = broker.as(TOKENS.alice);
       const port = await freePort();
-      const url = `http://127.0.0.1:${port}/hangar`;
+      const url = `http://127.0.0.1:${port}/islet`;
       const { body: hook } = await alice<WebhookCreated>("POST", "/v1/webhooks", { url, events: ["env.ready"] });
       const running = await start(receiver.argv!, hook.secret, port);
       try {

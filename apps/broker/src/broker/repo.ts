@@ -57,12 +57,12 @@ export function gitRepoReader(): RepoReader {
  */
 export function cloneError(url: string, ref: string | undefined, stderr: string): IsletError {
   // A user name or token in the URL never goes into a message.
-  const what = `Hangar could not read ${withoutUserinfo(url)}`;
+  const what = `Islet could not read ${withoutUserinfo(url)}`;
   if (ref && /Remote branch .* not found|couldn't find remote ref/i.test(stderr)) {
     return new IsletError("not_found", `${what}: it has no branch or tag ${ref}. Check the ref, or leave it empty for the default branch.`, { path: "repo.ref" });
   }
   if (/could not read Username|Authentication failed|terminal prompts disabled|returned error: 40[13]|Permission denied/i.test(stderr)) {
-    return new IsletError("forbidden", `${what}: it needs a sign-in Hangar does not have for that host. Connect your account for it under Account, or check that you can open the repository.`, { path: "repo.url" });
+    return new IsletError("forbidden", `${what}: it needs a sign-in Islet does not have for that host. Connect your account for it under Account, or check that you can open the repository.`, { path: "repo.url" });
   }
   if (/not found|does not exist|does not appear to be a git repository|returned error: 404/i.test(stderr)) {
     return new IsletError("not_found", `${what}: there is no repository there. Check the URL, and that your account can see it.`, { path: "repo.url" });
@@ -102,7 +102,7 @@ export function withoutUserinfo(url: string): string {
 /**
  * A repo URL with a credential in it (`https://user:token@host/…`, or a password in any scheme) is refused:
  * it would be stored with the environment and shown wherever the repo is. The token belongs in a repo
- * credential, which Hangar keeps secret and uses for that host. `git@host:` and `ssh://git@host/` (a user
+ * credential, which Islet keeps secret and uses for that host. `git@host:` and `ssh://git@host/` (a user
  * name only, over ssh) are fine.
  */
 export function refuseRepoCredentials(url: string): void {
@@ -117,7 +117,7 @@ export function refuseRepoCredentials(url: string): void {
   if (parsed.password || token || (parsed.username && !SSH_SCHEME.test(parsed.protocol))) {
     throw new IsletError(
       "invalid_spec",
-      "The Git URL has a user name or token in it. Remove it, and save the token as a repo credential for that host under Account instead; Hangar uses it to clone.",
+      "The Git URL has a user name or token in it. Remove it, and save the token as a repo credential for that host under Account instead; Islet uses it to clone.",
       { path: "repo.url" },
     );
   }

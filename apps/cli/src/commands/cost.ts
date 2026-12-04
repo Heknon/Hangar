@@ -8,7 +8,7 @@ import { confirmByName, hourlyLine, money, notPriced, showAmountsIn, SOURCE } fr
 
 /** next.md sections 2 and 10: what environments cost (always an estimate), and monthly budgets. */
 
-const costUsage = `usage: hangar cost [<env>] [--month 2026-11] [--org <slug>] [options]
+const costUsage = `usage: islet cost [<env>] [--month 2026-11] [--org <slug>] [options]
 
 What your environments cost this month: accrued so far and the month's
 forecast at today's rates, by environment, provider and template. Amounts are
@@ -23,7 +23,7 @@ each came to.
   --org <slug>        an org's month, by person too (its admins)
   --owner <user>      someone else's month (operator admins)
   --currency <code>   show amounts in this currency (EUR); your display currency
-                      (hangar currency) by default. Amounts are kept in US
+                      (islet currency) by default. Amounts are kept in US
                       dollars; converted ones are marked ≈
   --json              print the API's report (in US dollars)
 `;
@@ -74,14 +74,14 @@ async function cost(argv: string[], ctx: Ctx): Promise<number> {
   // Your own month: the environments nothing prices are named, not left out as if they cost nothing.
   const unpriced = values.month || values.org || values.owner ? "" : await unpricedLines(ctx, report.owner);
   const whose = values.org || values.owner ? ` for ${report.owner}` : "";
-  if (!report.byEnvironment.length) ctx.err(`no priced environments in ${report.month}${whose}\n${unpriced}${renderBudget(report)}${unpriced ? "" : next("hangar new <name>")}`);
+  if (!report.byEnvironment.length) ctx.err(`no priced environments in ${report.month}${whose}\n${unpriced}${renderBudget(report)}${unpriced ? "" : next("islet new <name>")}`);
   else ctx.out(renderReport(report, values.org ? "org" : values.owner ? "other" : "own") + (unpriced ? `\n${unpriced}` : "") + shown);
   return 0;
 }
 
-const currencyUsage = `usage: hangar currency [set <code>|unset] [--org <slug>] [--json]
+const currencyUsage = `usage: islet currency [set <code>|unset] [--org <slug>] [--json]
 
-The currency you see amounts in, in the console and in hangar cost. Amounts
+The currency you see amounts in, in the console and in islet cost. Amounts
 are kept in US dollars; they are converted only to show them, at the ECB's
 daily reference rates or your operator's.
 
@@ -109,7 +109,7 @@ async function currency(argv: string[], ctx: Ctx): Promise<number> {
   const whose = { user: "your choice", org: `${values.org ?? "the org"}'s choice`, default: "the default" }[view.displayFrom];
   const rates = view.rates ? `${view.rates.source === "ecb" ? "the ECB's reference rates" : "the operator's rates"} of ${view.rates.asOf}` : "none (amounts show in US dollars)";
   const known = view.rates && view.display !== view.base && !view.rates.perUsd[view.display] ? `; the rates have none for ${view.display}, so amounts show in ${view.base}` : "";
-  ctx.out(fields([["shown in", `${view.display} (${whose})${known}`], ["kept in", view.base], ["rates", rates]]) + (verb ? "" : next("hangar currency set EUR")));
+  ctx.out(fields([["shown in", `${view.display} (${whose})${known}`], ["kept in", view.base], ["rates", rates]]) + (verb ? "" : next("islet currency set EUR")));
   return 0;
 }
 
@@ -194,7 +194,7 @@ export function renderReport(report: CostReport, whose: "own" | "org" | "other" 
 
 const BudgetList = z.object({ items: z.array(BudgetStatus) });
 
-const budgetListUsage = `usage: hangar budget list [--json]
+const budgetListUsage = `usage: islet budget list [--json]
 
 Your monthly budget, your orgs' (as their admin), and for an operator admin
 every one: how much is spent this month, the forecast, and whether its hard
@@ -206,7 +206,7 @@ async function budgetList(argv: string[], ctx: Ctx): Promise<number> {
   positionals(rest, [], budgetListUsage);
   const { items } = await clientFor(ctx).json(BudgetList, "GET", "/v1/budgets");
   if (values.json) ctx.out(json({ items }));
-  else if (!items.length) ctx.err(`you have no budgets\n${next("hangar budget set user <amount>")}`);
+  else if (!items.length) ctx.err(`you have no budgets\n${next("islet budget set user <amount>")}`);
   else
     ctx.out(
       table(
@@ -217,7 +217,7 @@ async function budgetList(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-const budgetSetUsage = `usage: hangar budget set <scope> <amount> [options]
+const budgetSetUsage = `usage: islet budget set <scope> <amount> [options]
 
 Set a monthly budget, in the deployment's currency. Each threshold warns once a
 month (a console banner and the deployment's alert webhook); with --hard-cap,
@@ -286,13 +286,13 @@ async function budgetSet(argv: string[], ctx: Ctx): Promise<number> {
     const warns = budget.thresholds.length ? `warns at ${budget.thresholds.join(", ")}%` : "no warnings";
     ctx.out(
       `${budget.kind}:${budget.subject} has a budget of ${money(budget.amount, budget.currency)} a month (${warns}${budget.hardCap ? ", hard cap" : ""})\n` +
-        `${budget.month}: ${money(budget.spent, budget.currency)} spent, ${Math.round(budget.percent)}% used${budget.capped ? "; capped: new environments and resumes are refused" : ""}\n${next("hangar budget list")}`,
+        `${budget.month}: ${money(budget.spent, budget.currency)} spent, ${Math.round(budget.percent)}% used${budget.capped ? "; capped: new environments and resumes are refused" : ""}\n${next("islet budget list")}`,
     );
   }
   return 0;
 }
 
-const budgetRemoveUsage = `usage: hangar budget remove <scope> [-y] [--json]
+const budgetRemoveUsage = `usage: islet budget remove <scope> [-y] [--json]
 
 Remove a monthly budget: its warnings and its hard cap stop.
 
@@ -304,10 +304,10 @@ async function budgetRemove(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, budgetRemoveUsage);
   const [scopeText] = positionals(rest, ["scope"], budgetRemoveUsage);
   if (!values.yes && interactive(ctx)) ctx.err(`This removes the budget for ${scopeText}.\n`);
-  await confirmByName(ctx, scopeText!, values.yes, budgetRemoveUsage, `hangar budget remove ${scopeText}`);
+  await confirmByName(ctx, scopeText!, values.yes, budgetRemoveUsage, `islet budget remove ${scopeText}`);
   const scope = await budgetScope(ctx, scopeText!, budgetRemoveUsage);
   await clientFor(ctx).json(z.unknown(), "DELETE", budgetPath(scope));
-  ctx.out(values.json ? json({ kind: scope.kind, subject: scope.subject, removed: true }) : `the budget for ${scope.kind}:${scope.subject} is removed\n${next("hangar budget list")}`);
+  ctx.out(values.json ? json({ kind: scope.kind, subject: scope.subject, removed: true }) : `the budget for ${scope.kind}:${scope.subject} is removed\n${next("islet budget list")}`);
   return 0;
 }
 

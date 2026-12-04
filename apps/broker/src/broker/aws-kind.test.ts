@@ -56,7 +56,7 @@ describe("the aws provider kind", () => {
     const forBob = await t.view(t.bob);
     const aliceId = forAlice.fields.find((f) => f.key === "externalId")!.default as string;
     const bobId = forBob.fields.find((f) => f.key === "externalId")!.default as string;
-    expect(aliceId).toMatch(/^hangar-[0-9a-f]{32}$/);
+    expect(aliceId).toMatch(/^islet-[0-9a-f]{32}$/);
     expect(bobId).not.toBe(aliceId);
     // Stable: the same user is given the same one again.
     expect((await t.view(t.alice)).fields.find((f) => f.key === "externalId")!.default).toBe(aliceId);
@@ -196,7 +196,7 @@ describe("the aws provider kind", () => {
     const tested = await t.alice<ProviderTestResult>("POST", "/v1/providers:test", input);
     expect(tested.body.checks.filter((c) => !c.ok && !c.warning)).toEqual([]);
     expect(tested.body.checks.find((c) => c.name === "identity issuer")).toMatchObject({ warning: true });
-    expect(tested.body.checks.find((c) => c.name === "assumes the role")!.message).toBe("Assumed the role with Hangar's identity token");
+    expect(tested.body.checks.find((c) => c.name === "assumes the role")!.message).toBe("Assumed the role with Islet's identity token");
 
     const created = await t.alice<ProviderView>("POST", "/v1/providers", input);
     expect(created.status).toBe(201);

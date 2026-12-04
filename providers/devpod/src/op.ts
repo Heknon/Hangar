@@ -5,7 +5,7 @@ import { DELIVER_INPUTS, lastLines, runDevpod, sshArgs, type DevpodInvocation } 
 /**
  * Detached worker for the slow part of create and start: `devpod up`, then deliver inputs.json over
  * `devpod ssh`. Inputs (with secrets) arrive on stdin and stay in memory. Progress goes to op.json.
- * It runs as `hangar provider worker devpod` (the same binary as the provider), or from source as
+ * It runs as `islet provider worker devpod` (the same binary as the provider), or from source as
  * op-main.ts.
  */
 export interface OpRequest {

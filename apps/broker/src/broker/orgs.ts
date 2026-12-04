@@ -113,7 +113,7 @@ export class Orgs {
       const { org, role } = await this.#member(user, slug, "admin");
       owner = orgOwner(slug);
       if (!(await this.#store.getUser(request.user))) {
-        throw new IsletError("not_found", `nobody called ${request.user} has signed in to this Hangar yet; they need to sign in once before they can join`, { path: "user" });
+        throw new IsletError("not_found", `nobody called ${request.user} has signed in to this Islet yet; they need to sign in once before they can join`, { path: "user" });
       }
       const current = (await this.#store.membershipsOf(request.user)).get(slug);
       if ((request.role === "owner" || current === "owner") && role !== "owner") throw new IsletError("forbidden", `only an owner of ${slug} can make or change owners`);

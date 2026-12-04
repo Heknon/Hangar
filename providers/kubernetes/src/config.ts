@@ -31,7 +31,7 @@ export const KubernetesConfig = z.strictObject({
   /** Kubeconfig path; omitted means the in-cluster service account, then $KUBECONFIG / ~/.kube/config. */
   kubeconfig: z.string().optional(),
   context: z.string().optional(),
-  namespace: z.string().default("hangar"),
+  namespace: z.string().default("islet"),
   /** Where the cluster is, as a portable region (`eu-de`); environments asking for another are refused. */
   region: Region.optional(),
   /**
@@ -69,7 +69,7 @@ export const KubernetesConfig = z.strictObject({
   isolation: z.enum(["standard", "sandboxed"]).default("standard"),
   runtimeClassName: z.string().default("gvisor"),
   gpuResource: z.string().default("nvidia.com/gpu"),
-  /** Hangar template name → warm pool size. Environments of those templates claim an idle pod (and its disk) when one is ready. */
+  /** Islet template name → warm pool size. Environments of those templates claim an idle pod (and its disk) when one is ready. */
   warmPools: z.record(z.string(), z.strictObject({ replicas: z.number().int().min(0) })).default({}),
   /** Network profile name → egress allowlist. DNS is always allowed. */
   networkProfiles: z.record(z.string(), z.strictObject({ egress: z.array(EgressRule).default([]) })).default({}),
@@ -77,7 +77,7 @@ export const KubernetesConfig = z.strictObject({
   defaultNetworkProfile: z.string().optional(),
   /** Who may reach environments (the gateway). */
   gateway: Selector.default({
-    namespaceSelector: { "kubernetes.io/metadata.name": "hangar" },
+    namespaceSelector: { "kubernetes.io/metadata.name": "islet" },
     podSelector: { "app.kubernetes.io/name": "islet-gateway" },
   }),
   /** Where DNS lives; OpenShift: openshift-dns / dns.operator.openshift.io/daemonset-dns=default, port 5353. */

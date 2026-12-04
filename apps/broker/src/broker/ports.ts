@@ -123,7 +123,7 @@ export class Ports {
     const exposed = await this.get(envId, port);
     if (!exposed) throw notExposed(ref, port);
     if (exposed.visibility !== "link") {
-      throw new IsletError("conflict", `port ${port} is private, so it takes no share links; expose it with visibility link first (hangar port preview ${ref} ${port} --link 1h)`, { path: "visibility" });
+      throw new IsletError("conflict", `port ${port} is private, so it takes no share links; expose it with visibility link first (islet port preview ${ref} ${port} --link 1h)`, { path: "visibility" });
     }
     const ttl = durationMs(request.expiresIn ?? DEFAULT_LINK_TTL);
     const max = durationMs(this.#policy.ports.linkMaxTtl);
@@ -198,7 +198,7 @@ export class Ports {
     if (!this.#policy.ports.links) throw new IsletError("policy_denied", "share links are turned off by policy (ports.links); open the preview privately instead", { path: "visibility" });
     // At a path, a preview shares the gateway's origin with every other environment's runtimes there, and a
     // visitor's browser would hand it their cookies for those: only a preview with an origin of its own is shared.
-    if (!this.#hostRouting) throw new IsletError("unsupported_field", "share links need previews on their own hostnames, and this Hangar serves them at a path; ask the operator to set gatewayHostSuffix", { path: "visibility" });
+    if (!this.#hostRouting) throw new IsletError("unsupported_field", "share links need previews on their own hostnames, and this Islet serves them at a path; ask the operator to set gatewayHostSuffix", { path: "visibility" });
   }
 
   async #liveLinks(envId: string, port?: number): Promise<(PreviewLinkInfo & { port: number })[]> {
@@ -234,7 +234,7 @@ export function checkForwardPorts(value: unknown): void {
     const path = `forwardPorts.${i}`;
     const text = typeof entry === "number" ? String(entry) : typeof entry === "string" ? entry : undefined;
     if (text !== undefined && /^[^:]+:\d+$/.test(text) && !/^(localhost|127\.0\.0\.1):/.test(text)) {
-      throw new IsletError("unsupported_field", `forwardPorts[${i}] ${JSON.stringify(entry)} is another host's port; Hangar previews the environment's own ports only (3000, "localhost:3000")`, { path });
+      throw new IsletError("unsupported_field", `forwardPorts[${i}] ${JSON.stringify(entry)} is another host's port; Islet previews the environment's own ports only (3000, "localhost:3000")`, { path });
     }
     const bare = text?.replace(/^(localhost|127\.0\.0\.1):/, "");
     if (bare === undefined || !/^\d+$/.test(bare)) throw new IsletError("unsupported_field", `forwardPorts[${i}] ${JSON.stringify(entry)} is not a port number (3000, or "localhost:3000")`, { path });
@@ -258,4 +258,4 @@ export function forwardedPorts(value: unknown): number[] {
   return [...out];
 }
 
-export const notExposed = (env: string, port: number) => new IsletError("not_found", `port ${port} of ${env} is not exposed; preview it first: hangar port preview ${env} ${port}`);
+export const notExposed = (env: string, port: number) => new IsletError("not_found", `port ${port} of ${env} is not exposed; preview it first: islet port preview ${env} ${port}`);

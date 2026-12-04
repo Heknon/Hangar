@@ -53,7 +53,7 @@ describe("the Ports section", () => {
       expect(host.textContent).toContain("No ports exposed yet");
       const input = host.querySelector("input")!;
       const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-      for (const [value, message] of [["7022", "Hangar's own"], ["web", "a number from 1 to 65535"]] as const) {
+      for (const [value, message] of [["7022", "Islet's own"], ["web", "a number from 1 to 65535"]] as const) {
         await act(async () => (set.call(input, value), input.dispatchEvent(new Event("input", { bubbles: true }))));
         await click(host.querySelector("button[type=submit]"));
         expect(host.textContent).toContain(message);

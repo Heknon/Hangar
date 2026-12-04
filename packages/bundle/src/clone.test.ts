@@ -17,8 +17,8 @@ describe("clone", () => {
       ["git", "-c", "credential.helper=", "clone", "--", "https://x/y.git", "/w"],
       ["git", "-C", "/w", "checkout", "--detach", sha],
     ]);
-    expect(cloneCommands("https://x/y.git", undefined, "/w", "/opt/islet/bin/git-credential-hangar")).toEqual([
-      ["git", "-c", "credential.helper=", "-c", "credential.helper=/opt/islet/bin/git-credential-hangar", "clone", "--", "https://x/y.git", "/w"],
+    expect(cloneCommands("https://x/y.git", undefined, "/w", "/opt/islet/bin/git-credential-islet")).toEqual([
+      ["git", "-c", "credential.helper=", "-c", "credential.helper=/opt/islet/bin/git-credential-islet", "clone", "--", "https://x/y.git", "/w"],
     ]);
   });
 

@@ -17,12 +17,12 @@ beforeAll(async () => {
 });
 afterAll(() => t.close());
 
-describe("hangar share", () => {
+describe("islet share", () => {
   it("adds, lists and removes a share, printing the broker's notes", async () => {
     const added = await cli(["share", "add", "app", "bob", "--role", "user"], as(TOKENS.alice));
     expect(added.code).toBe(0);
     expect(added.out).toStartWith("app is shared with bob as user\nnote: ");
-    expect(added.out).toEndWith("next: hangar share list app\n");
+    expect(added.out).toEndWith("next: islet share list app\n");
     const listed = await cli(["share", "list", "app"], as(TOKENS.alice));
     expect(listed.out).toMatch(/^WITH\s+ROLE\s+BY\s+SINCE\nbob\s+user\s+alice\s+\d+s ago\n$/);
     expect(JSON.parse((await cli(["share", "list", "app", "--json"], as(TOKENS.alice))).out).items).toMatchObject([{ with: "bob", kind: "user", role: "user" }]);
@@ -41,13 +41,13 @@ describe("hangar share", () => {
     expect(JSON.parse((await cli(["share", "remove", "app", "bob", "--yes", "--json"], as(TOKENS.alice))).out)).toEqual({ env: "app", with: "bob", removed: true });
     await cli(["share", "add", "app", "bob", "--role", "user"], as(TOKENS.alice));
     const removed = await cli(["share", "remove", "app", "bob", "--yes"], as(TOKENS.alice));
-    expect(removed.out).toBe("app is no longer shared with bob\nnext: hangar share list app\n");
-    expect((await cli(["share", "list", "app"], as(TOKENS.alice))).err).toBe("app is shared with no one\nnext: hangar share add app <user> --role user\n");
+    expect(removed.out).toBe("app is no longer shared with bob\nnext: islet share list app\n");
+    expect((await cli(["share", "list", "app"], as(TOKENS.alice))).err).toBe("app is shared with no one\nnext: islet share add app <user> --role user\n");
     expect((await cli(["list", "--all"], as(TOKENS.bob))).out).not.toContain("alice/app");
   });
 });
 
-describe("hangar token", () => {
+describe("islet token", () => {
   it("creates a scoped, limited token that can do only that, and lists its scopes", async () => {
     const created = await cli(["token", "create", "ci", "--scope", "envs:read,envs:create", "--scope", "envs:run", "--template", "default", "--names", "ci-*", "--expires", "7d"], as(TOKENS.alice));
     expect(created.code).toBe(0);

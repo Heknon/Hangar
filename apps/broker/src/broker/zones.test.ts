@@ -41,7 +41,7 @@ async function setup() {
   });
   const templates = new Map<string, Template>([
     ...testTemplates(),
-    ["perf", { name: "perf", spec: { image: "registry.internal/base:1", customizations: { hangar: { zones: { kinds: ["namespace"], max: { cpus: 32, memory: "64gb", count: 3 } } } } } }],
+    ["perf", { name: "perf", spec: { image: "registry.internal/base:1", customizations: { islet: { zones: { kinds: ["namespace"], max: { cpus: 32, memory: "64gb", count: 3 } } } } } }],
   ]);
   const broker = await startBroker(testConfig(dataDir), { db: testDb(), providers: { local: provider }, policy, templates, eventPollMs: 20, reaper: false, now: () => now });
   running.push(broker);
@@ -58,7 +58,7 @@ async function setup() {
   /** A perf environment and its agent's view of the zone API. */
   const perfEnv = async (template = "perf") => {
     const created = (await alice<Environment>("POST", "/v1/environments", { template })).body;
-    const access = creates().at(-1)!.hangar!;
+    const access = creates().at(-1)!.islet!;
     return { envId: created.envId, agent: env(access.token), access };
   };
   return { ...broker, dataDir, provider, alice, bob: api(broker.url, TOKENS.bob), perfEnv, advance: (ms: number) => (now += ms), now: () => now };
@@ -200,7 +200,7 @@ describe("zones", () => {
     expect([bad.status, bad.body.error?.code]).toEqual([400, "invalid_spec"]);
   });
 
-  it("hangar zone, the agent's CLI, drives the same API with the environment's credential", async () => {
+  it("islet zone, the agent's CLI, drives the same API with the environment's credential", async () => {
     const t = await setup();
     const { access } = await t.perfEnv();
     const dir = mkdtempSync(join(tmpdir(), "islet-zone-cli-"));

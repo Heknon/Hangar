@@ -14,7 +14,7 @@ const capabilities = (root?: boolean) =>
     connectKinds: ["ws"],
     ...(root === undefined ? {} : { root }),
   });
-const spec = (runtimes?: string[]): Spec => ({ image: "x", customizations: { hangar: { ...(runtimes ? { runtimes } : {}) } } });
+const spec = (runtimes?: string[]): Spec => ({ image: "x", customizations: { islet: { ...(runtimes ? { runtimes } : {}) } } });
 const names = (runtimes: { name: string }[]) => runtimes.map((r) => r.name);
 
 describe("choosing runtimes", () => {
@@ -28,26 +28,26 @@ describe("choosing runtimes", () => {
   });
 
   it("unions the template's and the repo's runtimes, and lets the request replace them", () => {
-    const template = { name: "web", spec: { image: "x", customizations: { hangar: { runtimes: ["t3-server"] } } } };
-    const repo: Spec = { customizations: { hangar: { runtimes: ["code-server"] } } };
+    const template = { name: "web", spec: { image: "x", customizations: { islet: { runtimes: ["t3-server"] } } } };
+    const repo: Spec = { customizations: { islet: { runtimes: ["code-server"] } } };
     const merged = resolveSpec({ defaults: {}, template, repo });
-    expect(merged.spec.customizations.hangar.runtimes).toEqual(["t3-server", "code-server"]);
-    const picked = resolveSpec({ defaults: {}, template, repo, request: { customizations: { hangar: { runtimes: ["control"] } } } });
-    expect(picked.spec.customizations.hangar.runtimes).toEqual(["control"]);
-    expect(names(chosenRuntimes(picked.spec.customizations.hangar.runtimes))).toEqual(["control"]);
+    expect(merged.spec.customizations.islet.runtimes).toEqual(["t3-server", "code-server"]);
+    const picked = resolveSpec({ defaults: {}, template, repo, request: { customizations: { islet: { runtimes: ["control"] } } } });
+    expect(picked.spec.customizations.islet.runtimes).toEqual(["control"]);
+    expect(names(chosenRuntimes(picked.spec.customizations.islet.runtimes))).toEqual(["control"]);
     // Nothing names any: the default set.
-    expect(resolveSpec({ defaults: {}, template: { name: "bare", spec: { image: "x" } } }).spec.customizations.hangar.runtimes).toBeUndefined();
+    expect(resolveSpec({ defaults: {}, template: { name: "bare", spec: { image: "x" } } }).spec.customizations.islet.runtimes).toBeUndefined();
   });
 
   it("refuses a pick that changes runtimes a template locks", () => {
-    const template = { name: "locked", spec: { image: "x", customizations: { hangar: { runtimes: ["agents"], locked: ["runtimes"] } } } };
-    expect(() => resolveSpec({ defaults: {}, template, request: { customizations: { hangar: { runtimes: ["code-server"] } } } })).toThrow("customizations.hangar.runtimes is locked by template locked and cannot be changed by what this create asks for");
+    const template = { name: "locked", spec: { image: "x", customizations: { islet: { runtimes: ["agents"], locked: ["runtimes"] } } } };
+    expect(() => resolveSpec({ defaults: {}, template, request: { customizations: { islet: { runtimes: ["code-server"] } } } })).toThrow("customizations.islet.runtimes is locked by template locked and cannot be changed by what this create asks for");
   });
 
   it("finds a root-only runtime unmet only where the entrypoint is not root", () => {
     const options = { rootRuntimes: ["sshd"] };
     expect(unmetFields(spec(["sshd"]), capabilities(false), "cluster", options)).toEqual([
-      { field: "customizations.hangar.runtimes", reason: "the sshd runtime needs root, and the cluster provider runs environments as a non-root user" },
+      { field: "customizations.islet.runtimes", reason: "the sshd runtime needs root, and the cluster provider runs environments as a non-root user" },
     ]);
     expect(unmetFields(spec(["sshd"]), capabilities(true), "box", options)).toEqual([]);
     // Absent means root.

@@ -28,7 +28,7 @@ const config = {
 };
 const spec = (template?: string) =>
   resolveSpec({
-    defaults: { image: "mirror.gcr.io/library/busybox:1.37", hostRequirements: { cpus: 0.5, memory: "256mb", storage: "1gb" }, customizations: { hangar: { lifecycle: { persistent: true } } } },
+    defaults: { image: "mirror.gcr.io/library/busybox:1.37", hostRequirements: { cpus: 0.5, memory: "256mb", storage: "1gb" }, customizations: { islet: { lifecycle: { persistent: true } } } },
     ...(template ? { template: { name: template, spec: {} } } : {}),
   }).spec;
 
@@ -44,7 +44,7 @@ describe.skipIf(!kubeconfig)("real cluster", () => {
       expect(status.owner).toBe("e2e");
       expect((await client.call("list", { owner: "e2e" })).items.map((i) => i.envId)).toContain(envId);
       if (template) {
-        const pool = await kube.request("GET", `${paths.pods(namespace)}?labelSelector=hangar.dev%2Frole%3Dpool`);
+        const pool = await kube.request("GET", `${paths.pods(namespace)}?labelSelector=islet.dev%2Frole%3Dpool`);
         expect(pool.items?.length).toBeGreaterThan(0);
       } else {
         await client.call("pause", { envId });
@@ -54,9 +54,9 @@ describe.skipIf(!kubeconfig)("real cluster", () => {
     }
     // Warm pods, their disks and the pool's policy are the provider's to keep; tests clean them up.
     for (const kind of [paths.pods(namespace), paths.pvcs(namespace), paths.networkPolicies(namespace)]) {
-      for (const item of (await kube.request("GET", `${kind}?labelSelector=hangar.dev%2Frole%3Dpool`)).items ?? []) await kube.request("DELETE", `${kind}/${item.metadata.name}`);
+      for (const item of (await kube.request("GET", `${kind}?labelSelector=islet.dev%2Frole%3Dpool`)).items ?? []) await kube.request("DELETE", `${kind}/${item.metadata.name}`);
     }
-    for (const item of (await kube.request("GET", `${paths.pvcs(namespace)}?labelSelector=hangar.dev%2Fpool`)).items ?? []) await kube.request("DELETE", `${paths.pvcs(namespace)}/${item.metadata.name}`);
+    for (const item of (await kube.request("GET", `${paths.pvcs(namespace)}?labelSelector=islet.dev%2Fpool`)).items ?? []) await kube.request("DELETE", `${paths.pvcs(namespace)}/${item.metadata.name}`);
   });
 
   it.if(full)("passes conformance", async () => {

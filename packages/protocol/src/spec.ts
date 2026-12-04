@@ -209,12 +209,12 @@ export const Spec = z.looseObject({
   workspaceFolder: z.string().optional(),
   remoteUser: z.string().optional(),
   customizations: z
-    .looseObject({ hangar: IsletCustomizations.optional() })
+    .looseObject({ islet: IsletCustomizations.optional() })
     .optional(),
 });
 export type Spec = z.infer<typeof Spec>;
 
-/** A spec after resolution: the image and Hangar settings are always present. */
+/** A spec after resolution: the image and Islet settings are always present. */
 export type ResolvedSpec = Spec & {
-  customizations: { hangar: IsletCustomizations } & Record<string, unknown>;
+  customizations: { islet: IsletCustomizations } & Record<string, unknown>;
 };

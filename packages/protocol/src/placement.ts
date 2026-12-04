@@ -36,6 +36,6 @@ export const Placement = z.object({
 });
 export type Placement = z.infer<typeof Placement>;
 
-/** One thing a provider cannot meet, with its reason in the provider's terms: what `hangar spec` lists. */
+/** One thing a provider cannot meet, with its reason in the provider's terms: what `islet spec` lists. */
 export const UnmetField = z.object({ field: z.string(), reason: z.string() });
 export type UnmetField = z.infer<typeof UnmetField>;

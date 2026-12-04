@@ -26,7 +26,7 @@ beforeEach(async () => {
   fake.put("/api/v1/namespaces/team-a", object({}));
   fake.routes.push(({ method, path, body }) => {
     if (method !== "POST") return undefined;
-    if (path === "/apis/authentication.k8s.io/v1/selfsubjectreviews") return { status: 201, body: { status: { userInfo: { username: "system:serviceaccount:team-a:hangar" } } } };
+    if (path === "/apis/authentication.k8s.io/v1/selfsubjectreviews") return { status: 201, body: { status: { userInfo: { username: "system:serviceaccount:team-a:islet" } } } };
     if (path === "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews") {
       const a = (body as Body).spec!.resourceAttributes!;
       return { status: 201, body: { status: { allowed: !denied.has(`${a.verb} ${a.resource}${a.subresource ? `/${a.subresource}` : ""}`) } } };
@@ -124,7 +124,7 @@ describe("user-defined providers", () => {
     ]);
     // The probe ran with the test: what works for disk snapshots and fork, and why not.
     expect(Object.keys(result.body.probe?.results ?? {}).sort()).toEqual(["fork.volume-clone", "fork.volume-snapshot", "snapshots.disk"]);
-    expect(result.body.checks.slice(0, 2).map((c) => c.message)).toEqual(["reached the API server (Kubernetes v1.31.2)", "authenticated as system:serviceaccount:team-a:hangar"]);
+    expect(result.body.checks.slice(0, 2).map((c) => c.message)).toEqual(["reached the API server (Kubernetes v1.31.2)", "authenticated as system:serviceaccount:team-a:islet"]);
     expect((await t.alice<ProviderView>("GET", "/v1/providers/team-a")).body.lastTest).toEqual(result.body);
 
     const edited = await t.alice<ProviderTestResult>("POST", "/v1/providers/team-a:test", { ...input(), name: undefined, auth: undefined, namespace: "other" });
@@ -167,10 +167,10 @@ describe("user-defined providers", () => {
     const row = (await t.broker.store.getEnv(created.body.envId))!;
     expect([row.providerScope, row.providerOwner, row.provider]).toEqual(["user", "alice", "team-a"]);
 
-    const pod = fake.objects.get(`/api/v1/namespaces/team-a/pods/hangar-${created.body.envId}`)!.spec as { containers: { image: string; securityContext: Record<string, unknown> }[]; initContainers: { name: string; image: string }[] };
+    const pod = fake.objects.get(`/api/v1/namespaces/team-a/pods/islet-${created.body.envId}`)!.spec as { containers: { image: string; securityContext: Record<string, unknown> }[]; initContainers: { name: string; image: string }[] };
     expect(pod.initContainers.find((c) => c.name === "islet-bundle")!.image).toBe("registry.internal/bundle:1");
     expect(pod.containers[0]!.securityContext).toMatchObject({ runAsNonRoot: true });
-    const policy = fake.objects.get(`/apis/networking.k8s.io/v1/namespaces/team-a/networkpolicies/hangar-${created.body.envId}`)!;
+    const policy = fake.objects.get(`/apis/networking.k8s.io/v1/namespaces/team-a/networkpolicies/islet-${created.body.envId}`)!;
     expect(JSON.stringify(policy.spec)).toContain('"openshift-dns"');
     expect(JSON.stringify(policy.spec)).toContain("5353");
 
@@ -182,8 +182,8 @@ describe("user-defined providers", () => {
 
     expect((await t.alice<Environment>("GET", `/v1/environments/${created.body.envId}`)).body.envId).toBe(created.body.envId);
     expect((await t.alice<Environment>("DELETE", `/v1/environments/${created.body.envId}`)).body.state).toBe("deleted");
-    expect(fake.objects.has(`/api/v1/namespaces/team-a/pods/hangar-${created.body.envId}`)).toBe(false);
-    expect(fake.objects.has(`/api/v1/namespaces/team-a/persistentvolumeclaims/hangar-${created.body.envId}-disk`)).toBe(false);
+    expect(fake.objects.has(`/api/v1/namespaces/team-a/pods/islet-${created.body.envId}`)).toBe(false);
+    expect(fake.objects.has(`/api/v1/namespaces/team-a/persistentvolumeclaims/islet-${created.body.envId}-disk`)).toBe(false);
     expect((await t.alice("DELETE", "/v1/providers/team-a")).status).toBe(200);
   });
 

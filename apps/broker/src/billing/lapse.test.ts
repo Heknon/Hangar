@@ -34,7 +34,7 @@ describe("an org that loses Team: what its owners and admins may still do (round
     // Before the lapse: bob (admin) opens a port to links and makes one; alice's environment saves a snapshot.
     expect((await t.bob("POST", `/v1/environments/${env.envId}/ports`, { port: 3000, visibility: "link" })).status).toBe(200);
     expect((await t.bob("POST", `/v1/environments/${env.envId}/ports/3000/links`, { expiresIn: "24h" })).status).toBe(201);
-    const token = t.creates().at(-1)!.hangar!.token;
+    const token = t.creates().at(-1)!.islet!.token;
     const saved = await fetch(`${t.url}/v1/environment/snapshot?reason=pause`, { method: "PUT", headers: { authorization: `Bearer ${token}` }, body: Buffer.from("archive") });
     expect(saved.status).toBe(201);
     const snapshot = (await t.alice<{ items: { id: string }[] }>("GET", `/v1/environments/${env.envId}/snapshots`)).body.items[0]!.id;

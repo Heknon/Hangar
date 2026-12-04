@@ -48,7 +48,7 @@ const server = createServer((request, response) => {
     return;
   }
   response.writeHead(200, { "content-type": "text/plain" });
-  response.end(request.url === "/healthz" ? "ok\n" : "hangar echo\n");
+  response.end(request.url === "/healthz" ? "ok\n" : "islet echo\n");
 });
 const wss = new WebSocketServer({ server });
 wss.on("connection", (socket) => {

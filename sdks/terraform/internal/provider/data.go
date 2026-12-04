@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/hangar/terraform-provider-hangar/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/islet/terraform-provider-islet/internal/client"
 )
 
-// ---- data.hangar_environment -----------------------------------------------------------------------------
+// ---- data.islet_environment -----------------------------------------------------------------------------
 
 type environmentDataSource struct{ configuredSource }
 
@@ -33,7 +33,7 @@ func (d *environmentDataSource) Metadata(_ context.Context, req datasource.Metad
 
 func (d *environmentDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "An environment you can see, by id or name. Environments themselves are made with hangar new or the SDKs, not Terraform.",
+		Description: "An environment you can see, by id or name. Environments themselves are made with islet new or the SDKs, not Terraform.",
 		Attributes: map[string]schema.Attribute{
 			"id":            schema.StringAttribute{Required: true, Description: "The environment's id (env-...) or name."},
 			"env_id":        schema.StringAttribute{Computed: true},
@@ -74,7 +74,7 @@ func (d *environmentDataSource) Read(ctx context.Context, req datasource.ReadReq
 	resp.Diagnostics.Append(resp.State.Set(ctx, data)...)
 }
 
-// ---- data.hangar_template --------------------------------------------------------------------------------
+// ---- data.islet_template --------------------------------------------------------------------------------
 
 type templateDataSource struct{ configuredSource }
 
@@ -126,7 +126,7 @@ func (d *templateDataSource) Read(ctx context.Context, req datasource.ReadReques
 	resp.Diagnostics.Append(resp.State.Set(ctx, data)...)
 }
 
-// ---- data.hangar_user ------------------------------------------------------------------------------------
+// ---- data.islet_user ------------------------------------------------------------------------------------
 
 type userDataSource struct{ configuredSource }
 
@@ -178,7 +178,7 @@ func (d *userDataSource) Read(ctx context.Context, _ datasource.ReadRequest, res
 	resp.Diagnostics.Append(resp.State.Set(ctx, data)...)
 }
 
-// ---- data.hangar_provider_probe --------------------------------------------------------------------------
+// ---- data.islet_provider_probe --------------------------------------------------------------------------
 
 type providerProbeDataSource struct{ configuredSource }
 

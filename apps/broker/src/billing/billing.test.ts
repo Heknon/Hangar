@@ -81,7 +81,7 @@ describe("payments on", () => {
     expect(refused.body.error?.message).toBe("Sharing environments is part of Team: acme is not on Team. An owner or admin of acme can subscribe at https://islet.test/orgs/acme/billing");
     // A zone in an org environment likewise.
     const perf = (await t.alice<Environment>("POST", "/v1/environments", { template: "perf", org: "acme" })).body;
-    const agent = api(t.url, t.creates().at(-1)!.hangar!.token);
+    const agent = api(t.url, t.creates().at(-1)!.islet!.token);
     const zone = await agent("POST", "/v1/environment/zones", { size: { cpus: 2, memory: "4gb" }, reason: "load test" });
     expect([zone.status, zone.body.error?.code]).toEqual([402, "plan_required"]);
     expect(zone.body.error?.message).toStartWith("Zones are part of Team");

@@ -1,4 +1,4 @@
-module github.com/hangar/terraform-provider-hangar
+module github.com/islet/terraform-provider-islet
 
 go 1.24.7
 

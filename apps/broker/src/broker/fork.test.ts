@@ -98,7 +98,7 @@ async function setup(options: { disk?: { methods?: ("volume-clone" | "volume-sna
       if (verb === "snapshotCreate") out = { ...(out as object), ...(hooks.diskSize !== undefined ? { size: hooks.diskSize } : {}), ...(hooks.diskPending ? { state: "pending" } : {}) } as typeof out;
       if (verb === "create") {
         const create = request as VerbRequest<"create">;
-        if (create.hangar) tokens.set((out as { envId: string }).envId, create.hangar.token);
+        if (create.islet) tokens.set((out as { envId: string }).envId, create.islet.token);
       }
       return out;
     },
@@ -246,7 +246,7 @@ describe("named snapshots", () => {
     // One name per environment.
     const again = await t.alice("POST", "/v1/environments/app/snapshots", { name: "before-migration" });
     expect([again.status, again.body.error?.code]).toEqual([409, "conflict"]);
-    expect(again.body.error?.message).toContain("hangar snapshot delete app before-migration");
+    expect(again.body.error?.message).toContain("islet snapshot delete app before-migration");
     // Names look like names, never like ids.
     expect((await t.alice("POST", "/v1/environments/app/snapshots", { name: "snap-1" })).status).toBe(400);
 
@@ -296,7 +296,7 @@ describe("named snapshots", () => {
     expect((await t.alice("POST", "/v1/environments/app:pause", {})).status).toBe(202);
     const none = await t.alice("POST", "/v1/environments/app/snapshots", { name: "kept" });
     expect([none.status, none.body.error?.code]).toEqual([409, "conflict"]);
-    expect(none.body.error?.message).toContain("hangar resume app");
+    expect(none.body.error?.message).toContain("islet resume app");
     // The snapshot the environment took as it paused.
     await fetch(`${t.url}/v1/environment/snapshot?reason=pause`, { method: "PUT", headers: { authorization: `Bearer ${t.tokens.get(env.envId)}` }, body: "paused state" });
     const saved = await t.alice<Snapshot>("POST", "/v1/environments/app/snapshots", { name: "kept" });
@@ -320,7 +320,7 @@ describe("named snapshots", () => {
     expect(await t.restoreFor(env.envId)).toBe(`archive of ${env.envId} #1`);
     expect(saved.id).toMatch(/^snap-/);
     const missing = await t.alice("POST", "/v1/environments/app:restore", { snapshot: "nope" });
-    expect([missing.status, missing.body.error?.message]).toEqual([404, "app has no snapshot nope; hangar snapshot list app shows its snapshots"]);
+    expect([missing.status, missing.body.error?.message]).toEqual([404, "app has no snapshot nope; islet snapshot list app shows its snapshots"]);
   });
 
   it("disk ones the provider was still taking are settled by the reaper: ready, failed, or failed for taking too long", async () => {
@@ -351,7 +351,7 @@ describe("named snapshots", () => {
     // A failed one is not restored or forked from.
     const refused = await t.alice("POST", "/v1/environments/app:restore", { snapshot: "broken" });
     expect([refused.status, refused.body.error?.code]).toEqual([409, "conflict"]);
-    expect(refused.body.error?.message).toContain("hangar snapshot delete app broken");
+    expect(refused.body.error?.message).toContain("islet snapshot delete app broken");
     // Failed is not final for a day: a passing error that clears makes it ready after all (asked hourly).
     statuses.broken = { state: "ready", size: 4096 };
     await t.broker.reap();
@@ -433,7 +433,7 @@ describe("named snapshots", () => {
     hooks.failCreate = true;
     const failed = await t.alice("POST", "/v1/environments/app:restore", { snapshot: "good" });
     expect(failed.status).toBe(500);
-    expect(failed.body.error?.message).toContain("hangar resume app");
+    expect(failed.body.error?.message).toContain("islet resume app");
     hooks.failCreate = false;
     // Never deleted: paused at archive, holding the snapshot it was restoring, so nothing is lost.
     const after = await t.alice<Environment>("GET", "/v1/environments/app");
@@ -555,7 +555,7 @@ describe("named snapshots", () => {
     // Nor can it start it again: it is recorded stopped, as it is, and the error says how to start it.
     hooks.failResume = true;
     const stopped = await t.alice("POST", "/v1/environments/app:restore", { snapshot: "d" });
-    expect([stopped.status, stopped.body.error?.message]).toEqual([503, "the volume snapshot is not ready; app is stopped on the disk it had: hangar resume app starts it"]);
+    expect([stopped.status, stopped.body.error?.message]).toEqual([503, "the volume snapshot is not ready; app is stopped on the disk it had: islet resume app starts it"]);
     const after = (await t.alice<Environment>("GET", "/v1/environments/app")).body;
     expect([after.state, after.pause?.level]).toEqual(["paused", "stop"]);
     // Paused before the restore, and the restore fails with failResume off: it stays paused, not started.
@@ -600,7 +600,7 @@ describe("named snapshots", () => {
     await light.create("plain");
     const refused = await light.alice("POST", "/v1/environments/plain/snapshots", { name: "d", kind: "disk" });
     expect([refused.status, refused.body.error?.code]).toEqual([501, "unsupported"]);
-    expect(refused.body.error?.message).toBe("plain cannot take a disk snapshot: its provider does not take disk snapshots. A light snapshot keeps the workspace and agent history: hangar snapshot save plain d");
+    expect(refused.body.error?.message).toBe("plain cannot take a disk snapshot: its provider does not take disk snapshots. A light snapshot keeps the workspace and agent history: islet snapshot save plain d");
   });
 });
 
@@ -677,7 +677,7 @@ describe("fork", () => {
     expect((await t.alice("DELETE", `/v1/snapshots/${base.id}`)).status).toBeLessThan(300);
     expect(await t.restoreFor(fromNamed.envId!)).toBe(`archive of ${source.envId} #2`);
     // Each fork's environment is told a snapshot is coming, so it waits for its credential and its copy.
-    expect(t.creates().slice(-2).map((c) => c.hangar?.restore)).toEqual([true, true]);
+    expect(t.creates().slice(-2).map((c) => c.islet?.restore)).toEqual([true, true]);
     // The fork's copy is its own: listed under it, unnamed, so its own retention removes it in time.
     const forkSnapshots = async () => (await t.alice<Items<Snapshot>>("GET", `/v1/environments/${forked.envId}/snapshots`)).body.items;
     const copy = (await forkSnapshots())[0]!;

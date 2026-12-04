@@ -5,7 +5,7 @@ import { allowList } from "../broker/outbound.ts";
 import { FakePaddle, paddleSignature } from "./paddle-fake.ts";
 import { ORG_KEY, paddleProvider, type PaddleOptions } from "./paddle.ts";
 
-/** The Paddle adapter against the fake of Paddle's API: every call Hangar makes, and webhook verification. */
+/** The Paddle adapter against the fake of Paddle's API: every call Islet makes, and webhook verification. */
 
 const KEY = "pdl_sdbx_apikey_test0key0abcdef0123456789";
 const SECRET = "pdl_ntfset_test0secret0abcdef0123";
@@ -32,7 +32,7 @@ const errorOf = async (promise: Promise<unknown>) => {
 };
 
 describe("the Paddle adapter", () => {
-  it("makes a checkout for the org's seats, monthly or yearly, carrying Hangar's org id", async () => {
+  it("makes a checkout for the org's seats, monthly or yearly, carrying Islet's org id", async () => {
     const url = await provider().checkout({ id: "org_0123abcd" }, "team", 3, "year").then((c) => c.url);
     expect(url).toStartWith("https://checkout.paddle.test/pay?_ptxn=txn_");
     const request = fake.requests.at(-1)!;
@@ -55,7 +55,7 @@ describe("the Paddle adapter", () => {
     expect(fake.subscriptions.get(sub.id)!.items[0]!.quantity).toBe(5);
   });
 
-  it("verifies a webhook's signature and maps Paddle's events to Hangar's", async () => {
+  it("verifies a webhook's signature and maps Paddle's events to Islet's", async () => {
     const sub = await fake.completeCheckout(await provider().checkout({ id: "org_events" }, "team", 4, "year").then((c) => c.url));
     const created = fake.events.find((e) => e.event_type === "subscription.created" && e.data.id === sub.id)!;
     const body = Buffer.from(JSON.stringify(created));
@@ -68,7 +68,7 @@ describe("the Paddle adapter", () => {
     await fake.cancel(sub.id, { scheduled: true });
     const scheduled = Buffer.from(JSON.stringify(fake.events.at(-1)));
     expect(await provider().verifyWebhook({ "paddle-signature": paddleSignature(SECRET, scheduled, clock / 1000) }, scheduled)).toMatchObject({ type: "subscription.updated", state: { cancelAtPeriodEnd: true } });
-    // Something Hangar has no use for is verified and ignored.
+    // Something Islet has no use for is verified and ignored.
     await fake.updateCustomer(sub.customer_id, { name: "Someone Else" });
     const customer = Buffer.from(JSON.stringify(fake.events.at(-1)));
     expect(await provider().verifyWebhook({ "paddle-signature": paddleSignature(SECRET, customer, clock / 1000) }, customer)).toMatchObject({ type: "ignored", providerType: "customer.updated" });

@@ -295,8 +295,8 @@ function kubeFields(cli: "kubectl" | "oc"): ProviderKindView["fields"] {
       type: "text",
       code: true,
       advanced: true,
-      hint: "Where the cluster pulls Hangar's runtime bundle; defaults to the broker's. On an air-gapped cluster, mirror it into your own registry.",
-      placeholder: "registry.internal/hangar/bundle:0.1.0",
+      hint: "Where the cluster pulls Islet's runtime bundle; defaults to the broker's. On an air-gapped cluster, mirror it into your own registry.",
+      placeholder: "registry.internal/islet/bundle:0.1.0",
     },
     { key: "storageClass", label: "Storage class", type: "text", code: true, advanced: true, hint: "For persistent disks; the cluster's default when empty", placeholder: "gp3" },
     { key: "runtimeClassName", label: "Runtime class", type: "text", code: true, advanced: true, hint: "e.g. gvisor or kata for sandboxed isolation", placeholder: "gvisor" },
@@ -313,22 +313,22 @@ function kubeFields(cli: "kubectl" | "oc"): ProviderKindView["fields"] {
 }
 
 function kubeSetup(cli: "kubectl" | "oc"): NonNullable<ProviderKindView["setup"]> {
-  const account = `apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: hangar\n  namespace: {{namespace}}\n---\n`;
-  const binding = `---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: hangar\n  namespace: {{namespace}}\nsubjects:\n  - kind: ServiceAccount\n    name: hangar\n    namespace: {{namespace}}\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: Role\n  name: hangar\n`;
-  const reads = "hangar-{{namespace}}-reads";
-  const clusterBinding = `---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: ${reads}\nsubjects:\n  - kind: ServiceAccount\n    name: hangar\n    namespace: {{namespace}}\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: ${reads}\n`;
+  const account = `apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: islet\n  namespace: {{namespace}}\n---\n`;
+  const binding = `---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: islet\n  namespace: {{namespace}}\nsubjects:\n  - kind: ServiceAccount\n    name: islet\n    namespace: {{namespace}}\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: Role\n  name: islet\n`;
+  const reads = "islet-{{namespace}}-reads";
+  const clusterBinding = `---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: ${reads}\nsubjects:\n  - kind: ServiceAccount\n    name: islet\n    namespace: {{namespace}}\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: ${reads}\n`;
   return {
     title: "Create a service account",
     defaults: { namespace: "islet-envs" },
     steps: [
       {
-        text: "Hangar needs an identity of its own in one namespace, not yours. Save this as islet-rbac.yaml: a service account, and a Role with exactly what Hangar uses there (pods, their disks, secrets, services and network policies, and exec into pods).",
-        code: `${account}${roleYaml("{{namespace}}", "hangar")}${binding}`,
+        text: "Islet needs an identity of its own in one namespace, not yours. Save this as islet-rbac.yaml: a service account, and a Role with exactly what Islet uses there (pods, their disks, secrets, services and network policies, and exec into pods).",
+        code: `${account}${roleYaml("{{namespace}}", "islet")}${binding}`,
         copy: "Copy YAML",
       },
       {
         text: "Then create the namespace, apply it, and mint a token to paste here:",
-        code: `${cli === "oc" ? "oc new-project {{namespace}}" : "kubectl create namespace {{namespace}}"}\n${cli} apply -f islet-rbac.yaml\n${cli} create token hangar -n {{namespace}} --duration=8760h`,
+        code: `${cli === "oc" ? "oc new-project {{namespace}}" : "kubectl create namespace {{namespace}}"}\n${cli} apply -f islet-rbac.yaml\n${cli} create token islet -n {{namespace}} --duration=8760h`,
         copy: "Copy commands",
       },
       {

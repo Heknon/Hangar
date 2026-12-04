@@ -48,9 +48,9 @@ export async function testConnection(options: ConnectionOptions): Promise<Connec
     if (unreachable) checks.push({ name: "identity issuer", ok: false, warning: true, message: `AWS fetches ${issuer}/.well-known/openid-configuration and its keys itself, so the issuer must be public https; ${unreachable}. Set the broker's identityIssuer (or publicUrl) to a public https URL, or sign in with an access key.` });
     try {
       await token();
-      checks.push({ name: "signs in", ok: true, message: "Hangar's identity issuer gave a token for AWS: no AWS key is stored" });
+      checks.push({ name: "signs in", ok: true, message: "Islet's identity issuer gave a token for AWS: no AWS key is stored" });
     } catch {
-      checks.push({ name: "signs in", ok: false, message: "Hangar's identity issuer could not sign a token" });
+      checks.push({ name: "signs in", ok: false, message: "Islet's identity issuer could not sign a token" });
       return checks;
     }
     credentials = webIdentityCredentials({ token, region: options.region, roleArn: options.roleArn, sessionName: "islet-test", client: options.client ?? {}, now });
@@ -71,7 +71,7 @@ export async function testConnection(options: ConnectionOptions): Promise<Connec
   let account: string;
   try {
     account = (await role.callerIdentity()).account;
-    checks.push({ name: "assumes the role", ok: true, message: options.webIdentity ? "Assumed the role with Hangar's identity token" : "Assumed the role with this provider's ExternalId" });
+    checks.push({ name: "assumes the role", ok: true, message: options.webIdentity ? "Assumed the role with Islet's identity token" : "Assumed the role with this provider's ExternalId" });
   } catch (error) {
     checks.push({ name: "assumes the role", ok: false, message: options.webIdentity ? webIdentityRefusal(error, options.webIdentity.issuer, options.externalId) : isAwsError(error, "AccessDenied") ? "AWS refused to let these credentials assume the role: its trust policy must name them and require this provider's ExternalId" : `the role could not be assumed (${code(error)})` });
     return checks;
@@ -92,7 +92,7 @@ export async function testConnection(options: ConnectionOptions): Promise<Connec
     const required = [...missing].filter(([, m]) => m.need === "required");
     const optional = [...missing].filter(([, m]) => m.need !== "required");
     const list = (entries: typeof required) => entries.map(([name, m]) => `${name} (${[...m.actions].join(", ")})`).join("; ");
-    checks.push(required.length ? { name: "permissions", ok: false, message: `the role is missing: ${list(required)}` } : { name: "permissions", ok: true, message: "The role has every permission Hangar needs" });
+    checks.push(required.length ? { name: "permissions", ok: false, message: `the role is missing: ${list(required)}` } : { name: "permissions", ok: true, message: "The role has every permission Islet needs" });
     if (optional.length) checks.push({ name: "optional permissions", ok: false, warning: true, message: `without these, some features are off: ${list(optional)}` });
   } catch (error) {
     checks.push({ name: "permissions", ok: false, warning: true, message: isAwsError(error, "AccessDenied") ? "the role may not run IAM's policy simulator (iam:SimulatePrincipalPolicy), so its permissions were not checked" : `IAM's policy simulator did not answer (${code(error)})` });
@@ -174,10 +174,10 @@ function webIdentityRefusal(error: unknown, issuer: string, externalId: string):
   if (isAwsError(error, "InvalidIdentityToken")) {
     const unreachable = notPublic(issuer);
     return unreachable
-      ? `AWS could not check Hangar's token: it fetches the issuer's keys from ${issuer}, but ${unreachable} (InvalidIdentityToken)`
-      : `AWS did not accept Hangar's token (InvalidIdentityToken): the account needs an IAM OIDC provider for ${host} with the audience ${WEB_IDENTITY_AUDIENCE}, and AWS must be able to fetch ${issuer}/.well-known/openid-configuration`;
+      ? `AWS could not check Islet's token: it fetches the issuer's keys from ${issuer}, but ${unreachable} (InvalidIdentityToken)`
+      : `AWS did not accept Islet's token (InvalidIdentityToken): the account needs an IAM OIDC provider for ${host} with the audience ${WEB_IDENTITY_AUDIENCE}, and AWS must be able to fetch ${issuer}/.well-known/openid-configuration`;
   }
-  if (isAwsError(error, "ExpiredTokenException")) return "AWS found Hangar's token expired (ExpiredTokenException): check the broker's clock";
-  if (isAwsError(error, "AccessDenied")) return `AWS refused to let Hangar's token assume the role: its trust policy must trust the OIDC provider ${host} and require the audience ${WEB_IDENTITY_AUDIENCE} and the subject ${webIdentitySubject(externalId)}`;
+  if (isAwsError(error, "ExpiredTokenException")) return "AWS found Islet's token expired (ExpiredTokenException): check the broker's clock";
+  if (isAwsError(error, "AccessDenied")) return `AWS refused to let Islet's token assume the role: its trust policy must trust the OIDC provider ${host} and require the audience ${WEB_IDENTITY_AUDIENCE} and the subject ${webIdentitySubject(externalId)}`;
   return `the role could not be assumed (${code(error)})`;
 }

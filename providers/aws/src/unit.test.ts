@@ -389,7 +389,7 @@ describe("keyless sign-in (AssumeRoleWithWebIdentity) on the fake AWS", () => {
 
   it("assumes the role with the user's token, and STS rejects a wrong audience, another user's subject, an expired token and a foreign issuer", async () => {
     expect(await signIn(() => issuer.token(mine()))).toBe("ok");
-    expect(await signIn(() => issuer.token({ ...mine(), aud: "hangar" }))).toBe("InvalidIdentityToken");
+    expect(await signIn(() => issuer.token({ ...mine(), aud: "islet" }))).toBe("InvalidIdentityToken");
     expect(await signIn(() => issuer.token({ ...mine(), sub: webIdentitySubject("islet-another-users-external") }))).toBe("AccessDenied");
     expect(await signIn(() => issuer.token({ ...mine(), sub: `env:user-1/env-1` }))).toBe("AccessDenied");
     expect(await signIn(() => issuer.token({ ...mine(), expiresInSeconds: -120 }))).toBe("ExpiredTokenException");
@@ -408,7 +408,7 @@ describe("keyless sign-in (AssumeRoleWithWebIdentity) on the fake AWS", () => {
     const refused = await run(() => issuer.token({ ...mine(), sub: webIdentitySubject("islet-another-users-external") }));
     expect(refused.at(-1)).toMatchObject({ name: "assumes the role", ok: false, message: expect.stringContaining(`the subject ${webIdentitySubject(fake.externalId)}`) });
     const unsigned = await run(() => Promise.reject(new Error("no key")));
-    expect(unsigned.at(-1)).toEqual({ name: "signs in", ok: false, message: "Hangar's identity issuer could not sign a token" });
+    expect(unsigned.at(-1)).toEqual({ name: "signs in", ok: false, message: "Islet's identity issuer could not sign a token" });
     // No check carries a token.
     expect(JSON.stringify([...checks, ...refused, ...unsigned])).not.toContain("eyJ");
   });
@@ -421,7 +421,7 @@ describe("keyless sign-in (AssumeRoleWithWebIdentity) on the fake AWS", () => {
   });
 });
 
-describe("hangar provider serve aws", () => {
+describe("islet provider serve aws", () => {
   it("reads its options from flags, then ISLET_AWS_* variables, and its credentials only from the environment", async () => {
     const { config, positionals, serve } = configFromArgs(["--region", "eu-west-1", "--subnets", "subnet-a, subnet-b", "--serve", "9000", "status"], { ISLET_AWS_ROLE_ARN: "arn:aws:iam::1:role/islet", ISLET_AWS_BUNDLE_IMAGE: "ghcr.io/x/bundle:1", ISLET_AWS_TOKEN: "t" });
     expect(config).toMatchObject({ region: "eu-west-1", roleArn: "arn:aws:iam::1:role/islet", subnetIds: ["subnet-a", "subnet-b"], bundleImage: "ghcr.io/x/bundle:1", instanceProfile: "islet-instance" });
@@ -472,12 +472,12 @@ describe("hangar provider serve aws", () => {
 
   it("logs its workers in the user's own state directory, never through a planted link", () => {
     expect(workerLogPath({ HOME: "/home/someone" })).toBe("/home/someone/.local/state/islet/provider-aws.log");
-    expect(workerLogPath({ XDG_STATE_HOME: "/var/state/me", HOME: "/home/someone" })).toBe("/var/state/me/hangar/provider-aws.log");
+    expect(workerLogPath({ XDG_STATE_HOME: "/var/state/me", HOME: "/home/someone" })).toBe("/var/state/me/islet/provider-aws.log");
     const dir = mkdtempSync(join(tmpdir(), "islet-aws-log-"));
     try {
-      const path = join(dir, "hangar", "provider-aws.log");
+      const path = join(dir, "islet", "provider-aws.log");
       closeSync(openWorkerLog(path));
-      expect(statSync(join(dir, "hangar")).mode & 0o777).toBe(0o700);
+      expect(statSync(join(dir, "islet")).mode & 0o777).toBe(0o700);
       expect(statSync(path).mode & 0o777).toBe(0o600);
       // A symlink where the log goes (someone else's file, or /etc/passwd) is refused, and its target untouched.
       const target = join(dir, "target");

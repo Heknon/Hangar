@@ -109,7 +109,7 @@ const result = withLock((): [string, number, string] => {
       const c = byRef(containers, rest[0] === "-i" ? rest[1]! : rest[0]!);
       if (!c || c.status !== "running") return ["", 1, "Error: container is not running"];
       if (rest.at(-1) === "/run/islet/bootstrap.json") {
-        const runtimes = [{ name: "control" }, ...(JSON.parse(c.labels["dev.hangar.runtimes"] ?? "[]") as { name: string }[])];
+        const runtimes = [{ name: "control" }, ...(JSON.parse(c.labels["dev.islet.runtimes"] ?? "[]") as { name: string }[])];
         const ports: Record<string, number> = { control: 7022, echo: 8080, "code-server": 13337, "t3-server": 3773 };
         const report = {
           state: "ready",

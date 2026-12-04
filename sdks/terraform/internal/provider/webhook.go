@@ -3,7 +3,6 @@ package provider
 import (
 	"context"
 
-	"github.com/hangar/terraform-provider-hangar/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -14,9 +13,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/islet/terraform-provider-islet/internal/client"
 )
 
-// ---- hangar_webhook --------------------------------------------------------------------------------------
+// ---- islet_webhook --------------------------------------------------------------------------------------
 
 type webhookResource struct{ configured }
 
@@ -39,7 +39,7 @@ func (r *webhookResource) Metadata(_ context.Context, req resource.MetadataReque
 
 func (r *webhookResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "A URL Hangar POSTs signed events to. Import it by id; its secret is shown only when it is made, so an imported one has none.",
+		Description: "A URL Islet POSTs signed events to. Import it by id; its secret is shown only when it is made, so an imported one has none.",
 		Attributes: map[string]schema.Attribute{
 			"id":  schema.StringAttribute{Computed: true, PlanModifiers: keepString},
 			"url": schema.StringAttribute{Required: true, Description: "http or https; the broker refuses private addresses unless its operator allows them."},
@@ -142,9 +142,9 @@ func (r *webhookResource) ImportState(ctx context.Context, req resource.ImportSt
 	}
 }
 
-// ---- hangar_gateway --------------------------------------------------------------------------------------
+// ---- islet_gateway --------------------------------------------------------------------------------------
 
-// gatewayResource is hangar_gateway: a preview gateway of the user's (or an org's) registration. It cannot be
+// gatewayResource is islet_gateway: a preview gateway of the user's (or an org's) registration. It cannot be
 // changed, so any change makes a new one, with a new token.
 type gatewayResource struct{ configured }
 
@@ -166,7 +166,7 @@ func (r *gatewayResource) Metadata(_ context.Context, req resource.MetadataReque
 
 func (r *gatewayResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "A preview gateway you run (hangar gateway start) and register here. Any change makes a new registration and token. Import it by id; the token is shown only when it is made.",
+		Description: "A preview gateway you run (islet gateway start) and register here. Any change makes a new registration and token. Import it by id; the token is shown only when it is made.",
 		Attributes: map[string]schema.Attribute{
 			"id":          schema.StringAttribute{Computed: true, PlanModifiers: keepString},
 			"url":         schema.StringAttribute{Required: true, Description: "Where the broker reaches the gateway.", PlanModifiers: replaceString},

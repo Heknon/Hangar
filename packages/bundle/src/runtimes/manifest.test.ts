@@ -13,7 +13,7 @@ describe("runtime manifests", () => {
   it("loads every shipped runtime.json", () => {
     const catalog = loadRuntimes(shipped);
     expect([...catalog.keys()].sort()).toEqual(["agents", "code-server", "control", "echo", "sshd", "t3-server"]);
-    expect(catalog.get("control")!.manifest).toMatchObject({ kind: "ws", port: CONTROL_PORT, always: true, health: { http: "/healthz" }, start: { command: ["${ISLET_HOME}/lib/hangar", "environment", "control"] } });
+    expect(catalog.get("control")!.manifest).toMatchObject({ kind: "ws", port: CONTROL_PORT, always: true, health: { http: "/healthz" }, start: { command: ["${ISLET_HOME}/lib/islet", "environment", "control"] } });
     expect(catalog.get("control")!.manifest.start?.root).toBe(false);
     expect(catalog.get("code-server")!.manifest).toMatchObject({ kind: "ws", port: 13337, health: { http: "/healthz" }, start: { command: ["${ISLET_CODE_SERVER}", "--bind-addr", "${HOST}:${PORT}", "--auth", "none", "--disable-telemetry", "--disable-update-check", "--disable-workspace-trust", "."] } });
     expect(catalog.get("echo")!.manifest).toMatchObject({ kind: "ws", port: 8080, health: { http: "/healthz" } });

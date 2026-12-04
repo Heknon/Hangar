@@ -5,19 +5,19 @@ export * from "./generated.ts";
 export * from "./webhooks.ts";
 
 /**
- * A client for the Hangar API. Every operation in the OpenAPI document is `call(operationId, ...)`, typed from the
+ * A client for the Islet API. Every operation in the OpenAPI document is `call(operationId, ...)`, typed from the
  * generated code; the namespaces (`environments`, `webhooks`, ...) are the common ones by name.
  *
- *   const hangar = new Hangar({ url: "https://islet.example.com", token: process.env.ISLET_TOKEN });
- *   const env = await hangar.environments.create({ name: "ci-42", template: "default" });
- *   await hangar.environments.waitFor(env.envId, "ready");
- *   const { exitCode, stdout } = await hangar.environments.run(env.envId, ["make", "test"]);
+ *   const islet = new Islet({ url: "https://islet.example.com", token: process.env.ISLET_TOKEN });
+ *   const env = await islet.environments.create({ name: "ci-42", template: "default" });
+ *   await islet.environments.waitFor(env.envId, "ready");
+ *   const { exitCode, stdout } = await islet.environments.run(env.envId, ["make", "test"]);
  */
 
 export interface IsletOptions {
-  /** The broker's URL (what `hangar login` was given). */
+  /** The broker's URL (what `islet login` was given). */
   url: string;
-  /** An API token (`hangar token create`), or any bearer token the broker takes. */
+  /** An API token (`islet token create`), or any bearer token the broker takes. */
   token?: string;
   /** For tests, or a runtime without a global fetch. */
   fetch?: typeof fetch;
@@ -94,7 +94,7 @@ export interface RunResult {
 
 const decode = (data: string) => Buffer.from(data, "base64").toString("utf8");
 
-export class Hangar {
+export class Islet {
   readonly #url: string;
   readonly #fetch: typeof fetch;
   readonly #headers: Record<string, string>;
@@ -215,7 +215,7 @@ export class Hangar {
     /** One page; pass the answer's nextCursor as `cursor` for the next. */
     list: (query: Operations["listEnvironments"]["query"] & Query = {}) => this.call("listEnvironments", { query }),
     /** Every environment the query matches, page after page. */
-    all: async function* (this: Hangar, query: Operations["listEnvironments"]["query"] & Query = {}): AsyncGenerator<T.Environment> {
+    all: async function* (this: Islet, query: Operations["listEnvironments"]["query"] & Query = {}): AsyncGenerator<T.Environment> {
       let cursor: string | undefined;
       do {
         const page = await this.call("listEnvironments", { query: { ...query, ...(cursor ? { cursor } : {}) } });

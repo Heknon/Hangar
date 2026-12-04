@@ -207,7 +207,7 @@ export class Webhooks {
     this.#limitAsked(row);
     const at = new Date(this.#o.now()).toISOString();
     const eventId = newEventId();
-    const payload: WebhookPayload = { id: eventId, type: WEBHOOK_TEST_EVENT, createdAt: at, ...ownerFields(row.owner), data: { webhook: row.id, message: "A test delivery from Hangar" } };
+    const payload: WebhookPayload = { id: eventId, type: WEBHOOK_TEST_EVENT, createdAt: at, ...ownerFields(row.owner), data: { webhook: row.id, message: "A test delivery from Islet" } };
     const delivery = { id: newDeliveryId(), webhookId: row.id, eventId, type: WEBHOOK_TEST_EVENT, payload: JSON.stringify(payload) };
     await this.#o.store.insertDeliveries([delivery], at);
     const [taken] = await this.#o.store.takeDueDeliveries(at, 1, this.#holdMs, { id: delivery.id });
@@ -381,7 +381,7 @@ export class Webhooks {
 
   /**
    * An event's delivery to `hook` is over: delivered, or failed every attempt. After `disableAfterFailedEvents`
-   * failures in a row the webhook is paused, saying why, so Hangar stops sending to a receiver that is gone; it
+   * failures in a row the webhook is paused, saying why, so Islet stops sending to a receiver that is gone; it
    * shows on the console's webhooks page, and enabling it again starts the count over.
    */
   async #counted(hook: WebhookRow, failed: boolean): Promise<void> {
@@ -405,7 +405,7 @@ export class Webhooks {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          "user-agent": "Hangar-Webhooks/1",
+          "user-agent": "Islet-Webhooks/1",
           "x-islet-event": row.type,
           "x-islet-delivery": row.id,
           "x-islet-webhook": hook.id,
@@ -512,7 +512,7 @@ function ownerFields(owner: string): { owner: string; org?: string } {
   return slug === undefined ? { owner } : { owner: slug, org: slug };
 }
 
-/** What a webhook's managers are told when Hangar paused it. */
+/** What a webhook's managers are told when Islet paused it. */
 const PAUSE_MESSAGES: Record<WebhookPauseReason, (row: WebhookRow) => string> = {
   maker_left: (row) => `Paused because ${row.createdBy}, who made it, left the org: its URL is theirs. It stays paused; to keep sending the org's events there, an admin deletes it and makes one for that URL.`,
   maker_not_admin: (row) =>

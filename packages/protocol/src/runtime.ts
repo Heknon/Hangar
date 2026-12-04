@@ -43,7 +43,7 @@ export const RuntimeManifest = z.object({
     .optional(),
   /**
    * Started in every environment, first, whether requested or not, and never listed by `connect` (the control
-   * runtime): Hangar's own clients reach it through the gateway.
+   * runtime): Islet's own clients reach it through the gateway.
    */
   always: z.boolean().default(false),
   /** Other runtimes this one needs, e.g. t3-server needs agents. */
@@ -89,7 +89,7 @@ export const MaterializedReport = z.object({
   agents: z.array(z.string()),
   mcp: z.array(z.object({ name: z.string(), type: z.enum(["stdio", "http"]), writtenTo: z.array(z.string()) })),
   skills: z.array(z.object({ name: z.string(), source: z.string(), digest: z.string(), writtenTo: z.array(z.string()) })),
-  /** User-scope instruction files holding the environment's instructions (between hangar markers). */
+  /** User-scope instruction files holding the environment's instructions (between islet markers). */
   instructions: z.array(z.string()).optional(),
 });
 export type MaterializedReport = z.infer<typeof MaterializedReport>;

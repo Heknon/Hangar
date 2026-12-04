@@ -13,7 +13,7 @@ import { Button, Callout, ErrorState, Loading } from "./ui.tsx";
  * operator's rate card) and says which; what a cloud billed, where synced, is shown beside it, never instead.
  */
 
-const SOURCE: Record<PricingSource, string> = { live: "the provider's current prices", bundled: "prices shipped with Hangar", ratecard: "your operator's rate card" };
+const SOURCE: Record<PricingSource, string> = { live: "the provider's current prices", bundled: "prices shipped with Islet", ratecard: "your operator's rate card" };
 
 /** A rate, or "nothing now" for a paused or deleted environment that costs nothing. */
 export const rateText = (amount: number, currency: string, hourly = plainHourly) => (amount > 0 ? hourly(amount, currency) : "nothing now");

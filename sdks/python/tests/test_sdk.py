@@ -9,8 +9,8 @@ import os
 import threading
 import unittest
 
-from hangar_sdk import AsyncIslet, Hangar, IsletError, WebhookVerificationError, sign_webhook, verify_webhook
-from hangar_sdk import types
+from islet_sdk import AsyncIslet, Islet, IsletError, WebhookVerificationError, sign_webhook, verify_webhook
+from islet_sdk import types
 
 URL = os.environ.get("ISLET_URL", "")
 TOKEN = os.environ.get("ISLET_TOKEN", "")
@@ -31,11 +31,11 @@ class Receiver(http.server.BaseHTTPRequestHandler):
 
 @unittest.skipUnless(URL, "needs ISLET_URL")
 class AgainstABroker(unittest.TestCase):
-    hangar: Hangar
+    islet: Islet
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.hangar = Hangar(URL + "/", TOKEN)
+        cls.islet = Islet(URL + "/", TOKEN)
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
 
@@ -44,7 +44,7 @@ class AgainstABroker(unittest.TestCase):
         cls.server.shutdown()
 
     def test_environments(self) -> None:
-        h = self.hangar
+        h = self.islet
         self.assertEqual(h.me()["id"], "alice")
         made = h.environments.create({"name": "py-one", "template": "default"})
         self.assertTrue(made["envId"].startswith("env-"))
@@ -64,22 +64,22 @@ class AgainstABroker(unittest.TestCase):
 
     def test_errors(self) -> None:
         with self.assertRaises(IsletError) as caught:
-            self.hangar.environments.get("nowhere")
+            self.islet.environments.get("nowhere")
         self.assertEqual((caught.exception.status, caught.exception.code, caught.exception.retryable), (404, "not_found", False))
         self.assertTrue(caught.exception.request_id)
         with self.assertRaises(IsletError) as caught:
-            Hangar(URL, "not-a-token-0123456789").me()
+            Islet(URL, "not-a-token-0123456789").me()
         self.assertEqual((caught.exception.status, caught.exception.code), (401, "unauthorized"))
 
     def test_urls(self) -> None:
-        h = self.hangar
+        h = self.islet
         self.assertEqual(h.url("getEnvironment", {"env": "alice/web"}), f"{URL}/v1/environments/alice%2Fweb")
         self.assertEqual(h.url("listEnvironments", query={"state": "ready", "label": ["a=1", "b=2"], "all": True}), f"{URL}/v1/environments?state=ready&label=a%3D1&label=b%3D2&all=true")
         with self.assertRaises(TypeError):
             h.url("getEnvironment")
 
     def test_webhooks(self) -> None:
-        h = self.hangar
+        h = self.islet
         url = f"http://127.0.0.1:{self.server.server_address[1]}/hook"
         hook: types.WebhookCreated = h.webhooks.create({"url": url, "events": ["env.ready"], "description": "python"})
         self.assertTrue(hook["secret"].startswith("whsec_"))

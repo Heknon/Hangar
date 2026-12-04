@@ -7,7 +7,7 @@ import { assertionVerifier, startControl } from "./server.ts";
 import { loginShell, onPath } from "./shell.ts";
 
 /**
- * `hangar control`: the control runtime, started by bootstrap like any runtime (as the environment's user,
+ * `islet control`: the control runtime, started by bootstrap like any runtime (as the environment's user,
  * with ISLET_ACTIVITY_FILE, the identity variables and PORT). Its own lines go to its runtime log.
  */
 
@@ -17,13 +17,13 @@ const issuer = env.ISLET_ASSERTION_ISSUER;
 const envId = env.ISLET_ENV_ID;
 if (!issuer || !envId) {
   // Without a broker there is no gateway to come through, so nothing could connect.
-  log("hangar: the control runtime needs the broker's assertion settings (ISLET_ASSERTION_ISSUER, ISLET_ENV_ID); it accepts no connections without them");
+  log("islet: the control runtime needs the broker's assertion settings (ISLET_ASSERTION_ISSUER, ISLET_ENV_ID); it accepts no connections without them");
 }
 let keys: JWK[] | undefined;
 try {
   keys = env.ISLET_ASSERTION_KEYS ? (JSON.parse(env.ISLET_ASSERTION_KEYS) as JWK[]) : undefined;
 } catch {
-  log("hangar: ISLET_ASSERTION_KEYS is not JSON; the control runtime asks the broker's JWKS instead");
+  log("islet: ISLET_ASSERTION_KEYS is not JSON; the control runtime asks the broker's JWKS instead");
 }
 const verify =
   issuer && envId
@@ -33,7 +33,7 @@ const verify =
       };
 const setsid = onPath("setsid");
 const shell = loginShell();
-if (!setsid) log("hangar: setsid is not in this image, so shells have no job control (Ctrl-C reaches the shell, not its job)");
+if (!setsid) log("islet: setsid is not in this image, so shells have no job control (Ctrl-C reaches the shell, not its job)");
 
 const paths = bundlePaths(env);
 // Environment networks and the identity token, with the environment's own broker credential (rewritten each start).
@@ -66,7 +66,7 @@ const server = startControl({
   peers: network?.directory,
   log,
 });
-log(`hangar: control listening on port ${server.port}; shells start ${shell}`);
+log(`islet: control listening on port ${server.port}; shells start ${shell}`);
 
 const stop = () => void Promise.all([server.stop(), network?.stop()]).finally(() => process.exit(0));
 process.on("SIGTERM", stop);

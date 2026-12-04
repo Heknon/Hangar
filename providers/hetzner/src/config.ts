@@ -10,7 +10,7 @@ export const ZONE_LOCATIONS: Record<(typeof HETZNER_NETWORK_ZONES)[number], read
 };
 
 /**
- * Each location in Hangar's portable words (next.md section 9, "Placement"): what a spec's `region: eu-de`
+ * Each location in Islet's portable words (next.md section 9, "Placement"): what a spec's `region: eu-de`
  * means here. Falkenstein and Nuremberg are both `eu-de`.
  */
 export const PORTABLE_LOCATIONS: Record<string, string> = { fsn1: "eu-de", nbg1: "eu-de", hel1: "eu-fi", ash: "us-east", hil: "us-west", sin: "asia-sg" };
@@ -36,7 +36,7 @@ export const HetznerConfig = z.strictObject({
   /** The server image (Hetzner's name, the same on x86 and Arm). */
   image: z.string().regex(/^[a-z0-9][a-z0-9.-]{0,62}$/).default("ubuntu-24.04"),
   /** Prefix of every resource's name, label and docker name, so two providers can share a project. */
-  namePrefix: z.string().regex(/^[a-z0-9][a-z0-9-]{0,30}$/).default("hangar"),
+  namePrefix: z.string().regex(/^[a-z0-9][a-z0-9-]{0,30}$/).default("islet"),
   /** The bundle image the servers' container engine pulls (the docker provider's bundleImage). */
   bundleImage: z.string().optional(),
   /** A bundle directory on the server instead (tests, or an image that carries one). */

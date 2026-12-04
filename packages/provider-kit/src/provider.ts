@@ -31,9 +31,9 @@ export function isVerb(value: string): value is Verb {
 }
 
 export function checkProtocol(protocol: unknown): void {
-  const match = typeof protocol === "string" ? /^hangar\/(\d+)$/.exec(protocol) : null;
+  const match = typeof protocol === "string" ? /^islet\/(\d+)$/.exec(protocol) : null;
   if (!match || Number(match[1]) !== PROTOCOL_MAJOR) {
-    throw new IsletError("unsupported_protocol", `protocol ${String(protocol)} is not supported; this provider speaks hangar/${PROTOCOL_MAJOR}`);
+    throw new IsletError("unsupported_protocol", `protocol ${String(protocol)} is not supported; this provider speaks islet/${PROTOCOL_MAJOR}`);
   }
 }
 
@@ -49,7 +49,7 @@ export function dispatch(provider: ProviderHandlers & { name?: string }, verb: s
   return withContext({ provider: provider.name, env_id: envId, zone_id: zoneId }, () => {
     // The environment's secrets and credential are secrets of this call: nothing it logs or returns carries them.
     const secrets = raw.secrets && typeof raw.secrets === "object" ? Object.values(raw.secrets as Record<string, unknown>) : [];
-    addSecrets([...secrets, (raw.hangar as { token?: unknown } | undefined)?.token].filter((value): value is string => typeof value === "string"));
+    addSecrets([...secrets, (raw.islet as { token?: unknown } | undefined)?.token].filter((value): value is string => typeof value === "string"));
     // Its owner, name and labels are names people chose: they stay out of this call's telemetry, even inside an error.
     const labels = raw.labels && typeof raw.labels === "object" ? Object.values(raw.labels as Record<string, unknown>) : [];
     const name = (raw.context as { name?: unknown } | undefined)?.name;
@@ -73,7 +73,7 @@ export function dispatch(provider: ProviderHandlers & { name?: string }, verb: s
  * operator's shared template (a bare name) is the operator's, like a policy's names, and stays readable.
  */
 export function userTemplate(spec: unknown): string[] {
-  const ref = (spec as { customizations?: { hangar?: { template?: unknown } } } | undefined)?.customizations?.hangar?.template;
+  const ref = (spec as { customizations?: { islet?: { template?: unknown } } } | undefined)?.customizations?.islet?.template;
   return typeof ref === "string" && ref.includes("/") ? [ref, ...ref.split("/")] : [];
 }
 

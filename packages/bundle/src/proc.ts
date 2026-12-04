@@ -35,7 +35,7 @@ export function spawnLogged(options: SpawnOptions): ChildProcess {
     child.on("exit", () => live.delete(child));
     child.on("error", (error) => {
       live.delete(child);
-      appendLog(options.logPath, `hangar: could not start ${command}: ${error.message}`);
+      appendLog(options.logPath, `islet: could not start ${command}: ${error.message}`);
     });
     return child;
   } finally {

@@ -38,7 +38,7 @@ type Parsed = { repo: string; packages: string[]; options: string[] } | { refuse
 
 /** `<package>… --repo <repo>` plus the options the sudo wrappers allow; plain package names only. */
 export function parseInstallArgs(ecosystem: "apt" | "rpm", args: readonly string[]): Parsed {
-  const refuse = (why: string): Parsed => ({ refused: `hangar package install: ${why}` });
+  const refuse = (why: string): Parsed => ({ refused: `islet package install: ${why}` });
   const allowed = ecosystem === "apt" ? APT_OPTIONS : DNF_OPTIONS;
   const pattern = ecosystem === "apt" ? APT_PACKAGE : RPM_PACKAGE;
   let repo: string | undefined;
@@ -55,7 +55,7 @@ export function parseInstallArgs(ecosystem: "apt" | "rpm", args: readonly string
     } else if (!pattern.test(arg)) return refuse(`${arg} is not a package name (files and URLs are not allowed)`);
     else packages.push(arg);
   }
-  if (!repo) return refuse(`name the repository: hangar package install ${ecosystem} <package>… --repo <repository>`);
+  if (!repo) return refuse(`name the repository: islet package install ${ecosystem} <package>… --repo <repository>`);
   if (!packages.length) return refuse("name at least one package");
   return { repo, packages, options };
 }
@@ -84,7 +84,7 @@ export function releaseFields(text: string): Record<string, string> {
 }
 
 /**
- * `sudo hangar package install <apt|rpm> <package>… --repo <repo>`: a package from an Artifactory repository
+ * `sudo islet package install <apt|rpm> <package>… --repo <repo>`: a package from an Artifactory repository
  * that isn't the environment's source. The repository is added for this one install, limited to the
  * packages named (an apt pin, yum's includepkgs) so nothing else comes from it, and removed afterwards.
  */
@@ -94,7 +94,7 @@ export async function installFromRepo(ecosystem: "apt" | "rpm", args: readonly s
   if ("refused" in parsed) return fail(parsed.refused, 2);
   const os = ctx.config.osPackages;
   if (os.state !== "allowed") return fail(`OS packages ${os.reason}`);
-  if (!ctx.isRoot) return fail(`needs root: run \`sudo hangar package install ${ecosystem} ${args.join(" ")}\``);
+  if (!ctx.isRoot) return fail(`needs root: run \`sudo islet package install ${ecosystem} ${args.join(" ")}\``);
   if (!ctx.config.ecosystems[ecosystem]) return fail(`the operator has not configured ${ecosystem} in Artifactory`);
   const root = ctx.sysRoot ?? "/";
   const sys = (path: string) => join(root, path);
@@ -103,7 +103,7 @@ export async function installFromRepo(ecosystem: "apt" | "rpm", args: readonly s
 
   const listed = await listRepositories(ctx.client, ecosystem);
   if (listed.error) return fail(`Artifactory: ${listed.error}`);
-  if (!listed.repos.some((repo) => repo.key === parsed.repo)) return fail(`${parsed.repo} is not a ${PACKAGE_TYPE[ecosystem]} repository in Artifactory (hangar package repos ${ecosystem} lists them)`);
+  if (!listed.repos.some((repo) => repo.key === parsed.repo)) return fail(`${parsed.repo} is not a ${PACKAGE_TYPE[ecosystem]} repository in Artifactory (islet package repos ${ecosystem} lists them)`);
 
   const run = ctx.run ?? runManager;
   const id = `islet-extra-${process.pid}`;
@@ -118,7 +118,7 @@ export async function installFromRepo(ecosystem: "apt" | "rpm", args: readonly s
   try {
     if (ecosystem === "rpm") {
       const rpm = ctx.config.ecosystems.rpm!;
-      const keyPath = "etc/pki/rpm-gpg/RPM-GPG-KEY-hangar";
+      const keyPath = "etc/pki/rpm-gpg/RPM-GPG-KEY-islet";
       if (rpm.gpgKey && !existsSync(sys(keyPath))) writeFileSync(sys(keyPath), rpm.gpgKey, { mode: 0o644 });
       const repoId = `islet-extra-${parsed.repo}`;
       write(`etc/yum.repos.d/${id}.repo`, yumRepo(ctx.config.url, parsed.repo, ctx.credentials, rpm.gpgKey ? `/${keyPath}` : undefined, ctx.config.ca ? ctx.paths.caBundle : undefined, { id: repoId, includepkgs: parsed.packages }), 0o600);
@@ -129,12 +129,12 @@ export async function installFromRepo(ecosystem: "apt" | "rpm", args: readonly s
     const distro = detectDistro(ctx.sysRoot);
     if (!distro?.codename) return fail("cannot tell this image's Debian/Ubuntu release from /etc/os-release");
     const apt = ctx.config.ecosystems.apt!;
-    const keyPath = "etc/apt/keyrings/hangar.asc";
+    const keyPath = "etc/apt/keyrings/islet.asc";
     if (apt.signingKey && !existsSync(sys(keyPath))) {
       mkdirSync(dirname(sys(keyPath)), { recursive: true });
       writeFileSync(sys(keyPath), apt.signingKey, { mode: 0o644 });
     }
-    const source = write(`etc/apt/sources.list.d/${id}.sources`, aptSources(ctx.config.url, parsed.repo, distro.codename, apt.components ?? ["main"], apt.signingKey ? `/${keyPath}` : undefined, `${parsed.repo} for one hangar package install, then removed`), 0o644);
+    const source = write(`etc/apt/sources.list.d/${id}.sources`, aptSources(ctx.config.url, parsed.repo, distro.codename, apt.components ?? ["main"], apt.signingKey ? `/${keyPath}` : undefined, `${parsed.repo} for one islet package install, then removed`), 0o644);
     if (ctx.credentials) write(`etc/apt/auth.conf.d/${id}.conf`, aptAuth(host, ctx.credentials), 0o600);
     if (ctx.config.ca) write(`etc/apt/apt.conf.d/50${id}-ca`, `Acquire::https::${host.replace(/:\d+$/, "")}::CaInfo "${ctx.paths.caBundle}";\n`, 0o644);
 
@@ -154,7 +154,7 @@ export async function installFromRepo(ecosystem: "apt" | "rpm", args: readonly s
       return Object.entries(fields).every(([key, value]) => other[key] === value);
     };
     const twin = releases.find((file) => !file.startsWith(ours) && same(file));
-    if (twin) return fail(`${parsed.repo}'s Release (${Object.entries(fields).map(([k, v]) => `${k}=${v}`).join(",")}) is indistinguishable from another source's (${twin}), so apt cannot limit it to ${parsed.packages.join(" ")}; ask for it to become the default (customizations.hangar.packages.apt)`);
+    if (twin) return fail(`${parsed.repo}'s Release (${Object.entries(fields).map(([k, v]) => `${k}=${v}`).join(",")}) is indistinguishable from another source's (${twin}), so apt cannot limit it to ${parsed.packages.join(" ")}; ask for it to become the default (customizations.islet.packages.apt)`);
     const names = [...new Set(parsed.packages.map((spec) => spec.split("=")[0]!.split(":")[0]!))];
     write(`etc/apt/preferences.d/${id}.pref`, aptPin(Object.entries(fields).map(([key, value]) => `${key}=${value}`).join(","), names), 0o644);
     const code = run([`/${manager}`, ...parsed.options, "install", ...parsed.packages]);

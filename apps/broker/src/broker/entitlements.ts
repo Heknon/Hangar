@@ -81,11 +81,11 @@ export interface BillingService {
   seatsChanged(slug: string): Promise<void>;
   /** `users`' role in the org changed, or they left it: a checkout one of them opened goes once they are not an admin. */
   rolesChanged(slug: string, users: readonly string[]): Promise<void>;
-  /** Operator admins: what the provider said that Hangar's records refused, newest first (open ones unless `all`). */
+  /** Operator admins: what the provider said that Islet's records refused, newest first (open ones unless `all`). */
   conflicts(user: Principal, all: boolean): Promise<BillingConflict[]>;
   /** Operator admins: marks a conflict looked into. */
   resolveConflict(user: Principal, id: string): Promise<BillingConflict>;
-  /** Operator admins: binds a subscription made outside Hangar's checkout to an org, once checked at the provider. */
+  /** Operator admins: binds a subscription made outside Islet's checkout to an org, once checked at the provider. */
   bind(user: Principal, subscriptionRef: string, body: unknown): Promise<{ org: string; subscription: string; status: string }>;
   /** Refuses deleting an org with a subscription still running; cancels its unpaid checkout. */
   beforeOrgDelete(slug: string): Promise<void>;

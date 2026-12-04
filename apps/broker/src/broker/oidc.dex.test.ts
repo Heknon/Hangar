@@ -42,7 +42,7 @@ describe.skipIf(!dockerOk)("OIDC against a real Dex", () => {
         oauth2: { skipApprovalScreen: true, responseTypes: ["code"] },
         enablePasswordDB: true,
         staticPasswords: [{ email: "grace@example.test", hash, username: "grace", userID: "5c1e4b7e-2b56-4f0e-9a5b-2f6d1f2f7a10" }],
-        staticClients: [{ id: "islet-console", secret: "dex-console-secret-0123", name: "Hangar", redirectURIs: ["https://islet.test/v1/auth/oidc/callback"] }],
+        staticClients: [{ id: "islet-console", secret: "dex-console-secret-0123", name: "Islet", redirectURIs: ["https://islet.test/v1/auth/oidc/callback"] }],
       }),
     );
     // Dex runs as a user of its own: it must be able to read the directory.

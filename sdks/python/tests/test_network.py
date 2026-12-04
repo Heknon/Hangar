@@ -9,7 +9,7 @@ import time
 import unittest
 from collections import Counter
 
-from hangar_sdk import DEFAULT_RETRIES, DEFAULT_TIMEOUT, Hangar, IsletError
+from islet_sdk import DEFAULT_RETRIES, DEFAULT_TIMEOUT, Islet, IsletError
 
 hits: Counter[str] = Counter()
 stop = threading.Event()
@@ -92,12 +92,12 @@ class OnABadNetwork(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
 
-    def at(self, prefix: str, **options: object) -> Hangar:
-        return Hangar(f"{self.url}/{prefix}", "t", **options)  # type: ignore[arg-type]
+    def at(self, prefix: str, **options: object) -> Islet:
+        return Islet(f"{self.url}/{prefix}", "t", **options)  # type: ignore[arg-type]
 
     def test_defaults_match_the_other_clients(self) -> None:
         self.assertEqual((DEFAULT_TIMEOUT, DEFAULT_RETRIES), (30.0, 2))
-        self.assertEqual(Hangar("http://x").timeout, 30.0)
+        self.assertEqual(Islet("http://x").timeout, 30.0)
 
     def test_retries_a_get_after_a_retryable_5xx(self) -> None:
         self.assertEqual(self.at("once").me()["id"], "alice")
@@ -157,7 +157,7 @@ class OnABadNetwork(unittest.TestCase):
 
     def test_unreachable_is_a_islet_error(self) -> None:
         with self.assertRaises(IsletError) as caught:
-            Hangar("http://127.0.0.1:1", "t", retries=0).me()
+            Islet("http://127.0.0.1:1", "t", retries=0).me()
         self.assertEqual((caught.exception.status, caught.exception.code, caught.exception.retryable), (0, "unreachable", True))
         self.assertIn("could not reach http://127.0.0.1:1/v1/me", caught.exception.message)
         self.assertIsNotNone(caught.exception.__cause__)

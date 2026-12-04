@@ -1,4 +1,4 @@
-// Package client calls the Hangar broker's API. The types and the operation constants are generated from
+// Package client calls the Islet broker's API. The types and the operation constants are generated from
 // docs/api/openapi.json (generated.go); this file is the small hand-written part that sends a request.
 package client
 
@@ -45,7 +45,7 @@ func New(baseURL, token, version string) *Client {
 		BaseURL:   strings.TrimRight(baseURL, "/"),
 		Token:     token,
 		HTTP:      &http.Client{Timeout: DefaultTimeout},
-		UserAgent: "terraform-provider-hangar/" + version,
+		UserAgent: "terraform-provider-islet/" + version,
 		Retries:   DefaultRetries,
 	}
 }

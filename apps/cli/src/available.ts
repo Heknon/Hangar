@@ -1,6 +1,6 @@
 /**
- * Which commands this build can run, so a result can name a next step that works: after `new`, `hangar shell`
- * once that command exists, else `hangar open`. The dispatcher fills it from the tree before a command runs.
+ * Which commands this build can run, so a result can name a next step that works: after `new`, `islet shell`
+ * once that command exists, else `islet open`. The dispatcher fills it from the tree before a command runs.
  */
 const available = new Set<string>();
 

@@ -19,7 +19,7 @@ import { Spec } from "@islet/protocol";
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type JsonObject = { [key: string]: Json };
 
-export const HANGAR: JSONPath = ["customizations", "hangar"];
+export const ISLET: JSONPath = ["customizations", "islet"];
 
 const FORMAT = { formattingOptions: { insertSpaces: true, tabSize: 2, eol: "\n" } };
 
@@ -98,7 +98,7 @@ export function setInRaw(text: string, path: JSONPath, value: Json): string {
   return applyEdits(base, modify(base, path, value, FORMAT));
 }
 
-/** `customizations.hangar.mcp.gitlab.url` → ["customizations", "hangar", "mcp", "gitlab", "url"]. Digits become indices. */
+/** `customizations.islet.mcp.gitlab.url` → ["customizations", "islet", "mcp", "gitlab", "url"]. Digits become indices. */
 export function pathFromDotted(path: string): JSONPath {
   if (!path) return [];
   return path.split(".").map((part) => (/^\d+$/.test(part) ? Number(part) : part));
@@ -153,16 +153,16 @@ export function secretRefs(value: string): string[] {
   return [...value.matchAll(SECRET_REF_PATTERN)].map((m) => m[1]!);
 }
 
-/** Add names to `customizations.hangar.secrets`, keeping existing order and entries. */
+/** Add names to `customizations.islet.secrets`, keeping existing order and entries. */
 export function declareSecrets(text: string, names: readonly string[]): string {
   const parsed = parseSource(text).value;
-  const current = getIn(parsed, [...HANGAR, "secrets"]);
+  const current = getIn(parsed, [...ISLET, "secrets"]);
   const list = Array.isArray(current) ? current.filter((s): s is string => typeof s === "string") : [];
   const missing = names.filter((n, i) => !list.includes(n) && names.indexOf(n) === i);
   if (!missing.length) return text;
-  if (!Array.isArray(current)) return setIn(text, [...HANGAR, "secrets"], [...list, ...missing]);
+  if (!Array.isArray(current)) return setIn(text, [...ISLET, "secrets"], [...list, ...missing]);
   let out = text;
-  for (const name of missing) out = applyEdits(out, modify(out, [...HANGAR, "secrets", -1], name, { ...FORMAT, isArrayInsertion: true }));
+  for (const name of missing) out = applyEdits(out, modify(out, [...ISLET, "secrets", -1], name, { ...FORMAT, isArrayInsertion: true }));
   return out;
 }
 
@@ -277,11 +277,11 @@ export function coerceScalar(value: string): string | number | boolean {
 }
 
 export const NEW_TEMPLATE_SOURCE = `{
-  // Hangar template: a devcontainer.json partial. Fields you leave out come from the operator's defaults.
+  // Islet template: a devcontainer.json partial. Fields you leave out come from the operator's defaults.
   "image": "mirror.gcr.io/library/buildpack-deps:bookworm-scm",
   "remoteUser": "dev",
   "customizations": {
-    "hangar": {
+    "islet": {
       "schemaVersion": 1,
       "agents": ["claude-code"]
     }

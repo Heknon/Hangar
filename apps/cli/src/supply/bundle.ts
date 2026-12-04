@@ -260,7 +260,7 @@ export async function importBundle(argv: string[], ctx: Ctx): Promise<number> {
   try {
     await safeExtract(bundlePath, work, BUNDLE_PATH);
     if (!existsSync(join(work, MANIFEST_FILE)) || !existsSync(join(work, INDEX_FILE))) {
-      throw new IsletError("invalid_spec", `${bundle} is not a Hangar bundle (no ${MANIFEST_FILE} or ${INDEX_FILE})`);
+      throw new IsletError("invalid_spec", `${bundle} is not an Islet bundle (no ${MANIFEST_FILE} or ${INDEX_FILE})`);
     }
     const text = readFileSync(join(work, MANIFEST_FILE), "utf8");
     const manifest = parseManifest(text, `${bundle}:${MANIFEST_FILE}`);

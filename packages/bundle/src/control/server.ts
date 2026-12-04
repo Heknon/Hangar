@@ -30,7 +30,7 @@ import { deliver, helloFrame, parseFrame, peerPrologue, PeerStream, resumeFrame,
 import { Ring } from "./ring.ts";
 
 /**
- * The control runtime: `hangar shell`, `hangar run` and `hangar ssh` on every provider, with no root and no
+ * The control runtime: `islet shell`, `islet run` and `islet ssh` on every provider, with no root and no
  * sshd. It listens on one port inside the environment, which the gateway proxies like any runtime, and
  * accepts only connections that carry the gateway's assertion (a broker-signed JWT for this environment and
  * this runtime). It runs as the environment's user, so everything it starts does too. The protocol is in
@@ -244,7 +244,7 @@ export function startControl(options: ControlOptions) {
     try {
       writeFileSync(options.activityFile, `${new Date().toISOString()}\n`);
     } catch (error) {
-      log(`hangar: could not touch the activity file: ${(error as Error).message}`);
+      log(`islet: could not touch the activity file: ${(error as Error).message}`);
     }
   };
   const activity = setInterval(() => {
@@ -296,7 +296,7 @@ export function startControl(options: ControlOptions) {
       // Its own session and process group, so a signal or a timeout reaches everything it started.
       child = spawn(open.argv[0]!, open.argv.slice(1), { cwd, env: childEnv(open.env), stdio: ["pipe", "pipe", "pipe"], detached: true });
     } catch (error) {
-      output(ws, "stderr", new TextEncoder().encode(`hangar: cannot start ${open.argv[0]}: ${(error as Error).message}\n`));
+      output(ws, "stderr", new TextEncoder().encode(`islet: cannot start ${open.argv[0]}: ${(error as Error).message}\n`));
       finish(ws, { code: 127 });
       return undefined;
     }
@@ -314,7 +314,7 @@ export function startControl(options: ControlOptions) {
       live.delete(session);
       if (!client) return;
       if (spawnError) {
-        output(client, "stderr", new TextEncoder().encode(`hangar: cannot start ${open.argv[0]}: ${spawnError.message}\n`));
+        output(client, "stderr", new TextEncoder().encode(`islet: cannot start ${open.argv[0]}: ${spawnError.message}\n`));
         return finish(client, { code: (spawnError as NodeJS.ErrnoException).code === "ENOENT" ? 127 : 126 });
       }
       finish(client, { ...exitOf(code, signal), ...(timedOut ? { timedOut } : {}) });
@@ -456,7 +456,7 @@ export function startControl(options: ControlOptions) {
         if (this.backlog > limits.shellInputBytes) {
           if (++this.overBound >= 2) {
             // It never read what it was given, through another connection either: end it, and say why.
-            this.output(new TextEncoder().encode(`\r\n[hangar: the shell did not read ${limits.shellInputBytes >> 20} MiB of its input, across connections, so it was ended; hangar shell opens a new one]\r\n`));
+            this.output(new TextEncoder().encode(`\r\n[islet: the shell did not read ${limits.shellInputBytes >> 20} MiB of its input, across connections, so it was ended; islet shell opens a new one]\r\n`));
             this.hangUp();
             return;
           }
@@ -709,7 +709,7 @@ export function startControl(options: ControlOptions) {
       const allowed = Number.isInteger(port) && port !== server.port && (await directory.allows(this.envId, port));
       if (this.attached !== ws) return;
       if (!allowed) {
-        answer({ error: `port ${port} is not published to a network you share (hangar network expose)` });
+        answer({ error: `port ${port} is not published to a network you share (islet network expose)` });
         return this.end(ws);
       }
       const socket: Socket = connect({ host: "127.0.0.1", port });
@@ -937,8 +937,8 @@ export function startControl(options: ControlOptions) {
         if (!assertion) throw new Error("no assertion");
         caller = await options.verify(assertion);
       } catch (error) {
-        log(`hangar: refused a connection without a valid gateway assertion (${(error as Error).name})`);
-        return new Response("the control runtime takes connections through Hangar's gateway only\n", { status: 401, headers: { [CONTROL_HEADER]: "assertion-rejected" } });
+        log(`islet: refused a connection without a valid gateway assertion (${(error as Error).name})`);
+        return new Response("the control runtime takes connections through Islet's gateway only\n", { status: 401, headers: { [CONTROL_HEADER]: "assertion-rejected" } });
       }
       if (pending >= limits.pending || (isLink(caller) && linkPending >= limits.linkPending)) {
         return new Response("too many connections are opening at once\n", { status: 503, headers: { [CONTROL_HEADER]: "busy" } });

@@ -155,9 +155,9 @@ describe("zones in resolution", () => {
   const resolve = (template: object | undefined, repo?: object) =>
     resolveSpec({
       defaults: { image: "img" },
-      ...(template ? { template: { name: "perf", spec: { customizations: { hangar: { zones: template } } } } } : {}),
-      ...(repo ? { repo: { customizations: { hangar: { zones: repo } } } } : {}),
-    } as Parameters<typeof resolveSpec>[0]).spec.customizations.hangar.zones;
+      ...(template ? { template: { name: "perf", spec: { customizations: { islet: { zones: template } } } } } : {}),
+      ...(repo ? { repo: { customizations: { islet: { zones: repo } } } } : {}),
+    } as Parameters<typeof resolveSpec>[0]).spec.customizations.islet.zones;
 
   it("come from the template; later layers can only narrow them", () => {
     expect(resolve({ max: { cpus: 16, memory: "32gb", count: 2 } })).toEqual({ max: { cpus: 16, memory: "32gb", count: 2 } });

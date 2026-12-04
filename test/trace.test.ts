@@ -10,7 +10,7 @@ import { startPostgresContainer } from "../apps/broker/src/testkit.ts";
 
 /**
  * One trace from a broker API request through to the environment's bootstrap steps, with the real
- * processes: `hangar server start` and the docker provider (its CLI, and `--serve` over HTTP) export to a
+ * processes: `islet server start` and the docker provider (its CLI, and `--serve` over HTTP) export to a
  * fake OTLP collector through OTEL_EXPORTER_OTLP_ENDPOINT, and the environment's bootstrap through
  * `telemetry.environmentEndpoint`, which it reaches on Docker's bridge.
  */
@@ -71,7 +71,7 @@ describe.skipIf(!dockerOk || !bridge)("one trace from the API to a bootstrap ste
     const [databaseUrl] = await Promise.all([startPostgresContainer(POSTGRES), buildBundle({ agents: [], t3: false, python: false, forgeClis: false, outDir: join(dir, "bundle") })]);
     const [port, providerPort] = [await freePort(), await freePort()];
     brokerUrl = `http://127.0.0.1:${port}`;
-    const dockerEnv = { ISLET_DOCKER_BUNDLE_DIR: join(dir, "bundle", "opt", "hangar"), ISLET_DOCKER_NAME_PREFIX: PREFIX, ISLET_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }), PATH: process.env.PATH ?? "" };
+    const dockerEnv = { ISLET_DOCKER_BUNDLE_DIR: join(dir, "bundle", "opt", "islet"), ISLET_DOCKER_NAME_PREFIX: PREFIX, ISLET_DOCKER_NETWORKS: JSON.stringify({ open: "bridge" }), PATH: process.env.PATH ?? "" };
     writeFileSync(
       join(dir, "broker.yaml"),
       JSON.stringify({

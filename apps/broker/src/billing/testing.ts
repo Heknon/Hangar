@@ -80,7 +80,7 @@ export async function setup(options: Setup = {}) {
   });
   const templates = new Map<string, Template>([
     ...testTemplates(),
-    ["perf", { name: "perf", spec: { image: "registry.internal/base:1", customizations: { hangar: { zones: { kinds: ["namespace"], max: { cpus: 32, memory: "64gb", count: 3 } } } } } }],
+    ["perf", { name: "perf", spec: { image: "registry.internal/base:1", customizations: { islet: { zones: { kinds: ["namespace"], max: { cpus: 32, memory: "64gb", count: 3 } } } } } }],
   ]);
   const config = testConfig(dataDir, {
     mode: "cloud",

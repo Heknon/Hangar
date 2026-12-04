@@ -42,7 +42,7 @@ describe("broker HTTP robustness", () => {
   });
 
   it("caps a JSON body, and a sign-in's password, before anything holds them (round 3, D1)", async () => {
-    const t = await testBroker({ config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "password", label: "Hangar account" }] } } });
+    const t = await testBroker({ config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "password", label: "Islet account" }] } } });
     try {
       const post = (path: string, password: string) =>
         fetch(`${t.url}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: "https://islet.test" }, body: JSON.stringify({ provider: "password", username: "ada", password }) });
@@ -129,7 +129,7 @@ describe("broker HTTP robustness", () => {
 });
 
 describe("names in request paths", () => {
-  it("are what a user chose, never Hangar's own ids or route words, and both parts of an encoded owner/name", () => {
+  it("are what a user chose, never Islet's own ids or route words, and both parts of an encoded owner/name", () => {
     expect(pathNames("/v1/environments/env-abc123:pause")).toEqual([]);
     expect(pathNames("/v1/environments/env-abc123/snapshots/snap-9f2")).toEqual([]);
     expect(pathNames("/v1/environments/env-abc123/zones/z-1a2b/apps")).toEqual([]);

@@ -24,18 +24,18 @@ export function selfCommand(): string[] {
   return compiled ? [process.execPath] : [process.execPath, join(import.meta.dirname, "..", "bin.ts")];
 }
 
-const serverStartUsage = `usage: hangar server start --config <broker.yaml> [--no-gateway]
-       hangar server start --local [--port <n>] [--data <dir>] [--bundle <b>]
+const serverStartUsage = `usage: islet server start --config <broker.yaml> [--no-gateway]
+       islet server start --local [--port <n>] [--data <dir>] [--bundle <b>]
 
 Run the broker (the API, the console and background work) with the gateway
 in the same process when broker.yaml has a gateway section.
 
---local runs Hangar on this machine for one person: the broker and gateway on
+--local runs Islet on this machine for one person: the broker and gateway on
 localhost, the Docker provider, and an embedded Postgres (PGlite) in the data
-directory. It signs this CLI in as you, so hangar new works at once.
+directory. It signs this CLI in as you, so islet new works at once.
 
   --config <file>   broker.yaml
-  --no-gateway      run the broker alone; run hangar gateway start elsewhere
+  --no-gateway      run the broker alone; run islet gateway start elsewhere
   --local           the quickstart on this machine (needs Docker)
   --port <n>        --local: the API's port (default 7080; the gateway's is
                     the next one)
@@ -51,11 +51,11 @@ interface Running {
 }
 
 /**
- * A provider whose cli starts with `hangar` (`["hangar", "provider", "serve", "docker"]`) is this same binary, so
- * broker.yaml works whether hangar is compiled, run from source, or not on the broker's PATH.
+ * A provider whose cli starts with `islet` (`["islet", "provider", "serve", "docker"]`) is this same binary, so
+ * broker.yaml works whether islet is compiled, run from source, or not on the broker's PATH.
  */
 export function selfProviders<P extends Record<string, { cli: string[] } | { http: string }>>(providers: P): P {
-  return Object.fromEntries(Object.entries(providers).map(([name, p]) => [name, "cli" in p && p.cli[0] === "hangar" ? { ...p, cli: [...selfCommand(), ...p.cli.slice(1)] } : p])) as P;
+  return Object.fromEntries(Object.entries(providers).map(([name, p]) => [name, "cli" in p && p.cli[0] === "islet" ? { ...p, cli: [...selfCommand(), ...p.cli.slice(1)] } : p])) as P;
 }
 
 /** Stop cleanly on Ctrl-C or SIGTERM, then exit 0. */
@@ -84,7 +84,7 @@ async function serverStart(argv: string[], ctx: Ctx): Promise<number> {
   }
   const localOnly = (["port", "data", "bundle"] as const).find((flag) => values[flag] !== undefined);
   if (localOnly) throw new UsageError(`--${localOnly} goes with --local`, serverStartUsage);
-  if (!values.config) throw new UsageError("missing --config <broker.yaml> (or --local, to run Hangar on this machine)", serverStartUsage);
+  if (!values.config) throw new UsageError("missing --config <broker.yaml> (or --local, to run Islet on this machine)", serverStartUsage);
   const { defaultUiDir, guardProcess, loadBrokerConfig, startBroker, startGateway } = await import("@islet/broker");
   const { createLogger, initTracing } = await import("@islet/telemetry");
   guardProcess(createLogger({ service: "islet-broker" }));
@@ -134,13 +134,13 @@ function bundleSource(ctx: Ctx, given: string | undefined): { env: Record<string
   };
   if (given) {
     const dir = resolve(ctx.cwd, given);
-    if (existsSync(join(dir, "bin", "hangar"))) return { env: { ISLET_DOCKER_BUNDLE_DIR: dir }, says: `${dir} (--bundle)` };
-    if (existsSync(dir) || given.startsWith(".") || given.startsWith("/")) throw new UsageError(`${dir} is not a bundle (it has no bin/hangar); ${BUILD_ONE}`, serverStartUsage);
+    if (existsSync(join(dir, "bin", "islet"))) return { env: { ISLET_DOCKER_BUNDLE_DIR: dir }, says: `${dir} (--bundle)` };
+    if (existsSync(dir) || given.startsWith(".") || given.startsWith("/")) throw new UsageError(`${dir} is not a bundle (it has no bin/islet); ${BUILD_ONE}`, serverStartUsage);
     return image(given, "--bundle");
   }
   // The checkout this runs from (from source), or the one it is run in (the compiled binary, from the repository root).
   for (const dir of [resolve(import.meta.dirname, "../../../../packages/bundle/dist/opt/islet"), resolve(ctx.cwd, "packages/bundle/dist/opt/islet")]) {
-    if (existsSync(join(dir, "bin", "hangar"))) return { env: { ISLET_DOCKER_BUNDLE_DIR: dir }, says: `${dir} (this checkout's)` };
+    if (existsSync(join(dir, "bin", "islet"))) return { env: { ISLET_DOCKER_BUNDLE_DIR: dir }, says: `${dir} (this checkout's)` };
   }
   return image(PUBLISHED_BUNDLE, "the published one");
 }
@@ -168,7 +168,7 @@ const PROVIDER_ENV = new Set([
 ]);
 /** The docker provider's own settings (Podman's bin, the publish host, allowed runArgs, the pull policy); never its token, nor what --local sets itself (the bundle, the name prefix, the networks). */
 const DOCKER_SETTING = /^ISLET_DOCKER_(?!TOKEN$|BUNDLE_|NAME_PREFIX$|NETWORKS$)[A-Z_]+$/;
-/** The default template's image for --local: Debian with git, so `hangar new --repo` can clone. */
+/** The default template's image for --local: Debian with git, so `islet new --repo` can clone. */
 export const LOCAL_DEFAULT_IMAGE = "mirror.gcr.io/library/buildpack-deps:bookworm-scm";
 
 /**
@@ -185,7 +185,7 @@ export function providerEnv(env: Record<string, string | undefined>): Record<str
 }
 
 /**
- * Whether `pid` is a live `hangar server start --local`. On Linux its command line says so (a reused pid is some
+ * Whether `pid` is a live `islet server start --local`. On Linux its command line says so (a reused pid is some
  * other program); elsewhere, without /proc, a live pid is taken to be one.
  */
 function isLocalServer(pid: number): boolean {
@@ -242,7 +242,7 @@ export function lockDataDir(dataDir: string): () => void {
     if (createExclusive(path)) return () => rmSync(path, { force: true });
     const pid = readPid(path);
     if (pid === undefined) continue;
-    if (isLocalServer(pid)) throw new IsletError("conflict", `${dataDir} is in use by another hangar server start --local (pid ${pid}); stop it, or pass --data <dir> for a second one`);
+    if (isLocalServer(pid)) throw new IsletError("conflict", `${dataDir} is in use by another islet server start --local (pid ${pid}); stop it, or pass --data <dir> for a second one`);
     if (createExclusive(takeover)) {
       try {
         if (readPid(path) === pid) rmSync(path, { force: true });
@@ -261,12 +261,12 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
   const port = options.port === undefined ? 7080 : Number(options.port);
   if (!Number.isInteger(port) || port < 1 || port > 65534) throw new UsageError("--port is a port number", serverStartUsage);
   if (spawnSync("docker", ["info"], { stdio: "ignore" }).status !== 0) {
-    throw new IsletError("backend_unavailable", "hangar server start --local runs environments on Docker, and docker info failed; start Docker and try again");
+    throw new IsletError("backend_unavailable", "islet server start --local runs environments on Docker, and docker info failed; start Docker and try again");
   }
   for (const [p, what] of [[port, "API"], [port + 1, "gateway"]] as const) {
     if (!(await portFree(p))) throw new IsletError("conflict", `port ${p} (the ${what}) is in use; --local uses --port and the port after it, so pass --port <n> with two free ports`);
   }
-  const defaultData = join(ctx.env.XDG_DATA_HOME || join(ctx.env.HOME || homedir(), ".local", "share"), "hangar", "local");
+  const defaultData = join(ctx.env.XDG_DATA_HOME || join(ctx.env.HOME || homedir(), ".local", "share"), "islet", "local");
   const dataDir = resolve(ctx.cwd, options.data ?? defaultData);
   // Postgres's files (pg_hba.conf among them) and the token are the owner's alone.
   process.umask(0o077);
@@ -288,7 +288,7 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
     const templates = join(dataDir, "templates");
     if (!existsSync(templates)) {
       mkdirSync(templates, { recursive: true });
-      writeFileSync(join(templates, "default.jsonc"), `// Debian with git, curl and ssh: what hangar new starts from when no template is named.\n${JSON.stringify({ image: LOCAL_DEFAULT_IMAGE, remoteUser: "dev" }, null, 2)}\n`);
+      writeFileSync(join(templates, "default.jsonc"), `// Debian with git, curl and ssh: what islet new starts from when no template is named.\n${JSON.stringify({ image: LOCAL_DEFAULT_IMAGE, remoteUser: "dev" }, null, 2)}\n`);
     }
     const user = localOwner(ctx.env);
     const bridge = dockerBridge();
@@ -299,7 +299,7 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
     const { openLocalDb } = await import("./local-db.ts");
     const uiDir = defaultUiDir() ?? (await embeddedConsoleDir(dataDir));
     const config = BrokerConfig.parse({
-      instanceName: "Hangar on this machine",
+      instanceName: "Islet on this machine",
       publicUrl,
       gatewayUrl: `ws://127.0.0.1:${port + 1}`,
       // One host name for both: nobody signs in to this console (its static token is the CLI's), so no session
@@ -342,10 +342,10 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
       cli.current = name;
       return before;
     });
-    const switched = before && before !== name ? `, instead of ${before} (hangar instance use ${before} goes back)` : "";
+    const switched = before && before !== name ? `, instead of ${before} (islet instance use ${before} goes back)` : "";
     ctx.err(
       [
-        "Hangar is running on this machine:",
+        "Islet is running on this machine:",
         `  ${uiDir ? "API and console" : "API            "}  ${publicUrl}`,
         `  gateway          ws://127.0.0.1:${port + 1}`,
         `  data             ${dataDir}`,
@@ -353,7 +353,7 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
         ...(uiDir ? [] : ["  console          not built: bun run --filter @islet/web build, then start again"]),
         `This CLI now uses it (instance ${name}${switched}).`,
         "Ctrl-C stops it; environments keep their disks.",
-        next("hangar new my-app, in another terminal").trimEnd(),
+        next("islet new my-app, in another terminal").trimEnd(),
         "",
       ].join("\n"),
     );
@@ -364,8 +364,8 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
   return untilSignal([{ close: stop }]);
 }
 
-const gatewayStartUsage = `usage: hangar gateway start --config <gateway.yaml>
-       hangar gateway start --broker <url> [--listen <host:port>]
+const gatewayStartUsage = `usage: islet gateway start --config <gateway.yaml>
+       islet gateway start --broker <url> [--listen <host:port>]
 
 Run a gateway on its own: it checks the broker's tokens and carries traffic
 to environments. With --config it is the operator's: the file needs
@@ -413,10 +413,10 @@ const MAINS: Record<Kind, () => Promise<{ main(argv: string[], options?: { self?
   memory: () => import("@islet/provider-memory/main"),
 };
 
-const providerServeUsage = `usage: hangar provider serve <kind> [options] <verb> < request.json
-       hangar provider serve <kind> [options] --serve ...
+const providerServeUsage = `usage: islet provider serve <kind> [options] <verb> < request.json
+       islet provider serve <kind> [options] --serve ...
 
-Run one of Hangar's providers on its own: as a CLI provider, one verb per
+Run one of Islet's providers on its own: as a CLI provider, one verb per
 call with the request on stdin, or with --serve as an HTTP provider. In
 broker.yaml, a provider's cli is this command, so it needs no install.
 
@@ -438,7 +438,7 @@ async function providerServe(argv: string[], ctx: Ctx): Promise<number> {
   return (process.exitCode as number | undefined) ?? 0;
 }
 
-const providerWorkerUsage = "usage: hangar provider worker devpod < request.json\n\nThe devpod provider's detached worker (devpod up, then the inputs). The\nprovider starts it.\n";
+const providerWorkerUsage = "usage: islet provider worker devpod < request.json\n\nThe devpod provider's detached worker (devpod up, then the inputs). The\nprovider starts it.\n";
 
 async function providerWorker(argv: string[]): Promise<number> {
   const [kind] = positionals(argv, ["kind"], providerWorkerUsage);
@@ -449,7 +449,7 @@ async function providerWorker(argv: string[]): Promise<number> {
 }
 
 export const serverGroups = {
-  server: "run Hangar: the broker, with its gateway",
+  server: "run Islet: the broker, with its gateway",
   gateway: "run a gateway on its own",
 };
 

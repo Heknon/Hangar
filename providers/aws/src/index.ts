@@ -43,10 +43,10 @@ export * from "./ssm-runner.ts";
  * rootless Podman, driven by the docker provider over SSM (ssm-runner.ts), with the environment's disk on its own
  * encrypted gp3 volume that outlives the instance. Every instance, volume, network interface and snapshot is tagged
  * when it is made (islet-managed, islet-env, islet-owner, islet-template), so Cost Explorer splits the bill and
- * the role's permissions stop at Hangar's own resources.
+ * the role's permissions stop at Islet's own resources.
  *
  * What survives where: the environment's definition (owner, labels, its volume, where it runs) is a SecureString in
- * Parameter Store under /hangar/<prefix>/env/<envId>; its spec and runtimes are also on its volume, so a replacement
+ * Parameter Store under /islet/<prefix>/env/<envId>; its spec and runtimes are also on its volume, so a replacement
  * instance recreates the container. Secrets are never stored: they reach the container on create and resume,
  * sealed, over SSM.
  */
@@ -97,7 +97,7 @@ export const AWS_PAUSE: PauseDescriptor[] = [
   },
 ];
 
-/** The sizes Hangar picks from (pricing's table), offered on EC2. */
+/** The sizes Islet picks from (pricing's table), offered on EC2. */
 const TYPES = AWS_SKUS.map((sku) => sku.name);
 /** Codes AWS answers when there is no capacity for a launch: a spot-with-fallback launch tries on-demand then. */
 const NO_CAPACITY = ["InsufficientInstanceCapacity", "InsufficientCapacity", "SpotMaxPriceTooLow", "MaxSpotInstanceCountExceeded", "InsufficientFreeAddressesInSubnet"];
@@ -207,12 +207,12 @@ export interface AwsProviderOptions {
   sleep?: (ms: number) => Promise<void>;
 }
 
-export const metaName = (prefix: string, envId: string) => `/hangar/${prefix}/env/${envId}`;
+export const metaName = (prefix: string, envId: string) => `/islet/${prefix}/env/${envId}`;
 /**
  * A delete's tombstone, one per deleted request: a delete is final, so work still running for that request (in
  * this process or another) stops, and never writes the definition back.
  */
-export const tombstoneName = (prefix: string, envId: string, requestId: string) => `/hangar/${prefix}/deleted/${envId}/${createHash("sha256").update(requestId).digest("hex").slice(0, 16)}`;
+export const tombstoneName = (prefix: string, envId: string, requestId: string) => `/islet/${prefix}/deleted/${envId}/${createHash("sha256").update(requestId).digest("hex").slice(0, 16)}`;
 
 const noCredentials: CredentialSource = () => {
   throw new IsletError("invalid_spec", "the provider has no AWS credentials: give it base credentials or keyless sign-in");
@@ -227,7 +227,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const clientOptions = { ...(options.transport ? { transport: options.transport } : {}), endpoints: config.endpoints };
-  const sessionName = `hangar-${config.namePrefix}`;
+  const sessionName = `islet-${config.namePrefix}`;
   const credentials = options.webIdentity
     ? webIdentityCredentials({ token: options.webIdentity, region: config.region, roleArn: config.roleArn ?? "", sessionName, client: clientOptions, now })
     : roleCredentials({ base: options.credentials ?? noCredentials, region: config.region, roleArn: config.roleArn, externalId: config.externalId, sessionName, client: clientOptions, now });
@@ -251,7 +251,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
   const iso = () => new Date(now()).toISOString();
   /** An operator's shared template keeps its name; a user's (owner/name) is a keyed hash, like the owner. */
   const templateTag = (spec: Spec) => {
-    const ref = (spec.customizations?.hangar as { template?: unknown } | undefined)?.template;
+    const ref = (spec.customizations?.islet as { template?: unknown } | undefined)?.template;
     return typeof ref !== "string" || !ref ? "none" : ref.includes("/") ? opaque("t", ref) : ref.slice(0, 200);
   };
   /** The made-for tag of a definition's request (TAG.made). */
@@ -370,10 +370,10 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
    * or not), not the container's.
    */
   const containerSpec = (spec: Spec): Spec => {
-    const hangar = spec.customizations?.hangar as Record<string, unknown> | undefined;
-    if (!hangar || !("capacity" in hangar)) return spec;
-    const { capacity: _capacity, ...rest } = hangar;
-    return { ...spec, customizations: { ...spec.customizations, hangar: rest as never } };
+    const islet = spec.customizations?.islet as Record<string, unknown> | undefined;
+    if (!islet || !("capacity" in islet)) return spec;
+    const { capacity: _capacity, ...rest } = islet;
+    return { ...spec, customizations: { ...spec.customizations, islet: rest as never } };
   };
 
   // ---- placement ----
@@ -399,7 +399,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
   });
 
   const defaults = () => ({ cpus: 2, memory: "4gb", disk: `${config.diskGb}gb` });
-  /** The instance type: the cheapest of Hangar's sizes that fits, as the estimate prices it. */
+  /** The instance type: the cheapest of Islet's sizes that fits, as the estimate prices it. */
   const instanceType = (spec: Spec, arch: "amd64" | "arm64") => {
     const sheet = bundledSheet("aws", config.region) ?? bundledSheet("aws", "us-east-1")!;
     return pickSku("aws", sizeOf(spec, defaults()).size, arch, sheet).name;
@@ -750,7 +750,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       secrets: request.secrets ?? {},
       ...(request.assertion ? { assertion: request.assertion } : {}),
       ...(request.git ? { git: request.git } : {}),
-      ...(request.hangar ? { hangar: request.hangar } : {}),
+      ...(request.islet ? { islet: request.islet } : {}),
       ...(request.telemetry ? { telemetry: request.telemetry } : {}),
       ...(Object.keys(context).length ? { context } : {}),
     } as ParsedRequest<"create">);
@@ -775,7 +775,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     await attach(meta, instanceId, cancelled);
   };
 
-  const declared = (spec: Spec) => spec.customizations?.hangar?.secrets ?? [];
+  const declared = (spec: Spec) => spec.customizations?.islet?.secrets ?? [];
 
   const statusOf = async (envId: string): Promise<Status> => {
     const entry = pending.get(envId);
@@ -836,7 +836,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     lastReap = now();
     let removed = 0;
     const metas = new Map<string, EnvMeta>();
-    for (const { value } of await api.parametersByPath(`/hangar/${config.namePrefix}/env/`)) {
+    for (const { value } of await api.parametersByPath(`/islet/${config.namePrefix}/env/`)) {
       try {
         const meta = JSON.parse(value) as EnvMeta;
         metas.set(meta.envId, meta);
@@ -847,7 +847,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     // Tombstones: a definition whose request was deleted is deleted, whatever it says (a create that died
     // between writing it back and noticing the delete); old tombstones go.
     const buried = new Map<string, { kept: boolean }>();
-    for (const { name: path, value } of await api.parametersByPath(`/hangar/${config.namePrefix}/deleted/`)) {
+    for (const { name: path, value } of await api.parametersByPath(`/islet/${config.namePrefix}/deleted/`)) {
       const [envId, hash] = path.split("/").slice(-2);
       let stone: { at?: string; kept?: boolean } = {};
       try {
@@ -1018,8 +1018,8 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       refuseUnmet(spec, offered);
       const missing = declared(spec).filter((secret) => !Object.hasOwn(request.secrets, secret));
       if (missing.length) throw new IsletError("invalid_spec", `secrets declared by the spec were not provided: ${missing.join(", ")}`, { path: "secrets" });
-      const hangar = (spec.customizations?.hangar ?? {}) as { arch?: "amd64" | "arm64"; capacity?: Capacity };
-      const arch = hangar.arch ?? "amd64";
+      const islet = (spec.customizations?.islet ?? {}) as { arch?: "amd64" | "arm64"; capacity?: Capacity };
+      const arch = islet.arch ?? "amd64";
       const type = instanceType(spec, arch);
       const placement = placementFor(spec, offered);
       // A volume kept by a delete with keepDisk comes back with its envId (a move back, an archive restored).
@@ -1039,7 +1039,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
         runtimes: request.runtimes,
         createdAt,
         placement: { ...placement, arch },
-        capacity: hangar.capacity ?? config.capacity,
+        capacity: islet.capacity ?? config.capacity,
         arch,
         template: templateTag(spec),
         instanceType: type,
@@ -1195,7 +1195,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
 
     list: async ({ owner, labels }) => {
       if (now() - lastReap > 10 * 60_000) reapSoon();
-      const metas = (await api.parametersByPath(`/hangar/${config.namePrefix}/env/`))
+      const metas = (await api.parametersByPath(`/islet/${config.namePrefix}/env/`))
         .map(({ value }) => {
           try {
             return JSON.parse(value) as EnvMeta;
@@ -1223,13 +1223,13 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
         const byArch = (arch: string) => offered.filter((o) => AWS_SKUS.find((s) => s.name === o.type)?.arch === arch).map((o) => o.type);
         const amd = [...new Set(byArch("amd64"))];
         const arm = [...new Set(byArch("arm64"))];
-        results["instance-types"] = { available: amd.length + arm.length > 0, reason: `${az ?? config.region} offers ${amd.length} of Hangar's amd64 sizes and ${arm.length} arm64 sizes`, amd64: amd, arm64: arm };
+        results["instance-types"] = { available: amd.length + arm.length > 0, reason: `${az ?? config.region} offers ${amd.length} of Islet's amd64 sizes and ${arm.length} arm64 sizes`, amd64: amd, arm64: arm };
       } catch (error) {
         results["instance-types"] = { available: false, reason: denied(error, "describe instance type offerings") };
       }
       try {
         const types = await api.hibernationTypes(TYPES);
-        results["pause.suspend"] = { available: types.size > 0, reason: types.size ? `hibernation works on ${types.size} of Hangar's sizes, on demand only` : "none of Hangar's sizes supports hibernation here" };
+        results["pause.suspend"] = { available: types.size > 0, reason: types.size ? `hibernation works on ${types.size} of Islet's sizes, on demand only` : "none of Islet's sizes supports hibernation here" };
       } catch (error) {
         results["pause.suspend"] = { available: false, reason: denied(error, "describe instance types") };
       }
@@ -1254,9 +1254,9 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
 
     estimate: async ({ spec, sources }) => {
       // Priced where it runs: this provider's region, whatever portable name the spec used for it.
-      const hangar = spec.customizations?.hangar as Record<string, unknown> | undefined;
-      const { region: _region, ...rest } = hangar ?? {};
-      const priced = hangar ? { ...spec, customizations: { ...spec.customizations, hangar: rest as never } } : spec;
+      const islet = spec.customizations?.islet as Record<string, unknown> | undefined;
+      const { region: _region, ...rest } = islet ?? {};
+      const priced = islet ? { ...spec, customizations: { ...spec.customizations, islet: rest as never } } : spec;
       return cloudEstimate({ cloud: "aws", spec: priced, region: config.region, sources, live, levels: AWS_PAUSE, defaults: defaults(), now });
     },
 

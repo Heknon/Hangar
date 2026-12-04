@@ -7,7 +7,7 @@ import { DOCKER, userData } from "./scripts.ts";
 
 /**
  * The instance's block on the metadata service, in a real Ubuntu 24.04 (the instances' AMI) container: the user
- * data's own lines write the nftables rules, and the environment's side is the user `hangar` and a rootless
+ * data's own lines write the nftables rules, and the environment's side is the user `islet` and a rootless
  * Podman container started through islet-docker (runuser), as on an instance. The metadata service is a
  * listener on 169.254.169.254 (and fd00:ec2::254 where the kernel has IPv6). Needs Docker, a privileged container
  * and the Ubuntu archive (apt); the container is named w7-aws-imds-<pid> and removed after.
@@ -39,8 +39,8 @@ set -eu
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q >/dev/null
 apt-get install -y -q nftables python3 iproute2 podman uidmap passt slirp4netns fuse-overlayfs >/dev/null 2>&1
-id hangar >/dev/null 2>&1 || useradd --create-home --shell /usr/sbin/nologin hangar
-uid=$(id -u hangar)
+id islet >/dev/null 2>&1 || useradd --create-home --shell /usr/sbin/nologin islet
+uid=$(id -u islet)
 sh /work/block.sh
 ip addr add 169.254.169.254/32 dev lo
 ip addr add 169.254.10.10/32 dev lo
@@ -57,17 +57,17 @@ try:
     urllib.request.urlopen(sys.argv[1], timeout=3); print('reached')
 except Exception as e:
     print('blocked', type(e).__name__)" "$URL"; }
-URL=http://169.254.169.254/; echo "before the rules, hangar v4: $(probe runuser -u hangar --)"
+URL=http://169.254.169.254/; echo "before the rules, islet v4: $(probe runuser -u islet --)"
 nft -f /etc/islet/imds.nft
 nft -f /etc/islet/imds.nft
-echo "loaded twice: $(nft list table inet hangar_imds | grep -c reject) reject rules"
-URL=http://169.254.169.254/; echo "root v4: $(probe env)"; echo "hangar v4: $(probe runuser -u hangar --)"
-[ -z "$V6" ] || { URL='http://[fd00:ec2::254]/'; echo "root v6: $(probe env)"; echo "hangar v6: $(probe runuser -u hangar --)"; }
-URL=http://169.254.10.10/; echo "hangar elsewhere: $(probe runuser -u hangar --)"
+echo "loaded twice: $(nft list table inet islet_imds | grep -c reject) reject rules"
+URL=http://169.254.169.254/; echo "root v4: $(probe env)"; echo "islet v4: $(probe runuser -u islet --)"
+[ -z "$V6" ] || { URL='http://[fd00:ec2::254]/'; echo "root v6: $(probe env)"; echo "islet v6: $(probe runuser -u islet --)"; }
+URL=http://169.254.10.10/; echo "islet elsewhere: $(probe runuser -u islet --)"
 # As on an instance: the devices rootless Podman uses are open to users (a privileged container makes them 0600).
 chmod 666 /dev/fuse /dev/net/tun
 mount --make-rshared /
-mkdir -p /run/user/$uid && chown hangar:hangar /run/user/$uid && chmod 700 /run/user/$uid
+mkdir -p /run/user/$uid && chown islet:islet /run/user/$uid && chmod 700 /run/user/$uid
 cp /work/islet-docker /usr/local/bin/islet-docker && chmod 755 /usr/local/bin/islet-docker
 islet-docker load -q -i /work/alpine.tar >/dev/null
 # One verdict per check: "reached", or "blocked (<wget's reason>)". wget's own message is caught inside the container:
@@ -89,9 +89,9 @@ echo "host network: $(fetchx '--network host' http://169.254.169.254/)"
 echo "host network as user 1000: $(fetchx '--network host --user 1000' http://169.254.169.254/)"
 echo "host network as user 1000, elsewhere: $(fetchx '--network host --user 1000' http://169.254.10.10/)"
 echo "subuid range: $(grep -o 'skuid { [^}]* }' /etc/islet/imds.nft | head -1)"
-nft delete table inet hangar_imds
+nft delete table inet islet_imds
 echo "islet-docker without the rules: $(islet-docker run --rm ${ALPINE} true >/dev/null 2>&1 && echo ran || echo refused)"
-podman_direct() { runuser -u hangar -- env XDG_RUNTIME_DIR=/run/user/$uid HOME=/home/islet sh -c "cd && podman run --rm $1 ${ALPINE} wget -q -T 3 -O /dev/null http://169.254.169.254/ >/dev/null 2>&1 && echo reached || echo blocked" 2>&1 | tail -1; }
+podman_direct() { runuser -u islet -- env XDG_RUNTIME_DIR=/run/user/$uid HOME=/home/islet sh -c "cd && podman run --rm $1 ${ALPINE} wget -q -T 3 -O /dev/null http://169.254.169.254/ >/dev/null 2>&1 && echo reached || echo blocked" 2>&1 | tail -1; }
 echo "container v4 without the rules: $(podman_direct '')"
 echo "host network as user 1000 without the rules: $(podman_direct '--network host --user 1000')"
 `;
@@ -117,19 +117,19 @@ describe.skipIf(!dockerOk)("the instance keeps environments off the metadata ser
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  it("rejects the user hangar's and its rootless containers' connections to it, and nothing else", () => {
+  it("rejects the user islet's and its rootless containers' connections to it, and nothing else", () => {
     const run = spawnSync("docker", ["run", "--rm", "--name", name, "--privileged", "-v", `${dir}:/work:ro`, UBUNTU, "sh", "/work/run.sh"], { encoding: "utf8", timeout: 600_000 });
     const out = run.stdout;
     expect({ code: run.status, err: run.status === 0 ? "" : run.stderr.slice(-2000) }).toEqual({ code: 0, err: "" });
     const line = (label: string) => out.split("\n").find((l) => l.startsWith(`${label}: `))?.slice(label.length + 2);
-    // Without the rules the hole is there: the user hangar reaches the metadata service, and so does a container.
-    expect(line("before the rules, hangar v4")).toBe("reached");
+    // Without the rules the hole is there: the user islet reaches the metadata service, and so does a container.
+    expect(line("before the rules, islet v4")).toBe("reached");
     expect(line("container v4 without the rules")).toBe("reached");
     // Loading twice (every boot, and user data's own start) leaves one table.
     expect(line("loaded twice")).toBe("2 reject rules");
     expect(line("root v4")).toBe("reached");
-    expect(line("hangar v4")).toMatch(/^blocked /);
-    expect(line("hangar elsewhere")).toBe("reached");
+    expect(line("islet v4")).toMatch(/^blocked /);
+    expect(line("islet elsewhere")).toBe("reached");
     expect(line("container v4")).toMatch(BLOCKED);
     expect(line("container elsewhere")).toBe("reached");
     // A subordinate uid and the host's network do not get around it (review round 3: the subuid range).
@@ -141,7 +141,7 @@ describe.skipIf(!dockerOk)("the instance keeps environments off the metadata ser
     expect(line("islet-docker without the rules")).toBe("refused");
     if (line("v6") === undefined) {
       expect(line("root v6")).toBe("reached");
-      expect(line("hangar v6")).toMatch(/^blocked /);
+      expect(line("islet v6")).toMatch(/^blocked /);
       expect(line("container v6")).toMatch(BLOCKED);
     }
   }, 600_000);

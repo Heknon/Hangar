@@ -34,18 +34,18 @@ export * from "./config.ts";
 export * from "./runner.ts";
 
 export const LABEL = {
-  envId: "dev.hangar.env-id",
-  owner: "dev.hangar.owner",
-  requestId: "dev.hangar.request-id",
-  specHash: "dev.hangar.spec-hash",
-  labels: "dev.hangar.labels",
-  runtimes: "dev.hangar.runtimes",
-  createdAt: "dev.hangar.created-at",
-  spec: "dev.hangar.spec",
-  endpoints: "dev.hangar.endpoints",
-  placement: "dev.hangar.placement",
+  envId: "dev.islet.env-id",
+  owner: "dev.islet.owner",
+  requestId: "dev.islet.request-id",
+  specHash: "dev.islet.spec-hash",
+  labels: "dev.islet.labels",
+  runtimes: "dev.islet.runtimes",
+  createdAt: "dev.islet.created-at",
+  spec: "dev.islet.spec",
+  endpoints: "dev.islet.endpoints",
+  placement: "dev.islet.placement",
   /** The create's context (name, URL): a resume that is not given one keeps it, since /run/islet is a tmpfs. */
-  context: "dev.hangar.context",
+  context: "dev.islet.context",
 } as const;
 
 const DEFAULT_MANIFESTS: Record<string, { kind: "ws" | "ssh"; port: number }> = {
@@ -165,10 +165,10 @@ export const workspaceOf = (spec: Spec) => spec.workspaceFolder ?? "/workspace";
 
 /** The bundle's components that none of the requested runtimes needs. */
 export const unneededComponents = (spec: Spec, runtimes: readonly RuntimeRequest[], inBundle: readonly string[]): string[] => {
-  const needed = new Set<string>(neededComponents(spec.customizations?.hangar ?? {}, runtimes.map((r) => r.name)));
+  const needed = new Set<string>(neededComponents(spec.customizations?.islet ?? {}, runtimes.map((r) => r.name)));
   return inBundle.filter((name) => !needed.has(name));
 };
-const declaredSecrets = (spec: Spec) => spec.customizations?.hangar?.secrets ?? [];
+const declaredSecrets = (spec: Spec) => spec.customizations?.islet?.secrets ?? [];
 
 function checkRunArgs(value: unknown, allow: readonly string[]): string[] {
   if (!allow.length) throw new IsletError("unsupported_field", "docker provider does not allow runArgs (see allowRunArgs)", { path: "runArgs" });
@@ -204,7 +204,7 @@ function runtimeKind(name: string, config: DockerConfig): string | undefined {
  * and fixed runtime ports would collide between environments.
  */
 export function checkNetwork(spec: Spec, runtimes: readonly RuntimeRequest[], config: DockerConfig, kindOf = (name: string) => runtimeKind(name, config)): void {
-  const profile = spec.customizations?.hangar?.network;
+  const profile = spec.customizations?.islet?.network;
   if (profile === undefined || config.networks[profile] !== "host") return;
   // Control is in every environment, so the host network can run none: it would have no endpoint either.
   const ws = [...new Set([CONTROL_RUNTIME, ...runtimes.map((runtime) => runtime.name)])].filter((name) => kindOf(name) === "ws");
@@ -212,7 +212,7 @@ export function checkNetwork(spec: Spec, runtimes: readonly RuntimeRequest[], co
     throw new IsletError(
       "invalid_spec",
       `network profile ${profile} is Docker's host network, which publishes no ports, so ${ws.join(", ")} would have no endpoint (and fixed runtime ports collide between environments); map ${profile} to a bridge network (e.g. "bridge" or a named one) in the docker provider's networks`,
-      { path: "customizations.hangar.network" },
+      { path: "customizations.islet.network" },
     );
   }
 }
@@ -240,10 +240,10 @@ export function checkSpec(spec: Spec, config: DockerConfig): void {
   } else if (!spec.image) {
     throw new IsletError("invalid_spec", "spec needs image or build", { path: "image" });
   }
-  const profile = spec.customizations?.hangar?.network;
+  const profile = spec.customizations?.islet?.network;
   // With no profiles configured, every environment uses the default network; there is no egress control to honor.
   if (profile !== undefined && Object.keys(config.networks).length > 0 && !Object.hasOwn(config.networks, profile)) {
-    throw new IsletError("unsupported_field", `network profile ${profile} is not configured on this docker provider`, { path: "customizations.hangar.network" });
+    throw new IsletError("unsupported_field", `network profile ${profile} is not configured on this docker provider`, { path: "customizations.islet.network" });
   }
   if (!config.bundleDir && !config.bundleImage) {
     throw new IsletError("internal", "docker provider has no bundle: set ISLET_DOCKER_BUNDLE_DIR or ISLET_DOCKER_BUNDLE_IMAGE");
@@ -302,7 +302,7 @@ export function createArgs(input: {
   const env = Object.entries(spec.containerEnv ?? {}).filter(
     (entry): entry is [string, string] => entry[1] !== null && !new RegExp(SECRET_REF.source).test(entry[1]),
   );
-  // forwardPorts are Hangar's (previews through the gateway): the broker never passes them, and nothing is published for them.
+  // forwardPorts are Islet's (previews through the gateway): the broker never passes them, and nothing is published for them.
   const ports = input.published.map((p) => p.port);
   const host = config.publishHost.includes(":") ? `[${config.publishHost}]` : config.publishHost;
   return [
@@ -310,7 +310,7 @@ export function createArgs(input: {
     "--name", containerName(config.namePrefix, envId),
     "--hostname", envId,
     ...Object.entries(labels).flatMap(([k, v]) => ["--label", `${k}=${v}`]),
-    "--entrypoint", "/opt/islet/bin/hangar",
+    "--entrypoint", "/opt/islet/bin/islet",
     "--user", "0:0",
     "--security-opt", "no-new-privileges",
     "--cap-drop", "ALL",
@@ -330,7 +330,7 @@ export function createArgs(input: {
     ...[...new Set(ports)].flatMap((port) => ["-p", `${host}::${port}`]),
     ...(spec.runArgs === undefined ? [] : checkRunArgs(spec.runArgs, config.allowRunArgs)),
     input.image,
-    // The entrypoint is the bundle's hangar; its first arguments name what it runs.
+    // The entrypoint is the bundle's islet; its first arguments name what it runs.
     "environment", "boot",
   ];
 }
@@ -386,7 +386,7 @@ export function mapState(info: Inspect, report: unknown, logTail: string | undef
     case "removing":
       return { state: "pausing" };
     case "exited":
-      // hangar environment boot exits 0 on SIGTERM; 143/137 are SIGTERM/SIGKILL from `docker stop`.
+      // islet environment boot exits 0 on SIGTERM; 143/137 are SIGTERM/SIGKILL from `docker stop`.
       if (!s.OOMKilled && [0, 137, 143].includes(s.ExitCode)) return { state: "paused" };
       return {
         state: "failed",
@@ -567,7 +567,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     if (network === undefined) return undefined;
     if (["none", "bridge", "host"].includes(network)) return network;
     if ((await run(["network", "inspect", network])).code === 0) return network;
-    const r = await run(["network", "create", "--label", "dev.hangar.managed=true", network]);
+    const r = await run(["network", "create", "--label", "dev.islet.managed=true", network]);
     if (r.code !== 0 && !/already exists/i.test(r.stderr)) throw runError(`docker network create ${network}`, r, quiet);
     return network;
   };
@@ -578,7 +578,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     secrets: Record<string, string>,
     assertion: ParsedRequest<"resume">["assertion"],
     git: ParsedRequest<"resume">["git"],
-    hangar: ParsedRequest<"resume">["hangar"],
+    islet: ParsedRequest<"resume">["islet"],
     telemetry: ParsedRequest<"resume">["telemetry"],
     context: ParsedRequest<"resume">["context"],
     /** The container to write into: its id when the caller holds one, else by name. */
@@ -594,7 +594,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       secrets,
       ...(assertion ? { assertion } : {}),
       ...(git ? { git } : {}),
-      ...(hangar ? { hangar } : {}),
+      ...(islet ? { islet } : {}),
       ...(trace ? { telemetry: trace } : {}),
       ...(about ? { context: about } : {}),
     };
@@ -628,7 +628,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     const published = await runtimePorts(image, bundle, request.runtimes);
     // The bundle's own manifests decide when the create-time check could only guess (a bundle image).
     checkNetwork(spec, request.runtimes, config, (name) => published.find((entry) => entry.runtime === name)?.kind);
-    const network = await ensureNetwork(spec.customizations?.hangar?.network);
+    const network = await ensureNetwork(spec.customizations?.islet?.network);
     phase("container");
     const argv = createArgs({ ...request, envId, publicId: options.publicId?.(envId), createdAt, placement, image, bundle, bundleComponents, network, published, config });
     const created = await run(argv);
@@ -639,7 +639,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
     const id = created.stdout.trim().split("\n").at(-1) || containerName(config.namePrefix, envId);
     await must("docker start", ["start", id]);
     phase("inputs");
-    await writeInputs(envId, { ...request, placement }, request.secrets, request.assertion, request.git, request.hangar, request.telemetry, request.context, id);
+    await writeInputs(envId, { ...request, placement }, request.secrets, request.assertion, request.git, request.islet, request.telemetry, request.context, id);
     return id;
   };
 
@@ -682,7 +682,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
   const supportedFields = [
     ...REQUIRED_FIELDS,
     ...(config.buildRoot ? ["build"] : []),
-    // Met by Hangar on every provider, as previews; listed so the field reads as supported here too.
+    // Met by Islet on every provider, as previews; listed so the field reads as supported here too.
     "forwardPorts",
     ...(config.allowRunArgs.length ? ["runArgs"] : []),
   ];
@@ -761,7 +761,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       return { envId, state: "provisioning" as const };
     },
 
-    resume: async ({ envId, secrets, assertion, git, hangar, telemetry, context }) => {
+    resume: async ({ envId, secrets, assertion, git, islet, telemetry, context }) => {
       if (pending.has(envId)) throw new IsletError("conflict", `environment ${envId} is still provisioning`);
       const info = await get(envId);
       if (info.State.Status === "running") return { state: (await toStatus(info)).state };
@@ -776,7 +776,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       // Each field the resume does not give keeps the create's (a rename changes the name; a CLI may send none).
       const previous = (parseJson(labels[LABEL.context] ?? "{}") ?? {}) as NonNullable<typeof context>;
       const merged = { ...previous, ...Object.fromEntries(Object.entries(context ?? {}).filter(([, value]) => value !== undefined)) };
-      await writeInputs(envId, { owner: labels[LABEL.owner] ?? "", spec, runtimes: (parseJson(labels[LABEL.runtimes] ?? "[]") ?? []) as RuntimeRequest[], placement }, secrets ?? {}, assertion, git, hangar, telemetry, Object.keys(merged).length ? merged : undefined);
+      await writeInputs(envId, { owner: labels[LABEL.owner] ?? "", spec, runtimes: (parseJson(labels[LABEL.runtimes] ?? "[]") ?? []) as RuntimeRequest[], placement }, secrets ?? {}, assertion, git, islet, telemetry, Object.keys(merged).length ? merged : undefined);
       return { state: "bootstrapping" as const };
     },
 
@@ -786,7 +786,7 @@ export function dockerProvider(configInput: DockerConfigInput = {}, options: Doc
       const inspect = await get(envId);
       // With snapshots, stopping runs one before init exits: give it the time.
       const spec = (parseJson(inspect.Config.Labels?.[LABEL.spec] ?? "") ?? {}) as Spec;
-      const timeout = spec.customizations?.hangar?.snapshots ? Math.max(config.stopTimeoutSec, 40) : config.stopTimeoutSec;
+      const timeout = spec.customizations?.islet?.snapshots ? Math.max(config.stopTimeoutSec, 40) : config.stopTimeoutSec;
       await must("docker stop", ["stop", "-t", String(timeout), containerName(config.namePrefix, envId)], { timeoutMs: (timeout + 30) * 1000 });
       return { state: "paused" as const };
     },

@@ -14,7 +14,7 @@ export interface RequestOptions {
   accept?: string;
 }
 
-/** The Hangar API over fetch: bearer auth with automatic OIDC refresh, and `{error}` bodies turned into IsletErrors. */
+/** The Islet API over fetch: bearer auth with automatic OIDC refresh, and `{error}` bodies turned into IsletErrors. */
 export class BrokerClient {
   private selected: SelectedInstance | undefined;
   private readonly select: () => SelectedInstance;
@@ -94,7 +94,7 @@ export class BrokerClient {
       if (options.signal?.aborted) throw error;
       const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
       const why = (cause as { code?: unknown }).code ?? (cause instanceof Error ? cause.message : String(cause));
-      throw new IsletError("backend_unavailable", `cannot reach the Hangar instance at ${this.url} (${String(why)})`);
+      throw new IsletError("backend_unavailable", `cannot reach the Islet instance at ${this.url} (${String(why)})`);
     }
   }
 

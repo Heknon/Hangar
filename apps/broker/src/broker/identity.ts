@@ -18,7 +18,7 @@ import type { Store } from "./store.ts";
  * ES256 signed by KMS, the JWKS is its one public key, and nothing rotates here.
  *
  * Subjects: an environment's `env:<owner>/<envId>`; a user-defined provider signing in to its cloud keyless,
- * `provider:<binding>` (aws-kind.ts), with only `sub` among Hangar's claims.
+ * `provider:<binding>` (aws-kind.ts), with only `sub` among Islet's claims.
  */
 
 /** Rotate every 30 days; publish a key an hour before it signs; keep a retired one a day. */

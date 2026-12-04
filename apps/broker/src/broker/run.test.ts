@@ -239,7 +239,7 @@ describe("a broker that cannot reach the public gateway name (host routing)", ()
     );
     const cases: [string, string, (message: string) => void][] = [
       [`http://127.0.0.1:${ingressPort}`, "ingress", (message) => {
-        expect(message).toContain(`the broker could not reach the gateway at 127.0.0.1:${ingressPort} (something there that is not Hangar's gateway answered 502)`);
+        expect(message).toContain(`the broker could not reach the gateway at 127.0.0.1:${ingressPort} (something there that is not Islet's gateway answered 502)`);
         expect(message).not.toContain("control runtime");
       }],
       [`https://127.0.0.1:${ingressPort}`, "tls", (message) => expect(message).toContain(`the broker could not reach the gateway at 127.0.0.1:${ingressPort}`)],
@@ -365,8 +365,8 @@ describe("rename, drift and gone environments", () => {
     faults.noControl.add(envId);
     const result = await runOver(name, { argv: ["true"] });
     expect(result.status).toBe(404);
-    expect(result.error?.message).toContain(`${name} has no control runtime, which hangar shell, run and ssh need: it was created before Hangar had one`);
-    expect(result.error?.message).toContain(`hangar pause ${name} --level archive, then hangar resume ${name}`);
+    expect(result.error?.message).toContain(`${name} has no control runtime, which islet shell, run and ssh need: it was created before Islet had one`);
+    expect(result.error?.message).toContain(`islet pause ${name} --level archive, then islet resume ${name}`);
     await expect(broker.broker.connect(alice, name, { runtime: "control" })).rejects.toThrow("has no control runtime");
   });
 
@@ -409,8 +409,8 @@ describe("rename, drift and gone environments", () => {
     const { name } = await broker.broker.get(alice, envId);
     await broker.broker.pause(alice, envId, {});
     const result = await runOver(name, { argv: ["true"] });
-    expect([result.status, result.error?.message]).toEqual([409, `${name} is paused; resume it first: hangar resume ${name}`]);
-    await expect(broker.broker.connect(alice, name, { runtime: "control" })).rejects.toThrow(`${name} is paused; resume it first: hangar resume ${name}`);
+    expect([result.status, result.error?.message]).toEqual([409, `${name} is paused; resume it first: islet resume ${name}`]);
+    await expect(broker.broker.connect(alice, name, { runtime: "control" })).rejects.toThrow(`${name} is paused; resume it first: islet resume ${name}`);
   });
 
   it("ends on the last name when renames race", async () => {

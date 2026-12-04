@@ -31,7 +31,7 @@ async function setup(withArtifactory = true) {
     const response = await fetch(`${t.url}/v1/environment/credentials`, { headers: { authorization: `Bearer ${token}` } });
     return { status: response.status, body: (await response.json()) as EnvironmentCredentials };
   };
-  const isletOf = () => (provider.calls.filter((c) => c.verb === "create").at(-1)!.request as VerbRequest<"create">).hangar;
+  const isletOf = () => (provider.calls.filter((c) => c.verb === "create").at(-1)!.request as VerbRequest<"create">).islet;
   return { ...t, fake, provider, alice: t.as(TOKENS.alice), bob: t.as(TOKENS.bob), credentials, isletOf };
 }
 
@@ -69,9 +69,9 @@ describe("Artifactory accounts", () => {
   it("delivers the owner's token to environments with the forge tokens, and only while connected", async () => {
     const t = await setup();
     await t.alice("PUT", "/v1/artifactory/token", { token: "alice-token" });
-    const env = await t.alice<Environment & { spec: { customizations: { hangar: Record<string, unknown> } } }>("POST", "/v1/environments", { template: "default" });
+    const env = await t.alice<Environment & { spec: { customizations: { islet: Record<string, unknown> } } }>("POST", "/v1/environments", { template: "default" });
     expect(env.status).toBe(202);
-    expect(env.body.spec.customizations.hangar.operator).toEqual({ artifactory: { url: t.fake.url, ecosystems: { pypi: { default: "pypi-official" }, apt: { default: { "debian-12": "debian-bookworm" } } } }, osPackages: "allow" });
+    expect(env.body.spec.customizations.islet.operator).toEqual({ artifactory: { url: t.fake.url, ecosystems: { pypi: { default: "pypi-official" }, apt: { default: { "debian-12": "debian-bookworm" } } } }, osPackages: "allow" });
     const access = t.isletOf();
     expect(access?.token).toMatch(/^hgv_/);
     expect((await t.credentials(access!.token)).body).toEqual({ forges: [], artifactory: { url: t.fake.url, username: "alice", token: "alice-token", expiresAt: "2030-01-01T00:00:00.000Z" } });
@@ -90,28 +90,28 @@ describe("Artifactory accounts", () => {
     expect((await t.alice("GET", "/v1/artifactory/repositories")).status).toBe(404);
     await t.alice("POST", "/v1/environments", { template: "default" });
     expect(t.isletOf()).toBeUndefined();
-    const preview = await t.alice<SpecPreviewResponse>("POST", "/v1/specs:preview", { source: '{ "customizations": { "hangar": { "packages": { "pypi": { "default": "pypi-ml" } } } } }' });
-    expect(preview.body).toMatchObject({ ok: false, error: { code: "policy_denied", path: "customizations.hangar.packages" } });
+    const preview = await t.alice<SpecPreviewResponse>("POST", "/v1/specs:preview", { source: '{ "customizations": { "islet": { "packages": { "pypi": { "default": "pypi-ml" } } } } }' });
+    expect(preview.body).toMatchObject({ ok: false, error: { code: "policy_denied", path: "customizations.islet.packages" } });
   });
 
   it("previews the instructions agents will read, the placeholders and the operator's defaults", async () => {
     const t = await setup();
-    const source = '{ "customizations": { "hangar": { "instructions": "Use {{artifactory.pypi.default}} for {{workspace}}.", "packages": { "pypi": { "default": "pypi-ml" } } } } }';
+    const source = '{ "customizations": { "islet": { "instructions": "Use {{artifactory.pypi.default}} for {{workspace}}.", "packages": { "pypi": { "default": "pypi-ml" } } } } }';
     const preview = (await t.alice<SpecPreviewResponse>("POST", "/v1/specs:preview", { source })).body;
     expect(preview.ok).toBe(true);
-    expect(preview.instructions?.text.startsWith("# Environment instructions (from Hangar)\n\n## From your operator\n\nThis environment has no internet access.")).toBe(true);
+    expect(preview.instructions?.text.startsWith("# Environment instructions (from Islet)\n\n## From your operator\n\nThis environment has no internet access.")).toBe(true);
     expect(preview.instructions?.text.endsWith("## From the template\n\nUse pypi-ml for /workspace.")).toBe(true);
     expect(preview.instructions?.operator).toContain("{{artifactory.url}}");
     expect(preview.instructions?.placeholders).toMatchObject({ "artifactory.url": t.fake.url, "artifactory.pypi.default": "pypi-ml", "artifactory.apt.default": "debian-bookworm (debian-12)", "artifactory.npm.default": "not configured" });
     expect(preview.artifactory).toEqual({ url: t.fake.url, defaults: { pypi: "pypi-official", apt: { "debian-12": "debian-bookworm" } }, allowRepos: ["pypi-*"], osPackages: "allow" });
 
-    const outside = await t.alice<SpecPreviewResponse>("POST", "/v1/specs:preview", { source: '{ "customizations": { "hangar": { "packages": { "pypi": { "default": "npm-official" } } } } }' });
-    expect(outside.body).toMatchObject({ ok: false, error: { code: "policy_denied", path: "customizations.hangar.packages.pypi.default" } });
+    const outside = await t.alice<SpecPreviewResponse>("POST", "/v1/specs:preview", { source: '{ "customizations": { "islet": { "packages": { "pypi": { "default": "npm-official" } } } } }' });
+    expect(outside.body).toMatchObject({ ok: false, error: { code: "policy_denied", path: "customizations.islet.packages.pypi.default" } });
   });
 
   it("lets users add their own instructions in their overrides", async () => {
     const t = await setup();
-    expect((await t.alice("PUT", "/v1/me/overrides", { customizations: { hangar: { instructions: "Answer tersely." } } })).status).toBe(200);
+    expect((await t.alice("PUT", "/v1/me/overrides", { customizations: { islet: { instructions: "Answer tersely." } } })).status).toBe(200);
     const preview = (await t.alice<SpecPreviewResponse>("POST", "/v1/specs:preview", { source: "{}" })).body;
     expect(preview.instructions?.text.endsWith("## Your own instructions\n\nAnswer tersely.")).toBe(true);
   });

@@ -7,7 +7,7 @@ import { rawRequest, tempDir, testBroker } from "../testkit.ts";
 import { CONSOLE_CSP, staticHandler, type StaticHandler } from "./static.ts";
 
 let t: Awaited<ReturnType<typeof testBroker>>;
-const INDEX = "<!doctype html><title>Hangar</title>";
+const INDEX = "<!doctype html><title>Islet</title>";
 
 beforeAll(async () => {
   const dir = tempDir();
@@ -40,7 +40,7 @@ it("keeps API routes ahead of the console", async () => {
   const me = await rawRequest(`${t.url}/v1/me`);
   expect([me.status, me.headers["content-type"]]).toEqual([401, "application/json"]);
   expect((await rawRequest(`${t.url}/v1/nope`)).headers["content-type"]).toBe("application/json");
-  expect(JSON.parse((await rawRequest(`${t.url}/.well-known/islet`)).body)).toMatchObject({ name: "hangar" });
+  expect(JSON.parse((await rawRequest(`${t.url}/.well-known/islet`)).body)).toMatchObject({ name: "islet" });
   expect((await rawRequest(`${t.url}/healthz`)).body).toBe('{"ok":true}');
 });
 

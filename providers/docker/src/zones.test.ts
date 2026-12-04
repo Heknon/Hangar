@@ -17,10 +17,10 @@ describe("compose files in a zone", () => {
       cpus: 2,
       mem_limit: 512_000_000,
       networks: ["zone"],
-      labels: { "dev.hangar.zone": "z-abc", "dev.hangar.zone-env": "env-1", "dev.hangar.app": "web" },
+      labels: { "dev.islet.zone": "z-abc", "dev.islet.zone-env": "env-1", "dev.islet.app": "web" },
     });
     expect(out.networks).toEqual({ zone: { name: "islet-z-abc", external: true } });
-    expect(out.volumes.data.labels).toEqual({ "dev.hangar.zone": "z-abc", "dev.hangar.app": "web" });
+    expect(out.volumes.data.labels).toEqual({ "dev.islet.zone": "z-abc", "dev.islet.app": "web" });
   });
 
   it("refuses what would reach the host or leave the zone", () => {
@@ -98,7 +98,7 @@ services:
     expect(await client.call("zoneDelete", { zoneId: ZONE })).toEqual({ state: "deleted", removed: ["site"] });
     // Nothing of the zone is left: no containers, volumes or network carrying its label.
     for (const kind of ["ps -a", "volume ls", "network ls"]) {
-      expect(execFileSync("docker", [...kind.split(" "), "-q", "--filter", `label=dev.hangar.zone=${ZONE}`], { encoding: "utf8" }).trim()).toBe("");
+      expect(execFileSync("docker", [...kind.split(" "), "-q", "--filter", `label=dev.islet.zone=${ZONE}`], { encoding: "utf8" }).trim()).toBe("");
     }
   }, 180_000);
 });

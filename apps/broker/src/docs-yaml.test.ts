@@ -16,10 +16,10 @@ const DOCS = resolve(import.meta.dirname, "../../../docs");
 const BROKER_BASE = {
   instanceName: "docs",
   publicUrl: "https://islet.example.com",
-  gatewayUrl: "wss://gw.hangar.example.com",
+  gatewayUrl: "wss://gw.islet.example.com",
   dataDir: "/var/lib/islet",
   auth: { tokens: { "docs-token-0123456789abcdef": { user: "alice" } } },
-  providers: { docker: { cli: ["hangar", "provider", "serve", "docker"] } },
+  providers: { docker: { cli: ["islet", "provider", "serve", "docker"] } },
   gatewaySecret: "a-long-random-string-shared-with-the-gateway",
 };
 const POLICY_BASE = { apiVersion: "islet/1", kind: "Policy" };

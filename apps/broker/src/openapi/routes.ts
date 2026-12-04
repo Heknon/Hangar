@@ -203,7 +203,7 @@ export const ROUTE_DOCS: Record<string, RouteDoc> = {
   "GET /v1/orgs/{id}/billing/invoices/{id}": { operationId: "orgInvoice", summary: "Where one invoice's PDF is", tag: billing, response: P.BillingRedirect },
   "POST /v1/billing/paddle": { operationId: "paddleWebhook", summary: "Paddle's webhooks, checked by their signature", tag: billing, response: PaymentAck },
   "GET /v1/billing/paddle/pay": { operationId: "paddlePayPage", summary: "Paddle's default payment link: the page that opens a checkout", tag: billing, content: "html" },
-  "GET /v1/billing/conflicts": { operationId: "billingConflicts", summary: "Subscriptions Hangar's records refused (operator admins)", tag: billing, query: ConflictsQuery, response: listOf(P.BillingConflict) },
+  "GET /v1/billing/conflicts": { operationId: "billingConflicts", summary: "Subscriptions Islet's records refused (operator admins)", tag: billing, query: ConflictsQuery, response: listOf(P.BillingConflict) },
   "POST /v1/billing/conflicts/{id}:resolve": { operationId: "resolveBillingConflict", summary: "Mark a conflict looked into", tag: billing, response: P.BillingConflict },
   "POST /v1/billing/subscriptions/{id}:bind": { operationId: "bindSubscription", summary: "Bind a subscription to an org", tag: billing, body: P.BindSubscriptionRequest, response: BoundSubscription },
 

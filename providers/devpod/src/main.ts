@@ -5,11 +5,11 @@ import { devpodProvider, loadConfig } from "./index.ts";
 import { runOp } from "./op.ts";
 
 export interface MainOptions {
-  /** The argv that runs this same program (the hangar binary): its detached worker is `<self> provider worker devpod`. */
+  /** The argv that runs this same program (the islet binary): its detached worker is `<self> provider worker devpod`. */
   self?: string[];
 }
 
-/** `hangar provider serve devpod [--config file] <verb>`, or `--serve` for HTTP (ISLET_PROVIDER_TOKEN). */
+/** `islet provider serve devpod [--config file] <verb>`, or `--serve` for HTTP (ISLET_PROVIDER_TOKEN). */
 export async function main(argv: string[], options: MainOptions = {}): Promise<void> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -35,5 +35,5 @@ export async function main(argv: string[], options: MainOptions = {}): Promise<v
   }
 }
 
-/** `hangar provider worker devpod`: the detached `devpod up` worker. */
+/** `islet provider worker devpod`: the detached `devpod up` worker. */
 export const worker = runOp;

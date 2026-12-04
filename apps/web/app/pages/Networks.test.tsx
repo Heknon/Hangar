@@ -14,8 +14,8 @@ const staging = (): Network => ({
   owner: "alice",
   createdAt: at,
   members: [
-    { envId: "env-a", name: "api", ref: "api", host: "api.staging.hangar", ports: [], provider: "docker", joined: true, names: "hosts", addedAt: at },
-    { envId: "env-b", name: "db", ref: "bob/db", host: "db.staging.hangar", ports: [5432], provider: "k8s", joined: false, addedAt: at },
+    { envId: "env-a", name: "api", ref: "api", host: "api.staging.islet", ports: [], provider: "docker", joined: true, names: "hosts", addedAt: at },
+    { envId: "env-b", name: "db", ref: "bob/db", host: "db.staging.islet", ports: [5432], provider: "k8s", joined: false, addedAt: at },
   ],
   pairs: [{ from: "env-a", to: "env-b", path: "relay", latencyMs: 18.4, reason: "direct dial timed out", at }],
 });
@@ -87,7 +87,7 @@ describe("a network's page", () => {
     await render(<NetworksPage network="staging" />);
     expect(get).toHaveBeenCalledWith("staging");
     const rows = [...host.querySelectorAll(".net-members li")].map(text);
-    expect(rows).toEqual(["api api.staging.hangar docker Joined Exposed Expose a port Take out", "bob/db db.staging.hangar k8s Not joined yet Exposed 5432 × Take out"]);
+    expect(rows).toEqual(["api api.staging.islet docker Joined Exposed Expose a port Take out", "bob/db db.staging.islet k8s Not joined yet Exposed 5432 × Take out"]);
     expect(text(host.querySelector(".net-pairs"))).toBe("api → bob/db Relayed 18 ms 5 minutes ago direct dial timed out");
   });
 

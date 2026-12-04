@@ -28,7 +28,7 @@ async function freePair(): Promise<number> {
 }
 
 describe("this machine's CLI", () => {
-  it("is copied as apps/cli/dist/hangar for the platforms Hangar builds for", () => {
+  it("is copied as apps/cli/dist/islet for the platforms Islet builds for", () => {
     expect(hostTarget("linux", "x64")).toBe("linux-x64");
     expect(hostTarget("darwin", "arm64")).toBe("darwin-arm64");
     expect(hostTarget("win32", "x64")).toBe("windows-x64");
@@ -55,21 +55,21 @@ describe.skipIf(!linuxX64)("the compiled linux-x64 CLI", () => {
   it("runs on its own, and Bun's own options never reach its arguments", () => {
     for (const env of [{}, { BUN_OPTIONS: "--smol" }] as Record<string, string>[]) {
       const version = run(binary, ["version"], env);
-      expect([version.status, version.stderr, version.stdout]).toEqual([0, "", "hangar 0.1.0\n"]);
+      expect([version.status, version.stderr, version.stdout]).toEqual([0, "", "islet 0.1.0\n"]);
     }
     expect(run(binary, ["help"]).stdout).toMatch(/^Administration\n {2}provider <verb>/m);
   });
 
-  it("is its own provider: the conformance suite passes against hangar provider serve memory", () => {
+  it("is its own provider: the conformance suite passes against islet provider serve memory", () => {
     const env = { ISLET_MEMORY_STATE: join(tempDir(), "state.json") };
     const tested = run(binary, ["provider", "test", "--runtime", "echo", "--timeout", "30", "--", binary, "provider", "serve", "memory"], env);
     expect([tested.status, tested.stdout.trim().split("\n").at(-1)]).toEqual([0, "16 of 16 passed"]);
   });
 
-  it("runs devpod's detached worker as itself: conformance passes against hangar provider serve devpod", () => {
+  it("runs devpod's detached worker as itself: conformance passes against islet provider serve devpod", () => {
     const dir = tempDir();
     const config = join(dir, "devpod.json");
-    writeFileSync(config, JSON.stringify({ binary: [process.execPath, FAKE_DEVPOD], provider: "docker", providerOptions: { DOCKER_PATH: "docker" }, bundleFeature: "registry.internal/hangar/features/islet-agents:0.1", stateDir: join(dir, "state") }));
+    writeFileSync(config, JSON.stringify({ binary: [process.execPath, FAKE_DEVPOD], provider: "docker", providerOptions: { DOCKER_PATH: "docker" }, bundleFeature: "registry.internal/islet/features/islet-agents:0.1", stateDir: join(dir, "state") }));
     const env = { FAKE_DEVPOD_STATE: join(dir, "devpod.json.state"), FAKE_DEVPOD_LOG: join(dir, "argv.jsonl") };
     const tested = run(binary, ["provider", "test", "--image", "mirror.gcr.io/library/alpine:3.20", "--runtime", "t3-server", "--timeout", "30", "--", binary, "provider", "serve", "devpod", "--config", config], env);
     expect([tested.status, tested.stdout.trim().split("\n").at(-1)], tested.stdout + tested.stderr).toEqual([0, "16 of 16 passed"]);
@@ -77,7 +77,7 @@ describe.skipIf(!linuxX64)("the compiled linux-x64 CLI", () => {
 
   it("builds the slim environment program without the server, gateway, provider and airgap", () => {
     const version = run(slim, ["version"]);
-    expect([version.status, version.stdout]).toEqual([0, "hangar 0.1.0 (environment build)\n"]);
+    expect([version.status, version.stdout]).toEqual([0, "islet 0.1.0 (environment build)\n"]);
     expect(run(slim, ["server", "start"]).status).toBe(2);
     expect(run(slim, ["help"], { ISLET_ENV_ID: "env-x" }).stdout).toMatch(/^Inside an environment\n {2}zone <verb>/m);
     // The broker, PGlite, the providers and the console stay out of it.
@@ -99,7 +99,7 @@ describe.skipIf(!linuxX64)("the compiled linux-x64 CLI", () => {
         let err = "";
         child.stderr!.on("data", (chunk: Buffer) => {
           err += chunk;
-          if (err.includes("next: hangar new")) done({ child, err, code: null });
+          if (err.includes("next: islet new")) done({ child, err, code: null });
         });
         child.once("exit", (code) => done({ child, err, code }));
       });
@@ -131,7 +131,7 @@ describe.skipIf(!linuxX64)("the compiled linux-x64 CLI", () => {
       expect(open).toEqual([]);
 
       const again = await start(["--port", String(await freePair()), "--data", data, "--bundle", FIXTURE_BUNDLE], config);
-      expect([again.code, again.err]).toEqual([1, expect.stringMatching(/^error conflict: .* is in use by another hangar server start --local \(pid \d+\); stop it, or pass --data <dir> for a second one\n/)]);
+      expect([again.code, again.err]).toEqual([1, expect.stringMatching(/^error conflict: .* is in use by another islet server start --local \(pid \d+\); stop it, or pass --data <dir> for a second one\n/)]);
       expect(await stop(first.child)).toBe(0);
     }, 120_000);
 
@@ -147,9 +147,9 @@ describe.skipIf(!linuxX64)("the compiled linux-x64 CLI", () => {
       } finally {
         taken.close();
       }
-      const missing = await start(["--port", String(await freePair()), "--data", join(tempDir(), "d"), "--bundle", "registry.invalid/hangar/no-such-bundle:0"], join(tempDir(), "c.json"));
+      const missing = await start(["--port", String(await freePair()), "--data", join(tempDir(), "d"), "--bundle", "registry.invalid/islet/no-such-bundle:0"], join(tempDir(), "c.json"));
       expect(missing.code).toBe(5);
-      expect(missing.err).toMatch(/error backend_unavailable: the bundle image registry\.invalid\/hangar\/no-such-bundle:0 \(--bundle\) is not on this machine and cannot be pulled \(.*\); pass --bundle <dir\|image>, or build one with bun packages\/bundle\/src\/build\.ts/);
+      expect(missing.err).toMatch(/error backend_unavailable: the bundle image registry\.invalid\/islet\/no-such-bundle:0 \(--bundle\) is not on this machine and cannot be pulled \(.*\); pass --bundle <dir\|image>, or build one with bun packages\/bundle\/src\/build\.ts/);
     }, 120_000);
   });
 });

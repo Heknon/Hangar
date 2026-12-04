@@ -27,7 +27,7 @@ function instructionLayers(text: string | Record<string, string> | undefined): R
 
 /** Ecosystems whose default differs from policy's were a layer's choice: keep them as package overrides. */
 function packageOverrides(spec: ResolvedSpec, policy: Policy): PackageOverrides | undefined {
-  const stamped = spec.customizations.hangar.operator?.artifactory?.ecosystems ?? {};
+  const stamped = spec.customizations.islet.operator?.artifactory?.ecosystems ?? {};
   const current = policy.artifactory?.ecosystems ?? {};
   const out: Record<string, { default: unknown }> = {};
   for (const [ecosystem, value] of Object.entries(stamped)) {
@@ -42,11 +42,11 @@ function packageOverrides(spec: ResolvedSpec, policy: Policy): PackageOverrides 
  * instructions block) comes out, so recreating applies today's policy rather than the old one twice.
  */
 export function unstamp(spec: ResolvedSpec, policy: Policy): ResolvedSpec {
-  const { operator: _operator, instructions, packages: _packages, ...hangar } = spec.customizations.hangar;
+  const { operator: _operator, instructions, packages: _packages, ...islet } = spec.customizations.islet;
   const packages = packageOverrides(spec, policy);
   const layers = instructionLayers(instructions);
   return {
     ...spec,
-    customizations: { ...spec.customizations, hangar: { ...hangar, ...(packages ? { packages } : {}), ...(layers ? { instructions: layers } : {}) } },
+    customizations: { ...spec.customizations, islet: { ...islet, ...(packages ? { packages } : {}), ...(layers ? { instructions: layers } : {}) } },
   };
 }

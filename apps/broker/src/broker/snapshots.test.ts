@@ -56,8 +56,8 @@ describe("snapshots", () => {
     const t = await setup();
     const created = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", runtimes: ["echo"] })).body;
     const [first] = creates(t);
-    const token = first!.hangar!.token;
-    expect((first!.spec as { customizations: { hangar: { snapshots?: unknown } } }).customizations.hangar.snapshots).toEqual({ interval: "30m", maxSize: "1mb" });
+    const token = first!.islet!.token;
+    expect((first!.spec as { customizations: { islet: { snapshots?: unknown } } }).customizations.islet.snapshots).toEqual({ interval: "30m", maxSize: "1mb" });
 
     const put = (archive: string, reason = "pause", as = token) => t.env(as)("PUT", `/v1/environment/snapshot?reason=${reason}`, Buffer.from(archive));
     const one = await put("archive-1", "periodic");
@@ -93,8 +93,8 @@ describe("snapshots", () => {
     expect(resumed.body.envId).not.toBe(created.envId);
     const second = creates(t).at(-1)!;
     // Told a snapshot is coming, as a fork is: its restore step waits for the snapshot rather than starting empty.
-    expect(second.hangar!.restore).toBe(true);
-    const restored = await t.env(second.hangar!.token)("GET", "/v1/environment/snapshot");
+    expect(second.islet!.restore).toBe(true);
+    const restored = await t.env(second.islet!.token)("GET", "/v1/environment/snapshot");
     expect([restored.status, restored.buffer.toString()]).toEqual([200, "archive-final"]);
     expect((await t.alice<Items<{ resumedAs?: string; resumedAsName?: string }>>("GET", "/v1/environments:resumable")).body.items[0]).toMatchObject({ resumedAs: resumed.body.envId, resumedAsName: resumed.body.name });
     // Resuming again is the same request: the same environment, not another one.
@@ -124,7 +124,7 @@ describe("snapshots", () => {
   it("takes the legacy reason stop from bundles older than the broker, as pause", async () => {
     const t = await setup();
     await t.alice<Environment>("POST", "/v1/environments", { template: "default" });
-    const token = creates(t).at(-1)!.hangar!.token;
+    const token = creates(t).at(-1)!.islet!.token;
     const legacy = await t.env(token)("PUT", "/v1/environment/snapshot?reason=stop", Buffer.from("legacy"));
     expect([legacy.status, legacy.json().reason]).toEqual([201, "pause"]);
     expect((await t.env(token)("PUT", "/v1/environment/snapshot?reason=bogus", Buffer.from("x"))).status).toBe(400);
@@ -133,7 +133,7 @@ describe("snapshots", () => {
   it("keeps the newest `keep` per environment, expires a deleted environment's after retention, and caps size", async () => {
     const t = await setup();
     const env = (await t.alice<Environment>("POST", "/v1/environments", { template: "default" })).body;
-    const token = creates(t).at(-1)!.hangar!.token;
+    const token = creates(t).at(-1)!.islet!.token;
     for (let i = 0; i < 5; i++) {
       t.advance(1_000);
       expect((await t.env(token)("PUT", "/v1/environment/snapshot?reason=periodic", Buffer.from(`a${i}`))).status).toBe(201);
@@ -161,9 +161,9 @@ describe("snapshots", () => {
   it("restoreFrom that is gone answers 410 with why; one an environment is still to restore cannot be deleted", async () => {
     const t = await setup({ readyAfterMs: 60_000 });
     const source = (await t.alice<Environment>("POST", "/v1/environments", { template: "default" })).body;
-    const snap = (await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=manual", Buffer.from("x"))).json() as { id: string };
+    const snap = (await t.env(creates(t).at(-1)!.islet!.token)("PUT", "/v1/environment/snapshot?reason=manual", Buffer.from("x"))).json() as { id: string };
     const booting = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", restoreFrom: snap.id })).body;
-    const token = creates(t).at(-1)!.hangar!.token;
+    const token = creates(t).at(-1)!.islet!.token;
     // Still to be restored by an environment that is starting: refused, naming it.
     const refused = await t.alice("DELETE", `/v1/snapshots/${snap.id}`);
     expect([refused.status, (refused.body as { error?: { message?: string } }).error?.message]).toEqual([409, expect.stringContaining(booting.name)]);
@@ -204,9 +204,9 @@ describe("snapshots", () => {
     };
     const t = await setup({ snapshotStore: store });
     await t.alice<Environment>("POST", "/v1/environments", { template: "default" });
-    const snap = (await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=manual", Buffer.from("head-and-tail"))).json() as { id: string };
+    const snap = (await t.env(creates(t).at(-1)!.islet!.token)("PUT", "/v1/environment/snapshot?reason=manual", Buffer.from("head-and-tail"))).json() as { id: string };
     expect((await t.alice<Environment>("POST", "/v1/environments", { template: "default", restoreFrom: snap.id })).status).toBe(202);
-    const response = await fetch(`${t.url}/v1/environment/snapshot`, { headers: { authorization: `Bearer ${creates(t).at(-1)!.hangar!.token}` } });
+    const response = await fetch(`${t.url}/v1/environment/snapshot`, { headers: { authorization: `Bearer ${creates(t).at(-1)!.islet!.token}` } });
     expect([response.status, response.headers.get("content-length")]).toEqual([200, "13"]);
     const reader = response.body!.getReader();
     const first = await Promise.race([reader.read(), new Promise<"held">((resolve) => setTimeout(() => resolve("held"), 5_000))]);
@@ -235,9 +235,9 @@ describe("snapshots", () => {
     };
     const t = await setup({ snapshotStore: store });
     await t.alice<Environment>("POST", "/v1/environments", { template: "default" });
-    const snap = (await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=manual", Buffer.from("head-and-tail"))).json() as { id: string };
+    const snap = (await t.env(creates(t).at(-1)!.islet!.token)("PUT", "/v1/environment/snapshot?reason=manual", Buffer.from("head-and-tail"))).json() as { id: string };
     const restoring = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", restoreFrom: snap.id })).body;
-    const restore = () => fetch(`${t.url}/v1/environment/snapshot`, { headers: { authorization: `Bearer ${creates(t).at(-1)!.hangar!.token}` } }).then((r) => r.text()).catch((e: Error) => `cut off: ${e.message}`);
+    const restore = () => fetch(`${t.url}/v1/environment/snapshot`, { headers: { authorization: `Bearer ${creates(t).at(-1)!.islet!.token}` } }).then((r) => r.text()).catch((e: Error) => `cut off: ${e.message}`);
     expect(await restore()).toStartWith("cut off");
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect((await t.broker.store.getEnv(restoring.envId))!.restoredFrom).toBeUndefined();
@@ -250,15 +250,15 @@ describe("snapshots", () => {
   it("restoreFrom: only the owner's snapshots, and only when policy enables them", async () => {
     const t = await setup();
     const env = (await t.alice<Environment>("POST", "/v1/environments", { template: "default" })).body;
-    const token = creates(t).at(-1)!.hangar!.token;
+    const token = creates(t).at(-1)!.islet!.token;
     const snap = (await t.env(token)("PUT", "/v1/environment/snapshot?reason=manual", Buffer.from("x"))).json() as { id: string };
     const bobs = await t.bob("POST", "/v1/environments", { template: "default", restoreFrom: snap.id });
     expect([bobs.status, (bobs.body as { error?: { path?: string } }).error?.path]).toEqual([404, "restoreFrom"]);
     const fork = await t.alice<Environment>("POST", "/v1/environments", { template: "default", restoreFrom: snap.id });
     expect(fork.status).toBe(202);
-    const forkToken = creates(t).at(-1)!.hangar!.token;
+    const forkToken = creates(t).at(-1)!.islet!.token;
     // Told a snapshot is coming, so its restore step waits for it; a plain create is not.
-    expect([creates(t).at(-1)!.hangar!.restore, creates(t).at(-2)!.hangar!.restore]).toEqual([true, undefined]);
+    expect([creates(t).at(-1)!.islet!.restore, creates(t).at(-2)!.islet!.restore]).toEqual([true, undefined]);
     expect((await t.env(forkToken)("GET", "/v1/environment/snapshot")).buffer.toString()).toBe("x");
     // Deleting a snapshot is the owner's.
     expect((await t.bob("DELETE", `/v1/snapshots/${snap.id}`)).status).toBe(404);
@@ -268,14 +268,14 @@ describe("snapshots", () => {
     const off = await setup({ enabled: false });
     const plain = (await off.alice<Environment>("POST", "/v1/environments", { template: "default" })).body;
     // Without snapshots (and without forges, networks or workload identity) environments get no credential at all.
-    expect(creates(off).at(-1)!.hangar).toBeUndefined();
+    expect(creates(off).at(-1)!.islet).toBeUndefined();
     expect((await off.alice("POST", "/v1/environments", { template: "default", restoreFrom: "snap-x" })).status).toBe(403);
   });
 
   it("a token's limits reach a deleted environment's snapshots too: listed, restored from and deleted only within them", async () => {
     const t = await setup();
     const personal = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", name: "personal" })).body;
-    const snap = (await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=manual", Buffer.from("secret"))).json() as { id: string };
+    const snap = (await t.env(creates(t).at(-1)!.islet!.token)("PUT", "/v1/environment/snapshot?reason=manual", Buffer.from("secret"))).json() as { id: string };
     expect((await t.alice("DELETE", `/v1/environments/${personal.envId}`)).status).toBe(200);
     const made = await t.alice<{ token: string }>("POST", "/v1/me/tokens", { name: "ci", scopes: ["envs:create", "envs:read", "snapshots:write"], limits: { name: "ci-*" } });
     expect(made.status, JSON.stringify(made.body)).toBe(201);
@@ -292,19 +292,19 @@ describe("snapshots", () => {
 
     // Within them, all three work.
     const ciEnv = (await ci<Environment>("POST", "/v1/environments", { template: "default", name: "ci-2" })).body;
-    const ciSnap = (await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=manual", Buffer.from("ci"))).json() as { id: string };
+    const ciSnap = (await t.env(creates(t).at(-1)!.islet!.token)("PUT", "/v1/environment/snapshot?reason=manual", Buffer.from("ci"))).json() as { id: string };
     await t.alice("DELETE", `/v1/environments/${ciEnv.envId}`);
     expect((await ci<Items<{ environment: Environment }>>("GET", "/v1/environments:resumable")).body.items.map((r) => r.environment.envId)).toEqual([ciEnv.envId]);
     expect((await ci("POST", "/v1/environments", { template: "default", name: "ci-3", restoreFrom: ciSnap.id })).status).toBe(202);
     // Once ci-3 has restored it (until then a delete is refused, so it does not start empty).
-    expect((await t.env(creates(t).at(-1)!.hangar!.token)("GET", "/v1/environment/snapshot")).buffer.toString()).toBe("ci");
+    expect((await t.env(creates(t).at(-1)!.islet!.token)("GET", "/v1/environment/snapshot")).buffer.toString()).toBe("ci");
     expect((await ci("DELETE", `/v1/snapshots/${ciSnap.id}`)).status).toBe(200);
   });
 
   it("end to end with the bundle: take and upload in one environment, resume, download and apply in the next", async () => {
     const t = await setup();
     const env = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", runtimes: ["echo"] })).body;
-    const access = { url: t.url, token: creates(t).at(-1)!.hangar!.token };
+    const access = { url: t.url, token: creates(t).at(-1)!.islet!.token };
     const home = mkdtempSync(join(tmpdir(), "islet-e2e-home-"));
     mkdirSync(join(home, ".t3"));
     writeFileSync(join(home, ".t3", "state.db"), "thread history");
@@ -313,7 +313,7 @@ describe("snapshots", () => {
     await t.alice("DELETE", `/v1/environments/${env.envId}`);
 
     const resumed = (await t.alice<Environment>("POST", `/v1/environments/${env.envId}:resume`, {})).body;
-    const next = { url: t.url, token: creates(t).at(-1)!.hangar!.token };
+    const next = { url: t.url, token: creates(t).at(-1)!.islet!.token };
     const downloaded = await downloadSnapshot(next);
     expect(downloaded).toEqual(archive);
     const fresh = mkdtempSync(join(tmpdir(), "islet-e2e-fresh-"));
@@ -327,7 +327,7 @@ describe("snapshots", () => {
     const t = await setup({ repoReader: { read: async (repo) => (reads.push(repo.url), { path: ".devcontainer/devcontainer.json", text: '{ "image": "registry.internal/repo:1" }' }) } });
     const make = async (useRepoConfig: boolean) => {
       const made = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", repo: { url: "https://git.internal/a.git" }, useRepoConfig })).body;
-      await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=pause", Buffer.from("work"));
+      await t.env(creates(t).at(-1)!.islet!.token)("PUT", "/v1/environment/snapshot?reason=pause", Buffer.from("work"));
       await t.alice("DELETE", `/v1/environments/${made.envId}`);
       return made;
     };
@@ -346,14 +346,14 @@ describe("snapshots", () => {
   it("resumes what a deleted environment ran: a template that locks its runtimes, and rows from before control was stored", async () => {
     const templates = new Map<string, Template>([
       ...testTemplates(),
-      ["kiosk", { name: "kiosk", spec: { image: "registry.internal/base:1", customizations: { hangar: { runtimes: ["t3-server"], locked: ["runtimes"] } } } }],
+      ["kiosk", { name: "kiosk", spec: { image: "registry.internal/base:1", customizations: { islet: { runtimes: ["t3-server"], locked: ["runtimes"] } } } }],
     ]);
     const t = await setup({ templates });
     const names = (env: { runtimes: { name: string }[] }) => env.runtimes.map((r) => r.name);
     /** Create, upload a snapshot as the bundle would, delete; `stored` rewrites the row's runtimes as an older broker stored them. */
     const made = async (body: object, stored?: { name: string }[]) => {
       const env = (await t.alice<Environment>("POST", "/v1/environments", body)).body;
-      await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=pause", Buffer.from("work"));
+      await t.env(creates(t).at(-1)!.islet!.token)("PUT", "/v1/environment/snapshot?reason=pause", Buffer.from("work"));
       if (stored) await t.broker.store.db.query("update environments set runtimes = $1::jsonb where env_id = $2", [JSON.stringify(stored), env.envId]);
       await t.alice("DELETE", `/v1/environments/${env.envId}`);
       return env;
@@ -391,7 +391,7 @@ describe("snapshots", () => {
     expect([refused.status, refused.body.error.code, refused.body.error.path]).toEqual([400, "invalid_spec", "repo.url"]);
     expect(refused.body.error.message).not.toContain("glpat-s3cr3t");
     // Wherever the URL comes from: here a spec given whole, which no request field carries. And the check says so too.
-    const whole = { template: "default", spec: { customizations: { hangar: { repo: { url: "https://alice:glpat-s3cr3t@git.internal/a.git" } } } } };
+    const whole = { template: "default", spec: { customizations: { islet: { repo: { url: "https://alice:glpat-s3cr3t@git.internal/a.git" } } } } };
     const fromSpec = await t.alice<{ error: { code: string; path: string } }>("POST", "/v1/environments", whole);
     expect([fromSpec.status, fromSpec.body.error.code, fromSpec.body.error.path]).toEqual([400, "invalid_spec", "repo.url"]);
     const checked = await t.alice<{ error?: { code: string; path?: string } }>("POST", "/v1/specs:check", whole);
@@ -405,8 +405,8 @@ describe("snapshots", () => {
     const made = (await t.alice<Environment>("POST", "/v1/environments", { template: "default", repo: { url: "https://git.internal/a.git" } })).body;
     // As stored before such URLs were refused.
     const row = (await t.broker.store.getEnv(made.envId))!;
-    await t.broker.store.db.query("update environments set spec = $2 where env_id = $1", [made.envId, JSON.stringify({ ...row.spec, customizations: { ...row.spec.customizations, hangar: { ...row.spec.customizations.hangar, repo: { url: "https://alice:glpat-s3cr3t@git.internal/a.git" } } } })]);
-    await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=pause", Buffer.from("work"));
+    await t.broker.store.db.query("update environments set spec = $2 where env_id = $1", [made.envId, JSON.stringify({ ...row.spec, customizations: { ...row.spec.customizations, islet: { ...row.spec.customizations.islet, repo: { url: "https://alice:glpat-s3cr3t@git.internal/a.git" } } } })]);
+    await t.env(creates(t).at(-1)!.islet!.token)("PUT", "/v1/environment/snapshot?reason=pause", Buffer.from("work"));
     // Never shown with it, in the environment or its spec.
     const shown = await t.alice<Environment & { spec: unknown }>("GET", `/v1/environments/${made.envId}`);
     expect(JSON.stringify(shown.body)).not.toContain("glpat-s3cr3t");
@@ -424,14 +424,14 @@ describe("snapshots", () => {
     const reads: string[] = [];
     const t = await setup({ repoReader: { read: async (repo) => (reads.push(repo.url), undefined) } });
     const url = "ssh://git@github.com/acme/app.git";
-    const made = (await t.alice<Environment & { spec: { customizations: { hangar: { repo: { url: string } } } } }>("POST", "/v1/environments", { template: "default", repo: { url } })).body;
-    expect([made.repo?.url, made.spec.customizations.hangar.repo.url]).toEqual([url, url]);
-    await t.env(creates(t).at(-1)!.hangar!.token)("PUT", "/v1/environment/snapshot?reason=pause", Buffer.from("work"));
+    const made = (await t.alice<Environment & { spec: { customizations: { islet: { repo: { url: string } } } } }>("POST", "/v1/environments", { template: "default", repo: { url } })).body;
+    expect([made.repo?.url, made.spec.customizations.islet.repo.url]).toEqual([url, url]);
+    await t.env(creates(t).at(-1)!.islet!.token)("PUT", "/v1/environment/snapshot?reason=pause", Buffer.from("work"));
     await t.alice("DELETE", `/v1/environments/${made.envId}`);
     const resumed = await t.alice<Environment>("POST", `/v1/environments/${made.envId}:resume`, {});
     expect([resumed.status, resumed.body.repo?.url, reads.at(-1)]).toEqual([202, url, url]);
     const again = (await t.alice<Environment>("POST", `/v1/environments/${made.envId}:recreate`)).body;
-    expect((await t.broker.store.getEnv(again.envId))!.spec.customizations.hangar.repo?.url).toBe(url);
+    expect((await t.broker.store.getEnv(again.envId))!.spec.customizations.islet.repo?.url).toBe(url);
   });
 });
 

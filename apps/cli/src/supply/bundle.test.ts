@@ -22,7 +22,7 @@ function repack(bundle: string, edit: (dir: string) => void): string {
 const manifestYaml = (artifacts: string, version = "0.1.0") => `apiVersion: islet/1\nkind: Release\nversion: ${version}\nartifacts:\n${artifacts}`;
 
 describe("mirror and import of files", () => {
-  const content = "#!/bin/sh\necho hangar\n";
+  const content = "#!/bin/sh\necho islet\n";
   let url = "";
   let close = async () => {};
   beforeAll(async () => {
@@ -55,7 +55,7 @@ describe("mirror and import of files", () => {
     expect(tar("-tf", bundle).split("\n").filter(Boolean).sort()).toEqual(
       ["blobs/", "blobs/sha256/", `blobs/sha256/${sha(content)}`, `blobs/sha256/${sha("release notes\n")}`, "islet-release.yaml", "index.json"].sort(),
     );
-    expect(readdirSync(dir).filter((f) => f.startsWith(".hangar"))).toEqual([]);
+    expect(readdirSync(dir).filter((f) => f.startsWith(".islet"))).toEqual([]);
 
     const out = join(dir, "imported");
     const imported = await cli(["airgap", "import", bundle, "--out", out, "--manifest", manifest, "--json"]);
@@ -170,7 +170,7 @@ describe.skipIf(!dockerAvailable)("mirror and import of images and OCI artifacts
       JSON.stringify({
         schemaVersion: 2,
         mediaType: "application/vnd.oci.image.manifest.v1+json",
-        artifactType: "application/vnd.hangar.skill.v1",
+        artifactType: "application/vnd.islet.skill.v1",
         config: { mediaType: "application/vnd.oci.empty.v1+json", digest: `sha256:${sha(config)}`, size: config.length },
         layers: [{ mediaType: "text/markdown", digest: `sha256:${sha(layer)}`, size: layer.length }],
       }),

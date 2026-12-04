@@ -34,14 +34,14 @@ export interface SnapshotManifest {
 }
 
 export interface StateSources {
-  spec: { customizations?: { hangar?: { agents?: string[]; state?: string[] } } };
+  spec: { customizations?: { islet?: { agents?: string[]; state?: string[] } } };
   runtimes: Pick<RuntimeManifest, "state">[];
 }
 
 /** Every path a snapshot of this environment keeps, deduplicated, in declaration order. */
 export function statePaths(sources: StateSources): string[] {
-  const hangar = sources.spec.customizations?.hangar ?? {};
-  return [...new Set([...sources.runtimes.flatMap((r) => r.state ?? []), ...(hangar.agents ?? []).flatMap((a) => AGENT_STATE[a] ?? []), ...(hangar.state ?? [])])];
+  const islet = sources.spec.customizations?.islet ?? {};
+  return [...new Set([...sources.runtimes.flatMap((r) => r.state ?? []), ...(islet.agents ?? []).flatMap((a) => AGENT_STATE[a] ?? []), ...(islet.state ?? [])])];
 }
 
 const expand = (path: string, home: string) => (path === "~" ? home : path.startsWith("~/") ? join(home, path.slice(2)) : path);
@@ -142,8 +142,8 @@ const must = async (ctx: GitContext, args: string[], extraEnv: Record<string, st
   return result.stdout;
 };
 
-const WIP_REF = "refs/hangar/wip";
-const IDENTITY = { GIT_AUTHOR_NAME: "Hangar", GIT_AUTHOR_EMAIL: "hangar@localhost", GIT_COMMITTER_NAME: "Hangar", GIT_COMMITTER_EMAIL: "hangar@localhost" };
+const WIP_REF = "refs/islet/wip";
+const IDENTITY = { GIT_AUTHOR_NAME: "Islet", GIT_AUTHOR_EMAIL: "islet@localhost", GIT_COMMITTER_NAME: "Islet", GIT_COMMITTER_EMAIL: "islet@localhost" };
 
 /**
  * Uncommitted work and local commits, without touching the user's index or branches: the working tree
@@ -162,7 +162,7 @@ export async function captureWip(ctx: GitContext, scratch: string): Promise<{ bu
     await must(ctx, ["read-tree", "HEAD"], env);
     await must(ctx, ["add", "-A"], env);
     const tree = await must(ctx, ["write-tree"], env);
-    const wip = await must(ctx, ["commit-tree", tree, "-p", head.stdout, "-m", "hangar: uncommitted work at snapshot"], IDENTITY);
+    const wip = await must(ctx, ["commit-tree", tree, "-p", head.stdout, "-m", "islet: uncommitted work at snapshot"], IDENTITY);
     await must(ctx, ["update-ref", WIP_REF, wip]);
     await must(ctx, ["bundle", "create", file, WIP_REF, "--not", "--remotes"]);
     return { bundle: readFileSync(file), ...(branch ? { branch } : {}), head: head.stdout };
@@ -287,7 +287,7 @@ export async function applySnapshot(archive: Buffer, options: ApplyOptions): Pro
   try {
     extractTar(archive, dir);
     const manifestFile = join(dir, SNAPSHOT_MANIFEST);
-    if (!existsSync(manifestFile)) throw new IsletError("invalid_spec", "not a Hangar snapshot: no manifest");
+    if (!existsSync(manifestFile)) throw new IsletError("invalid_spec", "not an Islet snapshot: no manifest");
     const manifest = JSON.parse(readFileSync(manifestFile, "utf8")) as SnapshotManifest;
     const allowed = new Set(options.paths);
     const restored: string[] = [];
@@ -311,7 +311,7 @@ export async function applySnapshot(archive: Buffer, options: ApplyOptions): Pro
     if (manifest.git && existsSync(bundle) && options.git) {
       if (options.owner) chownTree(bundle, options.owner.uid, options.owner.gid);
       if (options.owner) chownSync(dir, options.owner.uid, options.owner.gid);
-      wip = await restoreWip(options.git, bundle, manifest.git, join(options.home, ".local", "state", "hangar", "unrestored-wip.bundle"), options.log);
+      wip = await restoreWip(options.git, bundle, manifest.git, join(options.home, ".local", "state", "islet", "unrestored-wip.bundle"), options.log);
     }
     return { paths: restored, wip };
   } finally {

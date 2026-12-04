@@ -18,7 +18,7 @@ async function setup(options: { person?: Parameters<typeof startFakeIdp>[0]["per
   closers.push(idp.close);
   const providers: Record<string, unknown>[] = [
     { kind: "oidc", id: "idp", label: "Example IdP", issuer: idp.issuer, clientId: CLIENT.id, clientSecret: CLIENT.secret, cliClientId: "islet-cli", ...options.oidc },
-    ...(options.password ? [{ kind: "password", label: "Hangar account" }] : []),
+    ...(options.password ? [{ kind: "password", label: "Islet account" }] : []),
   ];
   const t = await testBroker({ config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true }, [TOKENS.bob]: { user: "bob" } }, providers } }, ...(options.now ? { now: options.now } : {}) });
   closers.push(t.close);
@@ -334,7 +334,7 @@ describe("local accounts", () => {
     expect((await t.as(TOKENS.bob)("POST", "/v1/auth/invites", { user: "eve" })).status).toBe(403);
     const invite = await t.as(TOKENS.root)<Invite>("POST", "/v1/auth/invites", { user: "carol", name: "Carol C", email: "carol@example.test" });
     expect(invite.status).toBe(201);
-    expect(invite.body.url).toMatch(/^https:\/\/hangar\.test\/invite#hgi_/);
+    expect(invite.body.url).toMatch(/^https:\/\/islet\.test\/invite#hgi_/);
     const token = new URL(invite.body.url).hash.slice(1);
 
     // Refused passwords leave the invite usable; the one that is set uses it up.
@@ -383,7 +383,7 @@ describe("the console's cookie and the gateway's host", () => {
   it("warns when the gateway shares the console's host name, whatever the ports, and examples/local does not", async () => {
     const { sharedCookieHost } = await import("../server.ts");
     expect(sharedCookieHost("http://127.0.0.1:8080", "ws://127.0.0.1:8081")).toBe("127.0.0.1");
-    expect(sharedCookieHost("https://Hangar.example.com", "wss://islet.example.com:8443")).toBe("islet.example.com");
+    expect(sharedCookieHost("https://Islet.example.com", "wss://islet.example.com:8443")).toBe("islet.example.com");
     expect(sharedCookieHost("https://islet.example.com", "wss://gw.example.com")).toBeUndefined();
     const local = await Bun.file(new URL("../../../../examples/local/broker.yaml", import.meta.url)).text();
     const field = (name: string) => new RegExp(`^${name}:\\s*(\\S+)`, "m").exec(local)![1]!;
@@ -467,7 +467,7 @@ describe("the console's cookie and the gateway's host", () => {
   });
 
   it("is islet_session, host-only and not Secure, on a plain-http publicUrl", async () => {
-    const t = await testBroker({ config: { publicUrl: "http://127.0.0.1:8080", auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "password", label: "Hangar account" }] } } });
+    const t = await testBroker({ config: { publicUrl: "http://127.0.0.1:8080", auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "password", label: "Islet account" }] } } });
     closers.push(t.close);
     const invite = await t.as(TOKENS.root)<Invite>("POST", "/v1/auth/invites", { user: "carol" });
     const ok = await fetch(`${t.url}/v1/auth/invites:accept`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: new URL(invite.body.url).hash.slice(1), password: "correct horse battery" }) });

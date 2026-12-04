@@ -56,12 +56,12 @@ describe("stores", () => {
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     const port = (server.address() as AddressInfo).port;
-    const store = s3Store({ endpoint: `http://127.0.0.1:${port}`, region: "us-east-1", bucket: "snaps", prefix: "hangar/", forcePathStyle: true, credentials: () => AWS_EXAMPLE });
+    const store = s3Store({ endpoint: `http://127.0.0.1:${port}`, region: "us-east-1", bucket: "snaps", prefix: "islet/", forcePathStyle: true, credentials: () => AWS_EXAMPLE });
     await store.put("o/env-1/s.tar.gz", Buffer.from("archive"));
     expect(await store.get("o/env-1/s.tar.gz")).toEqual(Buffer.from("archive"));
     await store.delete("o/env-1/s.tar.gz");
     expect(await store.get("o/env-1/s.tar.gz")).toBeUndefined();
-    expect(seen.map((r) => `${r.method} ${r.url}`)).toEqual(["PUT /snaps/hangar/o/env-1/s.tar.gz", "GET /snaps/hangar/o/env-1/s.tar.gz", "DELETE /snaps/hangar/o/env-1/s.tar.gz", "GET /snaps/hangar/o/env-1/s.tar.gz"]);
+    expect(seen.map((r) => `${r.method} ${r.url}`)).toEqual(["PUT /snaps/islet/o/env-1/s.tar.gz", "GET /snaps/islet/o/env-1/s.tar.gz", "DELETE /snaps/islet/o/env-1/s.tar.gz", "GET /snaps/islet/o/env-1/s.tar.gz"]);
     expect(seen[0]!.auth).toMatch(/^AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE\/\d{8}\/us-east-1\/s3\/aws4_request, SignedHeaders=content-length;content-type;host;x-amz-content-sha256;x-amz-date, Signature=[0-9a-f]{64}$/);
 
     const hosted: string[] = [];

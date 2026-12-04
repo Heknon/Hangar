@@ -31,8 +31,8 @@ async function setup(extra: Record<string, unknown> = {}) {
   const cluster = nonRoot(inProcessClient(memoryProvider({ readyAfterMs: 0 })));
   const templates = new Map<string, Template>([
     ...testTemplates(),
-    ["web", { name: "web", spec: { image: "registry.internal/base:1", customizations: { hangar: { runtimes: ["t3-server"] } } } }],
-    ["bare", { name: "bare", spec: { image: "registry.internal/base:1", customizations: { hangar: { runtimes: [] } } } }],
+    ["web", { name: "web", spec: { image: "registry.internal/base:1", customizations: { islet: { runtimes: ["t3-server"] } } } }],
+    ["bare", { name: "bare", spec: { image: "registry.internal/base:1", customizations: { islet: { runtimes: [] } } } }],
   ]);
   const started = await startBroker(testConfig(tempDir(), { providers: { local: { cli: ["unused"] }, cluster: { cli: ["unused"] } }, ...extra }), {
     db: testDb(),
@@ -98,10 +98,10 @@ describe("runtimes made opt-in", () => {
     expect(check.providers).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ provider: "local", ok: true }),
-        expect.objectContaining({ provider: "cluster", ok: false, unsupported: [{ field: "customizations.hangar.runtimes", reason }] }),
+        expect.objectContaining({ provider: "cluster", ok: false, unsupported: [{ field: "customizations.islet.runtimes", reason }] }),
       ]),
     );
-    expect(await refusal(broker.create(alice, { template: "default", runtimes: ["sshd"], provider: "cluster" }))).toEqual({ code: "unsupported_field", message: reason, path: "customizations.hangar.runtimes" });
+    expect(await refusal(broker.create(alice, { template: "default", runtimes: ["sshd"], provider: "cluster" }))).toEqual({ code: "unsupported_field", message: reason, path: "customizations.islet.runtimes" });
     expect(names((await broker.create(alice, { template: "default", runtimes: ["control"], provider: "cluster" })).runtimes)).toEqual(["control"]);
   });
 

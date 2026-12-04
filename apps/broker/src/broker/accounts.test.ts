@@ -169,7 +169,7 @@ describe("static tokens", () => {
 
 describe("a directory's email addresses", () => {
   const ldap = (extra: Record<string, unknown> = {}) => ({
-    config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "ldap", id: "ldap", url: "ldap://directory.test", bindDN: "cn=hangar", bindPassword: "x", userSearchBase: "dc=test", ...extra }] } },
+    config: { auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [{ kind: "ldap", id: "ldap", url: "ldap://directory.test", bindDN: "cn=islet", bindPassword: "x", userSearchBase: "dc=test", ...extra }] } },
   });
   const verified = async (t: Awaited<ReturnType<typeof setup>>) => (await t.broker.store.db.query<{ email_verified: boolean }>("select email_verified from users where id = 'carol'")).rows[0]?.email_verified;
 

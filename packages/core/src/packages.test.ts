@@ -25,16 +25,16 @@ artifactory:
 const check = (spec: ResolvedSpec, p = policy) => checkPolicy(spec, p, { user: "alice", runtimes: [] });
 const resolved = (template: object, user?: object) =>
   resolveSpec({
-    defaults: { image: "img", customizations: { hangar: { instructions: "Use the shared build cache." } } },
-    template: { name: "t", spec: { customizations: { hangar: template } } },
-    ...(user ? { user: { customizations: { hangar: user } } } : {}),
+    defaults: { image: "img", customizations: { islet: { instructions: "Use the shared build cache." } } },
+    template: { name: "t", spec: { customizations: { islet: template } } },
+    ...(user ? { user: { customizations: { islet: user } } } : {}),
   }).spec;
 
 describe("package sources and environment instructions", () => {
   it("stamps the effective Artifactory config, with a template's override merged per ecosystem and release", () => {
     const spec = check(resolved({ packages: { pypi: { default: "pypi-team" }, apt: { default: { "debian-12": "debian-team" } } } }));
-    expect(spec.customizations.hangar.packages).toBeUndefined();
-    expect(spec.customizations.hangar.operator).toEqual({
+    expect(spec.customizations.islet.packages).toBeUndefined();
+    expect(spec.customizations.islet.operator).toEqual({
       artifactory: {
         url: "https://artifactory.corp/artifactory",
         ecosystems: {
@@ -55,23 +55,23 @@ describe("package sources and environment instructions", () => {
         return error instanceof IsletError ? `${error.code}:${error.path}` : String(error);
       }
     };
-    expect(deny(() => check(resolved({ packages: { npm: { default: "npm-remote-public" } } })))).toBe("policy_denied:customizations.hangar.packages.npm.default");
+    expect(deny(() => check(resolved({ packages: { npm: { default: "npm-remote-public" } } })))).toBe("policy_denied:customizations.islet.packages.npm.default");
     const bare = parsePolicyText("apiVersion: islet/1\nkind: Policy\nimages: { allow: ['**'] }\nnetworkProfiles: { open: {} }\n");
-    expect(deny(() => check(resolved({ packages: { pypi: { default: "pypi-team" } } }), bare))).toBe("policy_denied:customizations.hangar.packages");
-    expect(check(resolved({}), bare).customizations.hangar.operator).toBeUndefined();
+    expect(deny(() => check(resolved({ packages: { pypi: { default: "pypi-team" } } }), bare))).toBe("policy_denied:customizations.islet.packages");
+    expect(check(resolved({}), bare).customizations.islet.operator).toBeUndefined();
   });
 
   it("joins instructions: the operator's block first, then template and user layers under headings", () => {
     const spec = check(resolved({ instructions: "Run tests with `make test`." }, { instructions: "Answer in French." }));
-    const text = spec.customizations.hangar.instructions as string;
+    const text = spec.customizations.islet.instructions as string;
     expect(text.indexOf("## From your operator")).toBe(0);
     expect(text).toContain(DEFAULT_OPERATOR_INSTRUCTIONS.split("\n")[0]!);
     expect(text).toContain("## From the template\n\nUse the shared build cache.\n\nRun tests with `make test`.");
     expect(text.endsWith("## Your own instructions\n\nAnswer in French.")).toBe(true);
-    expect(() => checkUserLayer({ customizations: { hangar: { instructions: "x" } } })).not.toThrow();
+    expect(() => checkUserLayer({ customizations: { islet: { instructions: "x" } } })).not.toThrow();
 
     const own = parsePolicyText("apiVersion: islet/1\nkind: Policy\nimages: { allow: ['**'] }\nnetworkProfiles: { open: {} }\ninstructions: Never push to main.\n");
-    expect(check(resolved({}), own).customizations.hangar.instructions).toBe("## From your operator\n\nNever push to main.\n\n## From the template\n\nUse the shared build cache.");
+    expect(check(resolved({}), own).customizations.islet.instructions).toBe("## From your operator\n\nNever push to main.\n\n## From the template\n\nUse the shared build cache.");
   });
 
   it("a template that locks instructions keeps users from adding theirs", () => {
@@ -89,7 +89,7 @@ describe("package sources and environment instructions", () => {
     writeFileSync(join(dir, "policy.yaml"), "apiVersion: islet/1\nkind: Policy\nca: ca.pem\nartifactory:\n  url: https://a.corp/artifactory\n  ca: |\n    -----BEGIN CERTIFICATE-----\n    BBB\n    -----END CERTIFICATE-----\n");
     const loaded = loadPolicy(join(dir, "policy.yaml"));
     expect(loaded.ca).toContain("AAA");
-    const spec = check({ image: "x", customizations: { hangar: {} } } as ResolvedSpec, { ...loaded, images: { allow: ["**"] }, networkProfiles: { open: { egress: [] } } });
-    expect(spec.customizations.hangar.operator?.ca).toMatch(/AAA[\s\S]*BBB/);
+    const spec = check({ image: "x", customizations: { islet: {} } } as ResolvedSpec, { ...loaded, images: { allow: ["**"] }, networkProfiles: { open: { egress: [] } } });
+    expect(spec.customizations.islet.operator?.ca).toMatch(/AAA[\s\S]*BBB/);
   });
 });

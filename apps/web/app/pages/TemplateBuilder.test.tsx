@@ -11,7 +11,7 @@ const preview: SpecPreviewResponse = {
   ok: true,
   unsupported: [],
   instructions: {
-    text: "# Environment instructions (from Hangar)\n\n…",
+    text: "# Environment instructions (from Islet)\n\n…",
     operator: "Packages come only from Artifactory ({{artifactory.url}}).",
     placeholders: { "artifactory.url": "https://artifactory.corp/artifactory", "artifactory.pypi.default": "pypi-team" },
   },
@@ -22,7 +22,7 @@ const SOURCE = `{
   // our team's template
   "image": "registry.internal/python:3.12",
   "customizations": {
-    "hangar": {
+    "islet": {
       "instructions": "Run make test.",
       "packages": { "pypi": { "default": "pypi-team" } }
     }
@@ -84,20 +84,20 @@ describe("template builder: instructions and package sources", () => {
     const textarea = host.querySelector("textarea")!;
     expect(textarea.value).toBe("Run make test.");
     await act(async () => type(textarea, "Run make test.\nUse {{artifactory.pypi.default}}."));
-    expect(parseSource(source).value).toMatchObject({ customizations: { hangar: { instructions: "Run make test.\nUse {{artifactory.pypi.default}}." } } });
+    expect(parseSource(source).value).toMatchObject({ customizations: { islet: { instructions: "Run make test.\nUse {{artifactory.pypi.default}}." } } });
     expect(source).toContain("// our team's template");
 
     const pypi = [...host.querySelectorAll("input")].find((input) => input.value === "pypi-team")!;
     expect(pypi.placeholder).toBe("pypi-official");
     await act(async () => type(pypi, ""));
-    expect((parseSource(source).value as { customizations: { hangar: Record<string, unknown> } }).customizations.hangar.packages).toBeUndefined();
+    expect((parseSource(source).value as { customizations: { islet: Record<string, unknown> } }).customizations.islet.packages).toBeUndefined();
     const npm = [...host.querySelectorAll("input")].find((input) => input.placeholder === "npm-official")!;
     await act(async () => type(npm, "npm-team"));
-    expect(parseSource(source).value).toMatchObject({ customizations: { hangar: { packages: { npm: { default: "npm-team" } } } } });
+    expect(parseSource(source).value).toMatchObject({ customizations: { islet: { packages: { npm: { default: "npm-team" } } } } });
     expect(host.textContent).toContain("Operator defaults: debian-12: debian-bookworm.");
 
     await act(async () => type(textarea, ""));
-    expect((parseSource(source).value as { customizations: { hangar: Record<string, unknown> } }).customizations.hangar.instructions).toBeUndefined();
+    expect((parseSource(source).value as { customizations: { islet: Record<string, unknown> } }).customizations.islet.instructions).toBeUndefined();
     expect(source).toContain("// our team's template");
     await act(async () => root.unmount());
   });
@@ -119,7 +119,7 @@ describe("template builder: forges", () => {
   const SOURCE_WITH_FORGES = `{
   // forges
   "image": "registry.internal/python:3.12",
-  "customizations": { "hangar": { "forges": ["gitlab.corp.internal", "git.gone.example"] } }
+  "customizations": { "islet": { "forges": ["gitlab.corp.internal", "git.gone.example"] } }
 }
 `;
 
@@ -148,10 +148,10 @@ describe("template builder: forges", () => {
     const boxes = [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
     expect(boxes.map((b) => b.checked)).toEqual([true, false, true]);
     await act(async () => boxes[1]!.click());
-    expect(parseSource(source).value).toMatchObject({ customizations: { hangar: { forges: ["gitlab.corp.internal", "git.gone.example", "github.com"] } } });
+    expect(parseSource(source).value).toMatchObject({ customizations: { islet: { forges: ["gitlab.corp.internal", "git.gone.example", "github.com"] } } });
     await act(async () => boxes[0]!.click());
     await act(async () => [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].filter((b) => b.checked).forEach((b) => b.click()));
-    expect((parseSource(source).value as { customizations?: { hangar?: Record<string, unknown> } }).customizations?.hangar?.forges).toBeUndefined();
+    expect((parseSource(source).value as { customizations?: { islet?: Record<string, unknown> } }).customizations?.islet?.forges).toBeUndefined();
     expect(source).toContain("// forges");
     await act(async () => root.unmount());
   });

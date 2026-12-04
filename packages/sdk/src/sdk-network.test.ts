@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { DEFAULT_RETRIES, DEFAULT_TIMEOUT_MS, Hangar, IsletError } from "./index.ts";
+import { DEFAULT_RETRIES, DEFAULT_TIMEOUT_MS, Islet, IsletError } from "./index.ts";
 
 /** The SDK against servers that misbehave: one that never answers, one that is busy, a port nobody listens on. */
 
@@ -39,7 +39,7 @@ afterAll(() => {
   server.close();
 });
 
-const at = (prefix: string, options: Partial<ConstructorParameters<typeof Hangar>[0]> = {}) => new Hangar({ url: `${url}/${prefix}`, token: "t", ...options });
+const at = (prefix: string, options: Partial<ConstructorParameters<typeof Islet>[0]> = {}) => new Islet({ url: `${url}/${prefix}`, token: "t", ...options });
 
 describe("@islet/sdk on a bad network", () => {
   it("has the defaults the Python SDK and the Terraform client have", () => {
@@ -88,7 +88,7 @@ describe("@islet/sdk on a bad network", () => {
   it("answers a broker it cannot reach as IsletError unreachable, after trying again", async () => {
     let calls = 0;
     const counting: typeof fetch = Object.assign((...args: Parameters<typeof fetch>) => (calls++, fetch(...args)), fetch);
-    const error = await new Hangar({ url: "http://127.0.0.1:1", token: "t", fetch: counting }).me().catch((e: unknown) => e);
+    const error = await new Islet({ url: "http://127.0.0.1:1", token: "t", fetch: counting }).me().catch((e: unknown) => e);
     expect(error).toBeInstanceOf(IsletError);
     expect(error).toMatchObject({ status: 0, code: "unreachable", retryable: true });
     expect((error as Error).message).toContain("could not reach http://127.0.0.1:1/v1/me");

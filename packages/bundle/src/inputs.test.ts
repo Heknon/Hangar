@@ -13,7 +13,7 @@ describe("personalNames", () => {
       JSON.stringify({
         ...base,
         owner: "adalovelace",
-        spec: { image: "debian", remoteUser: "ada", workspaceFolder: "/workspaces/difference-engine", customizations: { hangar: { repo: { url: "/srv/git/adas-lab/difference-engine.git", ref: "adalovelace/thesis-draft" } } } },
+        spec: { image: "debian", remoteUser: "ada", workspaceFolder: "/workspaces/difference-engine", customizations: { islet: { repo: { url: "/srv/git/adas-lab/difference-engine.git", ref: "adalovelace/thesis-draft" } } } },
       }),
     );
     const names = personalNames(inputs);
@@ -25,7 +25,7 @@ describe("personalNames", () => {
   });
 
   it("names a user's template, but not an operator's shared one", () => {
-    const withTemplate = (template: string) => personalNames(parseInputs(JSON.stringify({ ...base, spec: { image: "debian", customizations: { hangar: { template } } } })));
+    const withTemplate = (template: string) => personalNames(parseInputs(JSON.stringify({ ...base, spec: { image: "debian", customizations: { islet: { template } } } })));
     expect(withTemplate("adalovelace/thesis-workspace")).toEqual(expect.arrayContaining(["adalovelace/thesis-workspace", "thesis-workspace"]));
     expect(withTemplate("default")).not.toContain("default");
   });
@@ -47,10 +47,10 @@ describe("parseInputs", () => {
         secrets: { "gitlab-token": "x" },
         git: { secret: "gitlab-token" },
         assertion: { issuer: "https://islet.internal", jwksUrl: "https://islet.internal/.well-known/jwks.json" },
-        hangar: { url: "https://islet.internal", token: "hgv_x" },
+        islet: { url: "https://islet.internal", token: "hgv_x" },
       }),
     );
-    expect(inputs.hangar).toEqual({ url: "https://islet.internal", token: "hgv_x" });
+    expect(inputs.islet).toEqual({ url: "https://islet.internal", token: "hgv_x" });
     expect(inputs.git).toEqual({ username: "oauth2", secret: "gitlab-token" });
     expect(inputs.assertion?.issuer).toBe("https://islet.internal");
   });
@@ -67,7 +67,7 @@ describe("parseInputs", () => {
   it("rejects an invalid spec with a path", () => {
     const error = (() => {
       try {
-        parseInputs(JSON.stringify({ ...base, spec: { customizations: { hangar: { bogus: 1 } } } }));
+        parseInputs(JSON.stringify({ ...base, spec: { customizations: { islet: { bogus: 1 } } } }));
       } catch (caught) {
         return caught;
       }
@@ -98,18 +98,18 @@ describe("hookCommands", () => {
 describe("userEnv", () => {
   const user = { name: "dev", uid: 1000, gid: 1000, home: "/home/dev", shell: "/bin/sh" };
 
-  it("layers containerEnv, remoteEnv and hangar.env, expanding secrets and removing nulls", () => {
+  it("layers containerEnv, remoteEnv and islet.env, expanding secrets and removing nulls", () => {
     const env = userEnv(
       { PATH: "/usr/bin", DROP: "x" },
       {
         containerEnv: { A: "container", B: "container" },
         remoteEnv: { B: "remote", DROP: null, KEY: "${secret:llm}" },
-        customizations: { hangar: { env: { A: "hangar" } } },
+        customizations: { islet: { env: { A: "islet" } } },
       },
       { llm: "s3cret" },
       user,
     );
-    expect(env).toMatchObject({ A: "hangar", B: "remote", KEY: "s3cret", HOME: "/home/dev", USER: "dev", PATH: "/usr/bin" });
+    expect(env).toMatchObject({ A: "islet", B: "remote", KEY: "s3cret", HOME: "/home/dev", USER: "dev", PATH: "/usr/bin" });
     expect(env.DROP).toBeUndefined();
   });
 

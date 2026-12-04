@@ -62,7 +62,7 @@ export function StoragePage() {
     if (
       !(await confirm(
         `Forget ${plural(n, "unreachable snapshot")} of ${item.name}?`,
-        <p>Hangar stops listing {n === 1 ? "it" : "them"} without reaching the store, so {n === 1 ? "its archive" : "their archives"} may remain in that bucket: delete {n === 1 ? "it" : "them"} there yourself if you need to. To delete them properly instead, fix the bucket's keys first.</p>,
+        <p>Islet stops listing {n === 1 ? "it" : "them"} without reaching the store, so {n === 1 ? "its archive" : "their archives"} may remain in that bucket: delete {n === 1 ? "it" : "them"} there yourself if you need to. To delete them properly instead, fix the bucket's keys first.</p>,
         "Forget",
       ))
     )
@@ -245,7 +245,7 @@ export function QuotaBar({ quota, who }: { quota: StorageQuota; who: string }) {
 
 // ---- Buckets ----
 
-const EMPTY_BUCKET = { name: "", endpoint: "", region: "us-east-1", bucket: "", prefix: "hangar/", forcePathStyle: true, accessKeyId: "", secretAccessKey: "", org: "" };
+const EMPTY_BUCKET = { name: "", endpoint: "", region: "us-east-1", bucket: "", prefix: "islet/", forcePathStyle: true, accessKeyId: "", secretAccessKey: "", org: "" };
 
 /** Buckets of your own, and your orgs' (which their admins add): snapshots go there instead of the hosted store. */
 function Buckets({ me, onChanged }: { me: string | undefined; onChanged: () => void }) {
@@ -257,7 +257,7 @@ function Buckets({ me, onChanged }: { me: string | undefined; onChanged: () => v
   const toast = useToast();
   const admin = (orgs.data ?? []).filter((o) => o.role !== "member");
   const remove = async (store: StoreView) => {
-    if (!(await confirm(`Remove bucket ${store.name}?`, <p>Hangar forgets the bucket and its keys. Nothing in the bucket is deleted.</p>, "Remove"))) return;
+    if (!(await confirm(`Remove bucket ${store.name}?`, <p>Islet forgets the bucket and its keys. Nothing in the bucket is deleted.</p>, "Remove"))) return;
     try {
       await api.stores.remove(store.name, store.owner.startsWith("org:") ? store.owner.slice(4) : undefined);
       stores.set((all = []) => all.filter((s) => s.ref !== store.ref));
@@ -350,7 +350,7 @@ function Buckets({ me, onChanged }: { me: string | undefined; onChanged: () => v
 }
 
 /**
- * A bucket's new keys (rotated at the bucket) or settings (PATCH /v1/stores): Hangar tests it with them before it
+ * A bucket's new keys (rotated at the bucket) or settings (PATCH /v1/stores): Islet tests it with them before it
  * saves anything. Keys left empty stay; the bucket and folder of one that holds snapshots cannot change.
  */
 function EditBucketDialog({ store, onClose, onSaved }: { store: StoreView; onClose: () => void; onSaved: (store: StoreView) => void }) {
@@ -387,7 +387,7 @@ function EditBucketDialog({ store, onClose, onSaved }: { store: StoreView; onClo
       open
       onClose={onClose}
       title={`Edit bucket ${store.name}`}
-      description="Hangar writes, reads and deletes a small test object with the new settings before it saves them; if that fails, nothing changes. Snapshots kept while the bucket could not be reached can be deleted again once it works."
+      description="Islet writes, reads and deletes a small test object with the new settings before it saves them; if that fails, nothing changes. Snapshots kept while the bucket could not be reached can be deleted again once it works."
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
@@ -474,7 +474,7 @@ function AddBucketDialog({ open, orgs, onClose, onAdded }: { open: boolean; orgs
       open={open}
       onClose={onClose}
       title="Add a bucket"
-      description="Hangar writes, reads and deletes a small test object before it saves the bucket. The keys are stored encrypted and never shown again."
+      description="Islet writes, reads and deletes a small test object before it saves the bucket. The keys are stored encrypted and never shown again."
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
@@ -489,7 +489,7 @@ function AddBucketDialog({ open, orgs, onClose, onAdded }: { open: boolean; orgs
     >
       <form onSubmit={(e) => run("save", e)} className="stack-sm">
         <div className="grid-2">
-          <Field label="Name" htmlFor={`${id}-name`} error={err("name")} hint="How Hangar calls it">
+          <Field label="Name" htmlFor={`${id}-name`} error={err("name")} hint="How Islet calls it">
             <TextInput id={`${id}-name`} className="mono" value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="team-archive" autoFocus spellCheck={false} />
           </Field>
           {orgs.length > 0 && (

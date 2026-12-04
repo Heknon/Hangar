@@ -97,7 +97,7 @@ describe("gateways people run", () => {
     const allowed = await setup(["127.0.0.1/32"]);
     const made = (await allowed.bob<GatewayCreated>("POST", "/v1/gateways", { url: `http://127.0.0.1:${port}/redirect` })).body;
     expect((await allowed.bob<GatewayView>("POST", `/v1/gateways/${made.id}:check`)).body.lastError).toBe(GATEWAY_CHECK_FAILED);
-    expect(seen).toEqual([`127.0.0.1:${port} /redirect/.hangar/check`]);
+    expect(seen).toEqual([`127.0.0.1:${port} /redirect/.islet/check`]);
   });
 
   it("are registered with a token shown once, kept to their owner, and used only after a signed round trip works", async () => {
@@ -105,7 +105,7 @@ describe("gateways people run", () => {
     // Registered at the address it will listen on: start it first on a port of its own choosing.
     const placeholder = (await t.alice<GatewayCreated>("POST", "/v1/gateways", { url: "http://127.0.0.1:9" })).body;
     expect(placeholder.token).toStartWith("hgw_");
-    expect(placeholder.command).toBe("ISLET_GATEWAY_TOKEN=<token> hangar gateway start --broker https://islet.test --listen 0.0.0.0:8081");
+    expect(placeholder.command).toBe("ISLET_GATEWAY_TOKEN=<token> islet gateway start --broker https://islet.test --listen 0.0.0.0:8081");
     const gateway = await registered(t, placeholder.token);
     const real = (await t.alice<GatewayCreated>("POST", "/v1/gateways", { url: gateway.url })).body;
 

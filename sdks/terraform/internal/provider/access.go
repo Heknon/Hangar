@@ -3,7 +3,6 @@ package provider
 import (
 	"context"
 
-	"github.com/hangar/terraform-provider-hangar/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -13,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/islet/terraform-provider-islet/internal/client"
 )
 
 var (
@@ -20,9 +20,9 @@ var (
 	keepString    = []planmodifier.String{stringplanmodifier.UseStateForUnknown()}
 )
 
-// ---- hangar_share ----------------------------------------------------------------------------------------
+// ---- islet_share ----------------------------------------------------------------------------------------
 
-// shareResource is hangar_share: someone's (or an org's) role in one of your environments.
+// shareResource is islet_share: someone's (or an org's) role in one of your environments.
 type shareResource struct{ configured }
 
 type shareModel struct {
@@ -230,9 +230,9 @@ func (r *orgResource) ImportState(ctx context.Context, req resource.ImportStateR
 	importID(ctx, req, resp)
 }
 
-// ---- hangar_org_member -----------------------------------------------------------------------------------
+// ---- islet_org_member -----------------------------------------------------------------------------------
 
-// orgMemberResource is hangar_org_member: someone's membership of an org, and their role in it.
+// orgMemberResource is islet_org_member: someone's membership of an org, and their role in it.
 type orgMemberResource struct{ configured }
 
 type orgMemberModel struct {
@@ -250,7 +250,7 @@ func (r *orgMemberResource) Metadata(_ context.Context, req resource.MetadataReq
 
 func (r *orgMemberResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Someone in an org, with their role. They must have signed in to Hangar once. Import it as <org>/<user>.",
+		Description: "Someone in an org, with their role. They must have signed in to Islet once. Import it as <org>/<user>.",
 		Attributes: map[string]schema.Attribute{
 			"id":   schema.StringAttribute{Computed: true, PlanModifiers: keepString},
 			"org":  schema.StringAttribute{Required: true, Description: "The org's slug.", PlanModifiers: replaceString},

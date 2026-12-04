@@ -213,7 +213,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
   const madeElsewhere = (labels: Record<string, string>, meta: Pick<EnvMeta, "envId" | "requestId">) => !!labels[LABEL.made] && labels[LABEL.made] !== madeFor(meta);
   /** An operator's shared template keeps its name where it is a valid label value; a user's (owner/name) is a keyed hash. */
   const templateLabel = (spec: Spec) => {
-    const ref = (spec.customizations?.hangar as { template?: unknown } | undefined)?.template;
+    const ref = (spec.customizations?.islet as { template?: unknown } | undefined)?.template;
     if (typeof ref !== "string" || !ref) return "none";
     return !ref.includes("/") && LABEL_VALUE.test(ref) ? ref : opaque(secret, "t", ref);
   };
@@ -428,10 +428,10 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       { runner: ssh.runner(target(meta, server)), name, logger, quietOutput: true },
     );
   const containerSpec = (spec: Spec): Spec => {
-    const hangar = spec.customizations?.hangar as Record<string, unknown> | undefined;
-    if (!hangar || !("capacity" in hangar)) return spec;
-    const { capacity: _capacity, ...rest } = hangar;
-    return { ...spec, customizations: { ...spec.customizations, hangar: rest as never } };
+    const islet = spec.customizations?.islet as Record<string, unknown> | undefined;
+    if (!islet || !("capacity" in islet)) return spec;
+    const { capacity: _capacity, ...rest } = islet;
+    return { ...spec, customizations: { ...spec.customizations, islet: rest as never } };
   };
 
   // ---- placement ----
@@ -494,7 +494,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
     return sheet;
   };
   /**
-   * Where and on what an environment runs: for each allowed location, the cheapest of Hangar's sizes that fits and
+   * Where and on what an environment runs: for each allowed location, the cheapest of Islet's sizes that fits and
    * that Hetzner can make there now; cheapest first, the configured order breaking ties. Empty, with why, when
    * none fits anywhere: the probe says the same before a create.
    */
@@ -520,8 +520,8 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
 
   // ---- the project's shared resources: firewall, Network, NAT server ----
   const firewallRules = (): FirewallRule[] => [
-    { direction: "in", protocol: "tcp", port: String(config.sshPort), source_ips: config.allowFrom, description: "hangar ssh" },
-    { direction: "in", protocol: "tcp", port: "32768-60999", source_ips: config.allowFrom, description: "hangar published ports" },
+    { direction: "in", protocol: "tcp", port: String(config.sshPort), source_ips: config.allowFrom, description: "islet ssh" },
+    { direction: "in", protocol: "tcp", port: "32768-60999", source_ips: config.allowFrom, description: "islet published ports" },
   ];
   /** The provider's firewall: only the broker's and the gateway's addresses reach SSH and the published ports. */
   const ensureFirewall = async (suffix = "", rules = firewallRules()): Promise<number> => {
@@ -922,7 +922,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       secrets: request.secrets ?? {},
       ...(request.assertion ? { assertion: request.assertion } : {}),
       ...(request.git ? { git: request.git } : {}),
-      ...(request.hangar ? { hangar: request.hangar } : {}),
+      ...(request.islet ? { islet: request.islet } : {}),
       ...(request.telemetry ? { telemetry: request.telemetry } : {}),
       ...(Object.keys(context).length ? { context } : {}),
     } as ParsedRequest<"create">);
@@ -932,7 +932,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
     delete meta.pause;
   };
 
-  const declared = (spec: Spec) => spec.customizations?.hangar?.secrets ?? [];
+  const declared = (spec: Spec) => spec.customizations?.islet?.secrets ?? [];
 
   const statusOf = async (envId: string, defs?: Def[]): Promise<Status> => {
     const entry = pending.get(envId);
@@ -1098,8 +1098,8 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       refuseUnmet(spec, offeredCaps);
       const missing = declared(spec).filter((s) => !Object.hasOwn(request.secrets, s));
       if (missing.length) throw new IsletError("invalid_spec", `secrets declared by the spec were not provided: ${missing.join(", ")}`, { path: "secrets" });
-      const hangar = (spec.customizations?.hangar ?? {}) as { arch?: "amd64" | "arm64"; region?: string };
-      const arch = hangar.arch ?? "amd64";
+      const islet = (spec.customizations?.islet ?? {}) as { arch?: "amd64" | "arm64"; region?: string };
+      const arch = islet.arch ?? "amd64";
       const placement = placementFor(spec, offeredCaps);
       // A Volume kept by a delete with keepDisk comes back with its envId (a move back, an archive restored).
       const keptDef = defs.filter((d) => d.dead === "kept" && d.meta.volumeId).sort((a, b) => b.key.created.localeCompare(a.key.created))[0];
@@ -1109,7 +1109,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
         throw new IsletError("conflict", `environment ${envId} has a kept disk that is not this owner's`);
       }
       const kept =keptVolume && keptVolume.server === null && !defs.some((d) => !d.dead && d.meta.volumeId === keptVolume.id) ? keptVolume : undefined;
-      const allowed = kept ? [kept.location.name] : locationsFor(hangar.region, locations);
+      const allowed = kept ? [kept.location.name] : locationsFor(islet.region, locations);
       const { picks, missing: unavailable } = await choices(spec, arch, allowed);
       if (!picks.length) throw fault("insufficient_resources", `no location can make this server now: ${unavailable.join("; ") || "none is allowed"}`, { retryable: true });
       const createdAt = iso();
@@ -1327,7 +1327,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
         const foreign = servers.filter((s) => s.labels[LABEL.managed] !== "true").length + volumes.filter((v) => v.labels[LABEL.managed] !== "true").length;
         results["project.usage"] = {
           available: true,
-          reason: `the project holds ${servers.length} servers, ${volumes.length} Volumes and ${ips.length} primary IPs${foreign ? `, ${foreign} of them not Hangar's: the token reaches them all, so use a project of Hangar's own` : ""}. Hetzner's API does not say the project's limits; a create past them is refused (quota exceeded)`,
+          reason: `the project holds ${servers.length} servers, ${volumes.length} Volumes and ${ips.length} primary IPs${foreign ? `, ${foreign} of them not Islet's: the token reaches them all, so use a project of Islet's own` : ""}. Hetzner's API does not say the project's limits; a create past them is refused (quota exceeded)`,
           servers: servers.length,
           volumes: volumes.length,
           primaryIps: ips.length,
@@ -1344,10 +1344,10 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
     },
 
     estimate: async ({ spec, sources }) => {
-      const hangar = spec.customizations?.hangar as Record<string, unknown> | undefined;
-      const location = locationsFor(typeof hangar?.region === "string" ? hangar.region : undefined, locations)[0] ?? locations[0]!;
-      const { region: _region, ...rest } = hangar ?? {};
-      const priced = hangar ? { ...spec, customizations: { ...spec.customizations, hangar: rest as never } } : spec;
+      const islet = spec.customizations?.islet as Record<string, unknown> | undefined;
+      const location = locationsFor(typeof islet?.region === "string" ? islet.region : undefined, locations)[0] ?? locations[0]!;
+      const { region: _region, ...rest } = islet ?? {};
+      const priced = islet ? { ...spec, customizations: { ...spec.customizations, islet: rest as never } } : spec;
       return cloudEstimate({ cloud: "hetzner", spec: priced, region: location, sources, live, levels: HETZNER_PAUSE, defaults: defaults(), now, address: config.address === "ipv4" });
     },
   });

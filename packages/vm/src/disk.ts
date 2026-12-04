@@ -32,17 +32,17 @@ def attach(volume, env):
     if run("mountpoint", "-q", mount).returncode != 0:
         dev = device(volume)
         if run("blkid", dev).returncode != 0:
-            made = run("mkfs.ext4", "-q", "-L", "hangar", dev)
+            made = run("mkfs.ext4", "-q", "-L", "islet", dev)
             if made.returncode != 0:
                 raise SystemExit("formatting the volume failed")
         mounted = run("mount", "-o", "noatime", dev, mount)
         if mounted.returncode != 0:
             raise SystemExit("mounting the volume failed")
-    for sub in ("workspace", "home", ".hangar"):
+    for sub in ("workspace", "home", ".islet"):
         path = os.path.join(mount, sub)
         if not os.path.isdir(path):
             os.makedirs(path)
-            run("chown", "hangar:hangar", path)
+            run("chown", "islet:islet", path)
 
 def fake_attach(volume, env):
     # Tests only (a fake cloud): the volume is a directory, linked where a real one is mounted.
@@ -54,7 +54,7 @@ def fake_attach(volume, env):
         os.unlink(mount)  # a restore gave the environment another volume
     if not os.path.islink(mount):
         os.symlink(source, mount)
-    for sub in ("workspace", "home", ".hangar"):
+    for sub in ("workspace", "home", ".islet"):
         os.makedirs(os.path.join(mount, sub), exist_ok=True)
 
 def main(args):
@@ -64,12 +64,12 @@ def main(args):
         print(ENVS)
     elif len(args) == 2 and args[0] == "write-env" and ID.match(args[1]):
         definition = json.loads(sys.stdin.read())
-        path = os.path.join(ENVS, args[1], ".hangar", "env.json")
+        path = os.path.join(ENVS, args[1], ".islet", "env.json")
         with open(path + ".tmp", "w") as f:
             json.dump(definition, f)
         os.replace(path + ".tmp", path)
     elif len(args) == 2 and args[0] == "read-env" and ID.match(args[1]):
-        with open(os.path.join(ENVS, args[1], ".hangar", "env.json")) as f:
+        with open(os.path.join(ENVS, args[1], ".islet", "env.json")) as f:
             sys.stdout.write(f.read())
     else:
         raise SystemExit("usage: islet-disk attach <volume> <envId> | write-env <envId> | read-env <envId>")

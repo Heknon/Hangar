@@ -26,7 +26,7 @@ async function setup() {
   for (const as of [alice, bob, carol, dave]) await as("GET", "/v1/me");
   /** Uploads a snapshot with the credential of the environment created last. */
   const snapshot = async () => {
-    const token = (provider.calls.filter((c) => c.verb === "create").at(-1)!.request as VerbRequest<"create">).hangar!.token;
+    const token = (provider.calls.filter((c) => c.verb === "create").at(-1)!.request as VerbRequest<"create">).islet!.token;
     const response = await fetch(`${broker.url}/v1/environment/snapshot?reason=manual`, { method: "PUT", headers: { authorization: `Bearer ${token}`, "content-type": "application/gzip" }, body: new Uint8Array(Buffer.from("disk")) });
     expect(response.status).toBe(201);
     return ((await response.json()) as { id: string }).id;

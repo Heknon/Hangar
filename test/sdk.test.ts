@@ -14,7 +14,7 @@ import { dockerProvider } from "../providers/docker/src/index.ts";
 import { GatewayFileConfig } from "../apps/broker/src/config.ts";
 import { startBroker, startGateway, type RunningBroker, type RunningGateway } from "../apps/broker/src/server.ts";
 import { GATEWAY_SECRET, tempDir, testConfig, testDb, TOKENS } from "../apps/broker/src/testkit.ts";
-import { Hangar, verifyWebhook, type WebhookEvent } from "../packages/sdk/src/index.ts";
+import { Islet, verifyWebhook, type WebhookEvent } from "../packages/sdk/src/index.ts";
 
 /**
  * Both SDKs end to end on the docker provider, with the real bundle: an environment made, waited for, a command run
@@ -44,7 +44,7 @@ beforeAll(async () => {
     req.on("end", () => (received.push({ path: req.url ?? "", signature: String(req.headers["x-islet-signature"]), body }), res.writeHead(200).end()));
   });
   await new Promise<void>((done) => receiver.listen(0, "127.0.0.1", done));
-  hookUrl = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/hangar`;
+  hookUrl = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/islet`;
   const freePort = () =>
     new Promise<number>((done) => {
       const probe = createServer().listen(0, "127.0.0.1", () => {
@@ -97,38 +97,38 @@ async function until<T>(what: string, check: () => T | undefined, ms = 60_000): 
 
 describe.skipIf(!dockerOk)("the SDKs on docker", () => {
   it("TypeScript: creates, runs, previews, snapshots, pauses, resumes and deletes, hearing each by webhook", async () => {
-    const hangar = new Hangar({ url: broker.url, token: TOKENS.alice });
-    const hook = await hangar.webhooks.create({ url: `${hookUrl}/ts`, events: ["env.ready", "env.paused", "env.resumed", "env.snapshot", "env.deleted"] });
-    const events = () => received.filter((each) => each.path === "/hangar/ts" && each.body.includes('"sdk-ts"')).map((each) => verifyWebhook({ secret: hook.secret, signature: each.signature, body: each.body }));
+    const islet = new Islet({ url: broker.url, token: TOKENS.alice });
+    const hook = await islet.webhooks.create({ url: `${hookUrl}/ts`, events: ["env.ready", "env.paused", "env.resumed", "env.snapshot", "env.deleted"] });
+    const events = () => received.filter((each) => each.path === "/islet/ts" && each.body.includes('"sdk-ts"')).map((each) => verifyWebhook({ secret: hook.secret, signature: each.signature, body: each.body }));
     const seen = (type: string) => until(type, () => events().find((event: WebhookEvent) => event.type === type));
 
-    const env = await hangar.environments.create({ name: "sdk-ts", template: "default", runtimes: ["echo"] });
-    expect((await hangar.environments.waitFor(env.envId, "ready", { timeoutMs: 300_000 })).state).toBe("ready");
+    const env = await islet.environments.create({ name: "sdk-ts", template: "default", runtimes: ["echo"] });
+    expect((await islet.environments.waitFor(env.envId, "ready", { timeoutMs: 300_000 })).state).toBe("ready");
     expect((await seen("env.ready")).data).toMatchObject({ environment: { envId: env.envId, name: "sdk-ts", provider: "local" } });
 
-    const run = await hangar.environments.run(env.envId, ["sh", "-c", "echo hello from $(uname -s); echo oops >&2; exit 3"]);
+    const run = await islet.environments.run(env.envId, ["sh", "-c", "echo hello from $(uname -s); echo oops >&2; exit 3"]);
     expect(run).toMatchObject({ exitCode: 3, stdout: "hello from Linux\n", stderr: "oops\n" });
 
-    const port = await hangar.environments.preview(env.envId, 8080);
+    const port = await islet.environments.preview(env.envId, 8080);
     expect(port).toMatchObject({ port: 8080, visibility: "private", source: "user" });
-    expect((await hangar.environments.ports(env.envId)).map((each) => each.port)).toContain(8080);
+    expect((await islet.environments.ports(env.envId)).map((each) => each.port)).toContain(8080);
 
-    const snapshot = await hangar.environments.snapshot(env.envId, { name: "before-pause" });
+    const snapshot = await islet.environments.snapshot(env.envId, { name: "before-pause" });
     expect(snapshot.name).toBe("before-pause");
-    expect((await hangar.environments.snapshots(env.envId)).map((each) => each.name)).toContain("before-pause");
+    expect((await islet.environments.snapshots(env.envId)).map((each) => each.name)).toContain("before-pause");
     await seen("env.snapshot");
 
-    await hangar.environments.pause(env.envId);
-    await hangar.environments.waitFor(env.envId, "paused", { timeoutMs: 120_000 });
+    await islet.environments.pause(env.envId);
+    await islet.environments.waitFor(env.envId, "paused", { timeoutMs: 120_000 });
     await seen("env.paused");
-    await hangar.environments.resume(env.envId);
-    await hangar.environments.waitFor(env.envId, "ready", { timeoutMs: 300_000 });
+    await islet.environments.resume(env.envId);
+    await islet.environments.waitFor(env.envId, "ready", { timeoutMs: 300_000 });
     await seen("env.resumed");
-    expect((await hangar.environments.run(env.envId, ["true"])).exitCode).toBe(0);
+    expect((await islet.environments.run(env.envId, ["true"])).exitCode).toBe(0);
 
-    await hangar.environments.delete(env.envId);
+    await islet.environments.delete(env.envId);
     expect((await seen("env.deleted")).data).toMatchObject({ reason: "user" });
-    expect((await hangar.webhooks.deliveries(hook.id)).every((each) => each.state === "delivered")).toBe(true);
+    expect((await islet.webhooks.deliveries(hook.id)).every((each) => each.state === "delivered")).toBe(true);
   }, 900_000);
 
   it.skipIf(!python)("Python: the same, from its own process", async () => {
@@ -141,7 +141,7 @@ describe.skipIf(!dockerOk)("the SDKs on docker", () => {
     const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     expect(code, `${out}\n${err}`).toBe(0);
     const secret = /^secret (\S+)$/m.exec(out)![1]!;
-    const events = received.filter((each) => each.path === "/hangar/py").map((each) => verifyWebhook({ secret, signature: each.signature, body: each.body }).type);
+    const events = received.filter((each) => each.path === "/islet/py").map((each) => verifyWebhook({ secret, signature: each.signature, body: each.body }).type);
     for (const type of ["env.ready", "env.paused", "env.resumed", "env.deleted"] as const) expect(events).toContain(type);
     expect(out).toContain("run 3 'hello from Linux\\n' 'oops\\n'");
   }, 900_000);

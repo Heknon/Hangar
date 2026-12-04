@@ -454,7 +454,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
       const secret = randomBytes(20).toString("hex");
       secrets.set(key, secret);
       const expires = new Date(Date.now() + 3600_000).toISOString();
-      return `<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>${key}</AccessKeyId><SecretAccessKey>${secret}</SecretAccessKey><SessionToken>fake-session-${key}</SessionToken><Expiration>${expires}</Expiration></Credentials><AssumedRoleUser><Arn>${roleArn.replace(":role/", ":assumed-role/")}/hangar</Arn></AssumedRoleUser></AssumeRoleResult></AssumeRoleResponse>`;
+      return `<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>${key}</AccessKeyId><SecretAccessKey>${secret}</SecretAccessKey><SessionToken>fake-session-${key}</SessionToken><Expiration>${expires}</Expiration></Credentials><AssumedRoleUser><Arn>${roleArn.replace(":role/", ":assumed-role/")}/islet</Arn></AssumedRoleUser></AssumeRoleResult></AssumeRoleResponse>`;
     }
     if (action === "GetCallerIdentity") return `<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:iam::${account}:user/islet-broker</Arn><Account>${account}</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`;
     throw new AwsFault("InvalidAction");
@@ -522,7 +522,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
       }
       case "PutParameter": {
         const name = body.Name as string;
-        if (!name.startsWith("/hangar/")) throw new AwsFault("AccessDeniedException");
+        if (!name.startsWith("/islet/")) throw new AwsFault("AccessDeniedException");
         if (parameters.has(name) && !body.Overwrite) throw new AwsFault("ParameterAlreadyExists");
         if (String(body.Value).length > 4096) throw new AwsFault("ParameterMaxVersionLimitExceeded");
         parameters.set(name, body.Value as string);

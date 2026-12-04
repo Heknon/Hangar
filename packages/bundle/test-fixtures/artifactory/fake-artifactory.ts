@@ -1,4 +1,4 @@
-// An Artifactory-shaped server for hangar package's tests: repository list, PyPI simple indexes with real
+// An Artifactory-shaped server for islet package's tests: repository list, PyPI simple indexes with real
 // wheels, npm metadata, docker tags, maven-metadata.xml, GOPROXY, AQL, Debian repositories with real
 // (tiny) .debs, rpm metadata paths, token checks, and the broker's credentials endpoint. Node builtins only, so the Docker test runs it as a sidecar with the bundle's node.
 import { createHash } from "node:crypto";
@@ -166,7 +166,7 @@ function ar(members: Record<string, Buffer<ArrayBufferLike>>): Buffer<ArrayBuffe
   return Buffer.concat(parts);
 }
 
-const debControl = (name: string, version: string) => `Package: ${name}\nVersion: ${version}\nArchitecture: all\nMaintainer: Hangar tests <tests@hangar.invalid>\nDescription: a stand-in ${name} for Hangar's tests\n`;
+const debControl = (name: string, version: string) => `Package: ${name}\nVersion: ${version}\nArchitecture: all\nMaintainer: Islet tests <tests@islet.invalid>\nDescription: a stand-in ${name} for Islet's tests\n`;
 
 /** A .deb with uncompressed members (dpkg reads them), so its bytes don't depend on node's zlib. */
 export function deb(name: string, version: string): { file: string; path: string; data: Buffer } {

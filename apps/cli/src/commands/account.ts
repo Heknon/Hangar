@@ -18,9 +18,9 @@ export function hello(client: BrokerClient, runtimes: string[] = []) {
   return client.json(HelloResponse, "POST", "/v1/hello", { body: { client: CLIENT, protocols: [PROTOCOL], runtimes } });
 }
 
-const loginUsage = `usage: hangar login [<url>] [options]
+const loginUsage = `usage: islet login [<url>] [options]
 
-Sign in. With a URL, Hangar adds that instance and makes it the current one;
+Sign in. With a URL, Islet adds that instance and makes it the current one;
 without one, it signs in to the current instance again.
 
 An instance that signs in through your company's identity provider prints a
@@ -30,7 +30,7 @@ code to enter in your browser. Others take a token or a password:
   --username <user>  sign in with a password, asked for on the terminal
   --password-stdin   read the password from stdin
   --provider <id>    which sign-in provider checks the password (an LDAP
-                     directory or Hangar's own accounts; default: the first)
+                     directory or Islet's own accounts; default: the first)
   --name <name>      what to call the instance here (default: its host)
   --json             print the instance and user as JSON
 `;
@@ -107,14 +107,14 @@ async function login(argv: string[], ctx: Ctx): Promise<number> {
     config.current = name;
   });
   const user = greeting.user.name ? `${greeting.user.name} (${greeting.user.id})` : greeting.user.id;
-  ctx.out(values.json ? json({ instance: name, url: apiRoot, user: greeting.user }) : `signed in to ${wellKnown.instanceName} as ${user}; this CLI calls it ${name}\n${next("hangar new <name>")}`);
+  ctx.out(values.json ? json({ instance: name, url: apiRoot, user: greeting.user }) : `signed in to ${wellKnown.instanceName} as ${user}; this CLI calls it ${name}\n${next("islet new <name>")}`);
   return 0;
 }
 
-const logoutUsage = `usage: hangar logout [<instance>]
+const logoutUsage = `usage: islet logout [<instance>]
 
 Forget your sign-in to an instance (default: the current one). The instance
-stays known: hangar login signs in again, hangar instance remove forgets it.
+stays known: islet login signs in again, islet instance remove forgets it.
 `;
 
 async function logout(argv: string[], ctx: Ctx): Promise<number> {
@@ -128,11 +128,11 @@ async function logout(argv: string[], ctx: Ctx): Promise<number> {
     config.instances[name] = { url: entry.url };
     return { name, entry };
   });
-  ctx.out(values.json ? json({ instance: name, url: entry.url, signedIn: false }) : `signed out of ${name}\n${next(`hangar login, to sign in to ${name} again`)}`);
+  ctx.out(values.json ? json({ instance: name, url: entry.url, signedIn: false }) : `signed out of ${name}\n${next(`islet login, to sign in to ${name} again`)}`);
   return 0;
 }
 
-const whoamiUsage = `usage: hangar whoami [--json]
+const whoamiUsage = `usage: islet whoami [--json]
 
 Who you are on the current instance, and how many environments you may run.
 `;
@@ -159,9 +159,9 @@ async function whoami(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-const instanceListUsage = `usage: hangar instance list [--json]
+const instanceListUsage = `usage: islet instance list [--json]
 
-The Hangar instances this CLI knows, and which one commands use.
+The Islet instances this CLI knows, and which one commands use.
 `;
 
 async function instanceList(argv: string[], ctx: Ctx): Promise<number> {
@@ -174,14 +174,14 @@ async function instanceList(argv: string[], ctx: Ctx): Promise<number> {
     return 0;
   }
   if (!names.length) {
-    ctx.err(`this CLI knows no instance yet\n${next("hangar login <url>")}`);
+    ctx.err(`this CLI knows no instance yet\n${next("islet login <url>")}`);
     return 0;
   }
   ctx.out(table(["", "name", "url", "signed in"], names.map((name) => [name === config.current ? "*" : "", name, config.instances[name]!.url, config.instances[name]!.token ? "yes" : "no"])));
   return 0;
 }
 
-const instanceUseUsage = `usage: hangar instance use <name>
+const instanceUseUsage = `usage: islet instance use <name>
 
 Make <name> the instance commands use. --instance <name> picks one for a
 single command.
@@ -192,15 +192,15 @@ async function instanceUse(argv: string[], ctx: Ctx): Promise<number> {
   const [name] = positionals(rest, ["name"], instanceUseUsage);
   const path = configPath(ctx.env);
   const entry = updateConfig(path, (config) => {
-    if (!config.instances[name!]) throw new IsletError("not_found", `this CLI knows no instance named ${name}; hangar instance list shows the ones it knows`);
+    if (!config.instances[name!]) throw new IsletError("not_found", `this CLI knows no instance named ${name}; islet instance list shows the ones it knows`);
     config.current = name;
     return config.instances[name!]!;
   });
-  ctx.out(values.json ? json({ name, url: entry.url, current: true, signedIn: !!entry.token }) : `now using ${name} (${entry.url})\n${next("hangar list")}`);
+  ctx.out(values.json ? json({ name, url: entry.url, current: true, signedIn: !!entry.token }) : `now using ${name} (${entry.url})\n${next("islet list")}`);
   return 0;
 }
 
-const instanceRemoveUsage = `usage: hangar instance remove <name> [-y]
+const instanceRemoveUsage = `usage: islet instance remove <name> [-y]
 
 Forget an instance and your sign-in to it. Nothing on the instance changes.
 
@@ -214,7 +214,7 @@ async function instanceRemove(argv: string[], ctx: Ctx): Promise<number> {
   const config = loadConfig(path);
   if (!config.instances[name!]) throw new IsletError("not_found", `this CLI knows no instance named ${name}`);
   if (!values.yes && interactive(ctx)) ctx.err(`This forgets ${name} (${config.instances[name!]!.url}) and your sign-in to it.\n`);
-  await confirmByName(ctx, name!, values.yes, instanceRemoveUsage, `hangar instance remove ${name}`);
+  await confirmByName(ctx, name!, values.yes, instanceRemoveUsage, `islet instance remove ${name}`);
   const current = updateConfig(path, (fresh) => {
     delete fresh.instances[name!];
     if (fresh.current === name) {
@@ -224,13 +224,13 @@ async function instanceRemove(argv: string[], ctx: Ctx): Promise<number> {
     }
     return fresh.current;
   });
-  ctx.out(values.json ? json({ name, removed: true, current: current ?? null }) : `forgot ${name}\n${next(current ? `hangar instance list (now using ${current})` : "hangar login <url>")}`);
+  ctx.out(values.json ? json({ name, removed: true, current: current ?? null }) : `forgot ${name}\n${next(current ? `islet instance list (now using ${current})` : "islet login <url>")}`);
   return 0;
 }
 
 const Tokens = z.union([z.array(ApiToken.loose()), z.object({ items: z.array(ApiToken.loose()) }).transform((v) => v.items)]);
 
-const tokenCreateUsage = `usage: hangar token create [<name>] [--scope <s,...>] [options] [--json]
+const tokenCreateUsage = `usage: islet token create [<name>] [--scope <s,...>] [options] [--json]
 
 Create an API token for scripts and CI. It is printed once; store it then.
 
@@ -245,7 +245,7 @@ Create an API token for scripts and CI. It is printed once; store it then.
   --json               print the token and its details as JSON
 
 A token for CI jobs that create, run in and delete ci-* environments:
-  hangar token create ci --scope envs:create,envs:run,envs:delete --names 'ci-*'
+  islet token create ci --scope envs:create,envs:run,envs:delete --names 'ci-*'
 `;
 
 async function tokenCreate(argv: string[], ctx: Ctx): Promise<number> {
@@ -266,11 +266,11 @@ async function tokenCreate(argv: string[], ctx: Ctx): Promise<number> {
   const body = { name, ...(days ? { expiresInDays: Number(days) } : {}), ...(scopes.length ? { scopes } : {}), ...(Object.keys(limits).length ? { limits } : {}) };
   const created = await clientFor(ctx).json(ApiToken.extend({ token: z.string() }).loose(), "POST", "/v1/me/tokens", { body });
   if (values.json) ctx.out(json(created));
-  else ctx.out(`${created.token}\n`), ctx.err(`token ${created.id} created${created.expiresAt ? `, works until ${created.expiresAt}` : ""}; it is not shown again\n${next("ISLET_URL=<url> ISLET_TOKEN=<token> hangar list, in your script")}`);
+  else ctx.out(`${created.token}\n`), ctx.err(`token ${created.id} created${created.expiresAt ? `, works until ${created.expiresAt}` : ""}; it is not shown again\n${next("ISLET_URL=<url> ISLET_TOKEN=<token> islet list, in your script")}`);
   return 0;
 }
 
-const tokenListUsage = `usage: hangar token list [--json]
+const tokenListUsage = `usage: islet token list [--json]
 
 Your API tokens. Their values are never shown again.
 `;
@@ -280,7 +280,7 @@ async function tokenList(argv: string[], ctx: Ctx): Promise<number> {
   positionals(rest, [], tokenListUsage);
   const items = await clientFor(ctx).json(Tokens, "GET", "/v1/me/tokens");
   if (values.json) ctx.out(json({ items }));
-  else if (!items.length) ctx.err(`no API tokens\n${next("hangar token create <name>")}`);
+  else if (!items.length) ctx.err(`no API tokens\n${next("islet token create <name>")}`);
   else {
     const limited = (t: (typeof items)[number]) => [t.limits?.template && `template ${t.limits.template}`, t.limits?.provider && `provider ${t.limits.provider}`, t.limits?.name && `names ${t.limits.name}`].filter(Boolean).join(", ") || "-";
     ctx.out(table(["id", "name", "scopes", "limits", "last used", "expires"], items.map((t) => [t.id, t.name, (t.scopes ?? ["admin"]).join(","), limited(t), t.lastUsedAt?.slice(0, 10) ?? "never", t.expiresAt?.slice(0, 10) ?? "never"])));
@@ -288,7 +288,7 @@ async function tokenList(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-const tokenRevokeUsage = `usage: hangar token revoke <id> [-y] [--json]
+const tokenRevokeUsage = `usage: islet token revoke <id> [-y] [--json]
 
 Revoke an API token: it stops working at once, for every script using it.
 
@@ -299,9 +299,9 @@ async function tokenRevoke(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, tokenRevokeUsage);
   const [id] = positionals(rest, ["id"], tokenRevokeUsage);
   if (!values.yes && interactive(ctx)) ctx.err(`This revokes the API token ${id}: every script that uses it stops working.\n`);
-  await confirmByName(ctx, id!, values.yes, tokenRevokeUsage, `hangar token revoke ${id}`);
+  await confirmByName(ctx, id!, values.yes, tokenRevokeUsage, `islet token revoke ${id}`);
   await clientFor(ctx).json(z.unknown(), "DELETE", `/v1/me/tokens/${encodeURIComponent(id!)}`);
-  ctx.out(values.json ? json({ id, revoked: true }) : `token ${id} revoked\n${next("hangar token list")}`);
+  ctx.out(values.json ? json({ id, revoked: true }) : `token ${id} revoked\n${next("islet token list")}`);
   return 0;
 }
 
@@ -309,7 +309,7 @@ const Credential = z.looseObject({ name: z.string(), updatedAt: z.string().optio
 const Credentials = z.union([z.array(Credential), z.object({ items: z.array(Credential) }).transform((v) => v.items)]);
 const credentialPath = (name: string) => `/v1/me/credentials/${encodeURIComponent(name)}`;
 
-const credentialListUsage = `usage: hangar credential list [--json]
+const credentialListUsage = `usage: islet credential list [--json]
 
 Your credentials: secrets your environments get when policy names them
 (from: user:<name>). Their values are never shown.
@@ -320,12 +320,12 @@ async function credentialList(argv: string[], ctx: Ctx): Promise<number> {
   positionals(rest, [], credentialListUsage);
   const items = await clientFor(ctx).json(Credentials, "GET", "/v1/me/credentials");
   if (values.json) ctx.out(json({ items }));
-  else if (!items.length) ctx.err(`no credentials\n${next("hangar credential set <name>")}`);
+  else if (!items.length) ctx.err(`no credentials\n${next("islet credential set <name>")}`);
   else ctx.out(table(["name", "updated"], items.map((c) => [c.name, c.updatedAt ?? "-"])));
   return 0;
 }
 
-const credentialSetUsage = `usage: hangar credential set <name> [--value-stdin]
+const credentialSetUsage = `usage: islet credential set <name> [--value-stdin]
 
 Save a credential. The value is asked for on the terminal, or read from stdin.
 
@@ -342,7 +342,7 @@ async function credentialSet(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-const credentialDeleteUsage = `usage: hangar credential delete <name> [-y] [--json]
+const credentialDeleteUsage = `usage: islet credential delete <name> [-y] [--json]
 
 Delete a credential. Running environments keep the value they have; new ones
 that need it fail to start until it is set again.
@@ -354,18 +354,18 @@ async function credentialDelete(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, credentialDeleteUsage);
   const [name] = positionals(rest, ["name"], credentialDeleteUsage);
   if (!values.yes && interactive(ctx)) ctx.err(`This deletes the credential ${name}; its value cannot be shown or brought back.\n`);
-  await confirmByName(ctx, name!, values.yes, credentialDeleteUsage, `hangar credential delete ${name}`);
+  await confirmByName(ctx, name!, values.yes, credentialDeleteUsage, `islet credential delete ${name}`);
   await clientFor(ctx).json(z.unknown(), "DELETE", credentialPath(name!));
-  ctx.out(values.json ? json({ name, deleted: true }) : `credential ${name} deleted\n${next(`hangar credential set ${name}, to set it again`)}`);
+  ctx.out(values.json ? json({ name, deleted: true }) : `credential ${name} deleted\n${next(`islet credential set ${name}, to set it again`)}`);
   return 0;
 }
 
 
-const overrideShowUsage = `usage: hangar override show
+const overrideShowUsage = `usage: islet override show
 
 Your overrides: a devcontainer partial applied over every environment you
-create, after the repository's. It may set customizations.hangar.mcp,
-customizations.hangar.skills and remoteEnv. Printed as JSON.
+create, after the repository's. It may set customizations.islet.mcp,
+customizations.islet.skills and remoteEnv. Printed as JSON.
 `;
 
 async function overrideShow(argv: string[], ctx: Ctx): Promise<number> {
@@ -375,7 +375,7 @@ async function overrideShow(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-const overrideSetUsage = `usage: hangar override set --file <path> [--json]
+const overrideSetUsage = `usage: islet override set --file <path> [--json]
 
 Replace your overrides with a devcontainer partial (JSONC).
 `;
@@ -390,7 +390,7 @@ async function overrideSet(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-const overrideClearUsage = `usage: hangar override clear [-y] [--json]
+const overrideClearUsage = `usage: islet override clear [-y] [--json]
 
 Remove your overrides. Environments that exist keep what they got.
 
@@ -400,8 +400,8 @@ Remove your overrides. Environments that exist keep what they got.
 async function overrideClear(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals: rest } = parse(argv, { yes: { type: "boolean", short: "y" }, json: { type: "boolean" } }, overrideClearUsage);
   positionals(rest, [], overrideClearUsage);
-  if (!values.yes && interactive(ctx)) ctx.err("This removes your overrides; hangar override show prints them first if you want a copy.\n");
-  await confirmByName(ctx, "overrides", values.yes, overrideClearUsage, "hangar override clear");
+  if (!values.yes && interactive(ctx)) ctx.err("This removes your overrides; islet override show prints them first if you want a copy.\n");
+  await confirmByName(ctx, "overrides", values.yes, overrideClearUsage, "islet override clear");
   await clientFor(ctx).json(z.unknown(), "DELETE", "/v1/me/overrides");
   ctx.out(values.json ? json({ cleared: true }) : "overrides cleared\n");
   return 0;

@@ -55,16 +55,16 @@ async function waitReady(name: string): Promise<BootstrapReport> {
 const hasT3 = () => existsSync(join(bundle, "components", "t3", "t3"));
 
 /** An environment with no network, its bundle mounted at /opt/islet from a directory or a volume. */
-async function start(suffix: string, image: string, mount: string, hangar: Record<string, unknown> = {}) {
+async function start(suffix: string, image: string, mount: string, islet: Record<string, unknown> = {}) {
   const name = `${PREFIX}-${suffix}`;
   containers.push(name);
-  docker(["run", "-d", "--name", name, "--network", "none", "-v", `${mount}:/opt/islet:ro`, "--tmpfs", "/run/islet", "--entrypoint", "/opt/islet/bin/hangar", image, "environment", "boot"]);
+  docker(["run", "-d", "--name", name, "--network", "none", "-v", `${mount}:/opt/islet:ro`, "--tmpfs", "/run/islet", "--entrypoint", "/opt/islet/bin/islet", image, "environment", "boot"]);
   const inputs = {
     envId: `env-${suffix}`,
     owner: "alice",
     runtimes: [{ name: hasT3() ? "t3-server" : "echo" }],
     assertion: { issuer: "https://islet.test", jwksUrl: "https://islet.test/.well-known/jwks.json" },
-    spec: { image, remoteUser: "dev", workspaceFolder: "/workspaces/demo", customizations: { hangar } },
+    spec: { image, remoteUser: "dev", workspaceFolder: "/workspaces/demo", customizations: { islet } },
   };
   docker(["exec", "-i", name, "sh", "-c", "umask 077; cat > /run/islet/inputs.json"], JSON.stringify(inputs));
   const report = await waitReady(name);
@@ -95,9 +95,9 @@ describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", 
     expect(spawnSync("docker", ["run", "--rm", DEBIAN, "sh", "-c", "command -v node python3 uv claude"], { encoding: "utf8" }).stdout.trim()).toBe("");
     const { name, components } = await start("bare", DEBIAN, bundle);
     for (const tool of ["node", "python", "uv", "claude-code", "codex", "opencode", ...(hasT3() ? ["t3"] : [])]) {
-      expect(components.get(tool), tool).toMatchObject({ source: "bundle", path: expect.stringMatching(/^\/opt\/hangar\/components\//) });
+      expect(components.get(tool), tool).toMatchObject({ source: "bundle", path: expect.stringMatching(/^\/opt\/islet\/components\//) });
     }
-    expect(exec(name, "for c in python3 python pip uv uvx node claude hangar; do command -v $c; done").split("\n")).toEqual([
+    expect(exec(name, "for c in python3 python pip uv uvx node claude islet; do command -v $c; done").split("\n")).toEqual([
       "/opt/islet/components/python/bin/python3",
       "/opt/islet/components/python/bin/python",
       "/opt/islet/components/python/bin/pip",
@@ -105,7 +105,7 @@ describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", 
       "/opt/islet/components/uv/bin/uvx",
       "/opt/islet/components/node/bin/node",
       "/opt/islet/components/claude-code/bin/claude",
-      "/opt/islet/bin/hangar",
+      "/opt/islet/bin/islet",
     ]);
     expect(exec(name, "claude --version")).toMatch(/Claude Code/);
     expect(exec(name, "codex --version")).toMatch(/codex-cli/);
@@ -113,7 +113,7 @@ describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", 
     expect(exec(name, "uv run --no-project --python 3 python -c 'print(1)'")).toBe("1");
     expect(exec(name, "python3 -m venv /tmp/venv && /tmp/venv/bin/python -c 'import sys; print(sys.version_info[:2] >= (3, 10))' && /tmp/venv/bin/pip --version")).toMatch(/^True\npip \d+/);
     expect(exec(name, "uv venv -q /tmp/uv-venv && /tmp/uv-venv/bin/python -c 'import ssl, sqlite3; print(ssl.OPENSSL_VERSION.split()[0])'")).toBe("OpenSSL");
-    // What hangar package setup pypi writes reaches the bundled tools through the same env vars as an image's.
+    // What islet package setup pypi writes reaches the bundled tools through the same env vars as an image's.
     expect(exec(name, "printf '[global]\\nindex-url = http://127.0.0.1:9/simple\\n' > /tmp/pip.conf && PIP_CONFIG_FILE=/tmp/pip.conf pip config list")).toContain("global.index-url='http://127.0.0.1:9/simple'");
     const uv = spawnSync("docker", ["exec", "-u", "dev", "-w", "/tmp", name, "sh", "-lc", "printf '[[index]]\\nurl = \"http://127.0.0.1:9/simple\"\\ndefault = true\\n' > /tmp/uv.toml && UV_CONFIG_FILE=/tmp/uv.toml uv pip install --python /tmp/uv-venv/bin/python --dry-run six"], { encoding: "utf8" });
     expect(uv.status).not.toBe(0);
@@ -134,8 +134,8 @@ describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", 
   }, 5 * 60_000);
 
   it("the Kubernetes init containers, run on Docker, copy only what the image lacks, and the agents run on the image's node", async () => {
-    const spec = resolveSpec({ defaults: { image: DERIVED, remoteUser: "dev", customizations: { hangar: { agents: ["codex"], runtimes: ["t3-server"] } } } }).spec;
-    const config = parseConfig({ namespace: "hangar", bundleImage: "busybox-with-the-bundle" });
+    const spec = resolveSpec({ defaults: { image: DERIVED, remoteUser: "dev", customizations: { islet: { agents: ["codex"], runtimes: ["t3-server"] } } } }).spec;
+    const config = parseConfig({ namespace: "islet", bundleImage: "busybox-with-the-bundle" });
     const { initContainers } = podSpec(spec, config, {}) as unknown as { initContainers: { command: string[] }[] };
     const volume = `${PREFIX}-k8s-bundle`;
     volumes.push(volume);
@@ -143,7 +143,7 @@ describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", 
     // islet-probe in the environment image, then islet-bundle in busybox with the bundle at /opt/islet.
     docker(["run", "--rm", "--network", "none", "-v", `${volume}:/mnt/islet`, "--entrypoint", initContainers[0]!.command[0]!, DERIVED, ...initContainers[0]!.command.slice(1)]);
     const copied = docker(["run", "--rm", "--network", "none", "-v", `${volume}:/mnt/islet`, "-v", `${bundle}:/opt/islet:ro`, "--entrypoint", initContainers[1]!.command[0]!, "mirror.gcr.io/library/busybox:1.36", ...initContainers[1]!.command.slice(1)]);
-    expect(copied).toBe(`hangar: copied the bundle's core and: ${hasT3() ? "t3 " : ""}codex uv`);
+    expect(copied).toBe(`islet: copied the bundle's core and: ${hasT3() ? "t3 " : ""}codex uv`);
     const listing = docker(["run", "--rm", "-v", `${volume}:/mnt/islet:ro`, "mirror.gcr.io/library/busybox:1.36", "ls", "/mnt/islet/components"]);
     expect(listing.split("\n").sort()).toEqual([...(hasT3() ? ["t3"] : []), "codex", "uv"].sort());
 
@@ -154,7 +154,7 @@ describe.skipIf(!enabled)("tools from the image first, the bundle as fallback", 
     expect(components.get("codex")).toMatchObject({ source: "bundle" });
     expect([...components.keys()]).not.toContain("claude-code");
     // PID 1's sh started init, the bundle's compiled program, with no Node at all.
-    expect(docker(["exec", name, "sh", "-c", "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' '"])).toMatch(/\/opt\/hangar\/platform\/linux-(x64|arm64)\/hangar init/);
+    expect(docker(["exec", name, "sh", "-c", "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' '"])).toMatch(/\/opt\/islet\/platform\/linux-(x64|arm64)\/islet init/);
     expect(exec(name, "codex --version")).toMatch(/codex-cli/);
     expect(readFileSync(join(bundle, "components.txt"), "utf8")).toContain("node >=22.18");
   }, 10 * 60_000);

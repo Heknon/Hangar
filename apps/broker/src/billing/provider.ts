@@ -7,7 +7,7 @@ import type { BillingInterval, BillingInvoice } from "@islet/protocol";
  * outside the adapter reads them, and they are never telemetry.
  */
 
-/** The org a checkout or portal is for: Hangar's own id (carried through the provider as custom data). */
+/** The org a checkout or portal is for: Islet's own id (carried through the provider as custom data). */
 export interface OrgRef {
   id: string;
   customerRef?: string | undefined;
@@ -25,14 +25,14 @@ export interface SubscriptionState {
   customerRef: string;
   /**
    * The org id in the subscription's custom data. Only a hint: the buyer can set custom data, so a subscription is
-   * bound to an org by `transactionRef` (a checkout Hangar opened), never by this.
+   * bound to an org by `transactionRef` (a checkout Islet opened), never by this.
    */
   orgId: string | undefined;
   /** The checkout transaction that created the subscription, when the provider says (its created event). */
   transactionRef?: string | undefined;
-  /** Undefined for a status Hangar does not know (`providerStatus`): the recorded status stands. */
+  /** Undefined for a status Islet does not know (`providerStatus`): the recorded status stands. */
   status: SubscriptionStatus | undefined;
-  /** The provider's word for the status, when Hangar does not know it. */
+  /** The provider's word for the status, when Islet does not know it. */
   providerStatus?: string | undefined;
   interval: BillingInterval;
   /**
@@ -47,7 +47,7 @@ export interface SubscriptionState {
   updatedAt: Date;
 }
 
-/** One verified webhook, in Hangar's terms. `occurredAt` orders them: an older one never undoes a newer one. */
+/** One verified webhook, in Islet's terms. `occurredAt` orders them: an older one never undoes a newer one. */
 export type PaymentEvent =
   | { type: "subscription.active" | "subscription.updated" | "subscription.canceled"; id: string; occurredAt: Date; state: SubscriptionState }
   | { type: "payment.failed" | "payment.succeeded"; id: string; occurredAt: Date; subscriptionRef: string }

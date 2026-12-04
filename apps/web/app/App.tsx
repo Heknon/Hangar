@@ -158,18 +158,18 @@ function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void
         .catch(() => undefined);
     void load();
     const timer = setInterval(() => document.visibilityState === "visible" && void load(), 30_000);
-    window.addEventListener("hangar:approvals-changed", load);
+    window.addEventListener("islet:approvals-changed", load);
     return () => {
       stop = true;
       clearInterval(timer);
-      window.removeEventListener("hangar:approvals-changed", load);
+      window.removeEventListener("islet:approvals-changed", load);
     };
   }, [path]);
   const nav = approvals.approver || approvals.count ? [...NAV.slice(0, 1), { href: "/approvals", label: "Approvals", icon: "approvals" as IconName }, ...NAV.slice(1)] : NAV;
 
   useEffect(() => {
     const label = [...NAV, { href: "/approvals", label: "Approvals" }].find((n) => n.href === section)?.label;
-    document.title = label ? `${label} · Hangar` : "Hangar";
+    document.title = label ? `${label} · Islet` : "Islet";
   }, [section]);
 
   return (
@@ -183,14 +183,14 @@ function Shell({ session, onSignOut }: { session: Session; onSignOut: () => void
         </button>
         <Link href="/environments" className="brand">
           <Logo size={20} />
-          <span className="brand-name">Hangar</span>
+          <span className="brand-name">Islet</span>
           {instance && <span className="brand-instance">{instance}</span>}
         </Link>
       </header>
       <aside className="sidebar" id="sidebar">
         <Link href="/environments" className="brand sidebar-brand">
           <Logo size={20} />
-          <span className="brand-name">Hangar</span>
+          <span className="brand-name">Islet</span>
           {instance && (
             <span className="brand-instance" title={`Instance ${instance}`}>
               {instance}

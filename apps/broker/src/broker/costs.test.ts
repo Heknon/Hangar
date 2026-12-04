@@ -268,7 +268,7 @@ describe("budgets", () => {
     // Capped: no new environment, no resume; the one running goes on.
     const refused = await t.as("alice")("POST", "/v1/environments", { template: "default" });
     expect(refused.status).toBe(429);
-    expect(refused.body.error!.message).toMatch(/^your monthly budget of \$1\.00 is used up \(\$1\.\d\d spent in \d{4}-\d\d\): raise it \(hangar budget set user <amount>\), or pause environments and wait for next month$/);
+    expect(refused.body.error!.message).toMatch(/^your monthly budget of \$1\.00 is used up \(\$1\.\d\d spent in \d{4}-\d\d\): raise it \(islet budget set user <amount>\), or pause environments and wait for next month$/);
     expect((await t.as("alice")("POST", `/v1/environments/${paused.envId}:resume`, {})).status).toBe(429);
     expect((await t.as("alice")<Environment>("GET", `/v1/environments/${env.envId}`)).body.state).toBe("ready");
     // Someone else's environments are not hers to spend.
@@ -442,13 +442,13 @@ describe("review round 1", () => {
     expect(member.body.error!.message).not.toMatch(/\d\.\d\d/);
     // Its admin may: the amounts, and the command that raises it.
     const admin = await t.as("frank")("POST", "/v1/environments", { template: "default", org: "acme" });
-    expect(admin.body.error!.message).toMatch(/^org acme's monthly budget of \$1\.25 is used up \(\$\d+\.\d\d spent in \d{4}-\d\d\): raise it \(hangar budget set org:acme <amount>\), or pause environments to stop spending$/);
+    expect(admin.body.error!.message).toMatch(/^org acme's monthly budget of \$1\.25 is used up \(\$\d+\.\d\d spent in \d{4}-\d\d\): raise it \(islet budget set org:acme <amount>\), or pause environments to stop spending$/);
     // A template's budget covers everyone's spend on it: only an operator admin reads its amounts.
     expect((await t.as("root")("PUT", "/v1/budgets/template/default", { amount: 1.5, hardCap: true })).status).toBe(200);
     const bob = await t.as("bob")("POST", "/v1/environments", { template: "default" });
     expect(bob.body.error!.message).toBe("template default's monthly budget is used up: an operator admin can raise it");
     const root = await t.as("root")("POST", "/v1/environments", { template: "default" });
-    expect(root.body.error!.message).toMatch(/^template default's monthly budget of \$1\.50 is used up \(\$\d+\.\d\d spent in \d{4}-\d\d\): raise it \(hangar budget set template:default <amount>\)$/);
+    expect(root.body.error!.message).toMatch(/^template default's monthly budget of \$1\.50 is used up \(\$\d+\.\d\d spent in \d{4}-\d\d\): raise it \(islet budget set template:default <amount>\)$/);
   });
 
   it("lists no budget to a token with limits, as its report shows none (S1)", async () => {
@@ -692,7 +692,7 @@ describe("review round 2", () => {
     const refused = await t.as("alice")("POST", "/v1/environments", { template: "default", name: "another" });
     expect(refused.status).toBe(429);
     expect(refused.body.error!.message).toBe(
-      "your monthly budget is in EUR, but this month's spend in its scope includes USD, which cannot be counted against it: new environments and resumes are refused until next month, or drop the hard cap (hangar budget set user <amount> --no-hard-cap)",
+      "your monthly budget is in EUR, but this month's spend in its scope includes USD, which cannot be counted against it: new environments and resumes are refused until next month, or drop the hard cap (islet budget set user <amount> --no-hard-cap)",
     );
     // Warn only: nothing refused.
     expect((await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1000, hardCap: false })).status).toBe(200);
@@ -765,7 +765,7 @@ describe("review round 2", () => {
     const limited = (await t.as("alice")<ApiToken & { token: string }>("POST", "/v1/me/tokens", { name: "ci", scopes: ["envs:read", "envs:create", "envs:pause"], expiresIn: "1d", limits: { name: "ci-*" } })).body.token;
     const viaToken = await t.as(limited)("POST", "/v1/environments", { template: "default", name: "ci-y" });
     expect(viaToken.status).toBe(429);
-    expect(viaToken.body.error!.message).toBe("your monthly budget is used up: you can raise it (hangar budget set user <amount>) signed in, or with a token without limits; or pause environments and wait for next month");
+    expect(viaToken.body.error!.message).toBe("your monthly budget is used up: you can raise it (islet budget set user <amount>) signed in, or with a token without limits; or pause environments and wait for next month");
     await shareEnv(t.broker.broker.store, env.envId, ["bob"], "admin");
     const bob = await t.as("bob")("POST", `/v1/environments/${env.envId}:resume`, {});
     expect(bob.status).toBe(429);
@@ -826,7 +826,7 @@ describe("follow-up", () => {
     await t.db.query("update cost_ledger set started_at = date_trunc('month', now()) - interval '10 days', ended_at = date_trunc('month', now()) - interval '5 days' where currency = 'USD'");
     const refused = await t.as("alice")("POST", "/v1/environments", { template: "default", name: "next-month" });
     expect(refused.status).toBe(429);
-    expect(refused.body.error!.message).toBe("your monthly budget is in USD, but policy prices in EUR now: set it again to move it to EUR (hangar budget set user <amount>)");
+    expect(refused.body.error!.message).toBe("your monthly budget is in USD, but policy prices in EUR now: set it again to move it to EUR (islet budget set user <amount>)");
     // Doing what it says: the same amount, the cap kept.
     expect((await t.as("alice")<BudgetStatus>("PUT", "/v1/budgets/user/alice", { amount: 1_000_000 })).body).toMatchObject({ currency: "EUR", hardCap: true });
     expect((await t.as("alice")("POST", "/v1/environments", { template: "default", name: "next-month" })).status).toBe(202);
@@ -849,7 +849,7 @@ describe("follow-up", () => {
     const viaToken = await t.as(limited)("POST", "/v1/environments", { template: "default", name: "ci-y" });
     expect(viaToken.status).toBe(429);
     expect(viaToken.body.error!.message).toBe(
-      "your monthly budget cannot be checked this month (part of its spend is in another currency): you can drop its hard cap (hangar budget set user <amount> --no-hard-cap) signed in, or with a token without limits; or wait for next month",
+      "your monthly budget cannot be checked this month (part of its spend is in another currency): you can drop its hard cap (islet budget set user <amount> --no-hard-cap) signed in, or with a token without limits; or wait for next month",
     );
     const member = await t.as("alice")("POST", "/v1/environments", { template: "default", org: "acme", name: "x" });
     expect(member.status).toBe(429);
@@ -1073,7 +1073,7 @@ describe("follow-up 2", () => {
     const refused = await t.as("alice")("POST", "/v1/environments", { template: "default", name: "more" });
     expect(refused.status).toBe(429);
     expect(refused.body.error!.message).toBe(
-      "your monthly budget is in USD, but policy prices in EUR now, and this month's spend in its scope includes USD, which a budget in EUR cannot count: drop the hard cap (hangar budget set user <amount> --no-hard-cap), or wait for next month and set it again",
+      "your monthly budget is in USD, but policy prices in EUR now, and this month's spend in its scope includes USD, which a budget in EUR cannot count: drop the hard cap (islet budget set user <amount> --no-hard-cap), or wait for next month and set it again",
     );
     // Doing what it says.
     await t.as("alice")("PUT", "/v1/budgets/user/alice", { amount: 1_000_000, hardCap: false });

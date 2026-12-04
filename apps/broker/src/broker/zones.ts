@@ -82,7 +82,7 @@ export class Zones {
     return {
       user: env.owner,
       template: env.template,
-      ceiling: env.spec.customizations.hangar.zones,
+      ceiling: env.spec.customizations.islet.zones,
       envZones: live.filter((z) => z.envId === env.envId).map(counted),
       ruleZones: (rule) => live.filter((z) => z.rule === rule).map(counted),
       inNamespace: (namespace) => {
@@ -208,7 +208,7 @@ export class Zones {
    */
   async #kind(env: EnvRow, asked: ZoneKind | undefined, mode: string): Promise<{ kind: ZoneKind; candidates: Candidate[] }> {
     const candidates = await this.#candidates(env);
-    const allowed = env.spec.customizations.hangar.zones?.kinds;
+    const allowed = env.spec.customizations.islet.zones?.kinds;
     const builds = (c: Candidate, kind: string) => c.caps.zoneKinds.includes(kind) && c.caps.zoneTargets.includes(mode as never);
     const kind = asked ?? candidates.flatMap((c) => c.caps.zoneKinds.filter((k) => builds(c, k))).find((k) => !allowed || allowed.includes(k));
     const able = kind ? candidates.filter((c) => builds(c, kind)) : [];
@@ -224,7 +224,7 @@ export class Zones {
    * A kind is listed when a provider builds it, the template allows it and a policy rule has a target for it.
    */
   async kinds(env: EnvRow): Promise<{ kind: string; provider: string; targets: string[]; info: ZoneKindInfo }[]> {
-    const ceiling = env.spec.customizations.hangar.zones;
+    const ceiling = env.spec.customizations.islet.zones;
     if (!ceiling) return [];
     const rule = matchZoneRule(this.#o.policy, env.owner, env.template);
     if (!rule) return [];
@@ -410,7 +410,7 @@ export class Zones {
     return zone;
   }
 
-  /** Deploy (create or update) an app: Hangar is the only writer in a zone, so it knows everything to remove. */
+  /** Deploy (create or update) an app: Islet is the only writer in a zone, so it knows everything to remove. */
   async deploy(env: EnvRow, zoneId: string, body: unknown, actor: string): Promise<ZoneApp> {
     const zone = await this.#ready(env, zoneId);
     const parsed = ZoneDeploy.safeParse(body);
@@ -575,7 +575,7 @@ export class Zones {
       const zone = env ? await this.#follow(env, listed) : listed;
       if (!HOLDING.has(zone.state)) continue;
       if (!env) {
-        // No row to route through to a provider: nothing more Hangar can do but record it.
+        // No row to route through to a provider: nothing more Islet can do but record it.
         await this.#o.store.updateZone(zone.zoneId, { state: "released", message: "its environment is gone" });
         continue;
       }

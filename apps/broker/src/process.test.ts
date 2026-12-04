@@ -4,7 +4,7 @@ import { request } from "node:http";
 import { join } from "node:path";
 
 /**
- * The broker and the gateway as a process of their own, as `hangar server start` runs them: no request a stranger
+ * The broker and the gateway as a process of their own, as `islet server start` runs them: no request a stranger
  * can send ends the process, or reaches its last-resort error handler.
  */
 

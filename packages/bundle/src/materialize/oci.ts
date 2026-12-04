@@ -55,7 +55,7 @@ function createClient(ref: OciRef, fetchImpl: typeof fetch) {
     let response = await fetchImpl(url, { headers: headers() });
     if (response.status === 401 && !token) {
       const challenge = parseChallenge(response.headers.get("www-authenticate") ?? "");
-      if (!challenge) throw new IsletError("unauthorized", `registry ${ref.registry} needs credentials Hangar does not have`);
+      if (!challenge) throw new IsletError("unauthorized", `registry ${ref.registry} needs credentials Islet does not have`);
       const tokenUrl = new URL(challenge.realm!);
       if (challenge.service) tokenUrl.searchParams.set("service", challenge.service);
       tokenUrl.searchParams.set("scope", challenge.scope ?? `repository:${ref.repository}:pull`);

@@ -1,4 +1,4 @@
-// A Hangar webhook receiver in Go, with nothing but the standard library.
+// An Islet webhook receiver in Go, with nothing but the standard library.
 //
 //	ISLET_WEBHOOK_SECRET=whsec_... PORT=8000 go run examples/webhooks/verify.go
 //

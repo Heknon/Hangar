@@ -32,7 +32,7 @@ async function receiver(): Promise<Receiver> {
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const { port } = server.address() as AddressInfo;
   return {
-    url: `http://127.0.0.1:${port}/hooks/hangar?team=ops`,
+    url: `http://127.0.0.1:${port}/hooks/islet?team=ops`,
     got,
     get status() {
       return state.status;
@@ -151,7 +151,7 @@ describe("webhooks", () => {
     expect(paused).toMatchObject({ owner: "alice", data: { environment: { envId: created.envId, name: "hook-target", owner: "alice" }, level: expect.any(String) } });
     expect(payloads().find((p) => p.type === "env.deleted")!.data).toMatchObject({ reason: "user" });
     for (const each of hooks.got) {
-      expect(each.path).toBe("/hooks/hangar?team=ops");
+      expect(each.path).toBe("/hooks/islet?team=ops");
       expect(each.headers["content-type"]).toBe("application/json");
       expect(each.headers["x-islet-event"]).toBe((JSON.parse(each.body) as WebhookPayload).type);
       expect(each.headers["x-islet-webhook"]).toBe(made.id);

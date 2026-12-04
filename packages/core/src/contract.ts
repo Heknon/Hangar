@@ -19,8 +19,8 @@ export function pickRegion(requested: string, regions: readonly string[]): strin
   return regions.find((region) => region.startsWith(`${requested}-`));
 }
 
-type Hangar = { arch?: Arch | undefined; capacity?: Capacity | undefined; region?: string | undefined };
-const isletOf = (spec: Spec): Hangar => (spec.customizations?.hangar ?? {}) as Hangar;
+type Islet = { arch?: Arch | undefined; capacity?: Capacity | undefined; region?: string | undefined };
+const isletOf = (spec: Spec): Islet => (spec.customizations?.islet ?? {}) as Islet;
 
 /**
  * Everything in `spec` the provider cannot meet, from its capabilities alone, each with the reason: top-level
@@ -31,10 +31,10 @@ export function unmetFields(spec: Spec, capabilities: Capabilities, name = capab
   const out: UnmetField[] = [];
   // The broker passes the name the caller chose the provider by (`local`), not its kind (`memory`).
   const provider = name;
-  // The devcontainer fields Hangar knows; anything else is passed through for the provider to use or refuse at create.
+  // The devcontainer fields Islet knows; anything else is passed through for the provider to use or refuse at create.
   for (const field of Object.keys(spec)) {
     if (!KNOWN_FIELDS.has(field) || (spec as Record<string, unknown>)[field] === undefined) continue;
-    // Hangar meets forwardPorts itself, on every provider: the ports become previews through the gateway.
+    // Islet meets forwardPorts itself, on every provider: the ports become previews through the gateway.
     if (field === ISLET_FIELDS) continue;
     if (!capabilities.supportedFields.includes(field)) out.push({ field, reason: `the ${provider} provider does not support ${field}` });
   }
@@ -51,18 +51,18 @@ export function unmetFields(spec: Spec, capabilities: Capabilities, name = capab
   const { arch, capacity, region } = isletOf(spec);
   const placement = capabilities.placement;
   if (arch && !placement.arch.includes(arch)) {
-    out.push({ field: "customizations.hangar.arch", reason: placement.arch.length ? `the ${provider} provider runs ${placement.arch.join(" and ")}, not ${arch}` : `the ${provider} provider cannot promise an architecture` });
+    out.push({ field: "customizations.islet.arch", reason: placement.arch.length ? `the ${provider} provider runs ${placement.arch.join(" and ")}, not ${arch}` : `the ${provider} provider cannot promise an architecture` });
   }
-  if (capacity === "spot" && !placement.capacity.includes("spot")) out.push({ field: "customizations.hangar.capacity", reason: `the ${provider} provider has no spot capacity` });
-  if (capacity === "on-demand" && !placement.capacity.includes("on-demand")) out.push({ field: "customizations.hangar.capacity", reason: `the ${provider} provider has only spot capacity` });
+  if (capacity === "spot" && !placement.capacity.includes("spot")) out.push({ field: "customizations.islet.capacity", reason: `the ${provider} provider has no spot capacity` });
+  if (capacity === "on-demand" && !placement.capacity.includes("on-demand")) out.push({ field: "customizations.islet.capacity", reason: `the ${provider} provider has only spot capacity` });
   if (region && !pickRegion(region, placement.regions)) {
-    out.push({ field: "customizations.hangar.region", reason: placement.regions.length ? `the ${provider} provider places environments in ${placement.regions.join(", ")}, not ${region}` : `the ${provider} provider has no region to offer` });
+    out.push({ field: "customizations.islet.region", reason: placement.regions.length ? `the ${provider} provider places environments in ${placement.regions.join(", ")}, not ${region}` : `the ${provider} provider has no region to offer` });
   }
   if (capabilities.root === false && options.rootRuntimes?.length) {
-    const runtimes = (spec.customizations?.hangar as { runtimes?: string[] } | undefined)?.runtimes;
+    const runtimes = (spec.customizations?.islet as { runtimes?: string[] } | undefined)?.runtimes;
     for (const runtime of chosenRuntimes(runtimes)) {
       if (options.rootRuntimes.includes(runtime.name)) {
-        out.push({ field: "customizations.hangar.runtimes", reason: `the ${runtime.name} runtime needs root, and the ${provider} provider runs environments as a non-root user` });
+        out.push({ field: "customizations.islet.runtimes", reason: `the ${runtime.name} runtime needs root, and the ${provider} provider runs environments as a non-root user` });
       }
     }
   }

@@ -91,7 +91,7 @@ export interface S3StoreOptions {
   endpoint: string;
   region: string;
   bucket: string;
-  /** Prepended to every key, e.g. `hangar/`. */
+  /** Prepended to every key, e.g. `islet/`. */
   prefix: string;
   /** `bucket` in the path (MinIO, Ceph) rather than the host name (AWS virtual-hosted style). */
   forcePathStyle: boolean;

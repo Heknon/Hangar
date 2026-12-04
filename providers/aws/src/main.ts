@@ -67,12 +67,12 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
 
 const WORKER = "ISLET_AWS_WORKER";
 
-/** Where the CLI's workers log: the user's own state directory ($XDG_STATE_HOME/hangar, else ~/.local/state/islet). */
+/** Where the CLI's workers log: the user's own state directory ($XDG_STATE_HOME/islet, else ~/.local/state/islet). */
 export const workerLogPath = (env: NodeJS.ProcessEnv = process.env): string => vmWorkerLogPath(env, "provider-aws.log");
 
 export { detached, openWorkerLog };
 
-/** `hangar provider serve aws [options] <verb>`: one verb over the CLI transport, or `--serve <port>` for HTTP. */
+/** `islet provider serve aws [options] <verb>`: one verb over the CLI transport, or `--serve <port>` for HTTP. */
 export async function main(argv: string[], options: { self?: string[]; env?: NodeJS.ProcessEnv } = {}): Promise<void> {
   const env = options.env ?? process.env;
   const { config, positionals, serve } = configFromArgs(argv, env);

@@ -22,9 +22,9 @@ import type { PaymentEvent, PaymentProvider, RefundOutcome, SubscriptionState } 
  * person with no org has no seat. A checkout asks for that many, at least one; afterwards a change of members
  * moves the subscription's quantity, prorated, once `seatSyncDelaySeconds` have passed since the last change.
  *
- * Which org a subscription is for: the checkout Hangar opened for that org (recorded by the provider's transaction
+ * Which org a subscription is for: the checkout Islet opened for that org (recorded by the provider's transaction
  * id), never the subscription's custom data, which the buyer can set. Once recorded, a subscription stays with its
- * org; a second live subscription for an org, one no checkout of Hangar's made, or one for a deleted org is
+ * org; a second live subscription for an org, one no checkout of Islet's made, or one for a deleted org is
  * recorded in `billing_conflicts` for an operator and changes nothing.
  */
 (globalThis as Record<symbol, unknown>)[Symbol.for("islet.billing.loaded")] = true;
@@ -319,7 +319,7 @@ class Billing implements BillingService {
     return this.#o.audited(user.id, `orgs.billing.checkout:${slug}`, async () => {
       const org = await this.#manage(user, slug);
       const provider = this.#provider;
-      if (!provider) throw new IsletError("conflict", "Hangar is free during the beta: there is nothing to buy, and Team features are already on");
+      if (!provider) throw new IsletError("conflict", "Islet is free during the beta: there is nothing to buy, and Team features are already on");
       if (this.#o.config.billing.enterpriseOrgs.includes(slug)) throw new IsletError("conflict", `${slug} is on an Enterprise agreement, billed outside the console`);
       // Reserved, then the provider's calls, then recorded: no database lock is held while the provider answers.
       return this.#holding(org.id, async () => {
@@ -523,21 +523,21 @@ class Billing implements BillingService {
     return { result: "paid" };
   }
 
-  /** What the provider said that Hangar's records refuse: kept for an operator; the log names only the kind. */
+  /** What the provider said that Islet's records refuse: kept for an operator; the log names only the kind. */
   async #conflict(tx: Queryable, kind: Conflict, orgId: string | undefined, subscriptionRef: string, detail: string): Promise<boolean> {
     // Once per subscription and kind: its later events, and the reconcile, say the same again.
     const { rows } = await tx.query(
       "insert into billing_conflicts (payment_provider, kind, org_id, subscription_ref, detail, at) values ($1, $2, $3, $4, $5, $6) on conflict (payment_provider, kind, subscription_ref) do nothing returning id",
       [this.payments, kind, orgId ?? null, subscriptionRef, detail, this.#now().toISOString()],
     );
-    if (rows.length) this.#o.logger.warn("A payment provider's subscription does not match Hangar's records; it is kept in billing_conflicts for an operator, and changes nothing", { provider: this.payments, reason: kind });
+    if (rows.length) this.#o.logger.warn("A payment provider's subscription does not match Islet's records; it is kept in billing_conflicts for an operator, and changes nothing", { provider: this.payments, reason: kind });
     return rows.length > 0;
   }
 
   /**
-   * The checkout of Hangar's that made this subscription: by its created event's transaction, or else (an event that
+   * The checkout of Islet's that made this subscription: by its created event's transaction, or else (an event that
    * does not name it, or the reconcile) by asking the provider for the subscription's transactions. Only for one that
-   * claims a Hangar org or is at a Team price: the provider's account may sell other things.
+   * claims an Islet org or is at a Team price: the provider's account may sell other things.
    */
   async #checkoutOf(tx: Queryable, state: SubscriptionState): Promise<CheckoutRow | undefined> {
     const find = async (ref: string) => {
@@ -564,12 +564,12 @@ class Billing implements BillingService {
     if (!orgId) {
       checkout = await this.#checkoutOf(tx, state);
       if (options.bindTo) {
-        // An operator's binding (bind() refuses one whose Hangar checkout was for another org): its checkout, if
-        // Hangar made one for this org, is closed with it.
+        // An operator's binding (bind() refuses one whose Islet checkout was for another org): its checkout, if
+        // Islet made one for this org, is closed with it.
         if (checkout && checkout.orgId !== options.bindTo) checkout = undefined;
         orgId = options.bindTo;
       } else if (!checkout) {
-        if (state.orgId) await this.#conflict(tx, "unbound", undefined, ref, `subscription ${ref} names org ${state.orgId} in its custom data, but no checkout Hangar opened made it`);
+        if (state.orgId) await this.#conflict(tx, "unbound", undefined, ref, `subscription ${ref} names org ${state.orgId} in its custom data, but no checkout Islet opened made it`);
         return { result: state.orgId ? "conflict" : "not-ours" };
       } else {
         orgId = checkout.orgId;
@@ -607,7 +607,7 @@ class Billing implements BillingService {
     }
     let status = state.status;
     if (!status) {
-      await this.#conflict(tx, "unknown-status", orgId, ref, `subscription ${ref} has status ${state.providerStatus ?? "other"}, which Hangar does not know; its recorded status stands`);
+      await this.#conflict(tx, "unknown-status", orgId, ref, `subscription ${ref} has status ${state.providerStatus ?? "other"}, which Islet does not know; its recorded status stands`);
       if (!same) return { result: "unknown-status" };
       status = current!.status;
     }
@@ -719,7 +719,7 @@ class Billing implements BillingService {
   }
 
   #operator(user: Principal): void {
-    if (!user.admin) throw new IsletError("forbidden", "billing conflicts are for this Hangar's operator admins");
+    if (!user.admin) throw new IsletError("forbidden", "billing conflicts are for this Islet's operator admins");
   }
 
   /** GET /v1/billing/conflicts: newest first, those not resolved yet unless `all`. */
@@ -747,7 +747,7 @@ class Billing implements BillingService {
   }
 
   /**
-   * POST /v1/billing/subscriptions/{id}:bind: an operator binds a subscription made outside Hangar's checkout (one
+   * POST /v1/billing/subscriptions/{id}:bind: an operator binds a subscription made outside Islet's checkout (one
    * support made in the provider's dashboard, say) to an org, after reading it at the provider: live, at a Team
    * price, bound to no other org, and the org with no live one of its own. Its conflicts are marked resolved.
    */
@@ -757,12 +757,12 @@ class Billing implements BillingService {
     const provider = this.#provider;
     if (!provider) throw new IsletError("conflict", "payments are off (the free beta): there is nothing to bind");
     if (!/^[A-Za-z0-9_]{1,64}$/.test(subscriptionRef)) throw new IsletError("not_found", "no such subscription at the payment provider");
-    // The audit names the subscription by an opaque id of Hangar's, never the provider's.
+    // The audit names the subscription by an opaque id of Islet's, never the provider's.
     return this.#o.audited(user.id, `billing.bind:${request.org}:sub-${pseudonym(`subscription\0${subscriptionRef}`)}`, async () => {
       const org = await this.#orgBySlug(request.org);
       if (!org) throw new IsletError("not_found", `no org ${request.org}`, { path: "org" });
       const state = await provider.subscription(subscriptionRef);
-      if (!state.status || state.status === "canceled") throw new IsletError("conflict", `the subscription is ${state.status ?? state.providerStatus ?? "in a state Hangar does not know"} at the provider: there is nothing to bind`);
+      if (!state.status || state.status === "canceled") throw new IsletError("conflict", `the subscription is ${state.status ?? state.providerStatus ?? "in a state Islet does not know"} at the provider: there is nothing to bind`);
       if (!state.teamPrice) throw new IsletError("conflict", "none of the subscription's items is at a Team price (billing.payments.paddle.prices), so it cannot give an org Team");
       // Under the org's checkout lock, and in one transaction: what the checks read is what is bound, and the org's
       // own open checkouts are closed with it (once bound the org has its subscription, and a checkout left open
@@ -771,13 +771,13 @@ class Billing implements BillingService {
         this.#o.db.transaction(async (tx) => {
           const { rows } = await tx.query("select org_id from subscriptions where subscription_ref = $1", [subscriptionRef]);
           if (rows[0] && rows[0].org_id !== org.id) throw new IsletError("conflict", "the subscription is bound to another org already");
-          // Another org's by what Hangar knows: a checkout Hangar opened for it (its webhooks may be late), or custom
+          // Another org's by what Islet knows: a checkout Islet opened for it (its webhooks may be late), or custom
           // data naming another org that exists. Those are not an operator's to move.
           const checkout = rows[0] ? undefined : await this.#checkoutOf(tx, state);
-          if (checkout && checkout.orgId !== org.id) throw new IsletError("conflict", "the subscription came from a checkout Hangar opened for another org: it is that org's, and binds to it when its webhook arrives (or at the next billing sync)");
+          if (checkout && checkout.orgId !== org.id) throw new IsletError("conflict", "the subscription came from a checkout Islet opened for another org: it is that org's, and binds to it when its webhook arrives (or at the next billing sync)");
           if (state.orgId && state.orgId !== org.id) {
             const { rows: named } = await tx.query("select 1 from orgs where id = $1 and deleted_at is null", [state.orgId]);
-            if (named.length) throw new IsletError("conflict", "the subscription's custom data names another org of this Hangar's; bind it to that org, or have support correct its custom data at the provider first");
+            if (named.length) throw new IsletError("conflict", "the subscription's custom data names another org of this Islet's; bind it to that org, or have support correct its custom data at the provider first");
           }
           const current = await this.#sub(org.id, tx, true);
           if (current && current.subscriptionRef !== subscriptionRef && current.status !== "canceled") throw new IsletError("conflict", `${org.slug} has a live subscription of its own; it ends first (or cancel it under Manage billing)`);
@@ -824,13 +824,13 @@ class Billing implements BillingService {
 })();
 </script>`
       : "";
-    const status = token ? "Opening Paddle's checkout…" : "The checkout cannot open here: this Hangar's operator has not set billing.payments.paddle.clientToken.";
+    const status = token ? "Opening Paddle's checkout…" : "The checkout cannot open here: this Islet's operator has not set billing.payments.paddle.clientToken.";
     const html = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Checkout · Hangar</title>
+<title>Checkout · Islet</title>
 <style>
 :root { color-scheme: light dark; --bg: #f7f7f5; --fg: #1b1b1a; --muted: #5f5f5a; --accent: #b7410e; }
 @media (prefers-color-scheme: dark) { :root { --bg: #131416; --fg: #ececea; --muted: #a2a29c; --accent: #f08a4b; } }
@@ -846,7 +846,7 @@ a { color: var(--accent); }
 <main>
 <h1>Checkout</h1>
 <p id="status" role="status">${status}</p>
-<p class="muted">Paddle is the seller: it takes the payment and handles tax and receipts. Hangar never sees the card.</p>
+<p class="muted">Paddle is the seller: it takes the payment and handles tax and receipts. Islet never sees the card.</p>
 <p><a href="/orgs">Back to your orgs</a></p>
 </main>
 ${script}

@@ -48,9 +48,9 @@ export function ed25519FromSeed(seed: Buffer, comment: string): { publicKey: str
 }
 
 /** The SSH key of one environment's request. */
-export const envSshKey = (key: string | Buffer, prefix: string, envId: string, requestId: string) => ed25519FromSeed(hmac(key, "ssh", prefix, envId, requestId), `hangar-${prefix}`);
+export const envSshKey = (key: string | Buffer, prefix: string, envId: string, requestId: string) => ed25519FromSeed(hmac(key, "ssh", prefix, envId, requestId), `islet-${prefix}`);
 /** The NAT server's SSH key (only so Hetzner sends no root password; the server takes no logins). */
-export const natSshKey = (key: string | Buffer, prefix: string) => ed25519FromSeed(hmac(key, "ssh-nat", prefix), `hangar-${prefix}-nat`);
+export const natSshKey = (key: string | Buffer, prefix: string) => ed25519FromSeed(hmac(key, "ssh-nat", prefix), `islet-${prefix}-nat`);
 
 /** A server's one-time enrollment nonce, in its user data. */
 export const enrollNonce = (key: string | Buffer, prefix: string, serverName: string) => hmac(key, "enroll", prefix, serverName).toString("hex");

@@ -44,7 +44,7 @@
       "name": "@islet/cli",
       "version": "0.1.0",
       "bin": {
-        "hangar": "./src/bin.ts",
+        "islet": "./src/bin.ts",
       },
       "dependencies": {
         "@electric-sql/pglite": "^0.6.1",

@@ -6,7 +6,7 @@ import {
   coerceScalar,
   declareSecrets,
   getIn,
-  HANGAR,
+  ISLET,
   isObject,
   lineOfPath,
   NEW_TEMPLATE_SOURCE,
@@ -152,7 +152,7 @@ function Builder({ existing, base }: { existing: TemplateView | undefined; base:
   const set = (path: JSONPath, value: unknown) => edit((t) => setIn(t, path, value));
   const errorAt = (path: string) => (problem?.path && pathMatches(problem.path, path) ? problem.message : undefined);
 
-  const secretsDeclared = readStrings(getIn(doc, [...HANGAR, "secrets"]));
+  const secretsDeclared = readStrings(getIn(doc, [...ISLET, "secrets"]));
   const secretChoices = { declared: secretsDeclared, credentials: credentials.data ?? [] };
 
   const save = async () => {
@@ -483,7 +483,7 @@ function MetaCard({ meta, setMeta, existing, nameError }: { meta: Meta; setMeta:
           />
           <p className="field-hint">
             {meta.visibility === "public"
-              ? "Listed in the catalog for everyone on this Hangar. Anyone can start environments from it or copy it; copies don't follow your later edits. Only secret names are shared, never values."
+              ? "Listed in the catalog for everyone on this Islet. Anyone can start environments from it or copy it; copies don't follow your later edits. Only secret names are shared, never values."
               : "Only you can see and use it. Publish it to share it in the catalog."}
           </p>
         </div>
@@ -512,22 +512,22 @@ const FORM_PATHS = [
   "hostRequirements",
   "containerEnv",
   "remoteEnv",
-  "customizations.hangar.env",
+  "customizations.islet.env",
   "onCreateCommand",
   "postCreateCommand",
   "postStartCommand",
   "features",
-  "customizations.hangar.agents",
-  "customizations.hangar.mcp",
-  "customizations.hangar.skills",
-  "customizations.hangar.secrets",
-  "customizations.hangar.network",
-  "customizations.hangar.lifecycle",
-  "customizations.hangar.runtimes",
-  "customizations.hangar.repo",
-  "customizations.hangar.forges",
-  "customizations.hangar.instructions",
-  "customizations.hangar.packages",
+  "customizations.islet.agents",
+  "customizations.islet.mcp",
+  "customizations.islet.skills",
+  "customizations.islet.secrets",
+  "customizations.islet.network",
+  "customizations.islet.lifecycle",
+  "customizations.islet.runtimes",
+  "customizations.islet.repo",
+  "customizations.islet.forges",
+  "customizations.islet.instructions",
+  "customizations.islet.packages",
 ];
 
 export function Section({ title, description, children, paths, errorAt, summary, defaultOpen = true }: { title: string; description?: ReactNode; children: ReactNode; paths: string[]; errorAt: SectionProps["errorAt"]; summary?: ReactNode; defaultOpen?: boolean }) {
@@ -556,7 +556,7 @@ export function Section({ title, description, children, paths, errorAt, summary,
 }
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
-const H = (...rest: string[]): JSONPath => [...HANGAR, ...rest];
+const H = (...rest: string[]): JSONPath => [...ISLET, ...rest];
 
 function BaseSection({ doc, set, edit, errorAt, images }: SectionProps & { images: ImageView[] }) {
   const id = useId();
@@ -567,7 +567,7 @@ function BaseSection({ doc, set, edit, errorAt, images }: SectionProps & { image
   const [custom, setCustom] = useState(false);
   const showCustom = custom || (!!image && !known && images.length > 0);
   return (
-    <Section title="Base" paths={["image", "build"]} errorAt={errorAt} description="Any image with glibc and a POSIX shell; Hangar adds the agent runtime.">
+    <Section title="Base" paths={["image", "build"]} errorAt={errorAt} description="Any image with glibc and a POSIX shell; Islet adds the agent runtime.">
       <Segmented
         label="Base"
         value={mode}
@@ -796,21 +796,21 @@ function SecretPicker({ slot, choices, onDeclare }: { slot: ValueSlotProps; choi
 }
 
 function EnvSection({ doc, edit, errorAt, secrets }: SectionProps & { secrets: SecretChoices }) {
-  const [scope, setScope] = useState<"containerEnv" | "remoteEnv" | "hangar">("containerEnv");
-  const path: JSONPath = scope === "hangar" ? H("env") : [scope];
-  const dotted = scope === "hangar" ? "customizations.hangar.env" : scope;
+  const [scope, setScope] = useState<"containerEnv" | "remoteEnv" | "islet">("containerEnv");
+  const path: JSONPath = scope === "islet" ? H("env") : [scope];
+  const dotted = scope === "islet" ? "customizations.islet.env" : scope;
   const map = readEnvMap(getIn(doc, path));
   const counts = {
     containerEnv: Object.keys(readEnvMap(doc.containerEnv)).length,
     remoteEnv: Object.keys(readEnvMap(doc.remoteEnv)).length,
-    hangar: Object.keys(readEnvMap(getIn(doc, H("env")))).length,
+    islet: Object.keys(readEnvMap(getIn(doc, H("env")))).length,
   };
-  const total = counts.containerEnv + counts.remoteEnv + counts.hangar;
+  const total = counts.containerEnv + counts.remoteEnv + counts.islet;
   const declare = (name: string) => edit((t) => declareSecrets(t, [name]));
   return (
     <Section
       title="Environment variables"
-      paths={["containerEnv", "remoteEnv", "customizations.hangar.env"]}
+      paths={["containerEnv", "remoteEnv", "customizations.islet.env"]}
       errorAt={errorAt}
       summary={total ? `${total} set` : undefined}
       description={
@@ -828,7 +828,7 @@ function EnvSection({ doc, edit, errorAt, secrets }: SectionProps & { secrets: S
         options={[
           { value: "containerEnv", label: <>Container {counts.containerEnv > 0 && <span className="count">{counts.containerEnv}</span>}</> },
           { value: "remoteEnv", label: <>Remote {counts.remoteEnv > 0 && <span className="count">{counts.remoteEnv}</span>}</> },
-          { value: "hangar", label: <>Agents {counts.hangar > 0 && <span className="count">{counts.hangar}</span>}</> },
+          { value: "islet", label: <>Agents {counts.islet > 0 && <span className="count">{counts.islet}</span>}</> },
         ]}
       />
       <KeyValueRows
@@ -879,7 +879,7 @@ function AgentsSection({ doc, edit, errorAt }: SectionProps) {
   const agents = readStrings(getIn(doc, H("agents")));
   const extra = agents.filter((a) => !KNOWN_AGENTS.some((k) => k.id === a));
   return (
-    <Section title="Agents" paths={["customizations.hangar.agents"]} errorAt={errorAt} summary={agents.join(", ") || "operator default"} description="Agent CLIs to install, each configured with the MCP servers and skills below.">
+    <Section title="Agents" paths={["customizations.islet.agents"]} errorAt={errorAt} summary={agents.join(", ") || "operator default"} description="Agent CLIs to install, each configured with the MCP servers and skills below.">
       <div className="check-grid">
         {KNOWN_AGENTS.map((a) => (
           <Checkbox key={a.id} label={a.label} hint={<span className="mono">{a.id}</span>} checked={agents.includes(a.id)} onChange={(on) => edit((t) => toggleInList(t, H("agents"), a.id, on))} />
@@ -889,7 +889,7 @@ function AgentsSection({ doc, edit, errorAt }: SectionProps) {
         ))}
       </div>
       {agents.length === 0 && <p className="muted small">None selected: the operator's default agents apply.</p>}
-      {errorAt("customizations.hangar.agents") && <p className="field-error">{errorAt("customizations.hangar.agents")}</p>}
+      {errorAt("customizations.islet.agents") && <p className="field-error">{errorAt("customizations.islet.agents")}</p>}
     </Section>
   );
 }
@@ -940,11 +940,11 @@ function McpSection({ doc, set, edit, errorAt, secrets }: SectionProps & { secre
     set(H("mcp", name), type === "stdio" ? { type, command: "/opt/mcp/" } : { type, url: "https://" });
   };
   return (
-    <Section title="MCP servers" paths={["customizations.hangar.mcp"]} errorAt={errorAt} summary={names.length ? names.join(", ") : undefined} description="Configured for every agent; stdio commands are absolute paths or pinned packages.">
+    <Section title="MCP servers" paths={["customizations.islet.mcp"]} errorAt={errorAt} summary={names.length ? names.join(", ") : undefined} description="Configured for every agent; stdio commands are absolute paths or pinned packages.">
       {names.map((name) => {
         const server = servers[name];
         const P = (...rest: string[]) => H("mcp", name, ...rest);
-        const dotted = `customizations.hangar.mcp.${name}`;
+        const dotted = `customizations.islet.mcp.${name}`;
         if (!isObject(server)) {
           return (
             <div key={name} className="mcp-card card-inset">
@@ -1066,7 +1066,7 @@ function SkillHint({ value }: { value: string }) {
 function SkillsSection({ doc, set, errorAt }: SectionProps) {
   const skills = readStrings(getIn(doc, H("skills")));
   return (
-    <Section title="Skills" paths={["customizations.hangar.skills"]} errorAt={errorAt} summary={skills.length ? `${skills.length}` : undefined} description="Skill bundles for every agent, pinned to a tag, commit or digest.">
+    <Section title="Skills" paths={["customizations.islet.skills"]} errorAt={errorAt} summary={skills.length ? `${skills.length}` : undefined} description="Skill bundles for every agent, pinned to a tag, commit or digest.">
       <ListEditor
         items={skills}
         onChange={(next) => set(H("skills"), next.length ? next : undefined)}
@@ -1078,7 +1078,7 @@ function SkillsSection({ doc, set, errorAt }: SectionProps) {
       <p className="muted small">
         Forms: <code>oci://registry/repo:tag</code> or <code>@sha256:…</code> · <code>git+https://host/repo.git#v1.2/path</code> · <code>file:///opt/skills/name</code>
       </p>
-      {errorAt("customizations.hangar.skills") && <p className="field-error">{errorAt("customizations.hangar.skills")}</p>}
+      {errorAt("customizations.islet.skills") && <p className="field-error">{errorAt("customizations.islet.skills")}</p>}
     </Section>
   );
 }
@@ -1087,7 +1087,7 @@ function SecretsSection({ doc, set, errorAt, credentials }: SectionProps & { cre
   const secrets = readStrings(getIn(doc, H("secrets")));
   const suggestions = credentials.filter((c) => !secrets.includes(c));
   return (
-    <Section title="Secrets" paths={["customizations.hangar.secrets"]} errorAt={errorAt} summary={secrets.join(", ") || undefined} description="Named secrets; policy maps each to a vault path or your Account credential.">
+    <Section title="Secrets" paths={["customizations.islet.secrets"]} errorAt={errorAt} summary={secrets.join(", ") || undefined} description="Named secrets; policy maps each to a vault path or your Account credential.">
       <ListEditor items={secrets} onChange={(next) => set(H("secrets"), next.length ? next : undefined)} placeholder="another-secret" addLabel="Declare" ariaLabel="Secret" hint={(v) => (SECRET_NAME.test(v) ? null : <span className="hint-line hint-error"><Icon name="alert" size={12} /> letters, digits, . _ - only</span>)} />
       {suggestions.length > 0 && (
         <div className="suggestions">
@@ -1099,7 +1099,7 @@ function SecretsSection({ doc, set, errorAt, credentials }: SectionProps & { cre
           ))}
         </div>
       )}
-      {errorAt("customizations.hangar.secrets") && <p className="field-error">{errorAt("customizations.hangar.secrets")}</p>}
+      {errorAt("customizations.islet.secrets") && <p className="field-error">{errorAt("customizations.islet.secrets")}</p>}
     </Section>
   );
 }
@@ -1166,7 +1166,7 @@ function RuntimeSection({ doc, edit, errorAt, runtimes: all }: SectionProps & { 
   const runtimes = all.filter((r) => !r.hidden || selected.some((s) => s.split("@")[0] === r.name));
   const extra = selected.filter((r) => !all.some((x) => x.name === r.split("@")[0]));
   return (
-    <Section title="Runtimes" paths={["customizations.hangar.runtimes"]} errorAt={errorAt} summary={selected.join(", ") || undefined} defaultOpen={selected.length > 0} description="Started by default; harnesses can ask for more.">
+    <Section title="Runtimes" paths={["customizations.islet.runtimes"]} errorAt={errorAt} summary={selected.join(", ") || undefined} defaultOpen={selected.length > 0} description="Started by default; harnesses can ask for more.">
       <div className="check-grid">
         {runtimes.map((r) => (
           <Checkbox
@@ -1197,9 +1197,9 @@ function LifetimeSection({ doc, set, errorAt }: SectionProps) {
     .filter(Boolean)
     .join(" · ");
   return (
-    <Section title="Network and lifetime" paths={["customizations.hangar.network", "customizations.hangar.lifecycle"]} errorAt={errorAt} summary={summary || undefined}>
+    <Section title="Network and lifetime" paths={["customizations.islet.network", "customizations.islet.lifecycle"]} errorAt={errorAt} summary={summary || undefined}>
       <div className="grid-2">
-        <Field label="Network profile" htmlFor={`${id}-net`} error={errorAt("customizations.hangar.network")} hint="A profile name from your operator's policy, e.g. open or restricted. Empty uses the default." optional>
+        <Field label="Network profile" htmlFor={`${id}-net`} error={errorAt("customizations.islet.network")} hint="A profile name from your operator's policy, e.g. open or restricted. Empty uses the default." optional>
           <TextInput id={`${id}-net`} list={`${id}-nets`} value={network} onChange={(e) => set(H("network"), e.target.value.trim() || undefined)} placeholder="default" spellCheck={false} />
           <datalist id={`${id}-nets`}>
             <option value="open" />
@@ -1209,7 +1209,7 @@ function LifetimeSection({ doc, set, errorAt }: SectionProps) {
         <Field
           label="Persistent disk"
           htmlFor={`${id}-p`}
-          error={errorAt("customizations.hangar.lifecycle.persistent")}
+          error={errorAt("customizations.islet.lifecycle.persistent")}
           hint={persistent === "false" ? "The disk is wiped on pause: the workspace, home directory and agent history are lost, including after an idle pause." : "Keep the workspace and home directory across pause and resume (the default)."}
         >
           <Select id={`${id}-p`} value={persistent} onChange={(e) => set(H("lifecycle", "persistent"), e.target.value === "" ? undefined : e.target.value === "true")}>
@@ -1218,13 +1218,13 @@ function LifetimeSection({ doc, set, errorAt }: SectionProps) {
             <option value="false">No, disk is wiped on pause</option>
           </Select>
         </Field>
-        <Field label="Stop after idle" htmlFor={`${id}-idle`} error={errorAt("customizations.hangar.lifecycle.idleTimeout")} hint="Stop after this long with no client connected and no agent working: 30m, 2h, 7d" optional>
+        <Field label="Stop after idle" htmlFor={`${id}-idle`} error={errorAt("customizations.islet.lifecycle.idleTimeout")} hint="Stop after this long with no client connected and no agent working: 30m, 2h, 7d" optional>
           <TextInput id={`${id}-idle`} value={str(lc.idleTimeout)} onChange={(e) => set(H("lifecycle", "idleTimeout"), e.target.value.trim() || undefined)} placeholder="2h" spellCheck={false} />
         </Field>
         <Field
           label="Delete after inactive (TTL)"
           htmlFor={`${id}-ttl`}
-          error={errorAt("customizations.hangar.lifecycle.ttl")}
+          error={errorAt("customizations.islet.lifecycle.ttl")}
           hint="Delete this long after it was last used, paused or not. Deleting removes the disk: push your work. Must be longer than the idle pause."
           optional
         >
@@ -1235,7 +1235,7 @@ function LifetimeSection({ doc, set, errorAt }: SectionProps) {
   );
 }
 
-/** `customizations.hangar.forges`: which connected forges' tokens the environment gets. None chosen means all of them. */
+/** `customizations.islet.forges`: which connected forges' tokens the environment gets. None chosen means all of them. */
 export function ForgesSection({ doc, edit, errorAt, forges }: SectionProps & { forges: ForgeView[] | undefined }) {
   const selected = readStrings(getIn(doc, H("forges")));
   const unknown = selected.filter((host) => forges && !forges.some((f) => f.host === host));
@@ -1243,7 +1243,7 @@ export function ForgesSection({ doc, edit, errorAt, forges }: SectionProps & { f
   return (
     <Section
       title="Forges"
-      paths={["customizations.hangar.forges"]}
+      paths={["customizations.islet.forges"]}
       errorAt={errorAt}
       summary={selected.join(", ") || "every connected forge"}
       defaultOpen={selected.length > 0}
@@ -1284,7 +1284,7 @@ export function ForgesSection({ doc, edit, errorAt, forges }: SectionProps & { f
           ))}
         </div>
       )}
-      {errorAt("customizations.hangar.forges") && <p className="field-error">{errorAt("customizations.hangar.forges")}</p>}
+      {errorAt("customizations.islet.forges") && <p className="field-error">{errorAt("customizations.islet.forges")}</p>}
     </Section>
   );
 }
@@ -1293,9 +1293,9 @@ function RepoSection({ doc, set, errorAt }: SectionProps) {
   const id = useId();
   const repo = isObject(getIn(doc, H("repo"))) ? (getIn(doc, H("repo")) as JsonObject) : {};
   return (
-    <Section title="Repository" paths={["customizations.hangar.repo"]} errorAt={errorAt} summary={str(repo.url) || undefined} defaultOpen={!!repo.url} description="Cloned by default; people can pick another when creating.">
+    <Section title="Repository" paths={["customizations.islet.repo"]} errorAt={errorAt} summary={str(repo.url) || undefined} defaultOpen={!!repo.url} description="Cloned by default; people can pick another when creating.">
       <div className="grid-2">
-        <Field label="Git URL" htmlFor={`${id}-url`} error={errorAt("customizations.hangar.repo.url") ?? errorAt("customizations.hangar.repo")} optional>
+        <Field label="Git URL" htmlFor={`${id}-url`} error={errorAt("customizations.islet.repo.url") ?? errorAt("customizations.islet.repo")} optional>
           <TextInput id={`${id}-url`} className="mono" value={str(repo.url)} onChange={(e) => set(H("repo", "url"), e.target.value.trim() || undefined)} placeholder="https://git.example.internal/team/app.git" spellCheck={false} />
         </Field>
         <Field label="Ref" htmlFor={`${id}-ref`} optional>
@@ -1317,7 +1317,7 @@ export function InstructionsSection({ doc, set, errorAt, preview }: SectionProps
   return (
     <Section
       title="Instructions"
-      paths={["customizations.hangar.instructions"]}
+      paths={["customizations.islet.instructions"]}
       errorAt={errorAt}
       summary={text ? `${text.split("\n")[0]!.slice(0, 60)}` : operator ? "operator's only" : undefined}
       defaultOpen={!!text}
@@ -1338,7 +1338,7 @@ export function InstructionsSection({ doc, set, errorAt, preview }: SectionProps
       {layered ? (
         <Callout tone="warn">This template keys instructions by layer; edit them in the JSON.</Callout>
       ) : (
-        <Field label="This template's instructions" htmlFor={`${id}-text`} error={errorAt("customizations.hangar.instructions")} optional hint="Markdown, added after the operator's. Users can add their own after this in their overrides.">
+        <Field label="This template's instructions" htmlFor={`${id}-text`} error={errorAt("customizations.islet.instructions")} optional hint="Markdown, added after the operator's. Users can add their own after this in their overrides.">
           <TextArea id={`${id}-text`} rows={8} value={text} onChange={(e) => set(H("instructions"), e.target.value === "" ? undefined : e.target.value)} placeholder={"Run the test suite with `make test` before committing."} />
         </Field>
       )}
@@ -1396,7 +1396,7 @@ export function PackagesSection({ doc, set, errorAt, preview }: SectionProps & {
   return (
     <Section
       title="Package sources"
-      paths={["customizations.hangar.packages"]}
+      paths={["customizations.islet.packages"]}
       errorAt={errorAt}
       summary={overridden.length ? overridden.join(", ") : undefined}
       defaultOpen={overridden.length > 0}
@@ -1413,7 +1413,7 @@ export function PackagesSection({ doc, set, errorAt, preview }: SectionProps & {
       )}
       {ecosystems.length === 0 && <p className="muted small">Your operator hasn't set up any ecosystems in Artifactory.</p>}
       {ecosystems.map((eco) => {
-        const path = `customizations.hangar.packages.${eco}`;
+        const path = `customizations.islet.packages.${eco}`;
         const current = isObject(packages[eco]) ? (packages[eco] as JsonObject).default : undefined;
         const base = operatorDefault(eco);
         if ((BY_RELEASE as readonly string[]).includes(eco)) {

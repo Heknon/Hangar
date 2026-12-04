@@ -150,7 +150,7 @@ export const RetentionView = z.object({
 });
 export type RetentionView = z.infer<typeof RetentionView>;
 
-/** POST /v1/gateways: a gateway someone runs (`hangar gateway start --broker <url>`), registered to them or their org. */
+/** POST /v1/gateways: a gateway someone runs (`islet gateway start --broker <url>`), registered to them or their org. */
 export const GatewayRequest = z.object({
   /** Where it listens: an address and a path, nothing the broker's check could append to (no query, fragment or credentials). */
   url: z.url({ protocol: /^(https?|wss?)$/ }).refine((value) => {
