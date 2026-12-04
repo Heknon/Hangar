@@ -4,13 +4,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { fetchTransport, type Transport } from "@hangar/aws";
 import { buildBundle } from "@hangar/bundle";
 import { resolveSpec, specHash } from "@hangar/core";
 import { dockerProvider } from "@hangar/provider-docker";
 import { inProcessClient, insideByExec, runConformance, runContractConformance, runCrossProviderConformance, waitForState } from "@hangar/provider-kit";
 import { memoryProvider } from "@hangar/provider-memory";
 import { silentLogger } from "@hangar/telemetry";
-import { awsProvider, metaName, TAG, type AwsProviderOptions } from "./index.ts";
+import { awsProvider, metaName, TAG, tombstoneName, type AwsProviderOptions } from "./index.ts";
 import { startFakeAws, type FakeAws } from "./fake-aws.ts";
 import { startTestIssuer } from "@hangar/aws/testing";
 import { WEB_IDENTITY_AUDIENCE, webIdentitySubject } from "./api.ts";
@@ -49,7 +50,8 @@ async function leftovers(f: FakeAws, provider: { reap(): Promise<number> }, time
   const now = () => ({
     instances: [...f.instances.values()].filter((i) => i.state !== "terminated").map((i) => `${i.instanceId} ${i.state} ${i.tags[TAG.env]}`),
     volumes: [...f.volumes.values()].filter((v) => v.state !== "deleted").map((v) => `${v.volumeId} ${v.state} ${v.tags[TAG.env]}`),
-    parameters: [...f.parameters.keys()].filter((k) => k.startsWith("/hangar/")),
+    // A delete's tombstones stay a few hours (the reaper removes them; tested below), so they are not leftovers.
+    parameters: [...f.parameters.keys()].filter((k) => k.startsWith("/hangar/") && !k.includes("/deleted/")),
   });
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -288,6 +290,248 @@ describe("aws provider lifecycle on the fake AWS", () => {
     await otherClient.call("delete", { envId: theirs.envId });
     expect(await leftovers(fake, other)).toEqual(clean);
   }, 120_000);
+});
+
+/** A transport that holds one EC2 action for `ms`: an AWS call in flight when something else happens. */
+const slow = (action: string, ms: number, onStart?: () => void): Transport => async (url, request) => {
+  const query = typeof request.body === "string" && request.body.includes(`Action=${action}&`);
+  if (query || request.headers?.["x-amz-target"]?.endsWith(`.${action}`)) {
+    onStart?.();
+    await Bun.sleep(ms);
+  }
+  return fetchTransport(url, request);
+};
+/** What is left of one environment: its instances and volumes not ended, and its definition's phase. */
+const remains = (f: FakeAws, envId: string, prefix = "hangar") => {
+  const meta = f.parameters.get(metaName(prefix, envId));
+  return { instances: instanceOf(f, envId).map((i) => i.instanceId), volumes: volumeOf(f, envId).map((v) => v.volumeId), meta: meta ? (JSON.parse(meta) as { phase: string }).phase : undefined };
+};
+/** Reaps until the environment has nothing left, or the time is up. */
+async function settle(f: FakeAws, provider: { reap(): Promise<number>; settled(): Promise<void> }, envId: string, timeoutMs = 15_000) {
+  await provider.settled();
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    await provider.reap();
+    const left = remains(f, envId);
+    if ((!left.instances.length && !left.volumes.length && !left.meta) || Date.now() > deadline) return left;
+    await Bun.sleep(100);
+  }
+}
+const gone = { instances: [], volumes: [], meta: undefined };
+
+describe("a delete is final, and races with it leave nothing (fix round 2, X1-X7)", () => {
+  it("X1: a delete while RunInstances is in flight leaves no instance, no volume, and the environment unlisted", async () => {
+    let started = false;
+    const provider = providerFor(fake, {}, { transport: slow("RunInstances", 400, () => (started = true)) });
+    const client = inProcessClient(provider);
+    const { envId } = await client.call("create", createRequest());
+    while (!started) await Bun.sleep(5);
+    await client.call("delete", { envId });
+    expect(await settle(fake, provider, envId)).toEqual(gone);
+    expect((await client.call("list", {})).items.map((s) => s.envId)).not.toContain(envId);
+    await expect(client.call("status", { envId })).rejects.toMatchObject({ code: "not_found" });
+    // Its tombstone stays, so nothing for that request comes back.
+    expect([...fake.parameters.keys()].filter((k) => k.includes(`/deleted/${envId}/`))).toHaveLength(1);
+  }, 60_000);
+
+  it("X5: a delete from another process (the CLI transport) during a create is not undone by the create", async () => {
+    let launched = false;
+    const creator = providerFor(fake, {}, { transport: slow("RunInstances", 400, () => (launched = true)) });
+    const deleter = providerFor(fake);
+    const { envId } = await inProcessClient(creator).call("create", createRequest());
+    while (!launched) await Bun.sleep(5);
+    await inProcessClient(deleter).call("delete", { envId });
+    // The creator stops at its next write (or its heartbeat sees the tombstone) and undoes what it made.
+    expect(await settle(fake, creator, envId)).toEqual(gone);
+    await expect(inProcessClient(deleter).call("status", { envId })).rejects.toMatchObject({ code: "not_found" });
+    expect((await inProcessClient(deleter).call("list", {})).items.map((s) => s.envId)).not.toContain(envId);
+  }, 60_000);
+
+  it("X5b: the same during the wait for the instance's agent (no write for a while): the heartbeat notices", async () => {
+    let online = false;
+    const creator = providerFor(fake, {}, { transport: slow("DescribeInstanceInformation", 50, () => (online = true)) });
+    const deleter = providerFor(fake);
+    const { envId } = await inProcessClient(creator).call("create", createRequest());
+    while (!online) await Bun.sleep(5);
+    await inProcessClient(deleter).call("delete", { envId });
+    expect(await settle(fake, creator, envId)).toEqual(gone);
+  }, 60_000);
+
+  it("X6: a delete while a pause is in flight leaves nothing behind", async () => {
+    const provider = providerFor(fake);
+    const client = inProcessClient(provider);
+    const { envId } = await client.call("create", createRequest());
+    await wait(client, envId, "ready");
+    await client.call("pause", { envId });
+    await Bun.sleep(20);
+    await client.call("delete", { envId });
+    expect(await settle(fake, provider, envId)).toEqual(gone);
+    expect((await client.call("list", {})).items.map((s) => s.envId)).not.toContain(envId);
+  }, 60_000);
+
+  it("X2: the same envId is created again after a full delete (a move back, a restore from archive)", async () => {
+    const provider = providerFor(fake);
+    const client = inProcessClient(provider);
+    const envId = "env-rvsame01";
+    await client.call("create", createRequest({ envId }));
+    await wait(client, envId, "ready");
+    await client.call("delete", { envId });
+    expect(await settle(fake, provider, envId)).toEqual(gone);
+    // Before: the volume's ClientToken was `${envId}-volume-0` again, so EC2 answered the deleted volume.
+    await client.call("create", createRequest({ envId }));
+    await wait(client, envId, "ready");
+    expect(volumeOf(fake, envId)).toHaveLength(1);
+    // The deleted request itself does not come back.
+    await client.call("delete", { envId });
+    expect(await settle(fake, provider, envId)).toEqual(gone);
+  }, 90_000);
+
+  it("X3: a reaper pass during a disk restore leaves the new volume alone, and the resume seats it", async () => {
+    let offset = 0;
+    const provider = providerFor(fake, {}, { now: () => Date.now() + offset });
+    const client = inProcessClient(provider);
+    const { envId } = await client.call("create", createRequest());
+    await wait(client, envId, "ready");
+    const [first] = volumeOf(fake, envId);
+    const file = (v: string) => join(fake.root, "volumes", v, "workspace", "restore.txt");
+    writeFileSync(file(first!.volumeId), "v1");
+    const { handle } = await client.call("snapshotCreate", { envId, snapshotId: "snap-rv000001" });
+    while ((await client.call("snapshotStatus", { handle })).state !== "ready") await Bun.sleep(20);
+    writeFileSync(file(first!.volumeId), "v2");
+    await client.call("pause", { envId });
+    await wait(client, envId, "paused");
+    offset = 2 * 3600_000; // the environment is two hours old: a volume not its definition's is a stray
+    const before = new Set(fake.volumes.keys());
+    const restoring = client.call("snapshotRestore", { envId, handle }).then(
+      () => "ok",
+      (e: { code?: string; message?: string }) => `${e.code}: ${e.message}`,
+    );
+    while (![...fake.volumes.values()].some((v) => !before.has(v.volumeId) && v.state === "available")) await Bun.sleep(1);
+    await provider.reap();
+    expect(await restoring).toBe("ok");
+    await client.call("resume", { envId, secrets: { API_TOKEN: SECRET } });
+    await wait(client, envId, "ready");
+    const [now] = volumeOf(fake, envId);
+    expect(volumeOf(fake, envId)).toHaveLength(1);
+    expect(now!.volumeId).not.toBe(first!.volumeId);
+    expect(now!.attachedTo).toBe(instanceOf(fake, envId)[0]!.instanceId);
+    expect(readFileSync(file(now!.volumeId), "utf8")).toBe("v1");
+    offset = 0;
+    await client.call("delete", { envId });
+    await client.call("snapshotDelete", { handle });
+    expect(await settle(fake, provider, envId)).toEqual(gone);
+  }, 90_000);
+
+  it("X4: without a tag key the provider does not start (an unkeyed owner tag is guessed offline)", () => {
+    expect(() => providerFor(fake, {}, { tagKey: undefined })).toThrow("needs a tag key");
+    expect(() => providerFor(fake, {}, { tagKey: "" })).toThrow("needs a tag key");
+  });
+
+  it("X7: a fork's create answers at once and its environment is provisioning (snapshot) meanwhile, in any process", async () => {
+    const slowEbs = await startFakeAws({ stepMs: 600 });
+    try {
+      const provider = providerFor(slowEbs, { pollMs: 20 });
+      const client = inProcessClient(provider);
+      const { envId } = await client.call("create", createRequest());
+      await waitForState(client, envId, ["ready"], { timeoutMs: 60_000, intervalMs: 50 });
+      const started = Date.now();
+      const fork = await client.call("create", createRequest({ envId: "env-rvfork01", source: { method: "volume-snapshot", envId } }));
+      expect(Date.now() - started).toBeLessThan(500);
+      expect(await client.call("status", { envId: fork.envId })).toMatchObject({ state: "provisioning", phase: "snapshot" });
+      // Another process (a CLI verb) reads the same from the definition's heartbeat, not "interrupted".
+      const elsewhere = inProcessClient(providerFor(slowEbs, { pollMs: 20 }));
+      expect(await elsewhere.call("status", { envId: fork.envId })).toMatchObject({ state: "provisioning", phase: "snapshot" });
+      await expect(elsewhere.call("pause", { envId: fork.envId })).rejects.toMatchObject({ code: "conflict" });
+      // A bad source is still refused at once.
+      await expect(client.call("create", createRequest({ source: { method: "volume-snapshot", envId: "env-nosuch01" } }))).rejects.toMatchObject({ code: "not_found" });
+      await waitForState(client, fork.envId, ["ready"], { timeoutMs: 60_000, intervalMs: 50 });
+      for (const id of [fork.envId, envId]) await client.call("delete", { envId: id });
+      expect(await leftovers(slowEbs, provider)).toEqual(clean);
+    } finally {
+      await slowEbs.close();
+    }
+  }, 120_000);
+
+  it("tries the next zone when a zone has no capacity, and a failed create terminates its instance and drops its empty volume", async () => {
+    const provider = providerFor(fake);
+    const client = inProcessClient(provider);
+    fake.noCapacityIn.add(`${fake.region}a`);
+    try {
+      const { envId } = await client.call("create", createRequest());
+      await wait(client, envId, "ready");
+      expect(instanceOf(fake, envId)[0]!.az).toBe(`${fake.region}b`);
+      expect(volumeOf(fake, envId).map((v) => v.az)).toEqual([`${fake.region}b`]);
+      await client.call("delete", { envId });
+      // Everywhere full: the create fails as insufficient_resources, with nothing left running or empty.
+      for (const z of ["b", "c"]) fake.noCapacityIn.add(`${fake.region}${z}`);
+      const failed = await client.call("create", createRequest());
+      const status = await waitForState(client, failed.envId, ["failed"], { timeoutMs: 60_000, intervalMs: 50 });
+      expect(status.problem?.code).toBe("insufficient_resources");
+      expect(remains(fake, failed.envId)).toMatchObject({ instances: [], volumes: [] });
+      await client.call("delete", { envId: failed.envId });
+    } finally {
+      fake.noCapacityIn.clear();
+    }
+    expect(await leftovers(fake, provider)).toEqual(clean);
+  }, 120_000);
+
+  it("a create that fails after its launch terminates the instance", async () => {
+    const provider = providerFor(fake);
+    const client = inProcessClient(provider);
+    fake.instanceRefuses = "nope";
+    try {
+      const { envId } = await client.call("create", createRequest());
+      await waitForState(client, envId, ["failed"], { timeoutMs: 60_000, intervalMs: 50 });
+      // Failed once its instance is ending and its empty volume gone.
+      expect(instanceOf(fake, envId).filter((i) => i.state !== "shutting-down")).toEqual([]);
+      expect(volumeOf(fake, envId)).toEqual([]);
+      expect(fake.calls).toContain("ec2:TerminateInstances");
+      await client.call("delete", { envId });
+    } finally {
+      delete fake.instanceRefuses;
+    }
+    expect(await leftovers(fake, provider)).toEqual(clean);
+  }, 120_000);
+
+  it("the reaper removes tombstones once they are old, and a definition a crashed create wrote back is deleted", async () => {
+    let offset = 0;
+    const provider = providerFor(fake, {}, { now: () => Date.now() + offset });
+    const client = inProcessClient(provider);
+    const { envId } = await client.call("create", createRequest());
+    await wait(client, envId, "ready");
+    const meta = fake.parameters.get(metaName("hangar", envId))!;
+    await client.call("delete", { envId });
+    expect(await settle(fake, provider, envId)).toEqual(gone);
+    // A create that died between writing its definition back and seeing the delete: the reaper finishes the delete.
+    fake.parameters.set(metaName("hangar", envId), meta);
+    await expect(client.call("status", { envId })).rejects.toMatchObject({ code: "not_found" });
+    expect(await settle(fake, provider, envId)).toEqual(gone);
+    const { requestId } = JSON.parse(meta) as { requestId: string };
+    expect(fake.parameters.has(tombstoneName("hangar", envId, requestId))).toBe(true);
+    offset = 7 * 3600_000;
+    await provider.reap();
+    expect(fake.parameters.has(tombstoneName("hangar", envId, requestId))).toBe(false);
+  }, 60_000);
+
+  it("a retried snapshotCreate answers the snapshot already made, and the reaper keeps one of a request's duplicates", async () => {
+    const provider = providerFor(fake);
+    const client = inProcessClient(provider);
+    const { envId } = await client.call("create", createRequest());
+    await wait(client, envId, "ready");
+    const first = await client.call("snapshotCreate", { envId, snapshotId: "snap-dup00001" });
+    const again = await client.call("snapshotCreate", { envId, snapshotId: "snap-dup00001" });
+    expect(again.handle).toBe(first.handle);
+    // A duplicate (a CreateSnapshot whose answer was lost, made again by hand here): the oldest stays.
+    const [volume] = volumeOf(fake, envId);
+    const extra = await provider.api.createSnapshot(volume!.volumeId, { ...fake.snapshots.get(first.handle)!.tags });
+    while ([first.handle, extra.snapshotId].some((id) => fake.snapshots.get(id)!.state === "pending")) await Bun.sleep(20);
+    await provider.reap();
+    expect(fake.snapshots.get(first.handle)!.state).toBe("completed");
+    expect(fake.snapshots.get(extra.snapshotId)?.state ?? "deleted").toBe("deleted");
+    await client.call("snapshotDelete", { handle: first.handle });
+    await client.call("delete", { envId });
+    expect(await leftovers(fake, provider)).toEqual(clean);
+  }, 60_000);
 });
 
 describe("aws provider and the other providers", () => {

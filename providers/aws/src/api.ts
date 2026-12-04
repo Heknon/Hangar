@@ -38,6 +38,8 @@ export interface Snapshot {
   state: string;
   sizeGb: number;
   message?: string | undefined;
+  /** When EBS started it (ISO 8601): the oldest of a request's duplicates is the one kept. */
+  startTime?: string | undefined;
   tags: Record<string, string>;
 }
 
@@ -85,6 +87,7 @@ const snapshotOf = (item: XmlNode): Snapshot => ({
   state: text(item, "status") ?? "",
   sizeGb: Number(text(item, "volumeSize") ?? 0),
   message: text(item, "stateMessage") || undefined,
+  startTime: text(item, "startTime") || undefined,
   tags: tags(item),
 });
 
@@ -280,8 +283,12 @@ export function awsApi(client: AwsClient) {
         if (!isAwsError(error, "InvalidVolume.NotFound")) throw error;
       }
     },
+    /**
+     * CreateSnapshot takes no idempotency token, so it is sent once, never retried: the caller tags it with its
+     * request and looks for that tag before trying again (and the reaper removes a request's duplicates).
+     */
     async createSnapshot(volumeId: string, tagsOn: Record<string, string>): Promise<Snapshot> {
-      return snapshotOf(await ec2("CreateSnapshot", { VolumeId: volumeId, Description: "hangar", ...tagSpecifications(["snapshot"], tagsOn) }));
+      return snapshotOf(await client.query("ec2", "CreateSnapshot", { VolumeId: volumeId, Description: "hangar", ...tagSpecifications(["snapshot"], tagsOn) }, { once: true }));
     },
     async snapshot(snapshotId: string): Promise<Snapshot | undefined> {
       try {
@@ -335,13 +342,19 @@ export function awsApi(client: AwsClient) {
     },
 
     // ---- SSM: commands ----
+    /** Sent once, never retried (SendCommand has no token): a command must not run twice. */
     async sendCommand(instanceId: string, commands: readonly string[], timeoutSec: number): Promise<string> {
-      const answer = await ssm<{ Command?: { CommandId?: string } }>("SendCommand", {
-        InstanceIds: [instanceId],
-        DocumentName: "AWS-RunShellScript",
-        Parameters: { commands, executionTimeout: [String(timeoutSec)] },
-        TimeoutSeconds: 60,
-      });
+      const answer = await client.json<{ Command?: { CommandId?: string } }>(
+        "ssm",
+        "SendCommand",
+        {
+          InstanceIds: [instanceId],
+          DocumentName: "AWS-RunShellScript",
+          Parameters: { commands, executionTimeout: [String(timeoutSec)] },
+          TimeoutSeconds: 60,
+        },
+        { once: true },
+      );
       const id = answer.Command?.CommandId;
       if (!id) throw new Error("SendCommand answered no command id");
       return id;

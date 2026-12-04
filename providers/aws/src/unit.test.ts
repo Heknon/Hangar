@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -10,7 +10,7 @@ import { WEB_IDENTITY_AUDIENCE, webIdentityCredentials, webIdentitySubject } fro
 import { webIdentityTrust } from "./setup.ts";
 import { checkBucket, createBucket } from "./bucket.ts";
 import { bundledSheet } from "@hangar/pricing";
-import { configFromArgs, main } from "./main.ts";
+import { configFromArgs, detached, main } from "./main.ts";
 import { allActions, AWS_PERMISSIONS, MANAGED_TAG, rolePolicy, simulationPlan, UNSCOPED_NOTE } from "./permissions.ts";
 import { notPublic, testConnection } from "./connection.ts";
 import { awsLivePricing, onDemandPrice } from "./pricing.ts";
@@ -57,6 +57,16 @@ describe("the sealed SSM channel", () => {
     const { publicKey } = generateKeyPairSync("x25519");
     expect(exec(sealRequest(publicKey.export({ type: "spki", format: "pem" }).toString(), { id: "req-4", argv: ["hangar-disk"] }).blob)).toBe("HANGAR1 ERR ValueError");
     expect(exec(sealRequest(pem, { id: "req-5", argv: ["sh", "-c", "id"] }).blob)).toBe("HANGAR1 ERR refused");
+  });
+
+  it("runs each request once: a replayed request (a repeated SendCommand, a copied blob) and a stale one are refused", () => {
+    const sealed = sealRequest(pem, { id: "req-replay", argv: ["hangar-disk", "write-env", "env-1"], stdin: "once" });
+    expect(exec(sealed.blob)).toMatch(/^HANGAR1 1 /);
+    expect(exec(sealed.blob)).toBe("HANGAR1 ERR replayed");
+    // The same id sealed again is the same request: refused too.
+    expect(exec(sealRequest(pem, { id: "req-replay", argv: ["hangar-disk"] }).blob)).toBe("HANGAR1 ERR replayed");
+    expect(exec(sealRequest(pem, { id: "req-stale", argv: ["hangar-disk"], at: Date.now() - 20 * 60_000 }).blob)).toBe("HANGAR1 ERR stale");
+    expect(exec(sealRequest(pem, { id: "req-future", argv: ["hangar-disk"], at: Date.now() + 20 * 60_000 }).blob)).toBe("HANGAR1 ERR stale");
   });
 
   it("a large request is staged in parts and a large answer is read in chunks", () => {
@@ -312,5 +322,36 @@ describe("hangar provider serve aws", () => {
     expect(positionals).toEqual(["status"]);
     expect(serve).toEqual({ port: 9000, host: "127.0.0.1", token: "t" });
     await expect(main(["--region", "eu-west-1", "--bundle-image", "b", "capabilities"], { env: {} })).rejects.toThrow("set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY");
+  });
+
+  it("refuses to start without a tag key (the owner tag would be an unkeyed hash), and gives each provider its own prefix", async () => {
+    const keys = { AWS_ACCESS_KEY_ID: "AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY: "example" };
+    await expect(main(["--region", "eu-west-1", "--bundle-image", "b", "capabilities"], { env: keys })).rejects.toThrow("set HANGAR_AWS_TAG_KEY");
+    await expect(main(["--region", "eu-west-1", "--bundle-image", "b", "capabilities"], { env: { ...keys, HANGAR_AWS_TAG_KEY: "short" } })).rejects.toThrow("too short");
+    const a = configFromArgs(["--region", "eu-west-1", "--role-arn", "arn:aws:iam::1:role/a"], {}).config.namePrefix;
+    const b = configFromArgs(["--region", "eu-west-1", "--role-arn", "arn:aws:iam::1:role/b"], {}).config.namePrefix;
+    expect(a).toMatch(/^h[0-9a-f]{12}$/);
+    expect(b).not.toBe(a);
+    expect(configFromArgs(["--region", "eu-west-1", "--role-arn", "arn:aws:iam::1:role/a"], {}).config.namePrefix).toBe(a!);
+    expect(configFromArgs(["--name-prefix", "shared"], {}).config.namePrefix).toBe("shared");
+  });
+
+  it("answers a lasting verb from a detached worker as soon as it answers, and leaves the worker running", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hangar-aws-worker-"));
+    try {
+      const marker = join(dir, "finished");
+      // A worker that reads its request, answers, then keeps working (as a create's provisioning does).
+      const script = `const input = await new Response(Bun.stdin.stream()).text(); console.log(JSON.stringify({ result: { echoed: JSON.parse(input).envId, worker: process.env.HANGAR_AWS_WORKER } })); await Bun.sleep(1500); require("node:fs").writeFileSync(${JSON.stringify(marker)}, "done");`;
+      const started = Date.now();
+      const line = await detached([process.execPath, "-e", script], JSON.stringify({ envId: "env-1" }), { ...process.env, HANGAR_AWS_WORKER: "1" }, join(dir, "worker.log"));
+      expect(Date.now() - started).toBeLessThan(1500);
+      expect(JSON.parse(line)).toEqual({ result: { echoed: "env-1", worker: "1" } });
+      expect(existsSync(marker)).toBe(false);
+      for (let i = 0; i < 100 && !existsSync(marker); i++) await Bun.sleep(50);
+      expect(readFileSync(marker, "utf8")).toBe("done");
+      await expect(detached([process.execPath, "-e", "process.exit(3)"], "", process.env, join(dir, "worker.log"))).rejects.toThrow("exited 3 without answering");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

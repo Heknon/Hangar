@@ -23,9 +23,10 @@ export const OUTPUT_CHUNK = 20_000;
  * for `--chunk`. Requests too large for one command are staged with `--stage` and run with `--run`.
  */
 export const SSM_EXEC = `#!/usr/bin/env python3
-import base64, gzip, hashlib, hmac, json, os, re, subprocess, sys, tempfile
+import base64, gzip, hashlib, hmac, json, os, re, subprocess, sys, tempfile, time
 STATE = os.environ.get("HANGAR_STATE", "${STATE_DIR}")
 SPOOL = os.path.join(STATE, "spool")
+SEEN = os.path.join(STATE, "seen")
 CHUNK = ${OUTPUT_CHUNK}
 ALLOWED = ("hangar-docker", "hangar-disk")
 ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
@@ -55,6 +56,27 @@ def seal_answer(reply_hex, payload):
     iv = os.urandom(16)
     body = ossl(["enc", "-aes-256-ctr", "-K", enc.hex(), "-iv", iv.hex()], gzip.compress(payload))
     return iv + body + hmac.new(mac, iv + body, "sha256").digest()
+
+def fresh(at):
+    # Sealed in the last 15 minutes (5 minutes of clock skew ahead): an older request is not run.
+    return isinstance(at, int) and -300 <= time.time() - at / 1000 <= 900
+
+def first_use(rid):
+    # Each request id runs once: a replayed request (its SendCommand repeated, or copied) is refused. Ids are
+    # remembered for an hour, longer than a request stays fresh.
+    os.makedirs(SEEN, mode=0o700, exist_ok=True)
+    cutoff = time.time() - 3600
+    for n in os.listdir(SEEN):
+        try:
+            if os.path.getmtime(os.path.join(SEEN, n)) < cutoff:
+                os.unlink(os.path.join(SEEN, n))
+        except OSError:
+            pass
+    try:
+        os.close(os.open(os.path.join(SEEN, rid), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        return True
+    except FileExistsError:
+        return False
 
 def emit(rid, data):
     text = base64.b64encode(data).decode()
@@ -104,6 +126,12 @@ def main(args):
     rid, argv = request["id"], request["argv"]
     if not ID.match(rid) or not argv or argv[0] not in ALLOWED:
         print("HANGAR1 ERR refused")
+        return
+    if not fresh(request.get("at")):
+        print("HANGAR1 ERR stale")
+        return
+    if not first_use(rid):
+        print("HANGAR1 ERR replayed")
         return
     try:
         done = subprocess.run(argv, input=(request.get("stdin") or "").encode(), capture_output=True, timeout=request.get("timeoutSec") or None)

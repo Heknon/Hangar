@@ -1,3 +1,8 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { openSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runCli, serveProvider } from "@hangar/provider-kit";
 import { createLogger } from "@hangar/telemetry";
@@ -53,11 +58,46 @@ export function configFromArgs(argv: string[], env: NodeJS.ProcessEnv = process.
     directNetwork: pick(values["direct-network"], "HANGAR_AWS_DIRECT_NETWORK"),
   };
   const serve = values.serve === undefined ? undefined : Number(values.serve);
+  // Each provider its own prefix (docs/aws.md), so two in one account never reap each other's resources: unset,
+  // it is derived from what makes this provider (its region, role and ExternalId).
+  config.namePrefix ??= `h${createHash("sha256").update(`${config.region ?? ""}\0${config.roleArn ?? ""}\0${config.externalId ?? ""}`).digest("hex").slice(0, 12)}`;
   return {
     config: Object.fromEntries(Object.entries(config).filter(([, v]) => v !== undefined)) as unknown as AwsConfigInput,
     positionals,
     serve: serve === undefined ? undefined : { port: serve, host: values.host ?? "127.0.0.1", token: pick(values.token, "HANGAR_AWS_TOKEN") },
   };
+}
+
+/** Verbs whose work goes on after they answer (provisioning, stopping, a delete's cleanup). */
+const LASTING = new Set(["create", "resume", "pause", "delete"]);
+const WORKER = "HANGAR_AWS_WORKER";
+
+/**
+ * Runs `command` detached with `input` on its stdin and answers the first line it writes: the CLI transport's
+ * caller gets the answer at once, and the worker carries on (its log is `logFile`) after this process exits.
+ */
+export async function detached(command: readonly string[], input: string, env: NodeJS.ProcessEnv, logFile: string): Promise<string> {
+  const [bin, ...args] = command;
+  const child = spawn(bin!, args, { env, detached: true, stdio: ["pipe", "pipe", openSync(logFile, "a", 0o600)] });
+  child.stdin!.on("error", () => {});
+  child.stdin!.end(input);
+  return new Promise((resolve, reject) => {
+    let out = "";
+    const done = (fn: () => void) => {
+      child.stdout!.removeAllListeners("data");
+      child.removeAllListeners("exit");
+      child.stdout!.destroy();
+      child.unref();
+      fn();
+    };
+    child.stdout!.on("data", (chunk: Buffer) => {
+      out += chunk.toString("utf8");
+      const end = out.indexOf("\n");
+      if (end >= 0) done(() => resolve(out.slice(0, end)));
+    });
+    child.on("error", (error) => done(() => reject(error)));
+    child.on("exit", (code) => done(() => reject(new Error(`the provider's worker exited ${code} without answering (its log: ${logFile})`))));
+  });
 }
 
 /** `hangar provider serve aws [options] <verb>`: one verb over the CLI transport, or `--serve <port>` for HTTP. */
@@ -67,8 +107,21 @@ export async function main(argv: string[], options: { self?: string[]; env?: Nod
   const accessKeyId = env.AWS_ACCESS_KEY_ID;
   const secretAccessKey = env.AWS_SECRET_ACCESS_KEY;
   if (!accessKeyId || !secretAccessKey) throw new Error("set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (the base credentials the role is assumed with)");
+  // The owner tag is a keyed hash: without a key it would be a plain hash of the user id, guessed offline.
+  if (!env.HANGAR_AWS_TAG_KEY) throw new Error("set HANGAR_AWS_TAG_KEY (a random secret, at least 16 characters, kept the same for this provider): it keys the owner tags");
+  if (env.HANGAR_AWS_TAG_KEY.length < 16) throw new Error("HANGAR_AWS_TAG_KEY is too short: use a random secret of at least 16 characters");
+  const verb = positionals[0];
+  // A verb whose work lasts (a create's provisioning, an EBS snapshot for a fork) runs in a detached worker: this
+  // process answers as soon as the worker has written the definition and answered, and exits; later verbs read
+  // the work's progress from the definition's heartbeat.
+  if (!serve && options.self && verb && LASTING.has(verb) && !env[WORKER]) {
+    const input = process.stdin.isTTY ? "" : await new Response(process.stdin as unknown as ReadableStream).text();
+    const line = await detached([...options.self, "provider", "serve", "aws", ...argv], input, { ...env, [WORKER]: "1" }, join(tmpdir(), "hangar-provider-aws.log"));
+    await new Promise<void>((resolve) => process.stdout.write(`${line}\n`, () => resolve()));
+    return;
+  }
   const sessionToken = env.AWS_SESSION_TOKEN;
-  const provider = awsProvider(config, { credentials: () => ({ accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) }), ...(env.HANGAR_AWS_TAG_KEY ? { tagKey: env.HANGAR_AWS_TAG_KEY } : {}) });
+  const provider = awsProvider(config, { credentials: () => ({ accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) }), tagKey: env.HANGAR_AWS_TAG_KEY });
   if (serve) {
     if (!serve.token) throw new Error("--serve needs --token (or HANGAR_AWS_TOKEN)");
     await serveProvider(provider, serve.port, { token: serve.token }, serve.host);

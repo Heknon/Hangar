@@ -31,9 +31,10 @@ export interface SealedRequest {
   reply: Buffer;
 }
 
-export function sealRequest(instancePublicKeyPem: string, request: { id: string; argv: string[]; stdin?: string | undefined; timeoutSec?: number }): SealedRequest {
+export function sealRequest(instancePublicKeyPem: string, request: { id: string; argv: string[]; stdin?: string | undefined; timeoutSec?: number; at?: number }): SealedRequest {
   const reply = randomBytes(32);
-  const plaintext = gzipSync(Buffer.from(JSON.stringify({ ...request, reply: reply.toString("hex") })));
+  // `at` (when it was sealed): the instance runs a request only while it is fresh, and each id once.
+  const plaintext = gzipSync(Buffer.from(JSON.stringify({ at: Date.now(), ...request, reply: reply.toString("hex") })));
   const peer = createPublicKey(instancePublicKeyPem);
   if (peer.asymmetricKeyType !== "x25519") throw new Error("the instance's key is not an X25519 key");
   const ephemeral = generateKeyPairSync("x25519");

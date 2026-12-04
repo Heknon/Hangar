@@ -22,7 +22,7 @@ import {
 import { defineProvider, pauseLevel, type Provider, refuseSharedVolume, refuseUnmet } from "@hangar/provider-kit";
 import { dockerProvider } from "@hangar/provider-docker";
 import { createLogger, type Logger } from "@hangar/telemetry";
-import { type AwsApi, awsApi, type CredentialSource, type Instance, roleCredentials, type Volume, webIdentityCredentials } from "./api.ts";
+import { type AwsApi, awsApi, type CredentialSource, type Instance, roleCredentials, type Snapshot, type Volume, webIdentityCredentials } from "./api.ts";
 import { type AwsConfig, type AwsConfigInput, offeredRegions, parseConfig } from "./config.ts";
 import { awsLivePricing } from "./pricing.ts";
 import { userData } from "./scripts.ts";
@@ -62,6 +62,8 @@ export const TAG = {
   temp: "hangar-temp",
   /** The broker's snapshot id, on a disk snapshot. */
   snapshot: "hangar-snapshot",
+  /** The request a fork's snapshot was made for (CreateSnapshot takes no idempotency token). */
+  request: "hangar-request",
 } as const;
 
 export const AWS_PAUSE: PauseDescriptor[] = [
@@ -100,6 +102,11 @@ const UBUNTU = (arch: "amd64" | "arm64") => `/aws/service/canonical/ubuntu/serve
 /** Service Quotas codes: running on-demand standard instances' vCPUs, and standard spot requests' vCPUs. */
 const QUOTAS = { "quota.on-demand": "L-1216C47A", "quota.spot": "L-34B43A08" } as const;
 const GB = 1024 ** 3;
+/** How often work in flight says it is alive in its definition, and how long that is believed by other processes. */
+const BEAT_MS = 60_000;
+const BUSY_MS = 3 * BEAT_MS;
+/** How long a delete's tombstone outlives it: longer than any operation that could still be writing. */
+const TOMBSTONE_MS = 6 * 3600_000;
 
 /** An error whose cause names the problem status reports (an insufficient-capacity launch, a volume that will not mount). */
 const fault = (problem: ProblemCode, message: string, options: { retryable?: boolean } = {}) =>
@@ -136,7 +143,20 @@ export interface EnvMeta {
   kept?: boolean;
   /** Why its create failed, for status. */
   failure?: { code: ProblemCode; message: string; at: string };
+  /**
+   * Work in flight on it, in whichever process runs it (the CLI transport runs each verb in its own): its verb,
+   * phase and when it last said so. Status reads it when this process runs nothing for the environment.
+   */
+  busy?: { verb: Busy; phase?: string | undefined; at: string };
+  /** How many disk restores it has had: each one's idempotency token. */
+  restores?: number;
 }
+
+type Busy = "create" | "resume" | "pause" | "restore";
+
+/** A fork's source: a finished snapshot, or a live environment's volume to snapshot first. */
+type ForkPlan = { snapshotId: string } | { volumeId: string };
+const oldestFirst = (a: Snapshot, b: Snapshot) => (a.startTime ?? "").localeCompare(b.startTime ?? "") || a.snapshotId.localeCompare(b.snapshotId);
 
 /** The definition on the environment's own volume, for a replacement instance: also no secrets. */
 interface EnvFile {
@@ -153,7 +173,10 @@ interface EnvFile {
 interface Pending {
   status: Status;
   error?: { code: ProblemCode; message: string };
+  /** A delete came (from this process, or seen in its tombstone): the work stops and undoes what it made. */
   cancelled?: boolean;
+  /** What this operation made, so a delete that lands meanwhile, or its failure, removes it. */
+  made: { instances: string[]; volumes: string[] };
 }
 
 export interface AwsProviderOptions {
@@ -168,7 +191,10 @@ export interface AwsProviderOptions {
   webIdentity?: () => Promise<string>;
   /** The transport for every AWS call: the broker's goes through its outbound guard. */
   transport?: Transport;
-  /** Keys the opaque values of the owner and template tags; unset, a plain SHA-256 (still no name in a tag). */
+  /**
+   * Keys the opaque values of the owner and template tags (HMAC-SHA-256). Required: an unkeyed hash of a user id
+   * is guessed offline by anyone who can list instances or read the bill.
+   */
   tagKey?: string | Buffer;
   /** Live prices; default the Price List API with the role's credentials. `false`: bundled prices only. */
   livePricing?: LivePricing | false;
@@ -177,6 +203,11 @@ export interface AwsProviderOptions {
 }
 
 export const metaName = (prefix: string, envId: string) => `/hangar/${prefix}/env/${envId}`;
+/**
+ * A delete's tombstone, one per deleted request: a delete is final, so work still running for that request (in
+ * this process or another) stops, and never writes the definition back.
+ */
+export const tombstoneName = (prefix: string, envId: string, requestId: string) => `/hangar/${prefix}/deleted/${envId}/${createHash("sha256").update(requestId).digest("hex").slice(0, 16)}`;
 
 const noCredentials: CredentialSource = () => {
   throw new HangarError("invalid_spec", "the provider has no AWS credentials: give it base credentials or keyless sign-in");
@@ -184,6 +215,8 @@ const noCredentials: CredentialSource = () => {
 
 export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOptions): Provider & { reap(): Promise<number>; settled(): Promise<void>; api: AwsApi } {
   const config: AwsConfig = parseConfig(configInput);
+  if (!options.tagKey || !options.tagKey.length) throw new HangarError("invalid_spec", "the AWS provider needs a tag key (HANGAR_AWS_TAG_KEY) to key its owner tags", { path: "tagKey" });
+  const tagKey = options.tagKey;
   const name = options.name ?? "aws";
   const logger = options.logger ?? createLogger({ service: `hangar-provider-${name}` });
   const now = options.now ?? Date.now;
@@ -203,7 +236,14 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
   let hibernating: Promise<Set<string>> | undefined;
   let lastReap = 0;
 
-  const opaque = (kind: string, value: string) => `${kind}-${(options.tagKey ? createHmac("sha256", options.tagKey) : createHash("sha256")).update(`${kind}\0${value}`).digest("hex").slice(0, 20)}`;
+  const opaque = (kind: string, value: string) => `${kind}-${createHmac("sha256", tagKey).update(`${kind}\0${value}`).digest("hex").slice(0, 20)}`;
+  /**
+   * An idempotency token (ClientToken, at most 64 characters): per environment, per create request (its
+   * requestId), per action. A create of the same envId after a delete is a new request, so it never gets back
+   * what the deleted one made.
+   */
+  const token = (meta: Pick<EnvMeta, "envId" | "requestId">, kind: string) => createHash("sha256").update(`${meta.envId}\0${meta.requestId}\0${kind}`).digest("hex");
+  const iso = () => new Date(now()).toISOString();
   /** An operator's shared template keeps its name; a user's (owner/name) is a keyed hash, like the owner. */
   const templateTag = (spec: Spec) => {
     const ref = (spec.customizations?.hangar as { template?: unknown } | undefined)?.template;
@@ -229,6 +269,55 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     }
   };
   const putMeta = (meta: EnvMeta) => api.putParameter(metaName(config.namePrefix, meta.envId), JSON.stringify(meta));
+  const tombstone = async (envId: string, requestId: string): Promise<{ at: string; kept: boolean } | undefined> => {
+    const value = await api.getParameter(tombstoneName(config.namePrefix, envId, requestId));
+    if (value === undefined) return undefined;
+    try {
+      return JSON.parse(value) as { at: string; kept: boolean };
+    } catch {
+      return { at: "", kept: false };
+    }
+  };
+  const notFound = (envId: string) => new HangarError("not_found", `environment ${envId} not found`);
+  /** The definition of an environment that exists: what every verb but create starts from. */
+  const liveMeta = async (envId: string): Promise<EnvMeta> => {
+    const meta = await getMeta(envId);
+    if (!meta || meta.phase === "deleted") throw notFound(envId);
+    return meta;
+  };
+  const deletedError = () => new HangarError("conflict", "the environment was deleted while this ran", { cause: { deleted: true } });
+  const isDeleted = (error: unknown) => error instanceof HangarError && (error.cause as { deleted?: boolean } | undefined)?.deleted === true;
+  const busyRecent = (meta: EnvMeta) => !!meta.busy && now() - Date.parse(meta.busy.at) < BUSY_MS;
+  const writes = new Map<string, Promise<void>>();
+  /**
+   * Writes a live environment's definition, never over a delete (next.md section 9: a delete is final). It reads
+   * first and refuses when the environment is deleted, taken again by another create, or tombstoned; and since a
+   * delete in another process can land between that read and the write, it reads the tombstone again after, and
+   * if the delete came, writes the definition back as deleted. Writes for one environment go one at a time.
+   */
+  const save = (meta: EnvMeta): Promise<void> => {
+    const write = (writes.get(meta.envId) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(async () => {
+        const current = await getMeta(meta.envId);
+        if (!current || current.requestId !== meta.requestId || current.phase === "deleted" || (await tombstone(meta.envId, meta.requestId))) throw deletedError();
+        if (meta.busy) meta.busy.at = iso();
+        await putMeta(meta);
+        const dead = await tombstone(meta.envId, meta.requestId);
+        if (dead) {
+          const { busy: _busy, ...rest } = meta;
+          await putMeta({ ...rest, phase: "deleted", kept: dead.kept && !!meta.volumeId });
+          throw deletedError();
+        }
+      });
+    writes.set(meta.envId, write);
+    void write.finally(() => writes.get(meta.envId) === write && writes.delete(meta.envId)).catch(() => undefined);
+    return write;
+  };
+  /** Refuses a verb while other work runs on the environment, here or (by its definition's heartbeat) elsewhere. */
+  const refuseBusy = (meta: EnvMeta) => {
+    if (pending.has(meta.envId) || busyRecent(meta)) throw new HangarError("conflict", `environment ${meta.envId} is busy (${meta.busy?.verb ?? "provisioning, pausing or resuming"}); try again shortly`, { retryable: true });
+  };
 
   // ---- waits ----
   const until = async <T>(what: string, check: () => Promise<T | undefined>, timeoutMs: number, cancelled?: () => boolean): Promise<T> => {
@@ -336,7 +425,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
   };
 
   /** Launches the environment's instance in its volume's zone: spot first where asked, on-demand when that has no capacity and fallback is allowed. */
-  const launch = async (meta: EnvMeta): Promise<Instance> => {
+  const launch = async (meta: EnvMeta, entry: Pending): Promise<Instance> => {
     const spotFirst = meta.capacity === "spot" || meta.capacity === "spot-with-fallback";
     const memoryGb = AWS_SKUS.find((sku) => sku.name === meta.instanceType)?.memoryGb ?? 64;
     const attempt = async (spot: boolean) => {
@@ -356,8 +445,9 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
         hibernation,
         spot,
         tags: tagsFor(meta),
-        clientToken: `${meta.envId}-${meta.launches}`,
+        clientToken: token(meta, `launch-${meta.launches}`),
       });
+      entry.made.instances.push(instance.instanceId);
       meta.hibernation = hibernation;
       meta.placement = { ...meta.placement, capacity: spot ? "spot" : "on-demand" };
       return instance;
@@ -398,7 +488,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       `the volume becoming ${states.join(" or ")}`,
       async () => {
         const volume = await api.volume(volumeId);
-        if (!volume) throw new HangarError("not_found", "the environment's volume is gone");
+        if (!volume || volume.state === "deleted" || volume.state === "deleting") throw new HangarError("not_found", "the environment's volume is gone");
         if (volume.state === "error") throw new HangarError("backend_unavailable", "the volume failed", { retryable: false });
         return states.includes(volume.state) ? volume : undefined;
       },
@@ -448,26 +538,86 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
   };
 
   // ---- background work, tracked for status ----
-  const track = (envId: string, status: Status, work: (entry: Pending) => Promise<void>, onFail?: (error: unknown) => Promise<void>) => {
-    const entry: Pending = { status };
+  const failure = (code: ProblemCode, message: string): EnvMeta["failure"] => ({ code, message: message.slice(0, 500), at: new Date(now()).toISOString() });
+  /** Terminates what an operation launched and deletes the volumes it made (once detached), but not `keep`. */
+  const removeMade = async (entry: Pending, keep?: string) => {
+    await api.terminateInstances(entry.made.instances).catch(() => undefined);
+    for (const volumeId of entry.made.volumes.filter((v) => v !== keep)) {
+      await waitVolume(volumeId, ["available"], config.detachTimeoutMs + 5 * 60_000).catch(() => undefined);
+      await api.deleteVolume(volumeId).catch(() => undefined);
+    }
+  };
+  /** After a delete stopped the work: what it made goes, except the volume a delete with keepDisk keeps. */
+  const undo = async (entry: Pending, meta: EnvMeta) => {
+    const current = await getMeta(meta.envId);
+    const keep = current?.requestId === meta.requestId && current.phase === "deleted" && current.kept ? current.volumeId : undefined;
+    await removeMade(entry, keep);
+    await reap();
+  };
+
+  /**
+   * Background work, tracked for status. Its definition says it is busy (verb, phase) and a heartbeat refreshes
+   * that, so status in another process (the CLI transport) sees it working; the heartbeat also watches for a
+   * delete from elsewhere (the tombstone). A delete stops the work at its next step, and what it made is undone.
+   * On failure, `fail` cleans up and the reason is kept in the definition (unless `remember` is false).
+   */
+  const track = (
+    meta: EnvMeta,
+    verb: Busy,
+    status: Status,
+    work: (entry: Pending) => Promise<void>,
+    options: { fail?: (entry: Pending, error: unknown) => Promise<void>; remember?: boolean } = {},
+  ): { entry: Pending; finished: Promise<void> } => {
+    const { envId } = meta;
+    const entry: Pending = { status, made: { instances: [], volumes: [] } };
     pending.set(envId, entry);
     const done = () => pending.get(envId) === entry && pending.delete(envId);
-    work(entry).then(done, async (error: unknown) => {
-      if (entry.cancelled) return void done();
-      const wrapped = HangarError.wrap(error);
-      logger.warn("An environment's operation on AWS failed; its status shows why", { env_id: envId, error: wrapped.message });
-      entry.error = { code: problemOf(wrapped), message: wrapped.message };
-      await onFail?.(error).catch(() => undefined);
-      done();
-    });
-    return entry;
+    const beat = setInterval(
+      () =>
+        void (async () => {
+          if (entry.cancelled) return;
+          if (await tombstone(envId, meta.requestId)) entry.cancelled = true;
+          else if (meta.busy && now() - Date.parse(meta.busy.at) > BEAT_MS) await save(meta);
+        })().catch((error: unknown) => {
+          if (isDeleted(error)) entry.cancelled = true;
+        }),
+      Math.max(50, Math.min(BEAT_MS / 4, config.pollMs * 10)),
+    );
+    beat.unref?.();
+    const finished = (async () => {
+      try {
+        meta.busy = { verb, phase: status.phase, at: iso() };
+        await save(meta);
+        await work(entry);
+        if (entry.cancelled) throw deletedError();
+        delete meta.busy;
+        await save(meta);
+      } catch (error) {
+        if (entry.cancelled || isDeleted(error)) {
+          entry.cancelled = true;
+          await undo(entry, meta).catch((e: unknown) => logger.warn("Undoing work a delete stopped failed; the reaper retries", { env_id: envId, error: HangarError.wrap(e).message }));
+          throw deletedError();
+        }
+        const wrapped = HangarError.wrap(error);
+        logger.warn("An environment's operation on AWS failed; its status shows why", { env_id: envId, error: wrapped.message });
+        // Cleaned up first, then failed: status says failed once nothing it made still runs.
+        await options.fail?.(entry, error).catch(() => undefined);
+        entry.error = { code: problemOf(wrapped), message: wrapped.message };
+        delete meta.busy;
+        if (options.remember !== false) meta.failure = failure(problemOf(wrapped), wrapped.message);
+        await save(meta).catch(() => undefined);
+        throw error;
+      } finally {
+        clearInterval(beat);
+        done();
+      }
+    })();
+    finished.catch(() => undefined);
+    return { entry, finished };
   };
-  const failure = (code: ProblemCode, message: string): EnvMeta["failure"] => ({ code, message: message.slice(0, 500), at: new Date(now()).toISOString() });
-  /** A failed operation's reason, kept in the definition so status shows it after the operation is gone. */
-  const remember = (meta: EnvMeta) => async (error: unknown) => {
-    const wrapped = HangarError.wrap(error);
-    meta.failure = failure(problemOf(wrapped), wrapped.message);
-    await putMeta(meta);
+  const phaseOf = (entry: Pending, meta: EnvMeta) => (p: string) => {
+    entry.status.phase = p;
+    if (meta.busy) meta.busy.phase = p;
   };
 
   const statusBase = (meta: EnvMeta): Status => ({
@@ -488,32 +638,65 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     problem: { code, message, retryable, since: new Date(now()).toISOString(), phase: "running" },
   });
 
-  /** Provision a new environment: volume, instance, disk, container. */
-  const provision = async (entry: Pending, meta: EnvMeta, request: ParsedRequest<"create">, source: { snapshotId: string; temp: boolean } | undefined, kept: Volume | undefined) => {
-    const phase = (p: string) => (entry.status.phase = p);
+  /**
+   * Provision a new environment: the fork's snapshot (if it forks a live environment), volume, instance, disk,
+   * container. Every write of the definition goes through `save`, so a delete meanwhile stops it. With no
+   * capacity in a zone, a new (empty or snapshot) volume is made in the next zone and the launch tried there.
+   */
+  const provision = async (entry: Pending, meta: EnvMeta, request: ParsedRequest<"create">, plan: ForkPlan | undefined, kept: Volume | undefined, zones: { az: string }[]) => {
+    const phase = phaseOf(entry, meta);
     const cancelled = () => !!entry.cancelled;
     const spec = request.spec;
-    phase("volume");
-    let volume = kept;
-    if (!volume) {
-      volume = await api.createVolume({ az: meta.az, sizeGb: meta.sizeGb, snapshotId: source?.snapshotId, tags: tagsFor(meta), clientToken: `${meta.envId}-volume-${meta.launches}` });
+    let snapshot: { snapshotId: string; temp: boolean } | undefined;
+    if (plan && "volumeId" in plan) {
+      phase("snapshot");
+      snapshot = { snapshotId: await forkSnapshot(meta, plan.volumeId, cancelled), temp: true };
+    } else if (plan) snapshot = { snapshotId: plan.snapshotId, temp: false };
+    let instance: Instance | undefined;
+    for (let z = 0; !instance; z++) {
+      phase("volume");
+      let volume = kept;
+      if (!volume) {
+        meta.az = zones[z]!.az;
+        volume = await api.createVolume({ az: meta.az, sizeGb: meta.sizeGb, snapshotId: snapshot?.snapshotId, tags: tagsFor(meta), clientToken: token(meta, `volume-${meta.az}`) });
+        entry.made.volumes.push(volume.volumeId);
+      }
+      meta.volumeId = volume.volumeId;
+      await save(meta);
+      await waitVolume(volume.volumeId, ["available"], 10 * 60_000, cancelled);
+      phase("instance");
+      try {
+        instance = await launch(meta, entry);
+      } catch (error) {
+        if (kept || z + 1 >= zones.length || !(error instanceof HangarError && problemOf(error) === "insufficient_resources")) throw error;
+        logger.info("No capacity for the instance in its zone; trying the next zone", { env_id: meta.envId });
+        const doomed = volume.volumeId;
+        await api.deleteVolume(doomed);
+        entry.made.volumes = entry.made.volumes.filter((v) => v !== doomed);
+        delete meta.volumeId;
+      }
     }
-    meta.volumeId = volume.volumeId;
-    await putMeta(meta);
-    await waitVolume(volume.volumeId, ["available"], 10 * 60_000, cancelled);
-    if (source?.temp) await api.deleteSnapshot(source.snapshotId).catch(() => undefined);
-    phase("instance");
-    const instance = await launch(meta);
-    await putMeta(meta);
+    if (snapshot?.temp) await api.deleteSnapshot(snapshot.snapshotId).catch(() => undefined);
+    await save(meta);
     await waitRunning(meta.envId, instance.instanceId, cancelled);
     await attach(meta, instance.instanceId, cancelled);
     const root = await ready(meta, instance.instanceId, phase, cancelled);
     phase("container");
     await writeEnvFile(instance.instanceId, { envId: meta.envId, owner: meta.owner, requestId: meta.requestId, spec, specHash: meta.specHash, labels: meta.labels, runtimes: meta.runtimes, context: request.context });
-    if (cancelled()) throw new HangarError("conflict", "cancelled by a delete");
+    if (cancelled()) throw deletedError();
+    await save(meta);
     await dockerOn(instance.instanceId, meta, root).create({ ...request, envId: meta.envId, spec: containerSpec(spec), source: undefined });
     meta.phase = "created";
-    await putMeta(meta);
+  };
+  /**
+   * A create that failed: its instance is terminated (nothing runs, nothing is billed for compute), and a volume
+   * it made empty is deleted; a volume that holds data (a kept disk, a fork's) stays for a delete or the reaper.
+   */
+  const failedCreate = (meta: EnvMeta, plan: ForkPlan | undefined) => async (entry: Pending) => {
+    const empty = plan ? [] : entry.made.volumes;
+    entry.made.volumes = empty;
+    await removeMade(entry);
+    if (meta.volumeId && empty.includes(meta.volumeId)) delete meta.volumeId;
   };
   const writeEnvFile = async (instanceId: string, file: EnvFile) => {
     const r = await runnerFor(instanceId)(["hangar-disk", "write-env", file.envId], { stdin: JSON.stringify(file), timeoutMs: 60_000 });
@@ -527,17 +710,18 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
 
   /** A new instance on the environment's volume: after a spot interruption, or a spot environment's stop. */
   const replace = async (entry: Pending, meta: EnvMeta, request: ParsedRequest<"resume">) => {
-    const phase = (p: string) => (entry.status.phase = p);
+    const phase = phaseOf(entry, meta);
+    const cancelled = () => !!entry.cancelled;
     phase("volume");
-    const volume = await waitVolume(meta.volumeId!, ["available", "in-use"], config.detachTimeoutMs);
-    if (volume.state === "in-use") await waitVolume(meta.volumeId!, ["available"], config.detachTimeoutMs);
+    const volume = await waitVolume(meta.volumeId!, ["available", "in-use"], config.detachTimeoutMs, cancelled);
+    if (volume.state === "in-use") await waitVolume(meta.volumeId!, ["available"], config.detachTimeoutMs, cancelled);
     meta.az = volume.az;
     phase("instance");
-    const instance = await launch(meta);
-    await putMeta(meta);
-    await waitRunning(meta.envId, instance.instanceId);
-    await attach(meta, instance.instanceId);
-    const root = await ready(meta, instance.instanceId, phase);
+    const instance = await launch(meta, entry);
+    await save(meta);
+    await waitRunning(meta.envId, instance.instanceId, cancelled);
+    await attach(meta, instance.instanceId, cancelled);
+    const root = await ready(meta, instance.instanceId, phase, cancelled);
     phase("container");
     const file = await readEnvFile(instance.instanceId, meta.envId);
     const context = { ...file.context, ...Object.fromEntries(Object.entries(request.context ?? {}).filter(([, v]) => v !== undefined)) };
@@ -556,9 +740,25 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       ...(request.telemetry ? { telemetry: request.telemetry } : {}),
       ...(Object.keys(context).length ? { context } : {}),
     } as ParsedRequest<"create">);
+    // The instance is the environment's now: a delete from here on terminates it by its tags.
+    entry.made.instances = [];
     meta.phase = "created";
     delete meta.pause;
-    await putMeta(meta);
+  };
+  /**
+   * Seats the environment's volume (the one its definition names) on its stopped instance before a start: after a
+   * disk restore, the instance may still hold the old one.
+   */
+  const seat = async (meta: EnvMeta, instanceId: string, cancelled: () => boolean) => {
+    const volumes = await api.volumes({ ...ours, [TAG.env]: meta.envId });
+    for (const other of volumes.filter((v) => v.attachedTo === instanceId && v.volumeId !== meta.volumeId)) {
+      await api.detachVolume(other.volumeId);
+      await waitVolume(other.volumeId, ["available"], config.detachTimeoutMs, cancelled);
+    }
+    const mine = volumes.find((v) => v.volumeId === meta.volumeId);
+    if (mine?.attachedTo === instanceId) return;
+    if (mine?.state === "in-use") await waitVolume(mine.volumeId, ["available"], config.detachTimeoutMs, cancelled);
+    await attach(meta, instanceId, cancelled);
   };
 
   const declared = (spec: Spec) => spec.customizations?.hangar?.secrets ?? [];
@@ -569,11 +769,22 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       if (!entry.error) return entry.status;
       return { ...entry.status, state: "failed", message: entry.error.message, problem: { code: entry.error.code, message: entry.error.message, retryable: PROBLEM_RETRYABLE[entry.error.code], since: new Date(now()).toISOString() } };
     }
-    const meta = await getMeta(envId);
-    if (!meta || meta.phase === "deleted") throw new HangarError("not_found", `environment ${envId} not found`);
+    const meta = await liveMeta(envId);
+    // A definition a crashed operation wrote back after its delete is deleted (the reaper finishes it). Read where
+    // that can be: work in flight, or no instance (the delete terminated it).
+    const buried = async () => {
+      if (await tombstone(envId, meta.requestId)) throw notFound(envId);
+    };
+    if (meta.busy) await buried();
     if (meta.failure) return failed(meta, meta.failure.code, meta.failure.message);
+    // Work in another process (the CLI transport runs each verb in its own): it says so while it is alive.
+    if (busyRecent(meta)) {
+      const state = meta.busy!.verb === "pause" ? "pausing" : meta.busy!.verb === "restore" ? "paused" : "provisioning";
+      return { ...statusBase(meta), state, ...(meta.busy!.phase ? { phase: meta.busy!.phase } : {}) };
+    }
     const [instance] = await liveInstances(envId);
     if (!instance) {
+      if (!meta.busy) await buried();
       if (meta.phase === "paused") return { ...statusBase(meta), state: "paused" };
       if (meta.phase === "creating") return failed(meta, "backend_unavailable", "its create was interrupted before it finished; delete it and create it again", true);
       const ended = (await api.instances({ ...ours, [TAG.env]: envId }, ["terminated"])).sort((a, b) => (b.launchTime ?? "").localeCompare(a.launchTime ?? ""))[0];
@@ -619,9 +830,34 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
         // Not ours to read: left alone.
       }
     }
+    // Tombstones: a definition whose request was deleted is deleted, whatever it says (a create that died
+    // between writing it back and noticing the delete); old tombstones go.
+    const buried = new Map<string, { kept: boolean }>();
+    for (const { name: path, value } of await api.parametersByPath(`/hangar/${config.namePrefix}/deleted/`)) {
+      const [envId, hash] = path.split("/").slice(-2);
+      let stone: { at?: string; kept?: boolean } = {};
+      try {
+        stone = JSON.parse(value) as typeof stone;
+      } catch {
+        // Unreadable: still a tombstone.
+      }
+      const meta = metas.get(envId ?? "");
+      const ofMeta = !!meta && tombstoneName(config.namePrefix, meta.envId, meta.requestId) === path;
+      if (ofMeta) buried.set(meta.envId, { kept: !!stone.kept });
+      else if (now() - (Date.parse(stone.at ?? "") || 0) > TOMBSTONE_MS && hash) await api.deleteParameter(path);
+    }
+    for (const [envId, stone] of buried) {
+      const meta = metas.get(envId)!;
+      if (meta.phase === "deleted") continue;
+      const { busy: _busy, ...rest } = meta;
+      const dead: EnvMeta = { ...rest, phase: "deleted", kept: stone.kept && !!meta.volumeId };
+      await putMeta(dead);
+      metas.set(envId, dead);
+    }
     const gone = (envId: string | undefined) => {
-      if (!envId || pending.has(envId)) return false;
+      if (!envId) return false;
       const meta = metas.get(envId);
+      if (pending.has(envId) && !buried.has(envId)) return false;
       return !meta || meta.phase === "deleted";
     };
     const instances = await api.instances(ours, ["pending", "running", "stopping", "stopped"]);
@@ -635,7 +871,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       const meta = envId ? metas.get(envId) : undefined;
       const kept = meta?.phase === "deleted" && meta.kept && meta.volumeId === volume.volumeId;
       // A live environment's other volume (an old one after a restore, one of a create that failed) once it is an hour old.
-      const stray = meta && meta.phase !== "deleted" && meta.volumeId !== volume.volumeId && !pending.has(envId!) && Date.parse(meta.createdAt) < hourAgo;
+      const stray = meta && meta.phase !== "deleted" && meta.volumeId !== volume.volumeId && !pending.has(envId!) && !busyRecent(meta) && Date.parse(meta.createdAt) < hourAgo;
       if (!kept && (gone(envId) || stray)) {
         await api.deleteVolume(volume.volumeId);
         removed++;
@@ -644,6 +880,20 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     for (const snapshot of await api.snapshots({ ...ours, [TAG.temp]: "true" })) {
       if (snapshot.state !== "pending" && !pending.has(snapshot.tags[TAG.env] ?? "")) {
         await api.deleteSnapshot(snapshot.snapshotId);
+        removed++;
+      }
+    }
+    // A snapshot request's duplicates (a CreateSnapshot whose answer was lost, then made again): the oldest stays,
+    // and is the one snapshotCreate answers.
+    const byRequest = new Map<string, Snapshot[]>();
+    for (const snapshot of await api.snapshots(ours)) {
+      const id = snapshot.tags[TAG.snapshot];
+      if (id && snapshot.state !== "error") byRequest.set(id, [...(byRequest.get(id) ?? []), snapshot]);
+    }
+    for (const copies of byRequest.values()) {
+      for (const extra of copies.sort(oldestFirst).slice(1)) {
+        if (extra.state === "pending") continue;
+        await api.deleteSnapshot(extra.snapshotId);
         removed++;
       }
     }
@@ -656,18 +906,40 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
   };
   const reapSoon = () => void reap().catch((error: unknown) => logger.warn("The reaper pass failed; the next one retries", { error: HangarError.wrap(error).message }));
 
-  /** Resolve a fork's source to a snapshot: one the broker named, or a new one of the source environment's volume. */
-  const forkSource = async (source: NonNullable<ParsedRequest<"create">["source"]>, envId: string, owner: string, spec: Spec): Promise<{ snapshotId: string; temp: boolean; az?: string }> => {
+  /**
+   * A fork's source, checked in create (so a bad one is refused at once): a snapshot the broker named, or the
+   * volume of a live environment, snapshotted later inside the tracked provision (an EBS snapshot takes minutes).
+   */
+  const forkPlan = async (source: NonNullable<ParsedRequest<"create">["source"]>): Promise<ForkPlan> => {
     if (source.method !== "volume-snapshot") throw new HangarError("unsupported", `the ${name} provider forks by volume-snapshot only`);
     if (source.handle) {
       const snapshot = await api.snapshot(source.handle);
       if (!snapshot || snapshot.tags[TAG.provider] !== config.namePrefix) throw new HangarError("not_found", "the snapshot to fork from is not this provider's");
       if (snapshot.state !== "completed") throw new HangarError("conflict", "the snapshot to fork from is not finished yet");
-      return { snapshotId: snapshot.snapshotId, temp: false };
+      return { snapshotId: snapshot.snapshotId };
     }
-    const from = await getMeta(source.envId!);
-    if (!from?.volumeId || from.phase === "deleted") throw new HangarError("not_found", `environment ${source.envId} not found`);
-    const snapshot = await api.createSnapshot(from.volumeId, { ...tagsFor({ envId, owner, template: templateTag(spec) }), [TAG.temp]: "true" });
+    const from = await liveMeta(source.envId!);
+    if (!from.volumeId) throw notFound(source.envId!);
+    return { volumeId: from.volumeId };
+  };
+  /**
+   * EBS CreateSnapshot takes no idempotency token and is sent once (api.ts): the request's own tag finds a
+   * snapshot an earlier try made (before trying, and after a failed try), and of several the oldest is the one.
+   */
+  const snapshotOnce = async (volumeId: string, tagsOn: Record<string, string>, byTag: Record<string, string>): Promise<Snapshot> => {
+    const find = async () => (await api.snapshots({ ...ours, ...byTag })).filter((s) => s.state !== "error").sort(oldestFirst)[0];
+    const prior = await find();
+    if (prior) return prior;
+    const made = await api.createSnapshot(volumeId, tagsOn).catch(async (error: unknown) => {
+      const after = await find();
+      if (after) return after;
+      throw error;
+    });
+    return (await find()) ?? made;
+  };
+  const forkSnapshot = async (meta: EnvMeta, volumeId: string, cancelled: () => boolean): Promise<string> => {
+    const request = token(meta, "fork").slice(0, 40);
+    const snapshot = await snapshotOnce(volumeId, { ...tagsFor(meta), [TAG.temp]: "true", [TAG.request]: request }, { [TAG.request]: request });
     await until(
       "the fork's snapshot finishing",
       async () => {
@@ -676,8 +948,9 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
         return now?.state === "completed" ? true : undefined;
       },
       60 * 60_000,
+      cancelled,
     );
-    return { snapshotId: snapshot.snapshotId, temp: true };
+    return snapshot.snapshotId;
   };
 
   const ownSnapshot = async (handle: string) => {
@@ -701,6 +974,8 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
         if (existing.requestId === requestId && existing.owner === owner) return { envId, state: (await statusOf(envId)).state };
         throw new HangarError("conflict", `environment ${envId} still exists`);
       }
+      // A delete is final: the request it deleted does not come back (a create with a new request id does).
+      if (await tombstone(envId, requestId)) throw new HangarError("conflict", `environment ${envId} was deleted; create it again with a new request`);
       const offered = await capabilities();
       refuseUnmet(spec, offered);
       const missing = declared(spec).filter((secret) => !Object.hasOwn(request.secrets, secret));
@@ -714,7 +989,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       const kept = keptVolume?.state === "available" ? keptVolume : undefined;
       const zones = kept ? [{ az: kept.az }] : await zonesFor(type);
       if (!zones.length) throw fault("insufficient_resources", `${type} is not offered in any zone this provider launches into`, { retryable: false });
-      const source = request.source ? await forkSource(request.source, envId, owner, spec) : undefined;
+      const plan = request.source ? await forkPlan(request.source) : undefined;
       const createdAt = new Date(now()).toISOString();
       const meta: EnvMeta = {
         v: 1,
@@ -734,56 +1009,59 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
         sizeGb: kept?.sizeGb ?? diskGbOf(spec),
         ...(kept ? { volumeId: kept.volumeId } : {}),
         hibernation: false,
-        launches: existing?.launches ?? 0,
+        launches: 0,
         phase: "creating",
+        busy: { verb: "create", phase: plan && "volumeId" in plan ? "snapshot" : "volume", at: createdAt },
       };
+      // The definition is written before create answers: from here, status in any process knows the environment.
       await putMeta(meta);
-      // What it made stays until a delete (or the reaper, once deleted): status says why it failed.
-      track(envId, { ...statusBase(meta), state: "provisioning", phase: "volume" }, (entry) => provision(entry, meta, request, source, kept), remember(meta));
+      track(meta, "create", { ...statusBase(meta), state: "provisioning", phase: meta.busy!.phase }, (entry) => provision(entry, meta, request, plan, kept, zones), { fail: failedCreate(meta, plan) });
       return { envId, state: "provisioning" as const };
     },
 
     resume: async (request) => {
       const { envId } = request;
-      if (pending.has(envId)) throw new HangarError("conflict", `environment ${envId} is busy (provisioning, pausing or resuming)`);
-      const meta = await getMeta(envId);
-      if (!meta || meta.phase === "deleted") throw new HangarError("not_found", `environment ${envId} not found`);
+      const meta = await liveMeta(envId);
+      refuseBusy(meta);
       if (!meta.volumeId) throw new HangarError("conflict", `environment ${envId} never finished its create; delete it and create it again`);
       const [instance] = await liveInstances(envId);
       if (instance?.state === "running") {
         const docker = dockerOn(instance.instanceId, meta);
         const inner = await Promise.resolve(docker.status({ protocol: "hangar/1", envId })).catch(() => undefined);
         if (inner && inner.state !== "paused") return { state: inner.state };
-        track(envId, { ...statusBase(meta), state: "bootstrapping" }, async (entry) => {
-          const root = await ready(meta, instance.instanceId, (p) => (entry.status.phase = p));
+        track(meta, "resume", { ...statusBase(meta), state: "bootstrapping" }, async (entry) => {
+          const root = await ready(meta, instance.instanceId, phaseOf(entry, meta), () => !!entry.cancelled);
+          if (entry.cancelled) throw deletedError();
           await dockerOn(instance.instanceId, meta, root).resume(request);
           meta.phase = "created";
           delete meta.pause;
-          await putMeta(meta);
-        }, remember(meta));
+        });
         return { state: "bootstrapping" as const };
       }
       if (instance && instance.state !== "stopped") throw new HangarError("conflict", `environment ${envId} is ${instance.state === "pending" ? "starting" : "stopping"}; try again shortly`);
       delete meta.failure;
-      track(envId, { ...statusBase(meta), state: "provisioning", phase: instance ? "instance" : "volume" }, async (entry) => {
+      track(meta, "resume", { ...statusBase(meta), state: "provisioning", phase: instance ? "instance" : "volume" }, async (entry) => {
         if (!instance) return replace(entry, meta, request);
+        const cancelled = () => !!entry.cancelled;
+        // The volume its definition names (a restore may have replaced it while it was stopped).
+        await seat(meta, instance.instanceId, cancelled);
+        await save(meta);
         await api.startInstance(instance.instanceId);
-        await waitRunning(envId, instance.instanceId);
-        const root = await ready(meta, instance.instanceId, (p) => (entry.status.phase = p));
-        entry.status.phase = "container";
+        await waitRunning(envId, instance.instanceId, cancelled);
+        const root = await ready(meta, instance.instanceId, phaseOf(entry, meta), cancelled);
+        phaseOf(entry, meta)("container");
+        await save(meta);
         await dockerOn(instance.instanceId, meta, root).resume(request);
         meta.phase = "created";
         delete meta.pause;
-        await putMeta(meta);
-      }, remember(meta));
+      });
       return { state: "provisioning" as const };
     },
 
     pause: async ({ envId, level }) => {
       const descriptor = pauseLevel(level, AWS_PAUSE, name);
-      if (pending.has(envId)) throw new HangarError("conflict", `environment ${envId} is busy (provisioning, pausing or resuming)`);
-      const meta = await getMeta(envId);
-      if (!meta || meta.phase === "deleted") throw new HangarError("not_found", `environment ${envId} not found`);
+      const meta = await liveMeta(envId);
+      refuseBusy(meta);
       const [instance] = await liveInstances(envId);
       const hibernate = descriptor.level === "suspend";
       if (hibernate && instance && (instance.spot || !instance.hibernation)) {
@@ -794,18 +1072,21 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
         meta.phase = "paused";
         meta.pause ??= { level: "stop" };
         delete meta.failure;
-        await putMeta(meta);
+        await save(meta).catch((error: unknown) => {
+          throw isDeleted(error) ? notFound(envId) : error;
+        });
         return { state: "paused" as const };
       }
       if (instance.state !== "running") throw new HangarError("conflict", `environment ${envId} is ${instance.state === "pending" ? "starting" : "stopping"}; try again shortly`);
-      track(envId, { ...statusBase(meta), state: "pausing" }, async () => {
+      track(meta, "pause", { ...statusBase(meta), state: "pausing" }, async (entry) => {
         if (!hibernate) {
           // The container stops first, so the environment's own shutdown (a snapshot, a flush) runs.
           await Promise.resolve(dockerOn(instance.instanceId, meta).pause({ protocol: "hangar/1", envId })).catch((error: unknown) => logger.warn("Stopping the container failed; stopping the instance anyway", { env_id: envId, error: HangarError.wrap(error).message }));
         }
+        if (entry.cancelled) throw deletedError();
         meta.phase = "paused";
         meta.pause = { level: hibernate ? "suspend" : "stop" };
-        await putMeta(meta);
+        await save(meta);
         if (instance.spot) await api.terminateInstances([instance.instanceId]);
         else await api.stopInstance(instance.instanceId, hibernate);
         await until(
@@ -815,8 +1096,9 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
             return !now || now.state === "stopped" || now.state === "terminated" ? true : undefined;
           },
           15 * 60_000,
+          () => !!entry.cancelled,
         );
-      }, remember(meta));
+      });
       return { state: "pausing" as const };
     },
 
@@ -825,12 +1107,14 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       const inFlight = pending.get(envId);
       if (inFlight) inFlight.cancelled = true;
       const meta = await getMeta(envId);
-      const instances = await liveInstances(envId);
       if (meta && meta.phase !== "deleted") {
-        meta.phase = "deleted";
-        meta.kept = !!keepDisk && !!meta.volumeId;
-        await putMeta(meta);
+        const kept = !!keepDisk && !!meta.volumeId;
+        // The tombstone first: work for this request anywhere stops at its next write and undoes what it made.
+        await api.putParameter(tombstoneName(config.namePrefix, envId, meta.requestId), JSON.stringify({ at: iso(), kept }));
+        const { busy: _busy, ...rest } = meta;
+        await putMeta({ ...rest, phase: "deleted", kept });
       }
+      const instances = await liveInstances(envId);
       await api.terminateInstances(instances.map((i) => i.instanceId));
       // The volume detaches as the instance ends; deleting it waits for that, in the background. The reaper
       // finishes whatever this does not (a broker restart in between).
@@ -851,8 +1135,7 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     status: async ({ envId }) => statusOf(envId),
 
     connect: async ({ envId }) => {
-      const meta = await getMeta(envId);
-      if (!meta || meta.phase === "deleted") throw new HangarError("not_found", `environment ${envId} not found`);
+      const meta = await liveMeta(envId);
       const [instance] = await liveInstances(envId);
       if (!instance || instance.state !== "running") throw new HangarError("conflict", `environment ${envId} is not running`);
       const address = addressOf(instance);
@@ -940,10 +1223,11 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
     },
 
     snapshotCreate: async ({ envId, snapshotId }) => {
-      const meta = await getMeta(envId);
-      if (!meta?.volumeId || meta.phase === "deleted") throw new HangarError("not_found", `environment ${envId} not found`);
-      const snapshot = await api.createSnapshot(meta.volumeId, { ...tagsFor(meta), [TAG.snapshot]: snapshotId });
-      return { handle: snapshot.snapshotId, state: "pending" as const };
+      const meta = await liveMeta(envId);
+      if (!meta.volumeId) throw notFound(envId);
+      // The broker's snapshot id is the request: a retried snapshotCreate answers the snapshot already made.
+      const snapshot = await snapshotOnce(meta.volumeId, { ...tagsFor(meta), [TAG.snapshot]: snapshotId }, { [TAG.snapshot]: snapshotId });
+      return { handle: snapshot.snapshotId, state: snapshot.state === "completed" ? ("ready" as const) : ("pending" as const) };
     },
     snapshotStatus: async ({ handle }) => {
       const snapshot = await ownSnapshot(handle);
@@ -956,26 +1240,48 @@ export function awsProvider(configInput: AwsConfigInput, options: AwsProviderOpt
       if (await ownSnapshot(handle)) await api.deleteSnapshot(handle);
       return { state: "deleted" as const };
     },
+    /**
+     * Replaces a paused environment's disk with a snapshot's. Tracked like the other verbs (status, the reaper and
+     * a delete see it), and the new volume is written into the definition before it is waited for, so nothing
+     * takes it for a stray; the old one goes once the new one is seated. Answers when it is done.
+     */
     snapshotRestore: async ({ envId, handle }) => {
-      const meta = await getMeta(envId);
-      if (!meta?.volumeId || meta.phase === "deleted") throw new HangarError("not_found", `environment ${envId} not found`);
+      const meta = await liveMeta(envId);
+      if (!meta.volumeId) throw notFound(envId);
       const snapshot = await ownSnapshot(handle);
       if (!snapshot || snapshot.state !== "completed") throw new HangarError("not_found", "no finished snapshot by that handle");
-      if (pending.has(envId)) throw new HangarError("conflict", `environment ${envId} is busy`);
+      refuseBusy(meta);
       const [instance] = await liveInstances(envId);
       if (instance && instance.state !== "stopped") throw new HangarError("conflict", `pause environment ${envId} before restoring its disk`);
       if (meta.pause?.level === "suspend") throw new HangarError("conflict", "a hibernated environment's memory belongs to its disk as it is: resume it, then stop it, before restoring");
       const old = meta.volumeId;
-      const created = await api.createVolume({ az: meta.az, sizeGb: Math.max(meta.sizeGb, snapshot.sizeGb), snapshotId: snapshot.snapshotId, tags: tagsFor(meta), clientToken: `${envId}-restore-${handle}`.slice(0, 64) });
-      await waitVolume(created.volumeId, ["available"], 10 * 60_000);
-      if (instance) {
-        await api.detachVolume(old);
-        await waitVolume(old, ["available"], config.detachTimeoutMs);
-        meta.volumeId = created.volumeId;
-        await attach(meta, instance.instanceId);
-      }
-      meta.volumeId = created.volumeId;
-      await putMeta(meta);
+      const { finished } = track(
+        meta,
+        "restore",
+        { ...statusBase(meta), state: "paused", phase: "restore" },
+        async (entry) => {
+          const cancelled = () => !!entry.cancelled;
+          meta.restores = (meta.restores ?? 0) + 1;
+          const created = await api.createVolume({ az: meta.az, sizeGb: Math.max(meta.sizeGb, snapshot.sizeGb), snapshotId: snapshot.snapshotId, tags: tagsFor(meta), clientToken: token(meta, `restore-${meta.restores}`) });
+          entry.made.volumes.push(created.volumeId);
+          meta.volumeId = created.volumeId;
+          await save(meta);
+          await waitVolume(created.volumeId, ["available"], 10 * 60_000, cancelled);
+          if (instance) await seat(meta, instance.instanceId, cancelled);
+          entry.made.volumes = [];
+        },
+        {
+          remember: false,
+          // The disk it had stays the environment's: the new volume goes, and a resume seats the old one again.
+          fail: async (entry) => {
+            meta.volumeId = old;
+            await removeMade(entry);
+          },
+        },
+      );
+      await finished.catch((error: unknown) => {
+        throw isDeleted(error) ? notFound(envId) : error;
+      });
       await api.deleteVolume(old).catch(() => undefined);
       return { state: "paused" as const };
     },

@@ -74,6 +74,7 @@ interface FakeVolume {
 }
 interface FakeSnapshot {
   snapshotId: string;
+  startTime: string;
   state: string;
   volumeId: string;
   size: number;
@@ -112,6 +113,8 @@ export interface FakeAws {
   denied: Set<string>;
   /** Off: spot launches fail with InsufficientInstanceCapacity. */
   spotCapacity: boolean;
+  /** Zones where every launch fails with InsufficientInstanceCapacity. */
+  noCapacityIn: Set<string>;
   /** Set: the instance's helper refuses every sealed command, answering this text (the leak test's echo of a secret). */
   instanceRefuses?: string;
   /** Reclaim a spot instance, as AWS does with two minutes' notice (here, at once). */
@@ -188,7 +191,14 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
   const containersOf = (instance: FakeInstance, action: "stop" | "remove") => {
     const env = instance.tags["hangar-env"];
     if (realDocker) {
-      const names = spawnSync("docker", ["ps", "-aq", "--filter", `name=-${env}$`], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
+      // Only this provider's containers (its name prefix): another provider on the same Docker host (a move's
+      // target) may run a container for the same envId.
+      const prefix = `${instance.tags["hangar-provider"]}-`;
+      const names = spawnSync("docker", ["ps", "-a", "--format", "{{.ID}} {{.Names}}"], { encoding: "utf8" })
+        .stdout.split("\n")
+        .map((line) => line.split(" "))
+        .filter(([id, n]) => id && n?.startsWith(prefix) && n.endsWith(`-${env}`))
+        .map(([id]) => id!);
       if (names.length) spawnSync("docker", action === "stop" ? ["stop", "-t", "2", ...names] : ["rm", "-fv", ...names], { stdio: "ignore" });
       return;
     }
@@ -218,7 +228,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
     `<item><instanceId>${i.instanceId}</instanceId><instanceState><name>${i.state}</name></instanceState><placement><availabilityZone>${i.az}</availabilityZone></placement><instanceType>${i.type}</instanceType><privateIpAddress>${i.privateIp}</privateIpAddress>${i.publicIp && i.state === "running" ? `<ipAddress>${i.publicIp}</ipAddress>` : ""}${i.stateReason ? `<stateReason><code>${i.stateReason}</code></stateReason>` : ""}${i.spot ? "<instanceLifecycle>spot</instanceLifecycle>" : ""}<hibernationOptions><configured>${i.hibernation}</configured></hibernationOptions><launchTime>${i.launchTime}</launchTime>${tagSet(i.tags)}</item>`;
   const ec2Volume = (v: FakeVolume) =>
     `<item><volumeId>${v.volumeId}</volumeId><status>${v.state}</status><availabilityZone>${v.az}</availabilityZone><size>${v.size}</size><encrypted>${v.encrypted}</encrypted><createTime>${v.createTime}</createTime><attachmentSet>${v.attachedTo ? `<item><instanceId>${v.attachedTo}</instanceId><status>attached</status></item>` : ""}</attachmentSet>${tagSet(v.tags)}</item>`;
-  const ec2Snapshot = (s: FakeSnapshot) => `<item><snapshotId>${s.snapshotId}</snapshotId><status>${s.state}</status><volumeId>${s.volumeId}</volumeId><volumeSize>${s.size}</volumeSize>${tagSet(s.tags)}</item>`;
+  const ec2Snapshot = (s: FakeSnapshot) => `<item><snapshotId>${s.snapshotId}</snapshotId><status>${s.state}</status><volumeId>${s.volumeId}</volumeId><volumeSize>${s.size}</volumeSize><startTime>${s.startTime}</startTime>${tagSet(s.tags)}</item>`;
   const tagFilters = (params: URLSearchParams) => {
     const out: { name: string; values: string[] }[] = [];
     for (let n = 1; params.has(`Filter.${n}.Name`); n++) out.push({ name: params.get(`Filter.${n}.Name`)!, values: indexed(params, `Filter.${n}.Value`) });
@@ -250,6 +260,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
         const subnet = p.get("NetworkInterface.1.SubnetId") ?? p.get("SubnetId");
         const az = subnet ? subnets.get(subnet) : (p.get("Placement.AvailabilityZone") ?? zones[0]!);
         if (!az) throw new AwsFault("InvalidSubnetID.NotFound");
+        if (fake.noCapacityIn.has(az)) throw new AwsFault("InsufficientInstanceCapacity", 500);
         const tags = tagsFrom(p, "instance");
         if (tags["hangar-managed"] !== "true") throw new AwsFault("UnauthorizedOperation", 403);
         const instanceId = id("i");
@@ -319,7 +330,8 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
         if (p.get("Encrypted") !== "true") throw new AwsFault("FakeRefusesUnencryptedVolume");
         const token = p.get("ClientToken");
         const prior = token ? tokens.get(token) : undefined;
-        if (prior) return wrap(ec2Volume(volumes.get(prior)!).replace(/^<item>|<\/item>$/g, ""));
+        // A reused token answers the volume it made, even one deleted since (EC2's idempotency, as documented).
+        if (prior) return wrap(ec2Volume(volumes.get(prior) ?? { volumeId: prior, state: "deleted", az: p.get("AvailabilityZone")!, size: 0, tags, encrypted: true, createTime: "" }).replace(/^<item>|<\/item>$/g, ""));
         const snapshotId = p.get("SnapshotId");
         const from = snapshotId ? snapshots.get(snapshotId) : undefined;
         if (snapshotId && !from) throw new AwsFault("InvalidSnapshot.NotFound");
@@ -369,7 +381,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
         if (!volume) throw new AwsFault("InvalidVolume.NotFound");
         const tags = tagsFrom(p, "snapshot");
         if (tags["hangar-managed"] !== "true") throw new AwsFault("UnauthorizedOperation", 403);
-        const snapshot: FakeSnapshot = { snapshotId: id("snap"), state: "pending", volumeId: volume.volumeId, size: volume.size, tags };
+        const snapshot: FakeSnapshot = { snapshotId: id("snap"), state: "pending", volumeId: volume.volumeId, size: volume.size, tags, startTime: new Date().toISOString() };
         snapshots.set(snapshot.snapshotId, snapshot);
         cpSync(join(root, "volumes", volume.volumeId), join(root, "snapshots", snapshot.snapshotId), { recursive: true });
         later(() => snapshot.state === "pending" && (snapshot.state = "completed"));
@@ -647,6 +659,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
     commands,
     denied,
     spotCapacity: true,
+    noCapacityIn: new Set(),
     interrupt(instanceId) {
       const instance = instances.get(instanceId);
       if (instance) end(instance, "Server.SpotInstanceTermination");
