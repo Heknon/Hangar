@@ -21,6 +21,7 @@ import { AccountPage } from "./pages/Account.tsx";
 import { ApprovalsPage } from "./pages/Approvals.tsx";
 import { OpenPage } from "./pages/Open.tsx";
 import { CostsPage } from "./pages/Costs.tsx";
+import { CurrencyProvider } from "./lib/currency.tsx";
 
 export function App() {
   return (
@@ -67,15 +68,18 @@ function Root() {
   if (checking) return <div className="landing" aria-busy="true" />;
   if (!session) return <Landing onSignedIn={signedIn} />;
   return (
-    <Shell
-      session={session}
-      onSignOut={() => {
-        void api.logout().catch(() => {});
-        clearSession();
-        setSession(undefined);
-        navigate("/", { replace: true });
-      }}
-    />
+    // Amounts everywhere in the person's display currency; the Costs page reads an org's for its amounts.
+    <CurrencyProvider>
+      <Shell
+        session={session}
+        onSignOut={() => {
+          void api.logout().catch(() => {});
+          clearSession();
+          setSession(undefined);
+          navigate("/", { replace: true });
+        }}
+      />
+    </CurrencyProvider>
   );
 }
 

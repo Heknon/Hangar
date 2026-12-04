@@ -81,6 +81,32 @@ export function money(amount: number, currency = "USD", digits = 2): string {
 /** `$0.0416/hr`. */
 export const hourly = (amount: number, currency = "USD") => `${money(amount, currency, 4)}/hr`;
 
+/** The currency a person or an org sees amounts in, and the rates (units per US dollar) to convert with (GET /v1/currency). */
+export interface DisplayCurrency {
+  display: string;
+  rates?: { perUsd: Record<string, number> } | undefined;
+}
+
+/**
+ * `amount` in `currency` as `display` shows it: converted when the rates know both currencies, else as it is.
+ * Amounts are kept in US dollars; this is for showing them only.
+ */
+export function inDisplay(amount: number, currency: string, display: DisplayCurrency | undefined): { amount: number; currency: string; converted: boolean } {
+  const from = display?.rates?.perUsd[currency];
+  const to = display ? display.rates?.perUsd[display.display] : undefined;
+  if (!display || display.display === currency || !from || !to) return { amount, currency, converted: false };
+  return { amount: (amount / from) * to, currency: display.display, converted: true };
+}
+
+/** `money` and `hourly` in a display currency: a converted amount says so (`≈€9.20`). */
+export function moneyIn(display: DisplayCurrency | undefined) {
+  const shown = (amount: number, currency = "USD", digits = 2) => {
+    const at = inDisplay(amount, currency, display);
+    return `${at.converted ? "≈" : ""}${money(at.amount, at.currency, digits)}`;
+  };
+  return { money: shown, hourly: (amount: number, currency = "USD") => `${shown(amount, currency, 4)}/hr` };
+}
+
 /** `December 2026` for `2026-12`. */
 export function monthName(month: string): string {
   const [year, m] = month.split("-").map(Number);
