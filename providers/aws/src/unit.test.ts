@@ -1,0 +1,167 @@
+import { spawnSync } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { fetchTransport, type Transport } from "@hangar/aws";
+import { bundledSheet } from "@hangar/pricing";
+import { configFromArgs, main } from "./main.ts";
+import { allActions, AWS_PERMISSIONS, MANAGED_TAG, rolePolicy, UNSCOPED_NOTE } from "./permissions.ts";
+import { awsLivePricing, onDemandPrice } from "./pricing.ts";
+import { helpersScript, userData } from "./scripts.ts";
+import { openAnswer, sealAnswer, sealRequest } from "./seal.ts";
+import { startFakeAws, type FakeAws } from "./fake-aws.ts";
+
+describe("the sealed SSM channel", () => {
+  let dir: string;
+  let pem: string;
+  const exec = (...args: string[]) => {
+    const done = spawnSync("python3", [join(dir, "bin", "hangar-ssm-exec"), ...args], { env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, HANGAR_STATE: join(dir, "state") }, encoding: "utf8" });
+    return done.stdout.trim();
+  };
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "hangar-aws-seal-"));
+    mkdirSync(join(dir, "bin"));
+    const done = spawnSync("sh", ["-c", helpersScript()], { env: { ...process.env, HANGAR_BIN: join(dir, "bin"), HANGAR_STATE: join(dir, "state") }, encoding: "utf8" });
+    expect(done.status).toBe(0);
+    // hangar-disk stands in for a helper that echoes its input.
+    writeFileSync(join(dir, "bin", "hangar-disk"), "#!/bin/sh\necho \"args:$*\"\ncat\n", { mode: 0o755 });
+    pem = Buffer.from(exec("--pubkey").replace(/^HANGAR1 KEY /, ""), "base64").toString();
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("a request sealed here opens on the instance, and only its answer opens here", () => {
+    const sealed = sealRequest(pem, { id: "req-1", argv: ["hangar-disk", "write-env", "env-1"], stdin: "secret stdin" });
+    expect(Buffer.from(sealed.blob, "base64").toString("latin1")).not.toContain("secret stdin");
+    const line = exec(sealed.blob);
+    expect(line).toMatch(/^HANGAR1 1 /);
+    expect(line).not.toContain("secret stdin");
+    const answer = openAnswer(sealed.reply, Buffer.from(line.split(" ")[2]!, "base64"));
+    expect(answer).toEqual({ code: 0, stdout: "args:write-env env-1\nsecret stdin", stderr: "" });
+    // Another request's key cannot open it.
+    const other = sealRequest(pem, { id: "req-2", argv: ["hangar-disk"] });
+    expect(() => openAnswer(other.reply, Buffer.from(line.split(" ")[2]!, "base64"))).toThrow("not sealed with this request's key");
+  });
+
+  it("the instance refuses a tampered request, one sealed to another key, and any program but its helpers", () => {
+    const sealed = Buffer.from(sealRequest(pem, { id: "req-3", argv: ["hangar-disk"] }).blob, "base64");
+    sealed[sealed.length - 40]! ^= 1;
+    expect(exec(sealed.toString("base64"))).toBe("HANGAR1 ERR ValueError");
+    const { publicKey } = generateKeyPairSync("x25519");
+    expect(exec(sealRequest(publicKey.export({ type: "spki", format: "pem" }).toString(), { id: "req-4", argv: ["hangar-disk"] }).blob)).toBe("HANGAR1 ERR ValueError");
+    expect(exec(sealRequest(pem, { id: "req-5", argv: ["sh", "-c", "id"] }).blob)).toBe("HANGAR1 ERR refused");
+  });
+
+  it("a large request is staged in parts and a large answer is read in chunks", () => {
+    const big = "x".repeat(70_000);
+    const sealed = sealRequest(pem, { id: "req-6", argv: ["hangar-disk"], stdin: big });
+    const parts = sealed.blob.match(/.{1,12000}/g)!;
+    parts.forEach((part, i) => expect(exec("--stage", "req-6", String(i), part)).toBe("HANGAR1 STAGED"));
+    const [, count, first] = exec("--run", "req-6").split(" ");
+    let text = first!;
+    for (let i = 1; i < Number(count); i++) text += exec("--chunk", "req-6", String(i)).replace(/^HANGAR1 PART /, "");
+    expect(openAnswer(sealed.reply, Buffer.from(text, "base64")).stdout).toContain(big);
+  });
+
+  it("the node side opens what the instance side seals", () => {
+    const reply = Buffer.alloc(32, 7);
+    expect(openAnswer(reply, sealAnswer(reply, { code: 3, stdout: "out", stderr: "err" }))).toEqual({ code: 3, stdout: "out", stderr: "err" });
+  });
+});
+
+describe("user data", () => {
+  it("installs the engine and the helpers only, well under EC2's 16 KB", () => {
+    const script = userData();
+    expect(Buffer.byteLength(script)).toBeLessThan(16 * 1024);
+    expect(script).toContain("podman");
+    expect(script).not.toMatch(/secret|token|password|AKIA/i);
+  });
+});
+
+describe("the permission list", () => {
+  it("names every action once, scoped by tag except what AWS cannot scope", () => {
+    const actions = allActions();
+    expect(actions).toEqual([...new Set(actions)]);
+    for (const p of AWS_PERMISSIONS) {
+      expect(p.actions.length).toBeGreaterThan(0);
+      for (const action of p.actions) expect(action).toMatch(/^[a-z0-9-]+:[A-Za-z0-9]+$/);
+    }
+    expect(UNSCOPED_NOTE).toContain("Describe, Pricing and Cost Explorer");
+  });
+
+  it("the policy grants each listed action, and every change is conditioned on the managed tag", () => {
+    const policy = rolePolicy({ partition: "aws", account: "123456789012", bucket: "hangar-snapshots" });
+    const granted = new Set(policy.Statement.flatMap((s) => s.Action));
+    expect(allActions().filter((a) => !granted.has(a))).toEqual([]);
+    const changes = /^ec2:(Run|Start|Stop|Terminate|Create|Delete|Attach|Detach)/;
+    for (const statement of policy.Statement) {
+      // Tagging is limited to the create calls; a launch names an image, subnet and security group, none of them ours.
+      if (statement.Sid === "TagOnCreate") continue;
+      if (statement.Sid === "LaunchFrom") {
+        expect(statement.Action).toEqual(["ec2:RunInstances"]);
+        expect((statement.Resource as string[]).every((r) => /:(image|subnet|security-group|key-pair)\/\*$/.test(r))).toBe(true);
+        continue;
+      }
+      for (const action of statement.Action.filter((a) => changes.test(a))) {
+        expect({ action, sid: statement.Sid, condition: JSON.stringify(statement.Condition ?? {}) }).toMatchObject({ condition: expect.stringContaining(MANAGED_TAG) });
+      }
+    }
+    expect(rolePolicy({ partition: "aws", account: "1" }).Statement.some((s) => s.Action.some((a) => a.startsWith("s3:")))).toBe(false);
+  });
+});
+
+describe("live pricing on the fake Price List API", () => {
+  let fake: FakeAws;
+  beforeAll(async () => {
+    fake = await startFakeAws({ region: "eu-central-1" });
+  });
+  afterAll(async () => fake.close());
+
+  it("prices on-demand from GetProducts and spot from the price history, and keeps the sheet a day", async () => {
+    let clock = Date.parse("2026-12-01T00:00:00Z");
+    const live = awsLivePricing({ credentials: () => fake.credentials, endpoints: fake.endpoints, types: ["t3.medium", "c7g.large"], now: () => clock });
+    const sheet = await live.sheet("aws", "eu-central-1");
+    const bundled = bundledSheet("aws", "eu-central-1")!;
+    expect(sheet.compute["t3.medium"]!.onDemand).toBeCloseTo(bundled.compute["t3.medium"]!.onDemand * 1.01, 6);
+    expect(sheet.compute["t3.medium"]!.spot).toBeLessThan(sheet.compute["t3.medium"]!.onDemand);
+    expect(sheet.diskGbMonthly).toBe(bundled.diskGbMonthly);
+    expect(sheet.snapshotGbMonthly).toBe(bundled.snapshotGbMonthly ?? 0.05);
+    const calls = fake.calls.length;
+    await live.sheet("aws", "eu-central-1");
+    expect(fake.calls.length).toBe(calls);
+    clock += 25 * 3600_000;
+    await live.sheet("aws", "eu-central-1");
+    expect(fake.calls.length).toBeGreaterThan(calls);
+    await expect(live.sheet("gcp", "europe-west1")).rejects.toThrow("no live prices for gcp");
+  });
+
+  it("asks ap-south-1 when us-east-1 does not answer", async () => {
+    const regions: string[] = [];
+    const transport: Transport = async (url, request) => {
+      const region = /Credential=[^/]+\/\d+\/([^/]+)\/pricing\//.exec(request.headers.authorization ?? request.headers.Authorization ?? "")?.[1];
+      if (region) regions.push(region);
+      if (region === "us-east-1") return { status: 503, body: JSON.stringify({ __type: "ServiceUnavailableException" }) };
+      return fetchTransport(url, request);
+    };
+    const live = awsLivePricing({ credentials: () => fake.credentials, endpoints: fake.endpoints, transport, types: ["t3.medium"] });
+    expect((await live.sheet("aws", "eu-central-1")).compute["t3.medium"]).toBeDefined();
+    expect(regions).toContain("us-east-1");
+    expect(regions).toContain("ap-south-1");
+  });
+
+  it("reads the on-demand price of a Price List product", () => {
+    expect(onDemandPrice({ terms: { OnDemand: { a: { priceDimensions: { b: { pricePerUnit: { USD: "0.0416000000" } } } } } } })).toBe(0.0416);
+    expect(onDemandPrice({ terms: { OnDemand: { a: { priceDimensions: { b: { pricePerUnit: { USD: "0.0000000000" } } } } } } })).toBeUndefined();
+  });
+});
+
+describe("hangar provider serve aws", () => {
+  it("reads its options from flags, then HANGAR_AWS_* variables, and its credentials only from the environment", async () => {
+    const { config, positionals, serve } = configFromArgs(["--region", "eu-west-1", "--subnets", "subnet-a, subnet-b", "--serve", "9000", "status"], { HANGAR_AWS_ROLE_ARN: "arn:aws:iam::1:role/hangar", HANGAR_AWS_BUNDLE_IMAGE: "ghcr.io/x/bundle:1", HANGAR_AWS_TOKEN: "t" });
+    expect(config).toMatchObject({ region: "eu-west-1", roleArn: "arn:aws:iam::1:role/hangar", subnetIds: ["subnet-a", "subnet-b"], bundleImage: "ghcr.io/x/bundle:1", instanceProfile: "hangar-instance" });
+    expect(positionals).toEqual(["status"]);
+    expect(serve).toEqual({ port: 9000, host: "127.0.0.1", token: "t" });
+    await expect(main(["--region", "eu-west-1", "--bundle-image", "b", "capabilities"], {})).rejects.toThrow("set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY");
+  });
+});

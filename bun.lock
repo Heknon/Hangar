@@ -167,6 +167,24 @@
         "@opentelemetry/sdk-trace-base": "2.12.0",
       },
     },
+    "providers/aws": {
+      "name": "@hangar/provider-aws",
+      "version": "0.1.0",
+      "dependencies": {
+        "@hangar/aws": "workspace:*",
+        "@hangar/core": "workspace:*",
+        "@hangar/pricing": "workspace:*",
+        "@hangar/protocol": "workspace:*",
+        "@hangar/provider-docker": "workspace:*",
+        "@hangar/provider-kit": "workspace:*",
+        "@hangar/telemetry": "workspace:*",
+        "zod": "^4.1.12",
+      },
+      "devDependencies": {
+        "@hangar/bundle": "workspace:*",
+        "@hangar/provider-memory": "workspace:*",
+      },
+    },
     "providers/devpod": {
       "name": "@hangar/provider-devpod",
       "version": "0.1.0",
@@ -296,6 +314,8 @@
     "@hangar/pricing": ["@hangar/pricing@workspace:packages/pricing"],
 
     "@hangar/protocol": ["@hangar/protocol@workspace:packages/protocol"],
+
+    "@hangar/provider-aws": ["@hangar/provider-aws@workspace:providers/aws"],
 
     "@hangar/provider-devpod": ["@hangar/provider-devpod@workspace:providers/devpod"],
 
