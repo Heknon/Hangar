@@ -40,9 +40,17 @@ export function levelCosts(levels: readonly Pick<PauseDescriptor, "level" | "bil
   });
 }
 
+/** What a sheet sells: the sizes it describes itself, else the cloud's bundled table. */
+export function skusOf(cloud: string, sheet: Pick<PriceSheet, "skus">): readonly Sku[] {
+  return sheet.skus ? Object.entries(sheet.skus).map(([name, sku]) => ({ name, ...sku })) : (SKUS[cloud] ?? []);
+}
+
+/** A month of a price billed by the hour, up to `monthly` where the cloud caps it. */
+export const cappedMonth = (hourly: number, monthly?: number) => (monthly === undefined ? hourly * HOURS_PER_MONTH : Math.min(hourly * HOURS_PER_MONTH, monthly));
+
 /** The cheapest size a cloud sells with at least the CPUs and memory asked for, on the architecture asked for. */
 export function pickSku(cloud: string, size: Pick<PricedSize, "cpus" | "memoryGb">, arch: "amd64" | "arm64" | undefined, sheet: PriceSheet): Sku {
-  const fits = (SKUS[cloud] ?? [])
+  const fits = skusOf(cloud, sheet)
     .filter((sku) => sku.cpus >= size.cpus && sku.memoryGb >= size.memoryGb && sku.arch === (arch ?? "amd64") && sheet.compute[sku.name])
     .sort((a, b) => sheet.compute[a.name]!.onDemand - sheet.compute[b.name]!.onDemand);
   if (!fits[0]) throw new HangarError("unsupported_field", `${cloud} sells no ${arch ?? "amd64"} size with ${size.cpus} CPUs and ${size.memoryGb} GB of memory in ${sheet.region}`, { path: "hostRequirements" });
@@ -60,6 +68,10 @@ export interface CloudEstimateInput {
   levels: readonly Pick<PauseDescriptor, "level" | "billing" | "survives">[];
   defaults?: DefaultSize;
   now?: () => number;
+  /** The server has a public IPv4 address billed while it exists (the sheet's `addressHourly`): priced into compute. */
+  address?: boolean;
+  /** Prices the size the provider runs instead of the cheapest that fits (one a location offers). */
+  sku?: (sheet: PriceSheet) => Sku;
 }
 
 /**
@@ -93,7 +105,7 @@ export async function cloudEstimate(input: CloudEstimateInput): Promise<Estimate
     }
     let sku: Sku;
     try {
-      sku = pickSku(input.cloud, size, hangar.arch, sheet);
+      sku = input.sku ? input.sku(sheet) : pickSku(input.cloud, size, hangar.arch, sheet);
     } catch (error) {
       // This source sells no size that fits (a live sheet that lists fewer): the next source may.
       noFit ??= error;
@@ -103,9 +115,15 @@ export async function cloudEstimate(input: CloudEstimateInput): Promise<Estimate
     }
     const price = sheet.compute[sku.name]!;
     const spot = hangar.capacity === "spot" || hangar.capacity === "spot-with-fallback";
-    const computeHourly = spot && price.spot !== undefined ? price.spot : price.onDemand;
+    const address = input.address && sheet.addressHourly !== undefined ? sheet.addressHourly : 0;
+    const computeHourly = (spot && price.spot !== undefined ? price.spot : price.onDemand) + address;
     const storageMonthly = sheet.diskGbMonthly * size.diskGb;
+    // Billed by the hour up to a monthly price (Hetzner): a month of running costs the lesser.
+    const capped = price.monthly !== undefined ? cappedMonth(price.onDemand, price.monthly) + (address ? cappedMonth(address, sheet.addressMonthly) : 0) : undefined;
+    const computeMonthly = capped ?? computeHourly * HOURS_PER_MONTH;
     const extra: Note[] = [];
+    if (capped !== undefined && capped < computeHourly * HOURS_PER_MONTH) extra.push({ severity: "info", text: `Billed by the hour up to ${sheet.currency} ${capped.toFixed(2)} a month for the server, so a whole month costs less than 730 hours at the hourly rate.` });
+    if (address) extra.push({ severity: "info", text: `Includes the server's public IPv4 address, ${sheet.currency} ${address.toFixed(4)}/hr while the server exists.` });
     if (hangar.capacity === "spot-with-fallback" && price.spot !== undefined) extra.push({ severity: "info", text: `Priced as spot; when spot is not there it runs on-demand at ${sheet.currency} ${price.onDemand.toFixed(4)}/hr.` });
     if (source === "bundled") extra.push({ severity: "info", text: `These are ${BUNDLED_LABEL}, shipped with this release; your bill can differ.` });
     return {
@@ -115,7 +133,8 @@ export async function cloudEstimate(input: CloudEstimateInput): Promise<Estimate
       storageGbMonthly: sheet.diskGbMonthly,
       storageMonthly: round(storageMonthly),
       ...(sheet.snapshotGbMonthly !== undefined ? { snapshotGbMonthly: sheet.snapshotGbMonthly } : {}),
-      estimatedMonthly: round(computeHourly * HOURS_PER_MONTH + storageMonthly, 4),
+      estimatedMonthly: round(computeMonthly + storageMonthly, 4),
+      ...(capped !== undefined ? { computeMonthlyCap: round(capped, 4) } : {}),
       costHourly: round(computeHourly + storageMonthly / HOURS_PER_MONTH),
       pricingSource: source,
       ...(source === "bundled" ? { label: BUNDLED_LABEL } : { label: `live prices from ${input.live!.name}` }),
