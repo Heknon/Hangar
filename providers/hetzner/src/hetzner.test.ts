@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { inflateRawSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { fetchTransport, type Transport } from "@hangar/aws";
 import { buildBundle } from "@hangar/bundle";
@@ -112,7 +113,22 @@ describe("hetzner provider lifecycle on the fake Hetzner Cloud", () => {
     expect(server!.server.public_net.firewalls?.map((f) => f.id)).toEqual([firewall.id]);
     // The definition holds the pinned host key, and the server's key file is the one it proved.
     const def = [...fake.sshKeys.values()].find((k) => k.labels[LABEL.env] === envId && k.labels[LABEL.role] === "definition")!;
-    const meta = decodeDoc<{ server: { hostKey: string }; owner: string }>(def.labels)!;
+    const meta = decodeDoc<{ server: { hostKey: string }; owner: string }>(def.labels, KEY, provider.config.namePrefix)!;
+    expect(meta.owner).toBe("user-1");
+    // Sealed: whoever lists the project's SSH keys reads neither the owner nor the person's labels.
+    const listed = await (await fetch(`${fake.url}/ssh_keys?label_selector=${LABEL.role}%3Ddefinition`, { headers: { authorization: `Bearer ${fake.token}` } })).text();
+    const plain = (labels: Record<string, string>) => {
+      const text = Object.keys(labels).filter((k) => k.startsWith("hangar-doc-")).sort().map((k) => labels[k]!.slice(1, -1)).join("");
+      try {
+        return inflateRawSync(Buffer.from(text, "base64url")).toString("latin1");
+      } catch {
+        return Buffer.from(text, "base64url").toString("latin1");
+      }
+    };
+    for (const shown of [listed, plain(def.labels)]) {
+      expect(shown).not.toContain("user-1");
+      expect(shown).not.toContain("team");
+    }
     expect(meta.server.hostKey).toBe(readFileSync(join(server!.dir, "sshd", "ssh_host_ed25519_key.pub"), "utf8").trim().split(" ").slice(0, 2).join(" "));
     // Root logs in only to the forced command.
     expect(readFileSync(join(server!.dir, "auth"), "utf8")).toMatch(/^restrict,command="[^"]+hangar-ssh-exec" ssh-ed25519 /);

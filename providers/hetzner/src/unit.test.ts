@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { describe, expect, it } from "bun:test";
 import { bundledSheet } from "@hangar/pricing";
 import { locationsFor, offeredRegions, parseConfig } from "./config.ts";
@@ -54,17 +55,31 @@ describe("hetzner keys and labels", () => {
     expect(proofMatches(nonce, blob, "not hex")).toBe(false);
   });
 
-  it("keeps a definition in valid labels and reads it back", () => {
-    const doc = { envId: "env-1", labels: { team: "a", "a long label": "x".repeat(300) }, runtimes: [{ name: "echo" }] };
-    const labels = encodeDoc(doc);
+  it("keeps a definition sealed in valid labels and reads it back only with the provider's key and prefix", () => {
+    const doc = { envId: "env-1", owner: "alice@example.com", labels: { team: "a", "a long label": "x".repeat(300) }, runtimes: [{ name: "echo" }] };
+    const labels = encodeDoc(doc, KEY, "hangar");
     for (const [key, value] of Object.entries(labels)) {
       expect(key).toMatch(/^hangar-doc-\d{2}$/);
       expect(value).toMatch(LABEL_VALUE);
       expect(value.length).toBeLessThanOrEqual(63);
     }
-    expect(decodeDoc(labels)).toEqual(doc);
-    expect(decodeDoc({ "hangar-doc-00": "a!!a" })).toBeUndefined();
-    expect(decodeDoc({})).toBeUndefined();
+    expect(decodeDoc(labels, KEY, "hangar")).toEqual(doc);
+    // Sealed: the labels alone do not inflate to the document, as a plain one would.
+    const text = Object.keys(labels).sort().map((k) => labels[k]!.slice(1, -1)).join("");
+    let inflated = "";
+    try {
+      inflated = inflateRawSync(Buffer.from(text, "base64url")).toString("latin1");
+    } catch {
+      // Not deflate data at all.
+    }
+    expect(inflated).not.toContain("alice");
+    expect(Buffer.from(text, "base64url").toString("latin1")).not.toContain("alice");
+    expect(decodeDoc(labels, "another-key-0123456789", "hangar")).toBeUndefined();
+    expect(decodeDoc(labels, KEY, "other")).toBeUndefined();
+    // A plain document (as before sealing) does not read.
+    expect(decodeDoc({ "hangar-doc-00": `a${deflateRawSync(Buffer.from(JSON.stringify(doc))).toString("base64url").slice(0, 61)}a` }, KEY, "hangar")).toBeUndefined();
+    expect(decodeDoc({ "hangar-doc-00": "a!!a" }, KEY, "hangar")).toBeUndefined();
+    expect(decodeDoc({}, KEY, "hangar")).toBeUndefined();
   });
 
   it("makes owner and template labels opaque and keyed", () => {

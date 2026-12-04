@@ -250,7 +250,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
     };
   };
   const toDef = (key: HcloudSshKey): Def | undefined => {
-    const meta = decodeDoc<EnvMeta>(key.labels);
+    const meta = decodeDoc<EnvMeta>(key.labels, secret, prefix);
     if (!meta || meta.v !== 1 || key.labels[LABEL.made] !== madeFor(meta)) return undefined;
     const dead = deadOf(key);
     return { key, meta: dead && meta.phase !== "deleted" ? { ...meta, phase: "deleted", kept: dead === "kept" && !!meta.volumeId } : meta, ...(dead ? { dead } : {}) };
@@ -280,7 +280,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
     keyIds.set(madeFor(meta), key.id);
     return key.id;
   };
-  const defLabels = (meta: EnvMeta) => ({ ...labelsFor(meta, "definition"), ...encodeDoc(meta) });
+  const defLabels = (meta: EnvMeta) => ({ ...labelsFor(meta, "definition"), ...encodeDoc(meta, secret, prefix) });
   /** Whether the request was deleted: its key renamed, or gone. */
   const tombstoned = async (meta: EnvMeta) => {
     const key = await api.sshKey(await keyIdOf(meta).catch(() => -1)).catch((error: unknown) => {
@@ -302,7 +302,7 @@ export function hetznerProvider(configInput: HetznerConfigInput, options: Hetzne
       .then(async () => {
         const id = await keyIdOf(meta);
         const before = await api.sshKey(id);
-        if (!before || deadOf(before) || decodeDoc<EnvMeta>(before.labels)?.requestId !== meta.requestId) throw deletedError();
+        if (!before || deadOf(before) || decodeDoc<EnvMeta>(before.labels, secret, prefix)?.requestId !== meta.requestId) throw deletedError();
         if (meta.busy) meta.busy.at = iso();
         await api.updateSshKey(id, { labels: defLabels(meta) });
         const after = await api.sshKey(id);

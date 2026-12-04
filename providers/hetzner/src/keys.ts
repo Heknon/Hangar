@@ -1,4 +1,4 @@
-import { createHmac, createPrivateKey, createPublicKey, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHmac, createPrivateKey, createPublicKey, randomBytes, timingSafeEqual } from "node:crypto";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 
 /**
@@ -74,25 +74,42 @@ export const opaque = (key: string | Buffer, kind: string, value: string) => `${
  */
 export const LABEL_VALUE = /^(?:[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?)?$/;
 
-/** Labels that hold a JSON document: deflated, base64url, in parts of 61 characters each wrapped in `a…a`. */
+/**
+ * Labels that hold a JSON document: deflated, sealed with AES-256-GCM, base64url, in parts of 61 characters each
+ * wrapped in `a…a`. Anyone who can list the project's SSH keys reads labels, and a definition names its owner and
+ * carries the person's labels, so it is sealed under a key derived from the provider's key and prefix (the prefix
+ * is also the additional data: one provider's document does not open as another's). A document that does not
+ * open (another key, an older plain one, a change by hand) reads as absent.
+ */
 export const DOC_LABEL = "hangar-doc";
 const PART = 61;
+const docKey = (key: string | Buffer, prefix: string) => hmac(key, "doc", prefix);
+const docAad = (prefix: string) => Buffer.from(`hangar-doc\0${prefix}`);
 
-export function encodeDoc(doc: unknown): Record<string, string> {
-  const text = deflateRawSync(Buffer.from(JSON.stringify(doc))).toString("base64url");
+export function encodeDoc(doc: unknown, key: string | Buffer, prefix: string): Record<string, string> {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", docKey(key, prefix), iv);
+  cipher.setAAD(docAad(prefix));
+  const sealed = Buffer.concat([cipher.update(deflateRawSync(Buffer.from(JSON.stringify(doc)))), cipher.final()]);
+  const text = Buffer.concat([iv, sealed, cipher.getAuthTag()]).toString("base64url");
   const labels: Record<string, string> = {};
   for (let i = 0; i * PART < text.length; i++) labels[`${DOC_LABEL}-${String(i).padStart(2, "0")}`] = `a${text.slice(i * PART, (i + 1) * PART)}a`;
   return labels;
 }
 
-export function decodeDoc<T>(labels: Record<string, string>): T | undefined {
+export function decodeDoc<T>(labels: Record<string, string>, key: string | Buffer, prefix: string): T | undefined {
   const parts = Object.keys(labels)
-    .filter((key) => key.startsWith(`${DOC_LABEL}-`))
+    .filter((name) => name.startsWith(`${DOC_LABEL}-`))
     .sort();
   if (!parts.length) return undefined;
   try {
-    const text = parts.map((key) => labels[key]!.slice(1, -1)).join("");
-    return JSON.parse(inflateRawSync(Buffer.from(text, "base64url")).toString("utf8")) as T;
+    const bytes = Buffer.from(parts.map((name) => labels[name]!.slice(1, -1)).join(""), "base64url");
+    if (bytes.length < 12 + 16 + 1) return undefined;
+    const decipher = createDecipheriv("aes-256-gcm", docKey(key, prefix), bytes.subarray(0, 12));
+    decipher.setAAD(docAad(prefix));
+    decipher.setAuthTag(bytes.subarray(bytes.length - 16));
+    const plain = Buffer.concat([decipher.update(bytes.subarray(12, bytes.length - 16)), decipher.final()]);
+    return JSON.parse(inflateRawSync(plain).toString("utf8")) as T;
   } catch {
     return undefined;
   }
