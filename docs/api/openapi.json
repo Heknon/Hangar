@@ -5429,7 +5429,9 @@
           "scope": {
             "enum": [
               "namespace",
-              "cluster"
+              "cluster",
+              "tagged",
+              "account"
             ],
             "type": "string"
           },

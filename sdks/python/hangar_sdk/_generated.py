@@ -1133,7 +1133,7 @@ ProviderPermission = TypedDict("ProviderPermission", {
     "name": Required[str],
     "need": Required[Literal["required", "diagnostics", "disks", "reads"]],
     "resource": NotRequired[str],
-    "scope": Required[Literal["namespace", "cluster"]],
+    "scope": Required[Literal["namespace", "cluster", "tagged", "account"]],
     "subresource": NotRequired[str],
     "verbs": NotRequired[list[str]],
     "why": Required[str],

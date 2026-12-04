@@ -60,8 +60,12 @@ export const ProviderPermission = z.object({
   need: z.enum(["required", "diagnostics", "disks", "reads"]),
   /** What it is for, and what stops working without it. */
   why: z.string(),
-  /** `namespace`: granted by a Role in the provider's namespace; `cluster`: by a ClusterRole (reads only). */
-  scope: z.enum(["namespace", "cluster"]),
+  /**
+   * `namespace`: granted by a Role in the provider's namespace; `cluster`: by a ClusterRole (reads only).
+   * Clouds: `tagged`, granted only on resources tagged `hangar-managed=true` (an IAM condition); `account`, on the
+   * whole account, for actions IAM cannot scope by tag (Describe, Pricing, Cost Explorer).
+   */
+  scope: z.enum(["namespace", "cluster", "tagged", "account"]),
   /** Kubernetes: the API group (`""` for the core group), the resource and subresource, and the verbs. */
   group: z.string().optional(),
   resource: z.string().optional(),
