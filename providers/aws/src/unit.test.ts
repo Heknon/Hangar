@@ -11,6 +11,7 @@ import { webIdentityTrust } from "./setup.ts";
 import { checkBucket, createBucket } from "./bucket.ts";
 import { bundledSheet } from "@hangar/pricing";
 import { configFromArgs, detached, main } from "./main.ts";
+import { unsupportedPartition } from "./config.ts";
 import { allActions, AWS_PERMISSIONS, MANAGED_TAG, rolePolicy, simulationPlan, UNSCOPED_NOTE } from "./permissions.ts";
 import { notPublic, testConnection } from "./connection.ts";
 import { awsLivePricing, onDemandPrice } from "./pricing.ts";
@@ -409,6 +410,15 @@ describe("hangar provider serve aws", () => {
     expect(b).not.toBe(a);
     expect(configFromArgs(["--region", "eu-west-1", "--role-arn", "arn:aws:iam::1:role/a"], {}).config.namePrefix).toBe(a!);
     expect(configFromArgs(["--name-prefix", "shared"], {}).config.namePrefix).toBe("shared");
+  });
+
+  it("refuses a region outside the aws partition, saying why", async () => {
+    const env = { AWS_ACCESS_KEY_ID: "AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY: "example", HANGAR_AWS_TAG_KEY: "a-tag-key-of-sixteen-or-more" };
+    await expect(main(["--region", "cn-north-1", "--bundle-image", "b", "capabilities"], { env })).rejects.toThrow("AWS China");
+    await expect(main(["--region", "us-gov-west-1", "--bundle-image", "b", "capabilities"], { env })).rejects.toThrow("AWS GovCloud");
+    expect(unsupportedPartition("us-iso-east-1")).toContain("isolated");
+    expect(unsupportedPartition("eu-central-1")).toBeUndefined();
+    expect(unsupportedPartition("us-east-1")).toBeUndefined();
   });
 
   it("answers a lasting verb from a detached worker as soon as it answers, and leaves the worker running", async () => {

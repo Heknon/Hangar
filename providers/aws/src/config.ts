@@ -22,9 +22,25 @@ export const PORTABLE_REGIONS: Record<string, string> = {
   "ap-south-1": "asia-in",
 };
 
+/**
+ * Why the provider refuses a region, or undefined for one in AWS's commercial partition. China, GovCloud and the
+ * isolated regions are other partitions: other accounts, endpoints (amazonaws.com.cn and more), ARNs and image
+ * owners, none of which this provider was built or tested against.
+ */
+export function unsupportedPartition(region: string): string | undefined {
+  const name = region.startsWith("cn-") ? "AWS China (aws-cn)" : region.startsWith("us-gov-") ? "AWS GovCloud (aws-us-gov)" : /^[a-z]{2}-iso/.test(region) ? "an isolated AWS partition" : undefined;
+  return name && `${region} is in ${name}, which Hangar does not support: its accounts, endpoints and ARNs are separate from AWS's commercial regions. Use a commercial region, like eu-central-1`;
+}
+
 export const AwsConfig = z.strictObject({
-  /** The AWS region every environment of this provider runs in (one provider, one region). */
-  region: z.string().regex(/^[a-z]{2}(-gov|-iso[a-z]?)?-[a-z]+-\d$/),
+  /** The AWS region every environment of this provider runs in (one provider, one region), in the aws partition. */
+  region: z
+    .string()
+    .regex(/^[a-z]{2}(-gov|-iso[a-z]?)?-[a-z]+-\d$/)
+    .superRefine((region, ctx) => {
+      const why = unsupportedPartition(region);
+      if (why) ctx.addIssue({ code: "custom", message: why });
+    }),
   /** The role to assume for every call; unset, the base credentials are used as they are (a test, or an instance role). */
   roleArn: z.string().optional(),
   externalId: z.string().optional(),

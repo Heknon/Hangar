@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { AwsAuth, AwsProviderSettings, HangarError, type ProviderKindView } from "@hangar/protocol";
 import { parseOrThrow } from "@hangar/core";
 import type { AwsCredentials, Transport } from "@hangar/aws";
-import { AWS_PERMISSIONS, type AwsConfigInput, awsProvider, BUCKET_NAME, notPublic, roleCredentials, testConnection, UNSCOPED_NOTE, WEB_IDENTITY_AUDIENCE, webIdentityCredentials, webIdentitySubject } from "@hangar/provider-aws";
+import { AWS_PERMISSIONS, type AwsConfigInput, awsProvider, BUCKET_NAME, notPublic, roleCredentials, testConnection, UNSCOPED_NOTE, unsupportedPartition, WEB_IDENTITY_AUDIENCE, webIdentityCredentials, webIdentitySubject } from "@hangar/provider-aws";
 import { quickCreateLink } from "@hangar/provider-aws/setup";
 import { guardedTransport } from "./identity-kms.ts";
 import type { KindContext, KindDefinition, ProviderKindDefinition } from "./provider-kinds.ts";
@@ -148,7 +148,7 @@ export function awsKind(options: AwsKindOptions = {}): ProviderKindDefinition {
             text: `Hangar works in your account through a role it assumes, never your own sign-in. Recommended, keyless: the role trusts Hangar's identity issuer, ${issuer}, as an IAM OIDC provider, and only its tokens for you (subject provider:{{externalId}}). No AWS key exists to leak or rotate, and each token lasts minutes. Everything the role may change is limited to resources tagged hangar-managed=true.`,
           },
           templateUrl && externalId
-            ? { text: "Quickest: open CloudFormation with everything filled in, and create the stack.", code: quickCreateLink({ region: "eu-central-1", templateUrl, externalId, oidcIssuer: issuer }), copy: "Copy link" }
+            ? { text: "Quickest: open CloudFormation in {{region}} with everything filled in, and create the stack.", code: quickCreateLink({ region: "{{region}}", templateUrl, externalId, oidcIssuer: issuer }), copy: "Copy link" }
             : { text: `With CloudFormation: create a stack from Hangar's template (deploy/cloudformation/hangar-aws/template.json), with OidcIssuer ${issuer} and ExternalId {{externalId}}.` },
           {
             text: "Or with Terraform: the hangar-aws module makes the same role and OIDC provider, the instances' profile and, optionally, the snapshot bucket and a network. If the account already has an OIDC provider for this issuer, set create_oidc_provider = false.",
@@ -175,6 +175,8 @@ export function awsKind(options: AwsKindOptions = {}): ProviderKindDefinition {
       const s = parseOrThrow(AwsProviderSettings, { instanceProfile: "hangar-instance", ...input }, "provider");
       if (!given) throw new HangarError("invalid_spec", "a provider needs credentials (auth)", { path: "auth" });
       const auth = parseOrThrow(AwsAuth, given, "auth");
+      const partition = unsupportedPartition(s.region);
+      if (partition) throw new HangarError("invalid_spec", partition, { path: "region" });
       if (auth.method === "broker" && !brokerIdentity(ctx)) throw new HangarError("invalid_spec", "this broker has no AWS identity of its own; sign in with an access key", { path: "auth.method" });
       // The confused-deputy guard: a role made for one user's ExternalId serves only that user's providers.
       if (s.externalId !== externalIdFor(owner, ctx)) throw new HangarError("invalid_spec", "the External ID must be the one Hangar gave you (the setup steps show it); the role must require it", { path: "externalId" });

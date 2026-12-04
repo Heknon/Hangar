@@ -168,7 +168,7 @@ The test runs these steps in order and stops at the first one that fails:
 | Sign in with | Hangar's identity (keyless, the default), an access key, or the broker's own AWS identity |
 | Role ARN | The setup's `role_arn` output |
 | External ID | Filled in. Leave it as it is |
-| Region | Where environments run. One provider is one region |
+| Region | Where environments run. One provider is one region, in AWS's commercial partition: China, GovCloud and the isolated regions are refused with the reason. The setup's Quick-Create link opens CloudFormation in this region |
 | Capacity | `on-demand`, `spot`, or `spot-with-fallback` (spot, then on demand when there is no spot capacity). This is the default; a spec can ask for its own |
 | Snapshot bucket, Make the bucket | Optional. Snapshots of this provider's environments stay in your account |
 | Instance profile (advanced) | Default `hangar-instance` |

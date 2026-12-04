@@ -96,6 +96,26 @@ describe("the aws provider kind", () => {
     expect([bucket.status, bucket.body.error?.path]).toEqual([400, "snapshotBucket"]);
   });
 
+  it("refuses the China, GovCloud and isolated partitions, saying why", async () => {
+    const t = await setup();
+    const aliceId = (await t.view(t.alice)).fields.find((f) => f.key === "externalId")!.default as string;
+    for (const [region, name] of [["cn-north-1", "AWS China"], ["us-gov-west-1", "AWS GovCloud"], ["us-iso-east-1", "an isolated AWS partition"]] as const) {
+      const refused = await t.alice("POST", "/v1/providers", inputFor(aliceId, { region }));
+      expect([refused.status, refused.body.error?.code, refused.body.error?.path]).toEqual([400, "invalid_spec", "region"]);
+      expect(refused.body.error?.message).toContain(name);
+      expect(refused.body.error?.message).toContain("Use a commercial region");
+    }
+  });
+
+  it("opens CloudFormation's Quick-Create in the region the form names", async () => {
+    const t = await setup({}, { config: { userProviders: { enabled: true, aws: { templateUrl: "https://example.com/hangar-aws.json" } } } });
+    const setupView = (await t.view(t.alice)).setup!;
+    const quick = setupView.steps.find((s) => s.text.startsWith("Quickest"))!;
+    expect(fillSetup(quick.code!, {}, setupView.defaults)).toStartWith("https://eu-central-1.console.aws.amazon.com/cloudformation/home?region=eu-central-1#");
+    expect(fillSetup(quick.code!, { region: "ap-south-1" }, setupView.defaults)).toStartWith("https://ap-south-1.console.aws.amazon.com/cloudformation/home?region=ap-south-1#");
+    expect(fillSetup(quick.text, { region: "ap-south-1" }, setupView.defaults)).toContain("in ap-south-1");
+  });
+
   it("tests the connection through the outbound guard, which refuses the fake's loopback address unless allowed", async () => {
     const t = await setup();
     const aliceId = (await t.view(t.alice)).fields.find((f) => f.key === "externalId")!.default as string;
