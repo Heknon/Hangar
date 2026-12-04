@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./main": "./src/main.ts",
+    "./setup": "./src/setup.ts",
     "./testing": "./src/testing.ts"
   },
   "dependencies": {

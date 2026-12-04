@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -238,6 +238,8 @@ export interface BrokerOptions {
   config: BrokerConfig;
   /** Set by createBroker: the deployment's telemetry key, which the operator's own gateways may ask for. */
   telemetryKey?: Buffer;
+  /** The key provider kinds derive their own secrets from (createBroker derives it from the encryption key). */
+  kindKey?: Buffer;
   /** Defaults to a pool on `config.database.url`. */
   db?: Db;
   /** Shared provider clients by name; defaults to clients built from `config.providers`. */
@@ -368,7 +370,9 @@ export async function createBroker(options: BrokerOptions): Promise<Broker> {
   }
   try {
     const store = await Store.open(tracedDb(db), box);
-    const broker = new Broker({ ...options, telemetryKey }, store, await loadSigner(store, config.publicUrl));
+    // Kinds' own keys (an AWS provider's ExternalId) come from the encryption key, so every replica agrees.
+    const kindKey = createHmac("sha256", encryptionKey).update("hangar provider kinds").digest();
+    const broker = new Broker({ ...options, telemetryKey, kindKey }, store, await loadSigner(store, config.publicUrl));
     await broker.accounts.init();
     // Billing exists only in cloud mode (billing.md): a self-hosted broker never evaluates the module.
     if (config.mode === "cloud") {
@@ -412,6 +416,8 @@ function registerConfiguredSecrets(config: BrokerConfig, env: NodeJS.ProcessEnv)
   for (const forge of config.forges) registerSecret(forge.oauth?.clientSecret ?? fromEnv(forge.oauth?.clientSecretEnv));
   const store = config.snapshots.store;
   if (store.kind === "s3") for (const name of [store.secretAccessKeyEnv, store.sessionTokenEnv]) registerSecret(fromEnv(name));
+  const aws = config.userProviders.aws;
+  for (const name of [aws.accessKeyIdEnv, aws.secretAccessKeyEnv, aws.sessionTokenEnv]) registerSecret(fromEnv(name));
   registerSecret(fromEnv(config.telemetry.metrics.tokenEnv));
   registerSecret(fromEnv(config.background.cronSecretEnv));
   for (const sink of config.audit.sinks) if (sink.kind === "http") registerSecret(fromEnv(sink.tokenEnv));
@@ -603,6 +609,8 @@ export class Broker {
       attachGateway: (user, id) => this.gateways.attachable(user, id),
       ...(options.kubeClient ? { kubeClient: options.kubeClient } : {}),
       ...(options.providerKinds ? { kinds: options.providerKinds } : {}),
+      ...(options.kindKey ? { kindKey: options.kindKey } : {}),
+      logger: this.logger,
       probes: {
         list: (key) => this.probes.list(key),
         run: (key, client) => (key ? this.probe(key, client) : this.#probeUnsaved(client)),

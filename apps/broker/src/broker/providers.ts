@@ -1,8 +1,9 @@
+import { createHmac, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { HangarError, ProviderInput, ProviderUpdate, type Capabilities, type ProbeResult, type ProviderKindView, type ProviderTestResult, type ProviderView } from "@hangar/protocol";
 import { parseOrThrow } from "@hangar/core";
 import { inProcessClient, type ProviderClient } from "@hangar/provider-kit";
-import { addEnvironmentNames, addPersonal, addSecrets, withContext } from "@hangar/telemetry";
+import { addEnvironmentNames, addPersonal, addSecrets, type Logger, silentLogger, withContext } from "@hangar/telemetry";
 import { kubeClient, type KubeAuth, type KubeClient } from "@hangar/provider-kubernetes";
 import type { BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
@@ -65,6 +66,10 @@ export interface ProvidersOptions {
   kinds?: readonly ProviderKindDefinition[];
   /** Refuses deleting a provider whose bucket still holds snapshots (stores.ts), and forgets its empty ones. */
   beforeDelete?: (owner: string, name: string) => Promise<void>;
+  /** The broker's key for kinds' own secrets (KindContext.secret); absent (tests), one per process. */
+  kindKey?: Buffer;
+  /** Where a kind's providers log (the broker's own logger, so its redaction covers them). */
+  logger?: Logger;
 }
 
 const CAPABILITIES_TTL_MS = 60_000;
@@ -135,11 +140,16 @@ export class Providers {
   readonly #beforeDelete: ((owner: string, name: string) => Promise<void>) | undefined;
   readonly #instances = new Map<string, { updatedAt: string; client: ProviderClient }>();
   readonly #kinds = new Map<string, ProviderKindDefinition>();
+  readonly #secret: (purpose: string) => Buffer;
+  readonly #logger: Logger;
   readonly #capabilities = new WeakMap<ProviderClient, { at: number; value: Promise<Capabilities> }>();
   /** Per provider: the placement it last gave, and until when not to wait for it because it was slow. */
   readonly #placements = new Map<string, { value?: Pick<Capabilities, "placement" | "adoptsEnvId" | "envIds"> | undefined; slowUntil?: number | undefined }>();
 
   constructor(options: ProvidersOptions) {
+    const kindKey = options.kindKey ?? randomBytes(32);
+    this.#secret = (purpose) => createHmac("sha256", kindKey).update(purpose).digest();
+    this.#logger = options.logger ?? silentLogger;
     this.#onCall = options.onCall;
     this.#probes = options.probes;
     this.#beforeDelete = options.beforeDelete;
@@ -337,8 +347,8 @@ export class Providers {
   }
 
   /** GET /v1/provider-kinds: the kinds a user may add here, each with the form and setup steps that describe it. */
-  kinds(): ProviderKindView[] {
-    return this.#enabled ? [...this.#kinds.values()].map((kind) => kind.view) : [];
+  kinds(user: Principal): ProviderKindView[] {
+    return this.#enabled ? [...this.#kinds.values()].map((kind) => kind.viewFor?.(user.id, this.#context) ?? kind.view) : [];
   }
 
   /**
@@ -349,14 +359,14 @@ export class Providers {
     const row = this.#enabled ? await this.#store.getProvider(owner, name) : undefined;
     if (!row) return undefined;
     this.#identify(row);
-    return this.#kinds.get(row.kind)?.snapshotBucket?.(row);
+    return this.#kinds.get(row.kind)?.snapshotBucket?.(row, this.#context);
   }
 
   async create(user: Principal, body: unknown): Promise<ProviderListItem> {
     const input = parseOrThrow(ProviderInput, body, "provider");
     return this.#audited(user.id, `providers.create:${input.name}`, async () => {
       this.#requireEnabled();
-      const definition = this.#definition(input, input.auth as ProviderAuthRow | undefined);
+      const definition = this.#definition(input, input.auth as ProviderAuthRow | undefined, user.id);
       if (input.gateway) await this.#attachGateway(user, input.gateway);
       const row = await this.#store.insertProvider({ owner: user.id, name: input.name, description: input.description, ...definition });
       // Probed on save, so its page shows what works before anyone forks on it.
@@ -370,7 +380,7 @@ export class Providers {
       this.#requireEnabled();
       const input = parseOrThrow(ProviderUpdate, body, "provider");
       const current = await this.#own(user, name);
-      const definition = this.#definition(input, mergedAuth(input.auth, current.auth));
+      const definition = this.#definition(input, mergedAuth(input.auth, current.auth), user.id);
       keepsItsCluster(current, definition, input.auth);
       if (input.gateway && input.gateway !== current.settings.gateway) await this.#attachGateway(user, input.gateway);
       const row = await this.#store.updateProvider({ owner: user.id, name, description: input.description, ...definition });
@@ -406,7 +416,7 @@ export class Providers {
       const edits = body !== null && typeof body === "object" && Object.keys(body).length > 0;
       if (edits) {
         const input = parseOrThrow(ProviderUpdate, body, "provider");
-        const definition = this.#definition(input, mergedAuth(input.auth, row.auth));
+        const definition = this.#definition(input, mergedAuth(input.auth, row.auth), user.id);
         keepsItsCluster(row, definition, input.auth);
         const unsaved = { ...row, ...definition, updatedAt: `unsaved:${Date.now()}` };
         return this.#withProbe(await this.#test(unsaved), undefined, () => this.#instance(unsaved, { cache: false }));
@@ -421,7 +431,7 @@ export class Providers {
   async testInput(user: Principal, body: unknown): Promise<ProviderTestResult> {
     this.#requireEnabled();
     const input = parseOrThrow(ProviderInput, body, "provider");
-    const definition = this.#definition(input, input.auth as ProviderAuthRow | undefined);
+    const definition = this.#definition(input, input.auth as ProviderAuthRow | undefined, user.id);
     const unsaved: ProviderRow = { owner: user.id, name: input.name, ...definition, description: undefined, lastTest: undefined, createdAt: "", updatedAt: `unsaved:${Date.now()}` };
     return this.#withProbe(await this.#test(unsaved), undefined, () => this.#instance(unsaved, { cache: false }));
   }
@@ -451,6 +461,8 @@ export class Providers {
       now: this.#now,
       kubeClient: this.#kubeClient,
       brokerEgress: () => [...ipEgress(config.environmentBrokerUrl ?? config.publicUrl), ...(config.telemetry.environmentEndpoint ? ipEgress(config.telemetry.environmentEndpoint) : [])],
+      secret: this.#secret,
+      logger: this.#logger,
     };
   }
 
@@ -477,7 +489,7 @@ export class Providers {
    * Validates input against its kind's fields (checkInput), then its kind and what this broker allows, and returns
    * what is stored. `auth` is what will be stored: the input's, or on an edit, the stored ones under it (mergedAuth).
    */
-  #definition(input: Record<string, unknown>, auth: ProviderAuthRow | undefined): KindDefinition {
+  #definition(input: Record<string, unknown>, auth: ProviderAuthRow | undefined, owner: string): KindDefinition {
     const { name: _name, kind: kindName, description: _description, gateway, auth: typed, ...rest } = input as Record<string, unknown> & { kind: string; gateway?: string };
     const kind = this.#kind(kindName);
     // What the user typed is kept out of telemetry before anything (a refusal's log, a define that throws) can name
@@ -487,7 +499,7 @@ export class Providers {
     addPersonal(values.personal);
     // A value for a field that does not apply (`when`) is checked, then dropped: define never sees it.
     const checked = checkInput(kind.view, rest, auth, typed as Record<string, unknown> | undefined);
-    const { settings, auth: stored } = kind.define(checked.settings, checked.auth as ProviderAuthRow | undefined, this.#context);
+    const { settings, auth: stored } = kind.define(checked.settings, checked.auth as ProviderAuthRow | undefined, this.#context, owner);
     return { kind: kindName, settings: { ...(gateway ? { gateway } : {}), ...settings }, auth: stored };
   }
 

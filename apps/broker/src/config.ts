@@ -137,6 +137,26 @@ const UserProviders = z.strictObject({
   networkProfiles: KubernetesConfig.shape.networkProfiles,
   /** Egress to the broker (forge tokens) on user clusters; an IP-literal environmentBrokerUrl is added automatically. */
   brokerEgress: KubernetesConfig.shape.brokerEgress,
+  /** The `aws` kind (next.md section 9, "AWS"). */
+  aws: z
+    .strictObject({
+      /**
+       * The broker's own AWS identity, which users may let assume their role instead of giving an access key
+       * (`auth.method: broker`): the variables holding its keys. Unset variables: that method is refused.
+       */
+      accessKeyIdEnv: z.string().default("HANGAR_AWS_ACCESS_KEY_ID"),
+      secretAccessKeyEnv: z.string().default("HANGAR_AWS_SECRET_ACCESS_KEY"),
+      sessionTokenEnv: z.string().default("HANGAR_AWS_SESSION_TOKEN"),
+      /** That identity's ARN, shown in the setup steps as the principal the role trusts. */
+      principalArn: z.string().optional(),
+      /** The CloudFormation template (deploy/cloudformation/hangar-aws) published to S3, for the setup's Quick-Create link. */
+      templateUrl: z.url().optional(),
+      /** Non-public addresses AWS calls may reach (VPC endpoints), as CIDRs; every other private address is refused. */
+      allowPrivate: z.array(z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8")).default([]),
+      /** Service endpoints instead of AWS's public ones (VPC endpoints): `{ ec2: "https://vpce-...ec2.eu-central-1.vpce.amazonaws.com" }`. */
+      endpoints: z.record(z.string(), z.url()).default({}),
+    })
+    .default({ accessKeyIdEnv: "HANGAR_AWS_ACCESS_KEY_ID", secretAccessKeyEnv: "HANGAR_AWS_SECRET_ACCESS_KEY", sessionTokenEnv: "HANGAR_AWS_SESSION_TOKEN", allowPrivate: [], endpoints: {} }),
 });
 
 const ForgeOAuth = z
@@ -482,6 +502,7 @@ export const BrokerConfig = z.strictObject({
     allowInsecureTls: false,
     networkProfiles: {},
     brokerEgress: [],
+    aws: { accessKeyIdEnv: "HANGAR_AWS_ACCESS_KEY_ID", secretAccessKeyEnv: "HANGAR_AWS_SECRET_ACCESS_KEY", sessionTokenEnv: "HANGAR_AWS_SESSION_TOKEN", allowPrivate: [], endpoints: {} },
   }),
   /**
    * Where environment snapshots are stored when policy enables them (policy `snapshots`). The default is

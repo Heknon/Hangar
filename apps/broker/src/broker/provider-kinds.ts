@@ -1,3 +1,4 @@
+import type { Logger } from "@hangar/telemetry";
 import { X509Certificate } from "node:crypto";
 import { parse as parseYaml } from "yaml";
 import { ClusterAuth, fieldShown, HangarError, KubernetesProviderSettings, type ProviderFormField, type ProviderKindView, type ProviderTestResult } from "@hangar/protocol";
@@ -5,6 +6,7 @@ import { parseOrThrow } from "@hangar/core";
 import type { Provider } from "@hangar/provider-kit";
 import { clusterRoleYaml, kubeAuthFromValues, kubernetesProvider, OPENSHIFT_DEFAULTS, permissionViews, roleYaml, type KubeAuth, type KubeClient } from "@hangar/provider-kubernetes";
 import type { BrokerConfig } from "../config.ts";
+import { awsKind } from "./aws-kind.ts";
 import { testCluster } from "./provider-test.ts";
 import type { ProviderAuthRow, ProviderRow, ProviderSettingsRow } from "./store.ts";
 import type { S3StoreOptions } from "./snapshot-store.ts";
@@ -23,10 +25,14 @@ export interface KindContext {
   kubeClient: (auth: KubeAuth) => KubeClient;
   /** The IP egress environments always need (the broker, the OTLP endpoint), for providers with egress control. */
   brokerEgress: () => { cidr: string; ports: number[] }[];
+  /** A key of the broker's for one purpose (an ExternalId binding), derived from its encryption key: never logged. */
+  secret: (purpose: string) => Buffer;
+  /** The broker's logger, for providers that log (their background work): its redaction covers what they write. */
+  logger: Logger;
 }
 
 /** A provider's definition as stored: its kind, its settings, and its credentials. */
-export type KindDefinition = Pick<ProviderRow, "kind" | "settings" | "auth">;
+export type KindDefinition = Pick<ProviderRow, "kind" | "settings" | "auth"> & Partial<Pick<ProviderRow, "owner" | "name">>;
 
 export interface ProviderKindDefinition {
   view: ProviderKindView;
@@ -35,7 +41,12 @@ export interface ProviderKindDefinition {
    * what is stored: the settings, and the credentials (`auth`: the input's, or on an edit without one, the stored
    * ones). Throws an `invalid_spec` HangarError naming the field (`path`) that is wrong.
    */
-  define(input: Record<string, unknown>, auth: ProviderAuthRow | undefined, ctx: KindContext): { settings: ProviderSettingsRow; auth: ProviderAuthRow };
+  define(input: Record<string, unknown>, auth: ProviderAuthRow | undefined, ctx: KindContext, owner: string): { settings: ProviderSettingsRow; auth: ProviderAuthRow };
+  /**
+   * The view for one user, where it holds something of theirs (the ExternalId their role must require); absent,
+   * `view` is everyone's.
+   */
+  viewFor?(owner: string, ctx: KindContext): ProviderKindView;
   /** Names (beyond the form's own values) that identify the user behind it: kept out of telemetry. */
   identity?(row: Pick<ProviderRow, "owner" | "name" | "settings" | "auth">): string[];
   /** Tests a connection: reachable, signed in, and allowed what the provider needs. */
@@ -43,7 +54,7 @@ export interface ProviderKindDefinition {
   /** The provider itself. */
   provider(row: KindDefinition, ctx: KindContext): Provider;
   /** The provider's own bucket for its environments' snapshots, when it has one (next.md section 9). */
-  snapshotBucket?(row: KindDefinition): Omit<S3StoreOptions, "fetch" | "now"> | undefined;
+  snapshotBucket?(row: KindDefinition, ctx: KindContext): Omit<S3StoreOptions, "fetch" | "now"> | undefined | Promise<Omit<S3StoreOptions, "fetch" | "now"> | undefined>;
 }
 
 /** Every string in a value, however deep: a list's items, an object's values. */
@@ -412,4 +423,4 @@ function kubernetesKind(kind: "kubernetes" | "openshift"): ProviderKindDefinitio
 }
 
 /** The kinds every broker offers. Tests and embedders add their own through BrokerOptions.providerKinds. */
-export const BUILT_IN_KINDS: readonly ProviderKindDefinition[] = [kubernetesKind("kubernetes"), kubernetesKind("openshift")];
+export const BUILT_IN_KINDS: readonly ProviderKindDefinition[] = [kubernetesKind("kubernetes"), kubernetesKind("openshift"), awsKind()];

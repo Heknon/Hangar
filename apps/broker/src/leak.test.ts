@@ -24,6 +24,8 @@ import { memoryProvider } from "@hangar/provider-memory";
 import { FakePaddle } from "./billing/paddle-fake.ts";
 import { startBroker, type RunningBroker } from "./server.ts";
 import type { ProviderKindDefinition } from "./broker/provider-kinds.ts";
+import { awsKind } from "./broker/aws-kind.ts";
+import { startFakeAws, type FakeAws } from "@hangar/provider-aws/testing";
 import { GATEWAY_SECRET, sandboxKind, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "./testkit.ts";
 
 /**
@@ -50,6 +52,11 @@ import { GATEWAY_SECRET, sandboxKind, tempDir, testConfig, testDb, testPolicy, t
  * Phase 6a adds snapshot stores (a bucket of the person's own: its test, its save failing in the database
  * repeating its settings, snapshots put into it and refused by it, a snapshot's row failing repeating its key)
  * and a provider of a kind the broker was given as data, whose provider repeats its settings and key in errors.
+ *
+ * Phase 6b adds AWS (on the fake AWS): the kind's form for the person (their ExternalId), a connection test with a
+ * secret AWS refuses and one that makes the person's bucket, a provider and an environment on it, and an instance
+ * whose helper refuses every command repeating the provider's secret key, the person's email and the environment's
+ * name: the provider logs it twice in the background (a pause that stops the instance anyway, then a resume that fails).
  */
 
 /**
@@ -170,6 +177,10 @@ const NAMES = {
   kindListKeyA: "lichenmoor-listed-key-4471",
   kindListKeyB: "sorrelbank-listed-key-9902",
   kindEnv: "wren-kind-env",
+  /** Phase 6b: an AWS provider, its snapshot bucket and an environment on it (what the person typed). */
+  awsProvider: "heron-own-cloud",
+  awsBucket: "marram-snapshot-bucket",
+  awsEnv: "plover-aws-env",
   /** Phase 4b: a network and its members (names people chose), one never made, and an environment moved between providers. */
   network: "kestrel-mesh-net",
   netEnvA: "alder-net-alpha",
@@ -380,9 +391,9 @@ function leakKind(): ProviderKindDefinition {
     ...base,
     // Credentials in a list too.
     view: { ...base.view, fields: [...base.view.fields, { key: "auth.keys", label: "Keys", type: "list" }] },
-    define(input, auth, ctx) {
+    define(input, auth, ctx, owner) {
       if (throwKindDefine) throw new Error(`cannot use keys ${JSON.stringify(auth)} in ${String(input.region)} ${JSON.stringify(input.zones)}`);
-      return base.define(input, auth, ctx);
+      return base.define(input, auth, ctx, owner);
     },
     provider(row, ctx) {
       const inner = base.provider(row, ctx);
@@ -403,6 +414,8 @@ function leakKind(): ProviderKindDefinition {
  */
 const s3Objects = new Map<string, Buffer>();
 let s3Deny = false;
+/** Phase 6b: the fake AWS, its base keys the leak fixtures. */
+let awsFake: FakeAws;
 /** Refuses only deletes: an archive put, its row failed, then its delete refused, stays in the bucket. */
 let s3DenyDelete = false;
 const s3Server = createHttpServer((req, res) => {
@@ -489,6 +502,36 @@ async function phaseStorage(): Promise<void> {
   await call("storage-usage-bad-cursor", "GET", `/v1/storage?cursor=${encodeURIComponent(Buffer.from(JSON.stringify({ s: email })).toString("base64url"))}`);
 }
 
+/** Phase 6b's paths: an AWS provider of the person's own, on the fake AWS. */
+async function phaseAws(): Promise<void> {
+  const kinds = (await call("aws-kinds", "GET", "/v1/provider-kinds")) as { items?: { kind: string; fields: { key: string; default?: unknown }[] }[] };
+  const externalId = String(kinds.items?.find((k) => k.kind === "aws")?.fields.find((f) => f.key === "externalId")?.default ?? "");
+  awsFake.externalId = externalId;
+  const aws = { name: NAMES.awsProvider, kind: "aws", roleArn: awsFake.roleArn, externalId, region: awsFake.region, snapshotBucket: NAMES.awsBucket, createBucket: true };
+  const keys = { method: "accessKey", accessKeyId: LEAK_SECRETS.awsAccessKeyId, secretAccessKey: LEAK_SECRETS.awsSecretAccessKey };
+  // A secret AWS refuses, then the right one: the test makes the person's bucket.
+  await call("aws-test-refused", "POST", "/v1/providers:test", { ...aws, auth: { ...keys, secretAccessKey: LEAK_SECRETS.secretValue } });
+  await call("aws-test", "POST", "/v1/providers:test", { ...aws, auth: keys });
+  await call("aws-provider", "POST", "/v1/providers", { ...aws, auth: keys });
+  const envId = String((await call("aws-env", "POST", "/v1/environments", { template: "default", provider: NAMES.awsProvider, name: NAMES.awsEnv })).envId ?? "");
+  const until = async (name: string, states: string[]) => {
+    for (let i = 0; i < 300; i++) {
+      if (states.includes(String((await call(name, "GET", `/v1/environments/${envId}`)).state))) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+  await until("aws-env-ready", ["ready"]);
+  // The instance's helper refuses every command, repeating the provider's key, the person's email and the environment's name.
+  awsFake.instanceRefuses = `cannot run for ${email} in ${NAMES.awsEnv} with ${LEAK_SECRETS.awsSecretAccessKey}`;
+  await call("aws-env-pause", "POST", `/v1/environments/${envId}:pause`, {});
+  await until("aws-env-paused", ["paused"]);
+  await call("aws-env-resume", "POST", `/v1/environments/${envId}:resume`, {});
+  await until("aws-env-resume-failed", ["failed"]);
+  awsFake.instanceRefuses = undefined;
+  await call("aws-env-delete", "DELETE", `/v1/environments/${envId}`);
+  await call("aws-provider-delete", "DELETE", `/v1/providers/${NAMES.awsProvider}`);
+}
+
 function start(db: Db) {
   return startBroker(
     testConfig(join(dir, "data"), {
@@ -549,7 +592,10 @@ function start(db: Db) {
     }),
     {
       db: leakyDb(db),
-      providerKinds: [leakKind()],
+      providerKinds: [
+        leakKind(),
+        awsKind({ endpoints: awsFake.endpoints, allowPrivate: ["127.0.0.1/32"], tuning: { pollMs: 10, bootTimeoutMs: 20_000, commandTimeoutMs: 20_000, detachTimeoutMs: 5_000, livePricing: false } }),
+      ],
       policy,
       templates,
       // A sign-in backend whose error repeats what it was given, password included.
@@ -1040,6 +1086,7 @@ beforeAll(async () => {
   collector = await otlpCollector();
   gatewayPort = await freePort();
   await userCluster();
+  awsFake = await startFakeAws({ accessKeyId: LEAK_SECRETS.awsAccessKeyId, secretAccessKey: LEAK_SECRETS.awsSecretAccessKey });
   // The IdP knows the person by their own name, email and preferred user name.
   idp = await startFakeIdp({ clientId: "hangar-console", clientSecret: OIDC_CLIENT_SECRET, cliClientId: "hangar-cli", person: { sub: `${username}-subject`, preferred_username: username, email, email_verified: true, name: displayName } });
   const db = testDb();
@@ -1243,6 +1290,7 @@ beforeAll(async () => {
   await broker.broker.store.deleteProvider(username, NAMES.userProvider);
   await broker.broker.recover();
   await phaseStorage();
+  await phaseAws();
   await broker.broker.metrics.refresh();
   metricsText = await (await fetch(`${broker.metricsUrl}/metrics`)).text();
 
@@ -1461,6 +1509,7 @@ afterAll(async () => {
   await tracing?.shutdown();
   await collector?.close();
   s3Server.close();
+  await awsFake?.close();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -1642,6 +1691,16 @@ describe("leak test: secrets and personal data", () => {
     expect(responses["kind-provider"]).toMatch(/^201/);
     expect(responses["kind-env"]).toMatch(/^202/);
     expect(responses["kind-env-create-fails"]).toMatch(/^503/);
+    // Phase 6b: AWS.
+    expect(responses["aws-test-refused"]).toMatch(/^200 .*"ok":false.*AWS refused the credentials/);
+    expect(responses["aws-test"]).toMatch(/^200 .*"ok":true/);
+    expect(responses["aws-provider"]).toMatch(/^201/);
+    expect(responses["aws-env-ready"]).toMatch(/^200 .*"state":"ready"/);
+    expect(responses["aws-env-paused"]).toMatch(/^200 .*"state":"paused"/);
+    expect(responses["aws-env-resume-failed"]).toMatch(/^200 .*"state":"failed".*the instance refused a command/);
+    expect(brokerLogger.text()).toContain("Stopping the container failed; stopping the instance anyway");
+    expect(brokerLogger.text()).toContain("An environment's operation on AWS failed");
+    expect(awsFake.buckets.has(NAMES.awsBucket)).toBe(true);
     expect(responses["store-upload"]).toMatch(/^201 .*"store":"bucket:/);
     expect(responses["store-upload-denied"]).toMatch(/^403 .*the snapshot store.s PUT failed: 403 AccessDenied/);
     expect(responses["store-upload-db-error"]).toMatch(/^500 .*could not store/);

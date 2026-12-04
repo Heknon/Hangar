@@ -389,13 +389,14 @@ async function gatewayStart(argv: string[], ctx: Ctx): Promise<number> {
   return untilSignal([gateway], () => tracing.shutdown());
 }
 
-const KINDS = ["docker", "kubernetes", "ssh", "devpod", "memory"] as const;
+const KINDS = ["docker", "kubernetes", "ssh", "devpod", "aws", "memory"] as const;
 type Kind = (typeof KINDS)[number];
 const MAINS: Record<Kind, () => Promise<{ main(argv: string[], options?: { self?: string[] }): Promise<void> }>> = {
   docker: () => import("@hangar/provider-docker/main"),
   kubernetes: () => import("@hangar/provider-kubernetes/main"),
   ssh: () => import("@hangar/provider-ssh/main"),
   devpod: () => import("@hangar/provider-devpod/main"),
+  aws: () => import("@hangar/provider-aws/main"),
   memory: () => import("@hangar/provider-memory/main"),
 };
 
