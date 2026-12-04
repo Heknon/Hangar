@@ -238,6 +238,8 @@ actions AWS has no resource-level permissions for. Each one is listed with its r
   - On-demand EC2 and gp3 prices come from the Price List API (GetProducts, at us-east-1, then ap-south-1).
   - Spot prices come from DescribeSpotPriceHistory.
   - Both are cached for a day, and the bundled sheet is used when a call fails.
+  - The questions go out six at a time, and a whole sheet gets 4 seconds; past that, the estimate uses the
+    bundled sheet. A failure is remembered for a minute, so estimates in that minute do not wait again.
 - **Outbound calls.** In the broker, every AWS call goes through the outbound guard, which pins the dialled
   address and refuses private addresses. VPC endpoints are allowed with `userProviders.aws.allowPrivate` and
   `endpoints`.

@@ -173,6 +173,45 @@ describe("live pricing on the fake Price List API", () => {
     expect(regions).toContain("ap-south-1");
   });
 
+  it("asks a few at a time, gives up after its deadline, and remembers a failure for a minute", async () => {
+    let inFlight = 0;
+    let most = 0;
+    const counting: Transport = async (url, request) => {
+      inFlight++;
+      most = Math.max(most, inFlight);
+      try {
+        return await fetchTransport(url, request);
+      } finally {
+        inFlight--;
+      }
+    };
+    const types = ["t3.medium", "t3.large", "t3.xlarge", "c7g.large", "c7g.xlarge", "m7i.large", "m7i.xlarge", "r7i.large"];
+    await awsLivePricing({ credentials: () => fake.credentials, endpoints: fake.endpoints, transport: counting, types, concurrency: 3 }).sheet("aws", "eu-central-1");
+    expect(most).toBeGreaterThan(1);
+    expect(most).toBeLessThanOrEqual(3);
+
+    // A Price List API that never answers: the sheet fails at the deadline, not after each request's timeout.
+    let clock = Date.parse("2026-12-01T00:00:00Z");
+    let asked = 0;
+    const hanging: Transport = (url, request) => (/pricing/.test(request.headers.authorization ?? request.headers.Authorization ?? "") ? (asked++, new Promise(() => undefined)) : fetchTransport(url, request));
+    const live = awsLivePricing({ credentials: () => fake.credentials, endpoints: fake.endpoints, transport: hanging, types: ["t3.medium"], deadlineMs: 300, now: () => clock });
+    const started = Date.now();
+    const [a, b] = await Promise.allSettled([live.sheet("aws", "eu-central-1"), live.sheet("aws", "eu-central-1")]);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(a.status).toBe("rejected");
+    expect(String((a as PromiseRejectedResult).reason)).toContain("did not answer within 300 ms");
+    expect(b.status).toBe("rejected");
+    const askedOnce = asked;
+    // The three questions of one fetch, shared by both callers.
+    expect(askedOnce).toBeLessThanOrEqual(3);
+    // Within the minute: fails at once, asking nothing. After it: asks again.
+    await expect(live.sheet("aws", "eu-central-1")).rejects.toThrow("did not answer");
+    expect(asked).toBe(askedOnce);
+    clock += 61_000;
+    await expect(live.sheet("aws", "eu-central-1")).rejects.toThrow("did not answer");
+    expect(asked).toBeGreaterThan(askedOnce);
+  });
+
   it("reads the on-demand price of a Price List product", () => {
     expect(onDemandPrice({ terms: { OnDemand: { a: { priceDimensions: { b: { pricePerUnit: { USD: "0.0416000000" } } } } } } })).toBe(0.0416);
     expect(onDemandPrice({ terms: { OnDemand: { a: { priceDimensions: { b: { pricePerUnit: { USD: "0.0000000000" } } } } } } })).toBeUndefined();
