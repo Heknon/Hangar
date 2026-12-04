@@ -26,6 +26,8 @@ import { startBroker, type RunningBroker } from "./server.ts";
 import type { ProviderKindDefinition } from "./broker/provider-kinds.ts";
 import { awsKind } from "./broker/aws-kind.ts";
 import { startFakeAws, type FakeAws } from "@hangar/provider-aws/testing";
+import { webIdentityTrust } from "@hangar/provider-aws/setup";
+import { startFakeKms, type FakeKms } from "@hangar/aws/testing";
 import { GATEWAY_SECRET, sandboxKind, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "./testkit.ts";
 
 /**
@@ -181,6 +183,9 @@ const NAMES = {
   awsProvider: "heron-own-cloud",
   awsBucket: "marram-snapshot-bucket",
   awsEnv: "plover-aws-env",
+  /** Phase 6b, keyless: a provider signing in with the broker's identity tokens, and an environment on it. */
+  awsKeyless: "sandpiper-keyless-cloud",
+  awsKeylessEnv: "dunlin-keyless-env",
   /** Phase 4b: a network and its members (names people chose), one never made, and an environment moved between providers. */
   network: "kestrel-mesh-net",
   netEnvA: "alder-net-alpha",
@@ -416,6 +421,8 @@ const s3Objects = new Map<string, Buffer>();
 let s3Deny = false;
 /** Phase 6b: the fake AWS, its base keys the leak fixtures. */
 let awsFake: FakeAws;
+/** Phase 6b: the identity issuer's signing key in a fake KMS, reached with the leak fixtures' keys. */
+let kmsFake: FakeKms;
 /** Refuses only deletes: an archive put, its row failed, then its delete refused, stays in the bucket. */
 let s3DenyDelete = false;
 const s3Server = createHttpServer((req, res) => {
@@ -530,6 +537,32 @@ async function phaseAws(): Promise<void> {
   awsFake.instanceRefuses = undefined;
   await call("aws-env-delete", "DELETE", `/v1/environments/${envId}`);
   await call("aws-provider-delete", "DELETE", `/v1/providers/${NAMES.awsProvider}`);
+
+  // Keyless: the person's role trusts the broker's issuer (its key in KMS) for their subject alone. STS fetches the
+  // issuer's discovery and keys from the broker.
+  const issuer = broker.broker.identity.issuer;
+  const host = issuer.replace(/^https?:\/\//, "");
+  const trustFor = (id: string) => webIdentityTrust({ federated: `arn:aws:iam::123456789012:oidc-provider/${host}`, host, externalId: id });
+  awsFake.webIdentity = { providers: [{ url: host, clientIds: ["sts.amazonaws.com"] }], trust: trustFor(externalId), fetch: (url) => fetch(url.replace(issuer, broker.url)) };
+  const keyless = { ...aws, name: NAMES.awsKeyless, auth: { method: "identity" } };
+  await call("aws-keyless-test", "POST", "/v1/providers:test", keyless);
+  await call("aws-keyless-provider", "POST", "/v1/providers", keyless);
+  const keylessId = String((await call("aws-keyless-env", "POST", "/v1/environments", { template: "default", provider: NAMES.awsKeyless, name: NAMES.awsKeylessEnv })).envId ?? "");
+  for (let i = 0; i < 300 && (await call("aws-keyless-env-ready", "GET", `/v1/environments/${keylessId}`)).state !== "ready"; i++) await new Promise((r) => setTimeout(r, 50));
+  await call("aws-keyless-env-delete", "DELETE", `/v1/environments/${keylessId}`);
+  // A role made for someone else: STS refuses the person's token, and the test says which subject the role must pin.
+  awsFake.webIdentity = { ...awsFake.webIdentity, trust: trustFor(`hangar-${"0".repeat(32)}`) };
+  await call("aws-keyless-refused", "POST", "/v1/providers:test", keyless);
+  // KMS refuses to sign: the test fails without a token.
+  kmsFake.denied = true;
+  await call("aws-keyless-kms-denied", "POST", "/v1/providers:test", keyless);
+  kmsFake.denied = false;
+  await call("aws-keyless-provider-delete", "DELETE", `/v1/providers/${NAMES.awsKeyless}`);
+  // Every token STS was shown, and its signature alone: never telemetry.
+  awsFake.webIdentityCalls.forEach((c, i) => {
+    remember(`awsWebIdentityToken${i}`, c.token);
+    remember(`awsWebIdentitySignature${i}`, c.token.split(".")[2]);
+  });
 }
 
 function start(db: Db) {
@@ -539,6 +572,8 @@ function start(db: Db) {
       // Previews on hostnames of their own, so share links can be made; the broker reaches the gateway at its path form.
       gatewayHostSuffix: PREVIEW_SUFFIX,
       gatewayInternalUrl: `http://127.0.0.1:${gatewayPort}`,
+      // The workload identity issuer's key in KMS (phase 6b): every token, environments' and providers', is KMS's.
+      identitySigning: { kms: { keyArn: kmsFake.keyArn, endpoint: kmsFake.url, allowPrivate: ["127.0.0.1/32"] } },
       auth: {
         tokens: { [TOKEN]: { user: username, name: displayName }, [`${TOKEN}-admin`]: { user: username, name: displayName, admin: true }, [TOKENS.root]: { user: "root", admin: true } },
         providers: [
@@ -612,7 +647,7 @@ function start(db: Db) {
       budgetNotifier: async (alert) => {
         throw new Error(`https://hooks.example.org/${alert.budget.subject} answered 400 to ${JSON.stringify(alert)}`);
       },
-      env: { ...process.env, AWS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, AWS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey, CRON_SECRET },
+      env: { ...process.env, AWS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, AWS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey, HANGAR_KMS_ACCESS_KEY_ID: LEAK_SECRETS.awsAccessKeyId, HANGAR_KMS_SECRET_ACCESS_KEY: LEAK_SECRETS.awsSecretAccessKey, CRON_SECRET },
       repoReader: {
         async read({ url }) {
           throw new HangarError("backend_unavailable", `cannot read ${url} into ${homePath} for ${email} (${ldapDn}) with Bearer ${LEAK_SECRETS.githubToken}`);
@@ -1087,6 +1122,7 @@ beforeAll(async () => {
   gatewayPort = await freePort();
   await userCluster();
   awsFake = await startFakeAws({ accessKeyId: LEAK_SECRETS.awsAccessKeyId, secretAccessKey: LEAK_SECRETS.awsSecretAccessKey });
+  kmsFake = await startFakeKms({ accessKeyId: LEAK_SECRETS.awsAccessKeyId, secretAccessKey: LEAK_SECRETS.awsSecretAccessKey });
   // The IdP knows the person by their own name, email and preferred user name.
   idp = await startFakeIdp({ clientId: "hangar-console", clientSecret: OIDC_CLIENT_SECRET, cliClientId: "hangar-cli", person: { sub: `${username}-subject`, preferred_username: username, email, email_verified: true, name: displayName } });
   const db = testDb();
@@ -1510,6 +1546,7 @@ afterAll(async () => {
   await collector?.close();
   s3Server.close();
   await awsFake?.close();
+  await kmsFake?.close();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -1701,6 +1738,18 @@ describe("leak test: secrets and personal data", () => {
     expect(brokerLogger.text()).toContain("Stopping the container failed; stopping the instance anyway");
     expect(brokerLogger.text()).toContain("An environment's operation on AWS failed");
     expect(awsFake.buckets.has(NAMES.awsBucket)).toBe(true);
+    // Keyless, its key in KMS: tokens STS took, a role that refuses the person's subject, KMS refusing to sign.
+    expect(responses["aws-keyless-test"]).toMatch(/^200 .*"ok":true.*Assumed the role with Hangar's identity token/);
+    expect(responses["aws-keyless-provider"]).toMatch(/^201 .*"authMethod":"identity"/);
+    expect(responses["aws-keyless-env-ready"]).toMatch(/^200 .*"state":"ready"/);
+    expect(responses["aws-keyless-refused"]).toMatch(/^200 .*"ok":false.*the subject provider:hangar-/);
+    expect(responses["aws-keyless-kms-denied"]).toMatch(/^200 .*"ok":false.*could not sign a token/);
+    expect(awsFake.webIdentityCalls.filter((c) => c.result === "ok").length).toBeGreaterThan(1);
+    expect(awsFake.webIdentityCalls.map((c) => c.result)).toContain("AccessDenied");
+    expect(kmsFake.calls).toContain("kms:Sign ok");
+    expect(kmsFake.calls).toContain("kms:Sign AccessDeniedException");
+    // No answer, not even to the person whose provider it is, carries a token.
+    for (const call of awsFake.webIdentityCalls) for (const [name, text] of Object.entries(responses)) expect(text, name).not.toContain(call.token.split(".")[2]);
     expect(responses["store-upload"]).toMatch(/^201 .*"store":"bucket:/);
     expect(responses["store-upload-denied"]).toMatch(/^403 .*the snapshot store.s PUT failed: 403 AccessDenied/);
     expect(responses["store-upload-db-error"]).toMatch(/^500 .*could not store/);

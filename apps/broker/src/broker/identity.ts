@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK, SignJWT, type CryptoKey, type JWK } from "jose";
 import { IDENTITY_JWKS_PATH, IDENTITY_TOKEN_TTL_SECONDS, type IdentityClaims, type OpenIdConfiguration } from "@hangar/protocol";
+import type { KmsSigner } from "./identity-kms.ts";
 import type { Store } from "./store.ts";
 
 /**
@@ -12,6 +13,12 @@ import type { Store } from "./store.ts";
  * Rotation: a new key is made once the newest is `rotateAfterMs` old. It is published at once and signs only once
  * it has been published for `publishAheadMs`, so a cloud that cached the JWKS before it appeared has had time to
  * fetch it again. Retired keys stay in the JWKS for `keepRetiredMs` (well past the last token they signed), then go.
+ *
+ * With `kms` (broker.yaml `identitySigning.kms`), the key lives in AWS KMS instead (identity-kms.ts): tokens are
+ * ES256 signed by KMS, the JWKS is its one public key, and nothing rotates here.
+ *
+ * Subjects: an environment's `env:<owner>/<envId>`; a user-defined provider signing in to its cloud keyless,
+ * `provider:<binding>` (aws-kind.ts), with only `sub` among Hangar's claims.
  */
 
 /** Rotate every 30 days; publish a key an hour before it signs; keep a retired one a day. */
@@ -37,7 +44,12 @@ export interface IdentityIssuerOptions {
   rotateAfterMs?: number;
   publishAheadMs?: number;
   keepRetiredMs?: number;
+  /** The signing key in AWS KMS instead of the store's. */
+  kms?: KmsSigner;
 }
+
+/** What a token says besides the registered claims: an environment's claims, or a provider's subject alone. */
+export type IssuedClaims = Pick<IdentityClaims, "sub"> & Partial<Omit<IdentityClaims, "sub">>;
 
 export class IdentityIssuer {
   readonly issuer: string;
@@ -46,6 +58,7 @@ export class IdentityIssuer {
   readonly #rotateAfterMs: number;
   readonly #publishAheadMs: number;
   readonly #keepRetiredMs: number;
+  readonly #kms: KmsSigner | undefined;
   #keys: { at: number; keys: Promise<Key[]> } | undefined;
 
   constructor(options: IdentityIssuerOptions) {
@@ -55,6 +68,12 @@ export class IdentityIssuer {
     this.#rotateAfterMs = options.rotateAfterMs ?? IDENTITY_ROTATE_AFTER_MS;
     this.#publishAheadMs = options.publishAheadMs ?? IDENTITY_PUBLISH_AHEAD_MS;
     this.#keepRetiredMs = options.keepRetiredMs ?? IDENTITY_KEEP_RETIRED_MS;
+    this.#kms = options.kms;
+  }
+
+  /** The algorithm tokens are signed with: RS256 with the store's keys, ES256 with KMS's. */
+  get algorithm(): "RS256" | "ES256" {
+    return this.#kms ? "ES256" : "RS256";
   }
 
   get jwksUri(): string {
@@ -67,7 +86,7 @@ export class IdentityIssuer {
       jwks_uri: this.jwksUri,
       response_types_supported: ["id_token"],
       subject_types_supported: ["public"],
-      id_token_signing_alg_values_supported: ["RS256"],
+      id_token_signing_alg_values_supported: [this.algorithm],
       claims_supported: ["iss", "sub", "aud", "exp", "iat", "nbf", "jti", "env_id", "env_name", "owner", "org", "template", "networks"],
       scopes_supported: ["openid"],
     };
@@ -75,13 +94,21 @@ export class IdentityIssuer {
 
   /** Every key that verifies: the one signing, the next one (published ahead), and retired ones still kept. */
   async jwks(): Promise<{ keys: JWK[] }> {
+    if (this.#kms) return { keys: [await this.#kms.publicJwk()] };
     return { keys: (await this.#current()).map((key) => key.publicJwk) };
   }
 
   /** A token for `audience`, signed with the key that has been published long enough. */
-  async mint(claims: IdentityClaims, audience: string): Promise<{ token: string; expiresAt: string }> {
-    const keys = await this.#current();
+  async mint(claims: IssuedClaims, audience: string): Promise<{ token: string; expiresAt: string }> {
     const now = this.#now();
+    if (this.#kms) {
+      const iat = Math.floor(now / 1000);
+      const exp = iat + IDENTITY_TOKEN_TTL_SECONDS;
+      const { sub, ...rest } = claims;
+      const payload = { ...rest, iss: this.issuer, sub, aud: audience, iat, nbf: iat, exp, jti: randomBytes(12).toString("base64url") };
+      return { token: await this.#kms.sign({ alg: "ES256", kid: this.#kms.kid, typ: "JWT" }, payload), expiresAt: new Date(exp * 1000).toISOString() };
+    }
+    const keys = await this.#current();
     const live = keys.filter((key) => key.retiredAt === undefined || key.retiredAt > now);
     // Newest first: the newest published long enough signs; with none (a fresh issuer), the newest.
     const signer = live.find((key) => now - key.createdAt >= this.#publishAheadMs) ?? keys.find((key) => now - key.createdAt >= this.#publishAheadMs) ?? keys[0]!;

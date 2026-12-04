@@ -301,7 +301,7 @@ describe("keyless sign-in (AssumeRoleWithWebIdentity) on the fake AWS", () => {
     expect(notPublic("https://hangar.example.com")).toBeUndefined();
     expect(notPublic("https://hangar.example.com/identity")).toBeUndefined();
     expect(notPublic("http://hangar.example.com")).toContain("http");
-    for (const url of ["https://localhost:8080", "https://broker", "https://hangar.internal", "https://10.0.0.4", "https://192.168.1.2", "https://172.20.0.1", "https://[::1]", "https://[fd00::1]"]) expect(notPublic(url)).toBeDefined();
+    for (const url of ["https://localhost:8080", "https://broker", "https://hangar.internal", "https://hangar.test", "https://10.0.0.4", "https://192.168.1.2", "https://172.20.0.1", "https://[::1]", "https://[fd00::1]"]) expect(notPublic(url)).toBeDefined();
   });
 });
 

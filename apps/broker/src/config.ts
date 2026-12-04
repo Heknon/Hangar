@@ -569,6 +569,27 @@ export const BrokerConfig = z.strictObject({
   environmentGatewayUrl: z.url().optional(),
   /** The workload identity issuer URL (tokens' `iss`; clouds fetch its discovery document); defaults to publicUrl. */
   identityIssuer: z.url().optional(),
+  /**
+   * Where the workload identity issuer's signing key lives. Default: the broker's store (RS256, rotated). `kms`: an
+   * asymmetric ECC_NIST_P256 SIGN_VERIFY key in AWS KMS, by ARN (ES256, signed by KMS; the private key never
+   * leaves it). The broker's credentials for KMS come from the variables named here; its calls go through the
+   * outbound guard, so a VPC endpoint's private address must be in `allowPrivate`.
+   */
+  identitySigning: z
+    .strictObject({
+      kms: z
+        .strictObject({
+          keyArn: z.string().regex(/^arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:key\/[\w-]+$/, "expected a KMS key ARN like arn:aws:kms:eu-central-1:123456789012:key/<id>"),
+          accessKeyIdEnv: z.string().default("HANGAR_KMS_ACCESS_KEY_ID"),
+          secretAccessKeyEnv: z.string().default("HANGAR_KMS_SECRET_ACCESS_KEY"),
+          sessionTokenEnv: z.string().default("HANGAR_KMS_SESSION_TOKEN"),
+          /** KMS's URL instead of the region's public one (a VPC endpoint). */
+          endpoint: z.url().optional(),
+          allowPrivate: z.array(z.string().refine((cidr) => isIP(cidr.split("/")[0] ?? "") > 0 && /^[^/]+(\/\d{1,3})?$/.test(cidr), "expected a CIDR like 10.0.0.0/8 or fd00::/8")).default([]),
+        })
+        .optional(),
+    })
+    .optional(),
   /** Base images the console's builder offers to everyone. */
   images: z.array(z.strictObject({ ref: z.string().min(1), label: z.string().min(1), description: z.string().optional(), defaultUser: z.string().optional() })).default([]),
   /**

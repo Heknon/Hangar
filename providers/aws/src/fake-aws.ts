@@ -41,6 +41,8 @@ export interface FakeWebIdentity {
   trust: TrustPolicy;
   /** Issuers on http (a test broker on loopback); AWS itself requires https. */
   allowHttp?: boolean;
+  /** How STS fetches the issuer's discovery and keys (a test broker serving its issuer at another address). */
+  fetch?: (url: string) => Promise<Response>;
 }
 
 interface FakeInstance {
@@ -572,7 +574,7 @@ export async function startFakeAws(options: FakeAwsOptions = {}): Promise<FakeAw
         const requestId = randomBytes(8).toString("hex");
         try {
           const config = fake.webIdentity ?? { providers: [], trust: { Statement: [] } };
-          const assumed = await webIdentityAssumer({ account, providers: config.providers, roles: [{ arn: roleArn, trust: config.trust }], ...(config.allowHttp ? { allowHttp: true } : {}) }).assume(params);
+          const assumed = await webIdentityAssumer({ account, providers: config.providers, roles: [{ arn: roleArn, trust: config.trust }], ...(config.allowHttp ? { allowHttp: true } : {}), ...(config.fetch ? { fetch: config.fetch } : {}) }).assume(params);
           secrets.set(assumed.accessKeyId, assumed.secretAccessKey);
           fake.webIdentityCalls.push({ token, result: "ok" });
           return { status: 200, body: webIdentityAnswerXml(assumed, requestId), type: "text/xml" };

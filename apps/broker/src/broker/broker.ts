@@ -148,6 +148,8 @@ import { Zones } from "./zones.ts";
 import { checkForwardPorts, notExposed, Ports } from "./ports.ts";
 import { Networks, type NetworkRow } from "./networks.ts";
 import { IdentityIssuer } from "./identity.ts";
+import { guardedTransport, KmsSigner, kmsRegion } from "./identity-kms.ts";
+import { awsClient } from "@hangar/aws";
 import { freeName } from "./names.ts";
 import { brokerMetrics, type BrokerMetrics } from "./metrics.ts";
 import { loadTemplates, type SharedTemplate } from "./templates.ts";
@@ -418,6 +420,8 @@ function registerConfiguredSecrets(config: BrokerConfig, env: NodeJS.ProcessEnv)
   if (store.kind === "s3") for (const name of [store.secretAccessKeyEnv, store.sessionTokenEnv]) registerSecret(fromEnv(name));
   const aws = config.userProviders.aws;
   for (const name of [aws.accessKeyIdEnv, aws.secretAccessKeyEnv, aws.sessionTokenEnv]) registerSecret(fromEnv(name));
+  const kms = config.identitySigning?.kms;
+  if (kms) for (const name of [kms.accessKeyIdEnv, kms.secretAccessKeyEnv, kms.sessionTokenEnv]) registerSecret(fromEnv(name));
   registerSecret(fromEnv(config.telemetry.metrics.tokenEnv));
   registerSecret(fromEnv(config.background.cronSecretEnv));
   for (const sink of config.audit.sinks) if (sink.kind === "http") registerSecret(fromEnv(sink.tokenEnv));
@@ -611,6 +615,11 @@ export class Broker {
       ...(options.providerKinds ? { kinds: options.providerKinds } : {}),
       ...(options.kindKey ? { kindKey: options.kindKey } : {}),
       logger: this.logger,
+      // Keyless sign-in to a user's cloud: a token from the workload identity issuer (made below; read when used).
+      identity: {
+        issuer: () => this.identity.issuer,
+        token: async (subject, audience) => (await this.identity.mint({ sub: subject }, audience)).token,
+      },
       probes: {
         list: (key) => this.probes.list(key),
         run: (key, client) => (key ? this.probe(key, client) : this.#probeUnsaved(client)),
@@ -705,7 +714,7 @@ export class Broker {
     });
     this.ports = new Ports({ db: store.db, policy: this.policy, now: this.#now, gatewayUrl: (envId, runtime) => this.#servedAt(envId, runtime), hostRouting: !!config.gatewayHostSuffix });
     this.networks = new Networks({ db: store.db, now: this.#now });
-    this.identity = new IdentityIssuer({ store, issuer: config.identityIssuer ?? config.publicUrl, now: this.#now });
+    this.identity = new IdentityIssuer({ store, issuer: config.identityIssuer ?? config.publicUrl, now: this.#now, ...(config.identitySigning?.kms ? { kms: this.#kmsSigner(config.identitySigning.kms) } : {}) });
     this.#networkLimiter = new EnvRateLimiter(NETWORK_CALLS_PER_MINUTE, 60_000, this.#now);
     this.zones = new Zones({
       store,
@@ -2458,6 +2467,19 @@ export class Broker {
   }
 
   // ---- Workload identity (next.md section 19; docs/architecture.md, "Workload identity") ----
+
+  /** The issuer's key in AWS KMS: the broker's credentials for it from the variables broker.yaml names, every call through the outbound guard. */
+  #kmsSigner(kms: NonNullable<NonNullable<BrokerConfig["identitySigning"]>["kms"]>): KmsSigner {
+    const region = kmsRegion(kms.keyArn);
+    const credentials = () => {
+      const accessKeyId = this.#env[kms.accessKeyIdEnv];
+      const secretAccessKey = this.#env[kms.secretAccessKeyEnv];
+      const sessionToken = this.#env[kms.sessionTokenEnv];
+      if (!accessKeyId || !secretAccessKey) throw new HangarError("backend_unavailable", `the identity issuer's KMS key needs AWS credentials in ${kms.accessKeyIdEnv} and ${kms.secretAccessKeyEnv}`);
+      return { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) };
+    };
+    return new KmsSigner(kms.keyArn, awsClient({ region, credentials, transport: guardedTransport(kms.allowPrivate), ...(kms.endpoint ? { endpoints: { kms: kms.endpoint } } : {}), backoffMs: [300, 1000] }));
+  }
 
   /**
    * POST /v1/environment/identity-token: a token for the environment, for `audience`, from the broker's OIDC

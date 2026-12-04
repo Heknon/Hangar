@@ -29,6 +29,11 @@ export interface KindContext {
   secret: (purpose: string) => Buffer;
   /** The broker's logger, for providers that log (their background work): its redaction covers what they write. */
   logger: Logger;
+  /**
+   * The broker's workload identity issuer, for signing in to a user's cloud keyless: its URL (what the cloud
+   * trusts), and a short-lived token for a subject and audience. The token is a credential: never logged.
+   */
+  identity: { issuer: string; token: (subject: string, audience: string) => Promise<string> };
 }
 
 /** A provider's definition as stored: its kind, its settings, and its credentials. */

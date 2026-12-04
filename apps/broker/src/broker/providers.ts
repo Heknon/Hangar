@@ -70,6 +70,8 @@ export interface ProvidersOptions {
   kindKey?: Buffer;
   /** Where a kind's providers log (the broker's own logger, so its redaction covers them). */
   logger?: Logger;
+  /** The workload identity issuer, for kinds that sign in to a cloud keyless (KindContext.identity). */
+  identity?: { issuer: () => string; token: (subject: string, audience: string) => Promise<string> };
 }
 
 const CAPABILITIES_TTL_MS = 60_000;
@@ -142,6 +144,7 @@ export class Providers {
   readonly #kinds = new Map<string, ProviderKindDefinition>();
   readonly #secret: (purpose: string) => Buffer;
   readonly #logger: Logger;
+  readonly #identity: ProvidersOptions["identity"];
   readonly #capabilities = new WeakMap<ProviderClient, { at: number; value: Promise<Capabilities> }>();
   /** Per provider: the placement it last gave, and until when not to wait for it because it was slow. */
   readonly #placements = new Map<string, { value?: Pick<Capabilities, "placement" | "adoptsEnvId" | "envIds"> | undefined; slowUntil?: number | undefined }>();
@@ -150,6 +153,7 @@ export class Providers {
     const kindKey = options.kindKey ?? randomBytes(32);
     this.#secret = (purpose) => createHmac("sha256", kindKey).update(purpose).digest();
     this.#logger = options.logger ?? silentLogger;
+    this.#identity = options.identity;
     this.#onCall = options.onCall;
     this.#probes = options.probes;
     this.#beforeDelete = options.beforeDelete;
@@ -463,6 +467,13 @@ export class Providers {
       brokerEgress: () => [...ipEgress(config.environmentBrokerUrl ?? config.publicUrl), ...(config.telemetry.environmentEndpoint ? ipEgress(config.telemetry.environmentEndpoint) : [])],
       secret: this.#secret,
       logger: this.#logger,
+      identity: {
+        issuer: this.#identity?.issuer() ?? config.identityIssuer ?? config.publicUrl,
+        token: (subject, audience) => {
+          if (!this.#identity) throw new HangarError("backend_unavailable", "this broker has no identity issuer");
+          return this.#identity.token(subject, audience);
+        },
+      },
     };
   }
 

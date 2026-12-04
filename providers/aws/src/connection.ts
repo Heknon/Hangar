@@ -112,7 +112,8 @@ export function notPublic(issuer: string): string | undefined {
   }
   if (url.protocol !== "https:") return `it is served over ${url.protocol.replace(":", "")}`;
   const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || !host.includes(".")) return "its host is not a public name";
+  // Names that never resolve on the internet: single labels, mDNS, and the TLDs RFC 6761 and ICANN reserve.
+  if (host === "localhost" || !host.includes(".") || /\.(localhost|local|internal|test|invalid|example|home\.arpa)$/.test(host)) return "its host is not a public name";
   const v = isIP(host);
   if (v === 4 && /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|0\.)/.test(host)) return "its address is private";
   if (v === 6 && /^(::1$|f[cd]|fe[89ab])/.test(host)) return "its address is private";
