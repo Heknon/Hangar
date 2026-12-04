@@ -65,6 +65,16 @@
       ],
       "Description": "Make a VPC, public subnets in Zones and a security group."
     },
+    "SubnetIds": {
+      "Type": "CommaDelimitedList",
+      "Default": "",
+      "Description": "Your own subnets Hangar may launch into (subnetIds). The ones CreateNetwork makes, and any tagged hangar-managed=true, need not be listed."
+    },
+    "SecurityGroupIds": {
+      "Type": "CommaDelimitedList",
+      "Default": "",
+      "Description": "Your own security groups Hangar may launch with (securityGroupIds). The one CreateNetwork makes, and any tagged hangar-managed=true, need not be listed."
+    },
     "Zones": {
       "Type": "CommaDelimitedList",
       "Default": "",
@@ -404,25 +414,94 @@
                   }
                 },
                 {
-                  "Sid": "LaunchFrom",
+                  "Sid": "LaunchFromImages",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:RunInstances"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:*::image/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "ec2:Owner": [
+                        "amazon",
+                        "099720109477"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "Sid": "LaunchFromOwnImages",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:RunInstances"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:*:*:image/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:ResourceTag/hangar-managed": "true"
+                    }
+                  }
+                },
+                {
+                  "Sid": "LaunchIntoTagged",
                   "Effect": "Allow",
                   "Action": [
                     "ec2:RunInstances"
                   ],
                   "Resource": [
                     {
-                      "Fn::Sub": "arn:${AWS::Partition}:ec2:*::image/*"
-                    },
-                    {
                       "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:subnet/*"
                     },
                     {
                       "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:security-group/*"
-                    },
-                    {
-                      "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:key-pair/*"
                     }
-                  ]
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "aws:ResourceTag/hangar-managed": "true"
+                    }
+                  }
+                },
+                {
+                  "Sid": "LaunchIntoListed",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:RunInstances"
+                  ],
+                  "Resource": {
+                    "Fn::Split": [
+                      ",",
+                      {
+                        "Fn::Join": [
+                          "",
+                          [
+                            "arn:*:ec2:*:*:subnet/",
+                            {
+                              "Fn::Join": [
+                                ",arn:*:ec2:*:*:subnet/",
+                                {
+                                  "Ref": "SubnetIds"
+                                }
+                              ]
+                            },
+                            ",arn:*:ec2:*:*:security-group/",
+                            {
+                              "Fn::Join": [
+                                ",arn:*:ec2:*:*:security-group/",
+                                {
+                                  "Ref": "SecurityGroupIds"
+                                }
+                              ]
+                            }
+                          ]
+                        ]
+                      }
+                    ]
+                  }
                 },
                 {
                   "Sid": "TagOnCreate",

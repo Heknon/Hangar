@@ -65,6 +65,20 @@ describe("AWS setup artifacts (deploy/terraform/hangar-aws and the CloudFormatio
     expect(template.Resources.InstanceRole.Properties.Policies[0]!.PolicyDocument).toEqual(INSTANCE_POLICY);
   });
 
+  it("launches only from Amazon's, Canonical's or tagged images, into tagged or listed subnets and security groups", () => {
+    const statements = (cloudFormationTemplate() as { Resources: { HangarRole: { Properties: { Policies: { PolicyDocument: { Statement: { Sid: string; Action: string[]; Resource: unknown; Condition?: unknown }[] } }[] } } } }).Resources.HangarRole.Properties.Policies[0]!.PolicyDocument.Statement;
+    const launching = statements.filter((s) => s.Action.includes("ec2:RunInstances") && JSON.stringify(s.Resource).match(/image|subnet|security-group|key-pair/));
+    expect(launching.map((s) => s.Sid)).toEqual(["LaunchFromImages", "LaunchFromOwnImages", "LaunchIntoTagged", "LaunchIntoListed"]);
+    // Every one is conditioned, or names the listed ids: none takes any image, subnet or group.
+    for (const s of launching.filter((x) => x.Sid !== "LaunchIntoListed")) expect(s.Condition).toBeDefined();
+    expect(launching[0]!.Condition).toEqual({ StringEquals: { "ec2:Owner": ["amazon", "099720109477"] } });
+    expect(JSON.stringify(launching[3]!.Resource)).toContain('"Ref":"SubnetIds"');
+    expect(JSON.stringify(launching[3]!.Resource)).toContain('"Ref":"SecurityGroupIds"');
+    const tf = setupFiles()["deploy/terraform/hangar-aws/main.tf"]!;
+    expect(tf).toContain('"Resource": local.launch_into');
+    expect(tf).not.toContain("key-pair");
+  });
+
   it("the CloudFormation template's references all resolve", () => {
     const template = cloudFormationTemplate() as { Parameters: Record<string, unknown>; Conditions: Record<string, unknown>; Resources: Record<string, { Type: string; Condition?: string; DependsOn?: string }>; Outputs: Record<string, { Condition?: string }> };
     const names = new Set([...Object.keys(template.Parameters), ...Object.keys(template.Resources), "AWS::Partition", "AWS::AccountId", "AWS::Region", "AWS::StackName"]);

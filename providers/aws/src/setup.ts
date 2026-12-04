@@ -26,8 +26,13 @@ export const PUBLISHED_PORTS = { from: 32768, to: 60999 } as const;
 export const ROLE_NAME = "hangar";
 export const INSTANCE_PROFILE = "hangar-instance";
 
+/** Where each template puts its list of the subnets' and security groups' ARNs it was given. */
+const LAUNCH_INTO = "${launch_into}";
+/** An ARN per listed subnet and security group (ids are unique, so any partition and account), plus one that matches none. */
+const listedArn = (kind: "subnet" | "security-group") => `arn:*:ec2:*:*:${kind}/`;
+
 const policyFor = (partition: string, account: string, bucket?: string) => {
-  const all = rolePolicy({ partition, account, ...(bucket ? { bucket } : {}) });
+  const all = rolePolicy({ partition, account, launchInto: LAUNCH_INTO, ...(bucket ? { bucket } : {}) });
   const bucketSids = new Set(["SnapshotObjects", "SnapshotBucket"]);
   return {
     role: { ...all, Statement: all.Statement.filter((s) => !bucketSids.has(s.Sid)) },
@@ -150,6 +155,18 @@ variable "zones" {
   default     = []
 }
 
+variable "subnet_ids" {
+  description = "Your own subnets Hangar may launch into (the provider's subnetIds). The ones create_network makes, and any tagged ${MANAGED_TAG}=true, need not be listed."
+  type        = list(string)
+  default     = []
+}
+
+variable "security_group_ids" {
+  description = "Your own security groups Hangar may launch with (the provider's securityGroupIds). The one create_network makes, and any tagged ${MANAGED_TAG}=true, need not be listed."
+  type        = list(string)
+  default     = []
+}
+
 variable "broker_cidrs" {
   description = "With create_network: the addresses the broker dials instances from (the security group opens ${PUBLISHED_PORTS.from}-${PUBLISHED_PORTS.to} to them)."
   type        = list(string)
@@ -171,6 +188,12 @@ locals {
   oidc_host = trimprefix(var.oidc_issuer, "https://")
   # The OIDC provider made here, or the account's own for that URL.
   oidc_provider_arn = try(aws_iam_openid_connect_provider.hangar[0].arn, "arn:\${local.partition}:iam::\${local.account}:oidc-provider/\${local.oidc_host}")
+  # The subnets and security groups listed, as ARNs; the last matches none, so the list is never empty.
+  launch_into = concat(
+    [for id in var.subnet_ids : "${listedArn("subnet")}\${id}"],
+    [for id in var.security_group_ids : "${listedArn("security-group")}\${id}"],
+    ["${listedArn("subnet")}"],
+  )
 }
 
 # ---- Keyless sign-in: the broker's identity issuer as an IAM OIDC provider ----
@@ -207,7 +230,7 @@ resource "aws_iam_role" "hangar" {
 resource "aws_iam_role_policy" "hangar" {
   name = "hangar"
   role = aws_iam_role.hangar.id
-  policy = jsonencode(${hcl(tf.role)})
+  policy = jsonencode(${hcl(tf.role).replace(`"${LAUNCH_INTO}"`, "local.launch_into")})
 }
 
 resource "aws_iam_role_policy" "snapshot_bucket" {
@@ -411,6 +434,19 @@ const sub = (value: unknown): unknown => {
   return value;
 };
 
+/** The listed subnets' and security groups' ARNs (with one that matches none), split from one joined string. */
+const cloudFormationLaunchInto = {
+  "Fn::Split": [
+    ",",
+    {
+      "Fn::Join": [
+        "",
+        [listedArn("subnet"), { "Fn::Join": [`,${listedArn("subnet")}`, { Ref: "SubnetIds" }] }, `,${listedArn("security-group")}`, { "Fn::Join": [`,${listedArn("security-group")}`, { Ref: "SecurityGroupIds" }] }],
+      ],
+    },
+  ],
+};
+
 const managedTags = (name?: string) => [...(name ? [{ Key: "Name", Value: name }] : []), { Key: MANAGED_TAG, Value: "true" }];
 
 export function cloudFormationTemplate(): Record<string, unknown> {
@@ -430,6 +466,8 @@ export function cloudFormationTemplate(): Record<string, unknown> {
       SnapshotBucket: { Type: "String", Default: "", Description: "A bucket for snapshots: empty for none." },
       CreateBucket: { Type: "String", Default: "false", AllowedValues: ["true", "false"], Description: "Make SnapshotBucket here (public access blocked, encrypted, TLS only)." },
       CreateNetwork: { Type: "String", Default: "false", AllowedValues: ["true", "false"], Description: "Make a VPC, public subnets in Zones and a security group." },
+      SubnetIds: { Type: "CommaDelimitedList", Default: "", Description: `Your own subnets Hangar may launch into (subnetIds). The ones CreateNetwork makes, and any tagged ${MANAGED_TAG}=true, need not be listed.` },
+      SecurityGroupIds: { Type: "CommaDelimitedList", Default: "", Description: `Your own security groups Hangar may launch with (securityGroupIds). The one CreateNetwork makes, and any tagged ${MANAGED_TAG}=true, need not be listed.` },
       Zones: { Type: "CommaDelimitedList", Default: "", Description: "With CreateNetwork: up to three availability zones." },
       BrokerCidr: { Type: "String", Default: "0.0.0.0/32", Description: `With CreateNetwork: where the broker dials from (ports ${PUBLISHED_PORTS.from}-${PUBLISHED_PORTS.to}).` },
     },
@@ -463,7 +501,7 @@ export function cloudFormationTemplate(): Record<string, unknown> {
               { Version: "2012-10-17", Statement: [{ Effect: "Allow", Principal: { AWS: { Ref: "TrustedPrincipalArn" } }, Action: "sts:AssumeRole", Condition: { StringEquals: { "sts:ExternalId": { Ref: "ExternalId" } } } }] },
             ],
           },
-          Policies: [{ PolicyName: "hangar", PolicyDocument: sub(cf.role) }],
+          Policies: [{ PolicyName: "hangar", PolicyDocument: sub({ ...cf.role, Statement: cf.role.Statement.map((s) => (s.Resource === LAUNCH_INTO ? { ...s, Resource: cloudFormationLaunchInto } : s)) }) }],
           Tags: managedTags(),
         },
       },

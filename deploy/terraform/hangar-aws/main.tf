@@ -13,6 +13,12 @@ locals {
   oidc_host = trimprefix(var.oidc_issuer, "https://")
   # The OIDC provider made here, or the account's own for that URL.
   oidc_provider_arn = try(aws_iam_openid_connect_provider.hangar[0].arn, "arn:${local.partition}:iam::${local.account}:oidc-provider/${local.oidc_host}")
+  # The subnets and security groups listed, as ARNs; the last matches none, so the list is never empty.
+  launch_into = concat(
+    [for id in var.subnet_ids : "arn:*:ec2:*:*:subnet/${id}"],
+    [for id in var.security_group_ids : "arn:*:ec2:*:*:security-group/${id}"],
+    ["arn:*:ec2:*:*:subnet/"],
+  )
 }
 
 # ---- Keyless sign-in: the broker's identity issuer as an IAM OIDC provider ----
@@ -112,17 +118,57 @@ resource "aws_iam_role_policy" "hangar" {
         }
       },
       {
-        "Sid": "LaunchFrom",
+        "Sid": "LaunchFromImages",
+        "Effect": "Allow",
+        "Action": [
+          "ec2:RunInstances"
+        ],
+        "Resource": "arn:${local.partition}:ec2:*::image/*",
+        "Condition": {
+          "StringEquals": {
+            "ec2:Owner": [
+              "amazon",
+              "099720109477"
+            ]
+          }
+        }
+      },
+      {
+        "Sid": "LaunchFromOwnImages",
+        "Effect": "Allow",
+        "Action": [
+          "ec2:RunInstances"
+        ],
+        "Resource": "arn:${local.partition}:ec2:*:*:image/*",
+        "Condition": {
+          "StringEquals": {
+            "aws:ResourceTag/hangar-managed": "true"
+          }
+        }
+      },
+      {
+        "Sid": "LaunchIntoTagged",
         "Effect": "Allow",
         "Action": [
           "ec2:RunInstances"
         ],
         "Resource": [
-          "arn:${local.partition}:ec2:*::image/*",
           "arn:${local.partition}:ec2:*:${local.account}:subnet/*",
-          "arn:${local.partition}:ec2:*:${local.account}:security-group/*",
-          "arn:${local.partition}:ec2:*:${local.account}:key-pair/*"
-        ]
+          "arn:${local.partition}:ec2:*:${local.account}:security-group/*"
+        ],
+        "Condition": {
+          "StringEquals": {
+            "aws:ResourceTag/hangar-managed": "true"
+          }
+        }
+      },
+      {
+        "Sid": "LaunchIntoListed",
+        "Effect": "Allow",
+        "Action": [
+          "ec2:RunInstances"
+        ],
+        "Resource": local.launch_into
       },
       {
         "Sid": "TagOnCreate",

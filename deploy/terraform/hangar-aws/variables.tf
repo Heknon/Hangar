@@ -75,6 +75,18 @@ variable "zones" {
   default     = []
 }
 
+variable "subnet_ids" {
+  description = "Your own subnets Hangar may launch into (the provider's subnetIds). The ones create_network makes, and any tagged hangar-managed=true, need not be listed."
+  type        = list(string)
+  default     = []
+}
+
+variable "security_group_ids" {
+  description = "Your own security groups Hangar may launch with (the provider's securityGroupIds). The one create_network makes, and any tagged hangar-managed=true, need not be listed."
+  type        = list(string)
+  default     = []
+}
+
 variable "broker_cidrs" {
   description = "With create_network: the addresses the broker dials instances from (the security group opens 32768-60999 to them)."
   type        = list(string)

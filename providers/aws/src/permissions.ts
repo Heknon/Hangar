@@ -33,9 +33,9 @@ export const AWS_PERMISSIONS: AwsPermission[] = [
     name: "launch from images, subnets and security groups",
     need: "required",
     scope: "account",
-    resource: "image, subnet, security-group, key-pair",
+    resource: "image (Amazon's or Canonical's, or tagged hangar-managed), subnet and security-group (tagged hangar-managed, or listed in the setup)",
     actions: ["ec2:RunInstances"],
-    why: "RunInstances also needs the AMI, the subnet and the security groups an instance uses, which are not Hangar's and carry no tag.",
+    why: "RunInstances also needs the AMI, the subnet and the security groups an instance uses. Only public images owned by Amazon or Canonical, or images tagged hangar-managed, and only subnets and security groups tagged hangar-managed or listed in the setup.",
   },
   {
     name: "tag what it makes",
@@ -185,7 +185,8 @@ export function simulationPlan(ids: { partition: string; account: string; region
         ask(permission, ["ec2:CreateVolume"], volume, tagging);
         break;
       case "launch from images, subnets and security groups":
-        ask(permission, permission.actions, ec2("image/ami-0123456789abcdef0", false));
+        ask(permission, permission.actions, ec2("image/ami-0123456789abcdef0", false), { "ec2:Owner": CANONICAL });
+        ask(permission, permission.actions, ec2("subnet/subnet-0123456789abcdef0"), tagged);
         break;
       case "tag what it makes":
         ask(permission, permission.actions, instance, { "ec2:CreateAction": "RunInstances" });
@@ -237,7 +238,15 @@ export interface PolicyOptions {
   account: string;
   /** The snapshot bucket's name, as given (a Terraform reference, a CloudFormation Ref); unset, no S3 statements. */
   bucket?: string;
+  /**
+   * The ARNs of the subnets and security groups the setup lists (the provider's own, untagged), as a placeholder
+   * each template renders as its list; unset, only tagged ones.
+   */
+  launchInto?: string;
 }
+
+/** Canonical's account, which owns the Ubuntu AMIs (in the aws partition; the provider refuses the others). */
+export const CANONICAL = "099720109477";
 
 type Statement = { Sid: string; Effect: "Allow"; Action: string[]; Resource: string | string[]; Condition?: Record<string, Record<string, string | string[]>> };
 
@@ -270,12 +279,13 @@ export function rolePolicy(options: PolicyOptions, permissions: readonly AwsPerm
     Resource: "*",
     Condition: { StringEquals: { [`aws:ResourceTag/${MANAGED_TAG}`]: "true" } },
   });
-  add({
-    Sid: "LaunchFrom",
-    Effect: "Allow",
-    Action: of("launch from images, subnets and security groups"),
-    Resource: [`arn:${p}:ec2:*::image/*`, arn("ec2", "subnet/*"), arn("ec2", "security-group/*"), arn("ec2", "key-pair/*")],
-  });
+  // RunInstances reads the image, subnet and security groups too: only public images Amazon or Canonical own, or
+  // the user's own tagged hangar-managed (imageId); only tagged subnets and groups (the setup's network), or listed ones.
+  const launch = of("launch from images, subnets and security groups");
+  add({ Sid: "LaunchFromImages", Effect: "Allow", Action: launch, Resource: `arn:${p}:ec2:*::image/*`, Condition: { StringEquals: { "ec2:Owner": ["amazon", CANONICAL] } } });
+  add({ Sid: "LaunchFromOwnImages", Effect: "Allow", Action: launch, Resource: `arn:${p}:ec2:*:*:image/*`, Condition: { StringEquals: { [`aws:ResourceTag/${MANAGED_TAG}`]: "true" } } });
+  add({ Sid: "LaunchIntoTagged", Effect: "Allow", Action: launch, Resource: [arn("ec2", "subnet/*"), arn("ec2", "security-group/*")], Condition: { StringEquals: { [`aws:ResourceTag/${MANAGED_TAG}`]: "true" } } });
+  if (options.launchInto) add({ Sid: "LaunchIntoListed", Effect: "Allow", Action: launch, Resource: options.launchInto });
   add({
     Sid: "TagOnCreate",
     Effect: "Allow",

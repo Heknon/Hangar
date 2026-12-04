@@ -119,11 +119,13 @@ describe("the permission list", () => {
     for (const statement of policy.Statement) {
       // Tagging is limited to the create calls; a launch names an image, subnet and security group, none of them ours.
       if (statement.Sid === "TagOnCreate") continue;
-      if (statement.Sid === "LaunchFrom") {
+      // An image is Amazon's or Canonical's (ec2:Owner), or tagged; subnets and groups are tagged, or listed in the setup.
+      if (statement.Sid === "LaunchFromImages") {
         expect(statement.Action).toEqual(["ec2:RunInstances"]);
-        expect((statement.Resource as string[]).every((r) => /:(image|subnet|security-group|key-pair)\/\*$/.test(r))).toBe(true);
+        expect(statement.Condition).toEqual({ StringEquals: { "ec2:Owner": ["amazon", "099720109477"] } });
         continue;
       }
+      expect(statement.Sid).not.toBe("LaunchIntoListed");
       for (const action of statement.Action.filter((a) => changes.test(a))) {
         expect({ action, sid: statement.Sid, condition: JSON.stringify(statement.Condition ?? {}) }).toMatchObject({ condition: expect.stringContaining(MANAGED_TAG) });
       }

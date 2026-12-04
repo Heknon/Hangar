@@ -68,6 +68,12 @@ Both make:
 - optionally, a VPC with one public subnet per zone and a security group that lets the broker reach the
   published ports (32768 to 60999).
 
+The role launches only from public images Amazon or Canonical own (`ec2:Owner`), or your own images tagged
+`hangar-managed=true`, and only into subnets and security groups tagged `hangar-managed=true` (the ones the
+setup's network has) or listed in the setup: `subnet_ids` and `security_group_ids` in Terraform, `SubnetIds`
+and `SecurityGroupIds` in CloudFormation. To use your own subnets, list them there or tag them; this includes
+the default VPC's subnet and security group when the provider's Subnets and Security groups are empty.
+
 The role's outputs are what the form asks for: `role_arn` and `instance_profile`.
 
 ### 2. How the broker signs in
@@ -152,9 +158,9 @@ The test runs these steps in order and stops at the first one that fails:
 | Capacity | `on-demand`, `spot`, or `spot-with-fallback` (spot, then on demand when there is no spot capacity). This is the default; a spec can ask for its own |
 | Snapshot bucket, Make the bucket | Optional. Snapshots of this provider's environments stay in your account |
 | Instance profile (advanced) | Default `hangar-instance` |
-| Subnets, Security groups (advanced) | Empty means the region's default VPC and its default security group |
+| Subnets, Security groups (advanced) | Empty means the region's default VPC and its default security group. Ones the setup did not make must be listed in it or tagged `hangar-managed=true` |
 | Address (advanced) | `public`, or `private` when the broker reaches the VPC (a VPN or peering) |
-| AMI (advanced) | Empty means the current Ubuntu 24.04, read from AWS's public SSM parameter |
+| AMI (advanced) | Empty means the current Ubuntu 24.04, read from AWS's public SSM parameter. Your own AMI must be tagged `hangar-managed=true` |
 
 ## Permissions
 
