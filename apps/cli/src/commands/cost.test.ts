@@ -264,3 +264,31 @@ describe("review round 2", () => {
     expect(usd).toMatch(/\nin USD\s+\$100\.00 billed, not added in\n/);
   });
 });
+
+describe("hangar currency", () => {
+  it("chooses the currency amounts are shown in, and hangar cost converts to it, marked ≈", async () => {
+    const rated = await testBroker({
+      config: { cost: { exchangeRates: { source: "fixed", asOf: "2026-12-01", perUsd: { EUR: 0.5 } } } },
+      providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0, pricing: { cloud: "aws", region: "us-east-1" } })) },
+    });
+    try {
+      const env = { env: { HANGAR_URL: rated.url, HANGAR_TOKEN: TOKENS.alice } };
+      expect((await cli(["new", "euro-view"], env)).code).toBe(0);
+      const shown = await cli(["currency"], env);
+      expect(shown.out).toMatch(/^shown in\s+USD \(the default\)\nkept in\s+USD\nrates\s+the operator's rates of 2026-12-01\nnext: hangar currency set EUR\n$/);
+      const set = await cli(["currency", "set", "eur", "--json"], env);
+      expect(JSON.parse(set.out)).toMatchObject({ display: "EUR", displayFrom: "user" });
+      const report = await cli(["cost"], env);
+      expect(report.out).toMatch(/\neuro-view\s+ready\s+≈€0\.\d{4}\s+≈€\d+\.\d\d/);
+      expect(report.out).toContain("≈ converted from USD to EUR at the operator's rates of 2026-12-01\n");
+      // The API's answer stays in dollars; --currency USD shows them as they are.
+      expect(JSON.parse((await cli(["cost", "--json"], env)).out)).toMatchObject({ currency: "USD" });
+      expect((await cli(["cost", "--currency", "USD"], env)).out).not.toContain("≈");
+      expect((await cli(["cost", "--currency", "JPY"], env)).out).toContain("amounts are in USD: the broker has no exchange rate for JPY\n");
+      expect((await cli(["currency", "set", "ZZZ"], env)).err).toMatch(/ZZZ is not a currency code/);
+      expect(JSON.parse((await cli(["currency", "unset", "--json"], env)).out)).toMatchObject({ display: "USD", displayFrom: "default" });
+    } finally {
+      await rated.close();
+    }
+  });
+});

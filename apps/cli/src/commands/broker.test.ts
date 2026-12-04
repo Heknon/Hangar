@@ -569,6 +569,7 @@ describe("--json", () => {
     "identity token": "inside an environment: commands/networks.test.ts runs it with --json against a real broker",
     move: "commands/networks.test.ts runs it with --json against a real broker",
     cost: "commands/cost.test.ts runs it with --json against a real broker",
+    currency: "commands/cost.test.ts runs it with --json against a real broker",
     "budget list": "commands/cost.test.ts runs it with --json against a real broker",
     "budget set": "commands/cost.test.ts runs it with --json against a real broker",
     "budget remove": "commands/cost.test.ts runs it with --json against a real broker",

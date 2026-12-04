@@ -154,8 +154,26 @@ export const madeLine = (env: ApiEnvironment) => [sizeLine(env), placementLine(e
 const SURVIVES = { memory: "memory and disk kept", disk: "disk kept", snapshot: "files kept in a snapshot" } as const;
 const BILLING = { none: "not billed", storage: "billed for storage", compute: "billed as if running" } as const;
 
+/** The currency this run shows amounts in (`hangar cost`), with the rates (units per US dollar) to convert with. */
+let shownIn: { code: string; perUsd: Record<string, number> } | undefined;
+
+/**
+ * Show amounts in `code` from here on, converted with `perUsd` (GET /v1/currency's rates). Amounts are kept in US
+ * dollars; a converted one is marked `≈`. Undefined: as they are.
+ */
+export function showAmountsIn(display: { code: string; perUsd: Record<string, number> } | undefined): void {
+  shownIn = display;
+}
+
 /** `$1.23`, `€1.23`: as the console writes amounts. Hourly rates take 4 decimals: a small machine is a few cents an hour. */
 export function money(amount: number, currency: string, digits = 2): string {
+  const from = shownIn?.perUsd[currency];
+  const to = shownIn?.perUsd[shownIn.code];
+  if (shownIn && shownIn.code !== currency && from && to) return `≈${plainMoney((amount / from) * to, shownIn.code, digits)}`;
+  return plainMoney(amount, currency, digits);
+}
+
+function plainMoney(amount: number, currency: string, digits: number): string {
   try {
     return new Intl.NumberFormat("en-US", { style: "currency", currency, minimumFractionDigits: digits, maximumFractionDigits: digits }).format(amount);
   } catch {
