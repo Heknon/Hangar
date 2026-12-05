@@ -1,0 +1,43 @@
+# An air-gapped install: the image and the chart come from your registry (islet airgap import put them there), the
+# image is pinned by the digest in the release manifest, and nothing is fetched from the internet. Set the digest from
+# islet-release.yaml (the artifact named islet/islet), then:
+#   helm install islet oci://registry.internal/islet/islet/charts/islet --version 0.1.0 -n islet \
+#     -f air-gap.yaml --set image.digest=sha256:<digest>
+publicUrl: https://islet.corp.internal
+gatewayUrl: wss://gw.corp.internal
+
+image:
+  repository: registry.internal/islet/islet/islet
+  digest: ""
+imagePullSecrets: []
+
+keys:
+  existingSecret: islet-keys
+database:
+  existingSecret: islet-database
+
+auth:
+  providers:
+    - kind: ldap
+      id: corp
+      label: Corp directory
+      url: ldaps://ldap.corp.internal
+      bindDN: cn=islet,ou=services,dc=corp,dc=internal
+      bindPasswordEnv: ISLET_LDAP_PASSWORD
+      userSearchBase: ou=people,dc=corp,dc=internal
+secretEnv:
+  - { name: ISLET_LDAP_PASSWORD, secretName: islet-ldap, key: password }
+
+# The one call the broker makes to the internet on its own is the daily exchange-rate fetch (source ecb). Off here:
+# fixed rates you update with each release, or none (prices in USD only).
+exchangeRates:
+  source: fixed
+  asOf: "2026-11-28"
+  perUsd: { EUR: 0.94, GBP: 0.79 }
+
+# The in-cluster Kubernetes provider, with the environment bundle image from the same registry.
+kubernetesProvider:
+  enabled: true
+  bundleImage: registry.internal/islet/islet-bundle:0.1.0
+  brokerEgress:
+    - { cidr: 10.42.0.0/16, ports: [8080, 8081] }

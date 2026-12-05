@@ -160,6 +160,11 @@ kubernetesProvider:
   # Where environments reach the control plane's pods, for NetworkPolicy (IPs only): your pod CIDR.
   brokerEgress: []
   #  - { cidr: 10.42.0.0/16, ports: [8080, 8081] }
+  # Egress for environments by network profile (NetworkPolicy, IPs only). Templates and the permissive default policy
+  # ask for `open`; narrow it, or add profiles your policy grants (docs/providers/kubernetes.md).
+  networkProfiles:
+    open:
+      egress: ["0.0.0.0/0"]
   # More of the provider's settings (docs/providers/kubernetes.md): storageClass, restricted, networkProfiles…
   config: {}
 kubernetes:
@@ -225,6 +230,9 @@ service:
   type: ClusterIP
   port: 8080
   gatewayPort: 8081
+  # With type NodePort or LoadBalancer: fixed node ports (0: Kubernetes picks).
+  nodePort: 0
+  gatewayNodePort: 0
   annotations: {}
 
 # An Ingress for publicUrl's host and gatewayUrl's (and *.gatewayHostSuffix). WebSockets and event streams stay open

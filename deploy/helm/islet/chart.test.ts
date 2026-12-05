@@ -1,8 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
 import { loadBrokerConfig } from "../../../apps/broker/src/config.ts";
 import { parseConfig } from "../../../providers/kubernetes/src/config.ts";
 
@@ -12,6 +12,9 @@ import { parseConfig } from "../../../providers/kubernetes/src/config.ts";
  */
 
 const CHART = import.meta.dir;
+const TMP = mkdtempSync(join(tmpdir(), "islet-chart-"));
+afterAll(() => rmSync(TMP, { recursive: true, force: true }));
+const scratch = (name: string) => mkdtempSync(join(TMP, `${name}-`));
 const which = (name: string, env?: string) => {
   const given = env ? process.env[env] : undefined;
   if (given) return existsSync(given) ? given : undefined;
@@ -29,7 +32,7 @@ const DB_PASSWORD = "pw-4f1c9e2b7a";
 type Doc = { kind: string; apiVersion: string; metadata: { name: string; namespace?: string }; data?: Record<string, string>; stringData?: Record<string, string>; spec?: any };
 
 function render(values: Record<string, unknown>): { ok: true; docs: Doc[]; text: string } | { ok: false; error: string } {
-  const dir = mkdtempSync(join(tmpdir(), "islet-chart-"));
+  const dir = scratch("render");
   const file = join(dir, "values.json");
   writeFileSync(file, JSON.stringify(values));
   const run = spawnSync(HELM!, ["template", "t", CHART, "--namespace", "islet", "-f", file], { encoding: "utf8" });
@@ -111,7 +114,7 @@ withHelm("the islet chart", () => {
   it("renders a broker.yaml and kubernetes.yaml the broker and the provider accept", () => {
     for (const values of [EVERYTHING, BUNDLED, { ...REQUIRED, database: { existingSecret: "db" }, snapshots: { store: "pvc", pvc: { accessMode: "ReadWriteMany" } } }]) {
       const map = one(rendered(values), "ConfigMap", "t-islet");
-      const dir = mkdtempSync(join(tmpdir(), "islet-chart-config-"));
+      const dir = scratch("config");
       for (const [name, text] of Object.entries(map.data!)) writeFileSync(join(dir, name), text);
       const config = loadBrokerConfig(join(dir, "broker.yaml"), { ISLET_GATEWAY_SECRET: "g".repeat(32), ISLET_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"), ISLET_DATABASE_URL: "postgres://x@db/islet" });
       expect(config.listen).toEqual({ host: "0.0.0.0", port: 8080 });
@@ -124,6 +127,26 @@ withHelm("the islet chart", () => {
       }
       // The policy file parses as YAML; the broker validates it at start.
       expect(Bun.YAML.parse(map.data!["policy.yaml"]!)).toBeTruthy();
+    }
+  });
+
+  it("renders the example values files, which the broker loads", () => {
+    for (const [file, extra] of [
+      ["production.yaml", {}],
+      ["air-gap.yaml", { digest: `sha256:${"0".repeat(64)}` }],
+    ] as const) {
+      const values = Bun.YAML.parse(readFileSync(join(CHART, "examples", file), "utf8")) as Record<string, any>;
+      Object.assign(values.image ?? {}, extra);
+      const docs = rendered(values);
+      const map = one(docs, "ConfigMap", "t-islet");
+      const dir = scratch("example");
+      for (const [name, text] of Object.entries(map.data!)) writeFileSync(join(dir, name), text);
+      const config = loadBrokerConfig(join(dir, "broker.yaml"), { ISLET_GATEWAY_SECRET: "g".repeat(32) });
+      if (file === "air-gap.yaml") {
+        // Nothing reaches the internet on the broker's own initiative: no exchange-rate fetch.
+        expect(config.cost.exchangeRates.source).toBe("fixed");
+        expect(one(docs, "Deployment").spec.template.spec.containers[0].image).toBe(`registry.internal/islet/islet/islet@sha256:${"0".repeat(64)}`);
+      }
     }
   });
 
@@ -153,7 +176,7 @@ withHelm("the islet chart", () => {
     for (const values of [EVERYTHING, BUNDLED]) {
       const out = render(values);
       if (!out.ok) throw new Error(out.error);
-      const file = join(mkdtempSync(join(tmpdir(), "islet-chart-kc-")), "all.yaml");
+      const file = join(scratch("kc"), "all.yaml");
       writeFileSync(file, out.text);
       const crds = "https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json";
       const result = execFileSync(KUBECONFORM, ["-strict", "-summary", "-kubernetes-version", "1.30.0", "-schema-location", "default", "-schema-location", crds, file], { encoding: "utf8" });

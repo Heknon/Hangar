@@ -136,6 +136,7 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
   "bundleImage" .Values.kubernetesProvider.bundleImage
   "gateway" (dict "namespaceSelector" (dict "kubernetes.io/metadata.name" .Release.Namespace) "podSelector" (dict "app.kubernetes.io/name" "islet" "app.kubernetes.io/instance" .Release.Name))
   "brokerEgress" .Values.kubernetesProvider.brokerEgress
+  "networkProfiles" .Values.kubernetesProvider.networkProfiles
 -}}
 {{- toYaml (mustMergeOverwrite $config (deepCopy .Values.kubernetesProvider.config)) -}}
 {{- end -}}

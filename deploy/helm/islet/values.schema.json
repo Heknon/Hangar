@@ -483,6 +483,18 @@
         },
         "config": {
           "type": "object"
+        },
+        "networkProfiles": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "egress": {
+                "type": "array"
+              }
+            },
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -625,6 +637,30 @@
         },
         "annotations": {
           "type": "object"
+        },
+        "nodePort": {
+          "type": "integer",
+          "anyOf": [
+            {
+              "const": 0
+            },
+            {
+              "minimum": 30000,
+              "maximum": 32767
+            }
+          ]
+        },
+        "gatewayNodePort": {
+          "type": "integer",
+          "anyOf": [
+            {
+              "const": 0
+            },
+            {
+              "minimum": 30000,
+              "maximum": 32767
+            }
+          ]
         }
       }
     },

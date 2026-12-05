@@ -1,14 +1,16 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
 import { parseManifest } from "../../apps/cli/src/supply/manifest.ts";
 import { chartArtifact, HELM, layoutArtifact, packChart } from "./manifest.ts";
 
 const CHART = resolve(import.meta.dir, "../helm/islet");
+const TMP = mkdtempSync(join(tmpdir(), "islet-release-test-"));
+afterAll(() => rmSync(TMP, { recursive: true, force: true }));
 const sha = (bytes: Uint8Array) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 const names = (tgz: Uint8Array) => {
   const tar = gunzipSync(tgz);
@@ -49,7 +51,7 @@ describe("the release manifest's own artifacts", () => {
   });
 
   it("reads an image out of an OCI layout with every blob under its index", () => {
-    const dir = mkdtempSync(join(tmpdir(), "islet-layout-"));
+    const dir = mkdtempSync(join(TMP, "islet-layout-"));
     mkdirSync(join(dir, "blobs", "sha256"), { recursive: true });
     const put = (bytes: Uint8Array) => (writeFileSync(join(dir, "blobs", "sha256", sha(bytes).slice(7)), bytes), sha(bytes));
     const enc = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
@@ -68,8 +70,8 @@ describe("the release manifest's own artifacts", () => {
   });
 
   it("writes a manifest airgap mirror accepts, with the chart Helm can render", () => {
-    const out = mkdtempSync(join(tmpdir(), "islet-release-"));
-    const image = mkdtempSync(join(tmpdir(), "islet-image-"));
+    const out = mkdtempSync(join(TMP, "islet-release-"));
+    const image = mkdtempSync(join(TMP, "islet-image-"));
     // The smallest image layout, and two stand-in binaries.
     mkdirSync(join(image, "oci", "blobs", "sha256"), { recursive: true });
     mkdirSync(join(image, "bin"));
