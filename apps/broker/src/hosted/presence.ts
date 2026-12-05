@@ -16,8 +16,8 @@ import type { S3JsonObject } from "./idle.ts";
  * - no poll reached the database for `refreshMs` (1 hour), and Postgres has been awake since (a tick ran after the
  *   last one, `databaseAwakeAt`): its last_seen_at and the queue are looked at then, while the database is up
  *   anyway, so many agents' refreshes never wake it one by one;
- * - the gateway's revocations: a first poll (no cursor), a newest revocation unknown here, or newer than the
- *   gateway's cursor.
+ * - the gateway's revocations: a first poll (no cursor), a newest revocation unknown here or being saved
+ *   (`pendingAt`), or newer than the gateway's cursor.
  * Such a poll writes only the agent's `seenAt` (conditional on the version it read, so it never undoes a wake), and
  * only once `heartbeatMs` has passed: the console's online state reads it (Agents#seen).
  */
@@ -73,6 +73,21 @@ export function parseRecord(text: string): AgentPresenceRecord | undefined {
   return out;
 }
 
+/** A pending revocation mark this old was left by a request that ended (a function runs at most a minute). */
+const PENDING_STALE_MS = 2 * 60_000;
+
+function parseRevocations(text: string): { top?: number; pendingAt?: string } {
+  try {
+    const raw = JSON.parse(text) as { top?: unknown; pendingAt?: unknown };
+    const top = Number(raw.top);
+    const pendingAt = typeof raw.pendingAt === "string" && ISO.test(raw.pendingAt) ? raw.pendingAt : undefined;
+    // Unreadable: treated as pending, so polls go to the database.
+    return { ...(Number.isFinite(top) && raw.top !== undefined ? { top } : {}), ...(pendingAt ? { pendingAt } : raw.pendingAt !== undefined ? { pendingAt: new Date(0).toISOString() } : {}) };
+  } catch {
+    return { pendingAt: new Date(0).toISOString() };
+  }
+}
+
 const later = (a: string | undefined, b: string | undefined): string | undefined => (!a ? b : !b ? a : Date.parse(a) >= Date.parse(b) ? a : b);
 
 /** What an idle poll is answered with, when it is answered here. */
@@ -121,11 +136,9 @@ export class AgentPresence implements AgentSignals {
     throw new Error(`the signal of agent ${agentId} kept changing while it was written`);
   }
 
+  /** A forgotten (revoked) agent stays forgotten: a registration or rotation that lost the race to it changes nothing. */
   registered(agentId: string, credentialHash: string): Promise<void> {
-    return this.#merge(agentId, (r) => {
-      const { forgotten: _, ...rest } = r;
-      return { ...rest, credentialHash };
-    });
+    return this.#merge(agentId, (r) => (r.forgotten || r.credentialHash === credentialHash ? undefined : { ...r, credentialHash }));
   }
 
   wake(agentId: string, hotUntil: string): Promise<void> {
@@ -159,27 +172,68 @@ export class AgentPresence implements AgentSignals {
     });
   }
 
-  async revoked(top: number): Promise<void> {
+  /** The newest revocation's object: `top`, and `pendingAt` while a revocation is being saved. */
+  async #mergeRevocations(change: (current: { top?: number; pendingAt?: string }) => { top?: number; pendingAt?: string } | undefined): Promise<void> {
     for (let attempt = 0; attempt < 5; attempt++) {
       const read = await this.#o.object("_revocations").read();
-      const current = read ? Number((JSON.parse(read.text) as { top?: unknown }).top) : undefined;
-      if (current !== undefined && Number.isFinite(current) && current >= top) return;
-      if (await this.#o.object("_revocations").write(JSON.stringify({ v: 1, top }), read?.etag)) {
-        this.#revocations = { top, at: this.#now() };
+      const current = read ? parseRevocations(read.text) : {};
+      const next = change(current);
+      if (!next) return;
+      if (await this.#o.object("_revocations").write(JSON.stringify({ v: 1, ...next }), read?.etag)) {
+        this.#revocations = next.pendingAt || next.top === undefined ? undefined : { top: next.top, at: this.#now() };
         return;
       }
     }
     throw new Error("the newest revocation kept changing while it was written");
   }
 
-  /** The newest revocation's id, read at most every revocationsCacheMs; undefined when none was ever written. */
+  /**
+   * A revocation is about to be saved: until it is, and its id written (`revoked`), idle polls that carry a
+   * revocation cursor go to the database. Returns when it started, for `revoked`.
+   */
+  async revoking(): Promise<string> {
+    const at = new Date(this.#now()).toISOString();
+    await this.#mergeRevocations((r) => ({ ...r, pendingAt: later(r.pendingAt, at)! }));
+    return at;
+  }
+
+  /**
+   * The newest revocation's id, once saved. `startedAt` (from `revoking`) clears the pending mark unless another
+   * revocation marked it later; a poll the database answers clears one left behind (`served` below).
+   */
+  async revoked(top: number, startedAt?: string): Promise<void> {
+    await this.#mergeRevocations((r) => {
+      const newest = Math.max(top, r.top ?? 0);
+      const clear = r.pendingAt && startedAt && Date.parse(r.pendingAt) <= Date.parse(startedAt);
+      const pendingAt = clear ? undefined : r.pendingAt;
+      if (newest === r.top && pendingAt === r.pendingAt) return undefined;
+      return { top: newest, ...(pendingAt ? { pendingAt } : {}) };
+    });
+  }
+
+  /**
+   * The newest revocation as a poll the database answered read it: written when it is newer, and a pending mark
+   * older than PENDING_STALE_MS dropped (its revocation was saved and is in `top`, or was never saved: no request
+   * runs that long).
+   */
+  async revocationsServed(top: number): Promise<void> {
+    await this.#mergeRevocations((r) => {
+      const newest = Math.max(top, r.top ?? 0);
+      const stale = r.pendingAt && this.#now() - Date.parse(r.pendingAt) > PENDING_STALE_MS;
+      const pendingAt = stale ? undefined : r.pendingAt;
+      if (newest === r.top && pendingAt === r.pendingAt) return undefined;
+      return { top: newest, ...(pendingAt ? { pendingAt } : {}) };
+    });
+  }
+
+  /** The newest revocation's id, read at most every revocationsCacheMs; undefined when none was written or one is pending. */
   async #revocationTop(): Promise<number | undefined> {
     const cacheMs = this.#o.revocationsCacheMs ?? 10_000;
     if (this.#revocations && this.#now() - this.#revocations.at < cacheMs) return this.#revocations.top;
     const read = await this.#o.object("_revocations").read();
     if (!read) return undefined;
-    const top = Number((JSON.parse(read.text) as { top?: unknown }).top);
-    if (!Number.isFinite(top)) return undefined;
+    const { top, pendingAt } = parseRevocations(read.text);
+    if (top === undefined || pendingAt) return undefined;
     this.#revocations = { top, at: this.#now() };
     return top;
   }

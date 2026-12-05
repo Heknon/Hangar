@@ -217,3 +217,148 @@ describe("adaptive polling through the hosted handler (review S8)", () => {
     console.log(`S8 in-process: ${idlePolls} idle polls in 4 s, ${queries} queries; cold pickup ${cold} ms (interval 1 s), hot ${hot} ms`);
   }, 30_000);
 });
+
+describe("S3 state errs only toward Postgres (second review)", () => {
+  async function setup(gateway = false) {
+    let clock = Date.parse("2026-12-05T12:00:00Z");
+    const objects = memoryObjects();
+    const presence = new AgentPresence({ object: objects.object, idleSeconds: 30, now: () => clock });
+    const t = await testBroker({
+      // The hosted profile's adaptive settings: 30 s idle, 300 s offline, 120 s hot; lease 120 s.
+      config: { agents: { pollWaitSeconds: 25, pollIntervalMs: 50, offlineAfterSeconds: 300, leaseSeconds: 120, backgroundWaitSeconds: 1, pollIdleSeconds: 30, hotSeconds: 120 } },
+      agentSignals: presence,
+      now: () => clock,
+    });
+    closers.push(t.close);
+    const alice = t.as(TOKENS.alice);
+    const created = await alice<{ token: string }>("POST", "/v1/agents/enrollments", {});
+    const done = await t.as(undefined)<{ agentId: string; credential: string }>("POST", "/v1/agent/enroll", { token: created.body.token, name: "laptop" });
+    const { agentId, credential } = done.body;
+    const agent = t.as(credential);
+    const registered = await agent<{ gatewayId?: string }>("POST", "/v1/agent/register", { version: "test", providers: [], ...(gateway ? { gateway: { url: "https://gw.example.test" } } : {}) });
+    expect(registered.status).toBe(200);
+    const calls = async () => (await t.broker.store.db.query<{ state: string }>("select state from agent_calls where agent_id = $1", [agentId])).rows.map((r) => r.state);
+    return { t, alice, agent, agentId, credential, presence, objects, gatewayId: registered.body.gatewayId, calls, advance: (ms: number) => (clock += ms), now: () => clock };
+  }
+
+  it("B1: a wake S3 refuses fails the call, and none is queued; a wake that lands sends the next poll to Postgres", async () => {
+    const s = await setup();
+    await s.agent("POST", "/v1/agent/poll", { agentId: s.agentId, working: [], waitSeconds: 0 });
+    s.advance(1000);
+    expect(await s.presence.answerIdlePoll(s.credential, { agentId: s.agentId, working: [] })).toBeDefined();
+    s.objects.failWrites = true;
+    // Before: queued, then every idle poll answered "nothing" until the call expired (E1).
+    const refused = await s.t.broker.agents.call(s.agentId, "mem", "create", { envId: "env-rv" }, { timeoutMs: 600_000 }).then(() => undefined, (error: Error & { code?: string; retryable?: boolean }) => error);
+    expect(refused?.code).toBe("backend_unavailable");
+    expect(refused?.retryable).toBe(true);
+    expect(await s.calls()).toEqual([]);
+    s.objects.failWrites = false;
+    void s.t.broker.agents.call(s.agentId, "mem", "create", { envId: "env-rv" }, { timeoutMs: 600_000 }).catch(() => undefined);
+    for (let i = 0; i < 100 && !(await s.calls()).length; i++) await Bun.sleep(10);
+    expect(await s.calls()).toEqual(["queued"]);
+    s.advance(30_000);
+    expect(await s.presence.answerIdlePoll(s.credential, { agentId: s.agentId, working: [] })).toBeUndefined();
+  }, 30_000);
+
+  it("B2: a lapsed lease is requeued only after the agent is woken, by the agent-calls job and by a poll", async () => {
+    const s = await setup();
+    await s.agent("POST", "/v1/agent/poll", { agentId: s.agentId, working: [], waitSeconds: 0 });
+    s.advance(1000);
+    void s.t.broker.agents.call(s.agentId, "mem", "create", { envId: "env-rv" }, { timeoutMs: 600_000 }).catch(() => undefined);
+    for (let i = 0; i < 100 && !(await s.calls()).length; i++) await Bun.sleep(10);
+    s.advance(5000);
+    const claimed = await s.agent<{ calls: { id: string }[] }>("POST", "/v1/agent/poll", { agentId: s.agentId, working: [], waitSeconds: 0 });
+    expect(claimed.body.calls).toHaveLength(1);
+    // The agent dies holding it; once no longer hot its polls are answered from S3.
+    s.advance(130_000);
+    await s.agent("POST", "/v1/agent/poll", { agentId: s.agentId, working: [], waitSeconds: 0 });
+    // (that poll found the lapsed lease itself and requeued it after a wake: claim it again and lapse it once more)
+    expect(await s.calls()).toEqual(["leased"]);
+    s.advance(130_000);
+    // S3 refuses: the job leaves it leased (and lapsed) rather than queue a call the idle polls would not see.
+    s.objects.failWrites = true;
+    expect((await s.t.broker.agents.tick()).requeued).toBe(0);
+    expect(await s.calls()).toEqual(["leased"]);
+    s.objects.failWrites = false;
+    expect((await s.t.broker.agents.tick()).requeued).toBe(1);
+    // Before: the restarted agent's idle polls were all answered "nothing" and the call expired (E2).
+    s.advance(30_000);
+    expect(await s.presence.answerIdlePoll(s.credential, { agentId: s.agentId, working: [] })).toBeUndefined();
+    const again = await s.agent<{ calls: { id: string }[] }>("POST", "/v1/agent/poll", { agentId: s.agentId, working: [], waitSeconds: 0 });
+    expect(again.body.calls).toHaveLength(1);
+  }, 30_000);
+
+  it("S1: a revocation is marked pending in S3 before it is saved; S3 refusing the mark refuses the revocation", async () => {
+    const s = await setup(true);
+    const first = await s.agent<{ revocations: { cursor: string } }>("POST", "/v1/agent/poll", { agentId: s.agentId, working: [], waitSeconds: 0, revocations: {} });
+    await s.t.broker.store.addRevocations([{ envId: "env-a", user: "bob", scope: "all" }]);
+    const second = await s.agent<{ revocations: { cursor: string } }>("POST", "/v1/agent/poll", { agentId: s.agentId, working: [], waitSeconds: 0, revocations: { after: first.body.revocations.cursor } });
+    const known = second.body.revocations.cursor;
+    s.advance(11_000);
+    const idle = { agentId: s.agentId, working: [], revocations: { after: known } };
+    expect(await s.presence.answerIdlePoll(s.credential, idle)).toBeDefined();
+    // Before: saved, the signal's write failed, and idle polls said "nothing new" for an hour (E3).
+    s.objects.failWrites = true;
+    expect(await s.t.broker.store.addRevocations([{ envId: "env-b", user: "bob", scope: "all" }]).then(() => "saved", (e: Error & { code?: string }) => e.code)).toBe("backend_unavailable");
+    s.objects.failWrites = false;
+    expect((await s.t.broker.revocations(known, s.gatewayId!)).cursor).toBe(known);
+    // The mark lands and the save does, but the newest id's write fails: the mark stays, polls ask Postgres.
+    const objects = s.objects;
+    const write = objects.object("_revocations").write;
+    let writes = 0;
+    const presence = new AgentPresence({
+      object: (name) => (name === "_revocations" ? { read: objects.object(name).read, write: async (body, etag) => (++writes === 2 ? Promise.reject(new Error("refused")) : write(body, etag)) } : objects.object(name)),
+      idleSeconds: 30,
+      now: s.now,
+      revocationsCacheMs: 0,
+    });
+    s.t.broker.store.onRevoking = () => presence.revoking();
+    s.t.broker.store.onRevoked = (top, startedAt) => presence.revoked(top, startedAt).catch(() => undefined);
+    await s.t.broker.store.addRevocations([{ envId: "env-c", user: "bob", scope: "all" }]);
+    for (let i = 0; i < 3; i++) {
+      s.advance(30_000);
+      expect(await presence.answerIdlePoll(s.credential, idle)).toBeUndefined();
+    }
+    // A poll Postgres answers writes the newest id and, once the mark is older than 2 minutes, clears it.
+    await presence.revocationsServed(Number((await s.t.broker.revocations(known, s.gatewayId!)).cursor));
+    expect(await presence.answerIdlePoll(s.credential, idle)).toBeUndefined();
+    s.advance(60_000);
+    await presence.revocationsServed(Number((await s.t.broker.revocations(known, s.gatewayId!)).cursor));
+    const newest = (await s.t.broker.revocations(known, s.gatewayId!)).cursor;
+    expect(await presence.answerIdlePoll(s.credential, { ...idle, revocations: { after: newest } })).toBeDefined();
+  }, 30_000);
+
+  it("S6: a revoke S3 refuses changes nothing; one that lands sends every poll to Postgres, which refuses it", async () => {
+    const s = await setup();
+    await s.agent("POST", "/v1/agent/poll", { agentId: s.agentId, working: [], waitSeconds: 0 });
+    s.objects.failWrites = true;
+    // Before: revoked in Postgres, the forget's write failed, and S3 answered its polls 200 for 50 minutes (E4).
+    expect((await s.alice("DELETE", `/v1/agents/${s.agentId}`)).status).toBe(503);
+    s.objects.failWrites = false;
+    expect((await s.agent("POST", "/v1/agent/poll", { agentId: s.agentId, working: [], waitSeconds: 0 })).status).toBe(200);
+    expect((await s.alice("DELETE", `/v1/agents/${s.agentId}`)).status).toBe(200);
+    s.advance(30_000);
+    expect(await s.presence.answerIdlePoll(s.credential, { agentId: s.agentId, working: [] })).toBeUndefined();
+    expect((await s.agent("POST", "/v1/agent/poll", { agentId: s.agentId, working: [], waitSeconds: 0 })).status).toBe(401);
+    // A rotation S3 refuses keeps the old credential.
+    const other = await setup();
+    other.objects.failWrites = true;
+    expect((await other.agent("POST", "/v1/agent/credential:rotate", {})).status).toBe(503);
+    other.objects.failWrites = false;
+    expect((await other.agent("POST", "/v1/agent/poll", { agentId: other.agentId, working: [], waitSeconds: 0 })).status).toBe(200);
+  }, 30_000);
+
+  it("N1: a registration that lost the race to a revoke never un-forgets the agent", async () => {
+    const objects = memoryObjects();
+    const clock = Date.parse("2026-12-05T12:00:00Z");
+    const presence = new AgentPresence({ object: objects.object, idleSeconds: 30, now: () => clock + 1000 });
+    await presence.registered("ag-1", hash(CREDENTIAL));
+    await presence.served("ag-1", new Date(clock).toISOString(), hash(CREDENTIAL));
+    await presence.forget("ag-1");
+    // Before: registered() dropped `forgotten`, and the revoked agent's idle polls were answered again (E5).
+    await presence.registered("ag-1", hash(CREDENTIAL));
+    await presence.served("ag-1", new Date(clock).toISOString(), hash(CREDENTIAL));
+    expect(await presence.answerIdlePoll(CREDENTIAL, { agentId: "ag-1", working: [] })).toBeUndefined();
+    expect(JSON.parse(objects.data.get("ag-1")!.text).forgotten).toBe(true);
+  });
+});

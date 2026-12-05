@@ -675,11 +675,19 @@ export class Broker {
     }
     const signals = options.agentSignals;
     if (signals && config.agents.pollIdleSeconds) {
-      store.onRevoked = (top) =>
-        signals.revoked(top).catch((error: unknown) => {
-          // Until it is written, idle polls answered from the signal miss this revocation: the gateway learns of it
-          // at its next poll that reaches the database (at the latest, an hour later).
-          this.logger.error("The newest revocation could not be written to the agent signals", { error });
+      store.onRevoking = async () => {
+        try {
+          return await signals.revoking().catch(() => signals.revoking());
+        } catch (error) {
+          this.logger.error("A revocation could not be marked in the agent signals, so it was not saved", { error });
+          throw new IsletError("backend_unavailable", "the control plane could not reach its bucket to tell the gateways of a revocation; try again", { retryable: true });
+        }
+      };
+      store.onRevoked = (top, startedAt) =>
+        signals.revoked(top, startedAt).catch((error: unknown) => {
+          // The pending mark stays: idle polls with a revocation cursor go to the database until a poll there
+          // writes the newest id (Agents.revocationsServed).
+          this.logger.error("The newest revocation could not be written to the agent signals; polls ask the database until it is", { error });
         });
     }
     this.agents = new Agents({

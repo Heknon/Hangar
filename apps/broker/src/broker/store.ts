@@ -1407,6 +1407,9 @@ export class Store {
    */
   async addRevocations(items: readonly Revocation[]): Promise<void> {
     if (!items.length) return;
+    // Adaptive polling: marked pending in the bucket first, so no idle poll is told "nothing new" while this is
+    // saved; a mark S3 refuses throws, and nothing is saved.
+    const startedAt = this.onRevoking ? await this.onRevoking() : undefined;
     // One insert at a time (across brokers too), so ids commit in the order they are taken: a gateway reads past
     // an id only once every smaller one is visible (revocationsAfter's cursor). The lock conflicts with any other
     // insert's (an older broker's, mid rolling upgrade), and not with reads.
@@ -1421,12 +1424,14 @@ export class Store {
     await this.db.query("delete from revocations where at < now() - interval '1 day'");
     if (this.onRevoked) {
       const top = Number((await this.db.query("select coalesce(max(id), 0) as top from revocations")).rows[0]?.top ?? 0);
-      await this.onRevoked(top);
+      await this.onRevoked(top, startedAt);
     }
   }
 
-  /** Told the newest revocation's id after each insert (adaptive polling's signals: hosted/presence.ts). */
-  onRevoked: ((top: number) => Promise<void>) | undefined;
+  /** Before each insert (adaptive polling's signals: hosted/presence.ts); throws to refuse it. */
+  onRevoking: (() => Promise<string>) | undefined;
+  /** Told the newest revocation's id after each insert. */
+  onRevoked: ((top: number, startedAt?: string) => Promise<void>) | undefined;
 
   /**
    * One page of revocations, by their id (which only grows, where many made at once share one `at`): those after
