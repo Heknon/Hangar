@@ -67,7 +67,7 @@ The repository already holds the caller workflows (`.github/workflows/preview.ym
 kit sync islet
 ```
 
-`kit check islet` reports drift and any committed identifier of your accounts. The repository also runs its own leak guard in `bun run check` (`deploy/account-ids.test.ts`): set `ISLET_ACCOUNT_DENYLIST` (comma-separated: your team slug, domains, bucket names, account numbers) on your machine to have it look for those values too.
+`kit check islet` reports drift and any committed identifier of your accounts. The repository also runs its own leak guard in `bun run check` (`deploy/account-ids.test.ts`): it finds Vercel, AWS, Neon and Google identifiers, bucket names, hostnames under domains of your own in docs, config and workflows, and secret-looking values in YAML and env files. Set `ISLET_ACCOUNT_DENYLIST` (comma-separated: your team slug, domains, bucket names, account numbers; two characters or more, matched as whole words) on your machine to have it look for those values too.
 
 ## Variables
 

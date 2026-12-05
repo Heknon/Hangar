@@ -67,17 +67,17 @@ describe("return origins", () => {
     expect(vercelPreviewPattern("islet-git-dev-example-team.vercel.app", "islet-git-dev-example-team.vercel.app")).toBeUndefined();
     // Without a branch URL (review R6) the deployment URL alone names project and team, when it can.
     expect(vercelPreviewPattern("islet-a1b2c3d4e-example-team.vercel.app")).toBe("https://islet-*-example-team.vercel.app");
-    expect(vercelPreviewPattern("my-islet-a1b2c3d4e-acme.vercel.app")).toBe("https://my-islet-*-acme.vercel.app");
+    expect(vercelPreviewPattern("my-islet-a1b2c3d4e-example-team.vercel.app")).toBe("https://my-islet-*-example-team.vercel.app");
     // Two 9-character labels: where the project ends cannot be told without the branch URL.
-    expect(vercelPreviewPattern("my-control01-a1b2c3d4e-acme.vercel.app")).toBeUndefined();
-    expect(vercelPreviewPattern("my-control01-a1b2c3d4e-acme.vercel.app", "my-control01-git-dev-acme.vercel.app")).toBe("https://my-control01-*-acme.vercel.app");
+    expect(vercelPreviewPattern("my-control01-a1b2c3d4e-example-team.vercel.app")).toBeUndefined();
+    expect(vercelPreviewPattern("my-control01-a1b2c3d4e-example-team.vercel.app", "my-control01-git-dev-example-team.vercel.app")).toBe("https://my-control01-*-example-team.vercel.app");
   });
 
   it("R1: the project's own previews pass and the review's hosts do not", () => {
-    const pattern = vercelPreviewPattern("islet-a1b2c3d4e-acme.vercel.app", "islet-git-dev-acme.vercel.app")!;
-    expect(pattern).toBe("https://islet-*-acme.vercel.app");
-    for (const ok of ["https://islet-k3j2h1g0f-acme.vercel.app", "https://islet-git-main-acme.vercel.app"]) expect(originAllowed(ok, [pattern])).toBe(true);
-    for (const bad of ["https://islet-evil-acme.vercel.app", "https://islet-k3j2h1g0f-evil-acme.vercel.app", "https://islet-git-main-x-acme.vercel.app"]) expect(originAllowed(bad, [pattern])).toBe(false);
+    const pattern = vercelPreviewPattern("islet-a1b2c3d4e-example-team.vercel.app", "islet-git-dev-example-team.vercel.app")!;
+    expect(pattern).toBe("https://islet-*-example-team.vercel.app");
+    for (const ok of ["https://islet-k3j2h1g0f-example-team.vercel.app", "https://islet-git-main-example-team.vercel.app"]) expect(originAllowed(ok, [pattern])).toBe(true);
+    for (const bad of ["https://islet-evil-example-team.vercel.app", "https://islet-k3j2h1g0f-evil-example-team.vercel.app", "https://islet-git-main-x-example-team.vercel.app"]) expect(originAllowed(bad, [pattern])).toBe(false);
   });
 });
 

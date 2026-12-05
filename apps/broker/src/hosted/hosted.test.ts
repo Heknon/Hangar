@@ -111,7 +111,7 @@ describe("the hosted profile (env → broker config)", () => {
     expect(dev.returnOrigins).toEqual(["https://dev.example.test", "https://islet-*-example-team.vercel.app", "http://localhost:*", "http://127.0.0.1:*"]);
     const listed = hostedProfile({ ...DEV, VERCEL_URL: "dev.example.test", VERCEL_BRANCH_URL: undefined, ISLET_PREVIEW_ORIGINS: "https://islet-*-example-team.vercel.app, https://review.example.test" });
     expect(listed.returnOrigins).toEqual(["https://dev.example.test", "https://islet-*-example-team.vercel.app", "https://review.example.test", "http://localhost:*", "http://127.0.0.1:*"]);
-    for (const bad of ["http://x.example.test", "https://*.vercel.app", "https://a-*-*-b.vercel.app", "https://x.example.test/path"]) {
+    for (const bad of ["http://x.example.test", "https://*.vercel.app", "https://a-*-*-example-team.vercel.app", "https://x.example.test/path"]) {
       expect(() => hostedProfile({ ...DEV, ISLET_PREVIEW_ORIGINS: bad })).toThrow("ISLET_PREVIEW_ORIGINS");
     }
   });
