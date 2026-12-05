@@ -1,4 +1,4 @@
-import { accessSync, constants, createReadStream, fstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, copyFileSync, createReadStream, fstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
@@ -28,6 +28,11 @@ export interface SnapshotStore {
   prepare(): Promise<void>;
   /** Throws unless the store answers a read within `timeoutMs` (GET /readyz). Never writes. */
   check(timeoutMs: number): Promise<void>;
+  /**
+   * Stores the archive a local file holds (`size` bytes, whose SHA-256 is `sha256`, hex), read as it is sent rather
+   * than held whole: what the agent's snapshot endpoint spools an upload to.
+   */
+  putFile?(key: string, file: string, size: number, sha256: string): Promise<void>;
   /** Copies an archive within the store, where the store does it itself (an agent's store, by a call to the agent). */
   copy?(from: string, to: string): Promise<void>;
 }
@@ -69,6 +74,14 @@ export function filesystemStore(dir: string): SnapshotStore {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
         throw error;
       }
+    },
+    async putFile(key, file) {
+      const target = path(key);
+      mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+      const tmp = `${target}.tmp-${process.pid}`;
+      copyFileSync(file, tmp);
+      chmodSync(tmp, 0o600);
+      renameSync(tmp, target);
     },
     async open(key) {
       let fd: number;
@@ -174,6 +187,19 @@ export function s3Store(options: S3StoreOptions): SnapshotStore {
     kind: "s3",
     async put(key, body) {
       const response = await send("PUT", key, body);
+      if (!response.ok) throw await fail("PUT", response);
+      await read("PUT", response);
+    },
+    async putFile(key, file, size, sha256) {
+      const url = urlFor(key);
+      const headers = signRequest({ method: "PUT", url, headers: { "content-type": "application/gzip", "content-length": String(size) }, payloadHash: sha256, region: options.region, credentials: options.credentials(), now: new Date(now()) });
+      let response: Response;
+      try {
+        const body = Readable.toWeb(createReadStream(file)) as unknown as RequestInit["body"];
+        response = await fetchImpl(url, { method: "PUT", headers, body, duplex: "half", signal: AbortSignal.timeout(30 * 60_000) } as RequestInit);
+      } catch (error) {
+        throw unreachable("PUT", error);
+      }
       if (!response.ok) throw await fail("PUT", response);
       await read("PUT", response);
     },

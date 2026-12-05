@@ -305,7 +305,7 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
     }
     try {
       const response = onStore
-        ? await runStoreCall(snapshotStore!.store, call.verb, call.request)
+        ? await runStoreCall(snapshotStore!.store, call.verb, call.request, options.snapshots?.spoolDir)
         : (AGENT_CONTROL_VERBS as readonly string[]).includes(call.verb)
         ? await runControl(call)
         : await options.providers[call.provider]!.call(call.verb as Verb, Verbs[call.verb as Verb].request.parse(call.request) as never);

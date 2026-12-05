@@ -61,6 +61,10 @@ export const AgentSnapshotsConfig = z.strictObject({
   /** The URL environments reach that on (a container reaches the host as host.docker.internal). Default: http://<listen host>:<port>. */
   url: z.url({ protocol: /^https?$/ }).optional(),
   store: AgentSnapshotStoreConfig,
+  /** Archives going in or out at once (default 4); more are answered 503 to retry. Each is spooled to disk, not held in memory. */
+  concurrency: z.number().int().min(1).max(64).optional(),
+  /** Where an upload is spooled before it goes to the store (default: the system's temporary directory). */
+  spoolDir: z.string().optional(),
 });
 export type AgentSnapshotsConfig = z.infer<typeof AgentSnapshotsConfig>;
 

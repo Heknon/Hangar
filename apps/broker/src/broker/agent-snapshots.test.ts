@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Policy, type AgentEnrollment, type Environment, type Snapshot } from "@islet/protocol";
@@ -43,7 +43,7 @@ async function setup(config: Record<string, unknown> = {}, own = true) {
 type T = Awaited<ReturnType<typeof setup>>;
 
 /** One of alice's agents running `provider` (the memory provider) and, with `store`, a snapshot store. */
-async function agentWith(t: T, provider: string, store?: AgentSnapshotsConfig["store"]) {
+async function agentWith(t: T, provider: string, store?: AgentSnapshotsConfig["store"], extra: Partial<AgentSnapshotsConfig> = {}) {
   const dir = tempDir();
   const state = new AgentState(join(dir, "state"));
   const created = await t.alice<AgentEnrollment>("POST", "/v1/agents/enrollments", {});
@@ -55,14 +55,14 @@ async function agentWith(t: T, provider: string, store?: AgentSnapshotsConfig["s
     state,
     credential,
     providers: { [provider]: spy },
-    ...(store ? { snapshots: { listen: { host: "127.0.0.1", port: 0 }, store } } : {}),
+    ...(store ? { snapshots: { listen: { host: "127.0.0.1", port: 0 }, store, ...extra } } : {}),
     policy: AgentPolicy.parse({}),
     auditPath: join(dir, "audit.jsonl"),
     version: "test",
     logger: silentLogger,
   });
   closers.push(() => agent.close());
-  return { agent, spy };
+  return { agent, spy, credential };
 }
 
 /** What an environment's init does: PUT its archive to where its access says, with its credential. */
@@ -276,5 +276,143 @@ describe("light snapshots in an agent's store", () => {
     expect(await get(t.accessOf(a.spy))).toBe("made here");
     // Nothing was put in the agent's store.
     expect(readdirSync(laptop)).toEqual([STORE_ID_FILE]);
+  });
+});
+
+describe("the agent's snapshot endpoint (r2)", () => {
+  it("streams an archive in and out: memory stays bounded for one of 192 MB", async () => {
+    const t = await setup();
+    const dir = tempDir();
+    const a = await agentWith(t, "ma", { name: "disk", filesystem: { dir } });
+    await t.alice<Environment>("POST", "/v1/environments", { name: "big", provider: "ma" });
+    const access = t.accessOf(a.spy);
+    const MB = 1024 * 1024;
+    const total = 192;
+    // Written to a file and sent and read by curl, so only the agent's side is in this process.
+    const file = join(tempDir(), "archive");
+    const out = Bun.file(file).writer();
+    const hash = createHash("sha256");
+    for (let i = 0; i < total; i++) {
+      const chunk = randomBytes(MB);
+      hash.update(chunk);
+      out.write(chunk);
+    }
+    await out.end();
+    const expected = `sha256:${hash.digest("hex")}`;
+    const curl = async (...args: string[]) => {
+      const proc = Bun.spawn(["curl", "-sS", "-w", "\n%{http_code}", "-H", `authorization: Bearer ${access.token}`, ...args], { stdout: "pipe", stderr: "inherit" });
+      const text = await new Response(proc.stdout).text();
+      await proc.exited;
+      return text;
+    };
+    Bun.gc(true);
+    const baseline = process.memoryUsage().rss;
+    let peak = baseline;
+    // What is held, not garbage waiting for the collector: collected before each sample.
+    const sampler = setInterval(() => {
+      Bun.gc(true);
+      peak = Math.max(peak, process.memoryUsage().rss);
+    }, 50);
+    try {
+      const stored = await curl("-T", file, `${access.snapshotUrl}/v1/environment/snapshot?reason=periodic`);
+      expect(stored.endsWith("\n201"), stored).toBe(true);
+      const row = (await t.broker.store.getSnapshot((JSON.parse(stored.slice(0, stored.lastIndexOf("\n"))) as Snapshot).id))!;
+      expect([row.size, row.digest]).toEqual([total * MB, expected]);
+      // Restored as it is read: curl writes it to a file, hashed here afterwards.
+      await t.broker.store.db.query("update environments set restore_from = $2 where env_id = $1", [row.envId, row.id]);
+      const back = join(tempDir(), "back");
+      const got = await curl("-o", back, `${access.snapshotUrl}/v1/environment/snapshot`);
+      expect(got.trim().endsWith("200")).toBe(true);
+      clearInterval(sampler);
+      const restored = createHash("sha256");
+      for await (const part of Bun.file(back).stream()) restored.update(part);
+      expect(`sha256:${restored.digest("hex")}`).toBe(expected);
+    } finally {
+      clearInterval(sampler);
+    }
+    // Held whole (before), the peak was about 146 MB over the baseline.
+    expect(peak - baseline).toBeLessThan(64 * MB);
+  });
+
+  it("takes as many archives at once as snapshots.concurrency says, and answers the next 503", async () => {
+    const t = await setup();
+    const a = await agentWith(t, "ma", { name: "disk", filesystem: { dir: tempDir() } }, { concurrency: 1 });
+    await t.alice<Environment>("POST", "/v1/environments", { name: "one", provider: "ma" });
+    const access = t.accessOf(a.spy);
+    // One upload held open partway.
+    let release!: () => void;
+    const held = new Promise<void>((done) => (release = done));
+    const body = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(new Uint8Array(1024));
+        await held;
+        controller.close();
+      },
+    });
+    const first = fetch(`${access.snapshotUrl}/v1/environment/snapshot?reason=periodic`, { method: "PUT", headers: { authorization: `Bearer ${access.token}` }, body, duplex: "half" } as RequestInit);
+    await Bun.sleep(300);
+    const second = await put(access, "another");
+    expect(second.status).toBe(503);
+    expect(second.body.error?.message).toContain("snapshots.concurrency");
+    release();
+    expect((await first).status).toBe(201);
+    expect((await put(access, "after")).status).toBe(201);
+  });
+
+  it("puts a bearer among the secrets it redacts only once the control plane took it", async () => {
+    const t = await setup();
+    const a = await agentWith(t, "ma", { name: "disk", filesystem: { dir: tempDir() } });
+    await t.alice<Environment>("POST", "/v1/environments", { name: "one", provider: "ma" });
+    const access = t.accessOf(a.spy);
+    // A bearer that is text of the refusal: redacted before it was taken, it would hide that text from the answer
+    // (and from the agent's logs), so anyone could make the agent hide any text they like.
+    const bogus = "environment credential";
+    const refused = await put({ ...access, token: bogus }, "state");
+    expect([refused.status, refused.body.error?.message]).toEqual([401, "this endpoint takes an environment credential"]);
+    expect(await get({ ...access, token: bogus })).toBe("HTTP 401");
+    expect((await put(access, "state")).status).toBe(201);
+  });
+
+  it("records only a snapshot id a :begin gave this agent for this environment", async () => {
+    const t = await setup();
+    const a = await agentWith(t, "ma", { name: "disk", filesystem: { dir: tempDir() } });
+    await t.alice<Environment>("POST", "/v1/environments", { name: "one", provider: "ma" });
+    const one = t.accessOf(a.spy);
+    await t.alice<Environment>("POST", "/v1/environments", { name: "two", provider: "ma" });
+    const two = t.accessOf(a.spy);
+    const agentPost = async (path: string, body: unknown) => {
+      const response = await fetch(`${t.url}${path}`, { method: "POST", headers: { authorization: `Bearer ${a.credential.credential}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+      return { status: response.status, body: (await response.json()) as Record<string, unknown> & { error?: { message: string } } };
+    };
+    const record = { reason: "periodic", size: 5, digest: digest("state") };
+    // Made up.
+    const madeUp = await agentPost("/v1/agent/snapshots", { ...record, token: one.token, snapshotId: "snap-madeupmadeup", ticket: `${Date.now() + 60_000}.abc` });
+    expect([madeUp.status, madeUp.body.error?.message]).toEqual([403, "that snapshot id is not one :begin gave this agent for this environment"]);
+    // Begun for another environment.
+    const begun = await agentPost("/v1/agent/snapshots:begin", { token: two.token, reason: "periodic", size: 5 });
+    expect(begun.status).toBe(200);
+    const elsewhere = await agentPost("/v1/agent/snapshots", { ...record, token: one.token, snapshotId: begun.body.snapshotId, ticket: begun.body.ticket });
+    expect(elsewhere.status).toBe(403);
+    // Its own: recorded, once.
+    const own = await agentPost("/v1/agent/snapshots", { ...record, token: two.token, snapshotId: begun.body.snapshotId, ticket: begun.body.ticket });
+    expect(own.status).toBe(201);
+    expect((await agentPost("/v1/agent/snapshots", { ...record, token: two.token, snapshotId: begun.body.snapshotId, ticket: begun.body.ticket })).status).toBeGreaterThanOrEqual(400);
+  });
+
+  it("checks every restore against a digest: one recorded without is hashed on its first read, then checked", async () => {
+    const t = await setup();
+    const dir = tempDir();
+    const a = await agentWith(t, "ma", { name: "disk", filesystem: { dir } });
+    const env = (await t.alice<Environment>("POST", "/v1/environments", { name: "one", provider: "ma" })).body;
+    const access = t.accessOf(a.spy);
+    const stored = await put(access, "the state");
+    await t.broker.store.db.query("update snapshots set digest = null where id = $1", [stored.body.id]);
+    await t.broker.store.db.query("update environments set restore_from = $2 where env_id = $1", [env.envId, stored.body.id]);
+    expect(await get(access)).toBe("the state");
+    expect((await t.broker.store.getSnapshot(stored.body.id))!.digest).toBe(digest("the state"));
+    // Changed in the store since: cut short, never handed over whole.
+    const key = (await t.broker.store.getSnapshot(stored.body.id))!.key;
+    writeFileSync(join(dir, key), "the stale");
+    expect(await get(access).catch(() => "cut short")).not.toBe("the stale");
   });
 });

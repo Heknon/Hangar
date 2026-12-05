@@ -2314,6 +2314,11 @@ export class Store {
     return raw ? this.getEnv(String(raw.env_id)) : undefined;
   }
 
+  /** The digest of a snapshot recorded without one, as it was first read; one it has already is kept. */
+  async setSnapshotDigest(id: string, digest: string): Promise<void> {
+    await this.db.query("update snapshots set digest = $2 where id = $1 and digest is null", [id, digest]);
+  }
+
   async setRestoredFrom(envId: string, snapshotId: string): Promise<void> {
     await this.#updateEnv(envId, "update environments set restored_from = $2 where env_id = $1", [envId, snapshotId]);
   }

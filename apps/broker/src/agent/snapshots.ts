@@ -1,10 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { pipeline } from "node:stream/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { AgentSnapshotBegun, AgentSnapshotRestoring, AgentStoreRequest, IsletError, type AgentSnapshotStore, type ErrorBody } from "@islet/protocol";
-import { addSecrets, redactSecrets, type Logger } from "@islet/telemetry";
+import { addSecrets, redactSecrets, withContext, type Logger } from "@islet/telemetry";
 import { filesystemStore, s3Store, storeLocation, type SnapshotStore } from "../broker/snapshot-store.ts";
 import type { AgentSnapshotsConfig, AgentSnapshotStoreConfig } from "./config.ts";
 
@@ -62,7 +64,7 @@ export function storeIdOf(dir: string): string {
 }
 
 /** Calls on the store the control plane queues (`snapshots.delete`, `snapshots.copy`): it never reads the archives. */
-export async function runStoreCall(store: SnapshotStore, verb: string, raw: Record<string, unknown>): Promise<Record<string, never>> {
+export async function runStoreCall(store: SnapshotStore, verb: string, raw: Record<string, unknown>, spoolDir?: string): Promise<Record<string, never>> {
   const request = AgentStoreRequest.parse(raw);
   if (verb === "snapshots.delete") {
     if (!request.key) throw new IsletError("invalid_spec", "snapshots.delete needs a key");
@@ -71,9 +73,20 @@ export async function runStoreCall(store: SnapshotStore, verb: string, raw: Reco
   }
   if (verb === "snapshots.copy") {
     if (!request.from || !request.to) throw new IsletError("invalid_spec", "snapshots.copy needs from and to");
-    const body = await store.get(request.from);
-    if (!body) throw new IsletError("not_found", "the archive to copy is gone from the agent's store");
-    await store.put(request.to, body);
+    const source = store.open ? await store.open(request.from) : undefined;
+    if (source && store.putFile) {
+      // Through a file, a chunk at a time: an archive is never held whole.
+      const spooled = await spool(source.body, Number.MAX_SAFE_INTEGER, spoolDir);
+      try {
+        await store.putFile(request.to, spooled.file, spooled.size, spooled.sha256);
+      } finally {
+        spooled.remove();
+      }
+      return {};
+    }
+    const body = source ? undefined : await store.get(request.from);
+    if (!source && !body) throw new IsletError("not_found", "the archive to copy is gone from the agent's store");
+    await store.put(request.to, body!);
     return {};
   }
   throw new IsletError("invalid_spec", `${verb} is not a store call`);
@@ -101,18 +114,57 @@ function sendError(res: ServerResponse, error: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-/** The body, up to `max` bytes (413 past it), and its sha256. */
-async function readArchive(req: IncomingMessage, max: number): Promise<{ body: Buffer; digest: string }> {
+/** An archive spooled to a file: its size and SHA-256 (hex), and how to remove it. */
+interface Spooled {
+  file: string;
+  size: number;
+  sha256: string;
+  remove(): void;
+}
+
+/**
+ * `body` written to a file of its own in `dir` (default the system's temporary directory) as it arrives, hashed and
+ * counted, so only a chunk at a time is in memory; past `max` bytes it fails with quota_exceeded and the file goes.
+ */
+async function spool(body: AsyncIterable<Buffer | Uint8Array>, max: number, dir?: string): Promise<Spooled> {
+  const folder = mkdtempSync(join(dir ?? tmpdir(), "islet-snapshot-"));
+  const file = join(folder, "archive");
+  const remove = () => rmSync(folder, { recursive: true, force: true });
   const hash = createHash("sha256");
-  const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    size += chunk.length;
-    if (size > max) throw new IsletError("quota_exceeded", `the snapshot is larger than ${max} bytes (the control plane's policy snapshots.maxSize)`);
-    hash.update(chunk);
-    chunks.push(chunk);
+  const out = createWriteStream(file, { mode: 0o600 });
+  try {
+    await pipeline(
+      body,
+      async function* (source: AsyncIterable<Buffer | Uint8Array>) {
+        for await (const chunk of source) {
+          size += chunk.length;
+          if (size > max) throw new IsletError("quota_exceeded", `the snapshot is larger than ${max} bytes (the control plane's policy snapshots.maxSize)`);
+          hash.update(chunk);
+          yield chunk;
+        }
+      },
+      out,
+    );
+  } catch (error) {
+    remove();
+    throw error;
   }
-  return { body: Buffer.concat(chunks), digest: `sha256:${hash.digest("hex")}` };
+  return { file, size, sha256: hash.digest("hex"), remove };
+}
+
+/** At most `limit` at once: one past it is refused at once (503, retryable), never queued in memory. */
+function gate(limit: number) {
+  let running = 0;
+  return async <T>(work: () => Promise<T>): Promise<T> => {
+    if (running >= limit) throw new IsletError("backend_unavailable", `the agent is already moving ${limit} archives (snapshots.concurrency); try again shortly`, { retryable: true });
+    running++;
+    try {
+      return await work();
+    } finally {
+      running--;
+    }
+  };
 }
 
 /**
@@ -125,15 +177,23 @@ async function readArchive(req: IncomingMessage, max: number): Promise<{ body: B
 export async function startSnapshotServer(options: SnapshotServerOptions): Promise<{ server: Server; url: string; close(): Promise<void> }> {
   const { store, post, logger } = options;
   const doFetch = options.fetch ?? fetch;
+  const limited = gate(options.config.concurrency ?? 4);
 
   const put = async (req: IncomingMessage, res: ServerResponse, token: string, reason: string) => {
     const length = Number(req.headers["content-length"]);
     const begun = AgentSnapshotBegun.parse(await post("/v1/agent/snapshots:begin", { token, reason, ...(Number.isFinite(length) && length >= 0 ? { size: length } : {}) }));
-    const { body, digest } = await readArchive(req, begun.maxBytes);
-    if (!body.length) throw new IsletError("invalid_spec", "the snapshot is empty");
-    await store.put(begun.key, body);
+    // The control plane took the credential: only now is it a secret of this process's (a wrong one is no secret).
+    addSecrets([token]);
+    const spooled = await spool(req, begun.maxBytes, options.config.spoolDir);
     try {
-      const recorded = await post("/v1/agent/snapshots", { token, snapshotId: begun.snapshotId, reason, size: body.length, digest });
+      if (!spooled.size) throw new IsletError("invalid_spec", "the snapshot is empty");
+      if (store.putFile) await store.putFile(begun.key, spooled.file, spooled.size, spooled.sha256);
+      else await store.put(begun.key, readFileSync(spooled.file));
+    } finally {
+      spooled.remove();
+    }
+    try {
+      const recorded = await post("/v1/agent/snapshots", { token, snapshotId: begun.snapshotId, ticket: begun.ticket, reason, size: spooled.size, digest: `sha256:${spooled.sha256}` });
       res.writeHead(201, { "content-type": "application/json" });
       res.end(JSON.stringify(recorded));
     } catch (error) {
@@ -145,6 +205,7 @@ export async function startSnapshotServer(options: SnapshotServerOptions): Promi
 
   const get = async (res: ServerResponse, token: string) => {
     const restoring = AgentSnapshotRestoring.parse(await post("/v1/agent/snapshots:restore", { token }));
+    addSecrets([token]);
     if ("none" in restoring) return void (res.writeHead(204, { "cache-control": "no-store" }), res.end());
     if ("controlPlane" in restoring) {
       // Kept where the control plane reads it (its own store, a bucket): passed through as it answers.
@@ -152,18 +213,45 @@ export async function startSnapshotServer(options: SnapshotServerOptions): Promi
       const length = upstream.headers.get("content-length");
       res.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "application/octet-stream", "cache-control": "no-store", ...(length ? { "content-length": length } : {}) });
       if (!upstream.body) return void res.end();
-      return void Readable.fromWeb(upstream.body as never).pipe(res);
+      return void (await pipeline(Readable.fromWeb(upstream.body as never), res).catch(() => undefined));
     }
-    const body = await store.get(restoring.key);
-    if (!body) throw new IsletError("not_found", `snapshot ${restoring.snapshotId} is gone from this agent's store`);
-    const digest = `sha256:${createHash("sha256").update(body).digest("hex")}`;
-    if (restoring.digest && restoring.digest !== digest) throw new IsletError("not_found", `snapshot ${restoring.snapshotId} in this agent's store is not what was stored (its digest differs)`);
-    res.writeHead(200, { "content-type": "application/gzip", "content-length": String(body.length), "cache-control": "no-store" });
-    // The last byte waits until the restore is recorded: the environment has its archive at that byte, and an
-    // upload it makes right after must find the restore recorded (as the control plane does it).
-    if (body.length > 1) res.write(body.subarray(0, body.length - 1));
-    await post("/v1/agent/snapshots:restored", { token, snapshotId: restoring.snapshotId }).catch((error: unknown) => logger.warn("The agent could not record a restore", { error }));
-    res.end(body.subarray(body.length - 1));
+    const gone = () => new IsletError("not_found", `snapshot ${restoring.snapshotId} is gone from this agent's store`);
+    const opened = store.open ? await store.open(restoring.key) : await store.get(restoring.key).then((body) => body && { body: Readable.from([body]), size: body.length });
+    if (!opened) throw gone();
+    if (opened.size !== undefined && opened.size !== restoring.size) {
+      opened.body.destroy();
+      throw new IsletError("not_found", `snapshot ${restoring.snapshotId} in this agent's store is not what was stored (its size differs)`);
+    }
+    res.writeHead(200, { "content-type": "application/gzip", "content-length": String(restoring.size), "cache-control": "no-store" });
+    // As it is read, hashed on the way: a chunk at a time in memory. The last byte waits until the whole archive
+    // matched its digest and the restore is recorded: a mismatch cuts the answer short, which the environment's
+    // restore sees as a broken archive (it is never handed one whole that is not what was stored), and an upload it
+    // makes right after must find the restore recorded (as the control plane does it).
+    const hash = createHash("sha256");
+    let size = 0;
+    let held: Buffer | undefined;
+    const check = new Transform({
+      transform(chunk: Buffer, _encoding, done) {
+        size += chunk.length;
+        if (size > restoring.size) return done(new IsletError("not_found", `snapshot ${restoring.snapshotId} in this agent's store is not what was stored (it is longer)`));
+        hash.update(chunk);
+        const previous = held;
+        held = chunk;
+        done(null, previous);
+      },
+      flush(done) {
+        const digest = `sha256:${hash.digest("hex")}`;
+        // One recorded without a digest is taken as first read, and its digest recorded: checked from then on.
+        if (size !== restoring.size || (restoring.digest && digest !== restoring.digest)) return done(new IsletError("not_found", `snapshot ${restoring.snapshotId} in this agent's store is not what was stored (its digest differs)`));
+        void post("/v1/agent/snapshots:restored", { token, snapshotId: restoring.snapshotId, ...(restoring.digest ? {} : { digest }) })
+          .catch((error: unknown) => logger.warn("The agent could not record a restore", { error }))
+          .then(() => done(null, held));
+      },
+    });
+    await pipeline(opened.body, check, res).catch((error: unknown) => {
+      logger.warn("A restore from the agent's store was cut short", { snapshot_ids: [restoring.snapshotId], error_code: IsletError.wrap(error).code, error: IsletError.wrap(error).message });
+      res.destroy();
+    });
   };
 
   const server = createServer((req, res) => {
@@ -174,12 +262,15 @@ export async function startSnapshotServer(options: SnapshotServerOptions): Promi
       return void res.end(JSON.stringify({ error: { code: "not_found", message: `no route ${req.method} ${url.pathname}`, retryable: false } }));
     }
     if (!token) return sendError(res, new IsletError("forbidden", "an environment credential is required", { path: "token" }));
-    addSecrets([token]);
-    const work = req.method === "PUT" ? put(req, res, token, url.searchParams.get("reason") ?? "manual") : get(res, token);
-    work.catch((error: unknown) => {
-      if (!(error instanceof IsletError) || error.code === "internal") logger.warn("A snapshot request to the agent failed", { error });
-      req.resume();
-      sendError(res, error);
+    // Each request in a telemetry scope of its own, so the credential it carries (once the control plane took it)
+    // is redacted from what it logs and answers, and from nothing else's.
+    withContext({}, () => {
+      const work = limited(() => (req.method === "PUT" ? put(req, res, token, url.searchParams.get("reason") ?? "manual") : get(res, token)));
+      work.catch((error: unknown) => {
+        if (!(error instanceof IsletError) || error.code === "internal") logger.warn("A snapshot request to the agent failed", { error });
+        req.resume();
+        sendError(res, error);
+      });
     });
   });
   const { host, port } = options.config.listen;

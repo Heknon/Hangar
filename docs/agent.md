@@ -272,7 +272,7 @@ snapshots:
       secretAccessKeyEnv: AWS_SECRET_ACCESS_KEY
 ```
 
-An environment on one of the agent's providers is told the agent's `url` and puts its archive there with its own credential. The agent asks the control plane whether to take it and under which key, writes it to the store, and records its id, size and SHA-256. A restore goes the same way back. The control plane keeps no bytes, keys, bucket names or paths: it knows the store by its name and a hash of where it is (the endpoint, bucket and prefix, or the random id the directory holds). Two machines with the same host name and path are two places: each directory gets its own id.
+An environment on one of the agent's providers is told the agent's `url` and puts its archive there with its own credential. The agent asks the control plane whether to take it and under which key, writes it to the store, and records its id, size and SHA-256. A restore goes the same way back, checked against that SHA-256: an archive that changed in the store is cut short, never handed over as if whole. The agent spools an upload to a temporary file (`spoolDir`, default the system's temporary directory) rather than holding it in memory, and moves at most `concurrency` archives at once (default 4); the next is answered 503 and the environment tries again. The control plane keeps no bytes, keys, bucket names or paths: it knows the store by its name and a hash of where it is (the endpoint, bucket and prefix, or the random id the directory holds). Two machines with the same host name and path are two places: each directory gets its own id.
 
 Two stores with the same location are one place. So:
 

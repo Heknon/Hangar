@@ -197,12 +197,14 @@ export const AgentCredentialRotated = z.object({ credential: z.string() });
  */
 /** POST /v1/agent/snapshots:begin: may this environment store a snapshot now, and under which id and key. */
 export const AgentSnapshotBegin = z.strictObject({ token: z.string().min(1), reason: z.string().max(32), size: z.number().int().nonnegative().optional() });
-export const AgentSnapshotBegun = z.object({ snapshotId: z.string(), key: z.string(), maxBytes: z.number().int().positive() });
+/** `ticket` goes back with the record: it ties the record to this :begin (its agent, environment and id), for a while. */
+export const AgentSnapshotBegun = z.object({ snapshotId: z.string(), key: z.string(), maxBytes: z.number().int().positive(), ticket: z.string() });
 export type AgentSnapshotBegun = z.infer<typeof AgentSnapshotBegun>;
 /** POST /v1/agent/snapshots: the archive is in the agent's store; record it. Answers with the Snapshot. */
 export const AgentSnapshotRecord = z.strictObject({
   token: z.string().min(1),
   snapshotId: z.string(),
+  ticket: z.string().max(200),
   reason: z.string().max(32),
   size: z.number().int().positive(),
   digest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
@@ -217,7 +219,8 @@ export const AgentSnapshotRestoring = z.union([
 ]);
 export type AgentSnapshotRestoring = z.infer<typeof AgentSnapshotRestoring>;
 /** POST /v1/agent/snapshots:restored: the whole archive went out to the environment. */
-export const AgentSnapshotRestored = z.strictObject({ token: z.string().min(1), snapshotId: z.string() });
+/** `digest`: what the agent read, for a snapshot recorded without one (it was hashed on this first read). */
+export const AgentSnapshotRestored = z.strictObject({ token: z.string().min(1), snapshotId: z.string(), digest: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional() });
 
 /**
  * Calls on the agent's snapshot store rather than a provider (their `provider` is empty): deleting an archive

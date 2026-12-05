@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { AgentSnapshotBegin, AgentSnapshotRecord, AgentSnapshotRestore, AgentSnapshotRestored, IsletError, durationMs, storeLabel, type AgentSnapshotBegun, type AgentSnapshotRestoring, type Policy, type Snapshot } from "@islet/protocol";
 import { parseOrThrow, parseSize, sha256 } from "@islet/core";
 import { addPersonal, scrubPersonal, type Logger } from "@islet/telemetry";
@@ -10,6 +10,10 @@ import type { AgentRow } from "./agents.ts";
 
 type EnvPlace = Pick<EnvRow, "owner" | "providerScope" | "providerOwner" | "provider">;
 import type { RetentionRule } from "./retention.ts";
+
+/** How long a :begin's ticket is good for: an archive spooled and stored at the slowest store still makes it. */
+const BEGUN_TTL_MS = 6 * 3600_000;
+const safeEqual = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 /** gzip of incompressible data is slightly larger than its input. */
 const GZIP_SLACK = 1024 * 1024;
@@ -259,7 +263,9 @@ export class Snapshots {
     const key = this.#key(env.owner, env.envId, id);
     const target = await this.#o.stores.choose(env);
     await target.store.put(key, body);
-    const row: SnapshotRow = { id, envId: env.envId, owner: env.owner, key, size: body.length, reason, createdAt: new Date(this.#o.now()).toISOString(), store: target.ref };
+    // Its digest too: an agent that later restores it from a store it shares with this one checks it.
+    const digest = `sha256:${createHash("sha256").update(body).digest("hex")}`;
+    const row: SnapshotRow = { id, envId: env.envId, owner: env.owner, key, size: body.length, reason, createdAt: new Date(this.#o.now()).toISOString(), store: target.ref, digest };
     await this.#record(row, target);
     return this.#stored(env, row, target);
   }
@@ -453,7 +459,13 @@ export class Snapshots {
     const { env } = await this.#agentEnv(agent, request.token, true);
     this.#mayStore(env, request.reason, request.size);
     const snapshotId = newSnapshotId();
-    return { snapshotId, key: this.#key(env.owner, env.envId, snapshotId), maxBytes: this.maxBytes };
+    const expires = this.#o.now() + BEGUN_TTL_MS;
+    return { snapshotId, key: this.#key(env.owner, env.envId, snapshotId), maxBytes: this.maxBytes, ticket: `${expires}.${this.#ticket(agent.id, env.envId, snapshotId, expires)}` };
+  }
+
+  /** What ties a record to the :begin that gave its id: this agent, this environment, this id, until `expires`. */
+  #ticket(agentId: string, envId: string, snapshotId: string, expires: number): string {
+    return this.#o.store.mac(`agent-snapshot\0${agentId}\0${envId}\0${snapshotId}\0${expires}`);
   }
 
   /** POST /v1/agent/snapshots: the archive is in the agent's store under the key agentBegin gave; recorded, then pruned as any upload. */
@@ -462,6 +474,11 @@ export class Snapshots {
     this.#mustBeEnabled();
     if (!/^snap-[A-Za-z0-9]{12}$/.test(request.snapshotId)) throw new IsletError("invalid_spec", "not a snapshot id", { path: "snapshotId" });
     const { env, target } = await this.#agentEnv(agent, request.token, true);
+    // Only an id a :begin gave this agent for this environment, not long ago: never one it made up or took elsewhere.
+    const [expires, mac] = request.ticket.split(".");
+    const until = Number(expires);
+    if (!Number.isSafeInteger(until) || !mac || !safeEqual(mac, this.#ticket(agent.id, env.envId, request.snapshotId, until))) throw new IsletError("forbidden", "that snapshot id is not one :begin gave this agent for this environment", { path: "snapshotId" });
+    if (until < this.#o.now()) throw new IsletError("conflict", "the :begin for that snapshot id was too long ago; begin again", { path: "snapshotId" });
     const reason = this.#mayStore(env, request.reason, request.size);
     const row: SnapshotRow = {
       id: request.snapshotId,
@@ -486,6 +503,7 @@ export class Snapshots {
     if (!env.restoreFrom) return { none: true };
     const row = await this.#o.store.getSnapshot(env.restoreFrom);
     if (!row) throw new RestoreGone(`the snapshot to restore (${env.restoreFrom}) was deleted`);
+    // One with no digest (taken before digests were recorded) is hashed as it is first read, and checked from then on.
     if (agent.snapshots && (await this.#o.stores.locationOf(row.store)) === agent.snapshots.store.location) return { snapshotId: row.id, key: row.key, size: row.size, ...(row.digest ? { digest: row.digest } : {}) };
     const why = await this.whyNotRestorable(row, env);
     if (why) throw new RestoreGone(why);
@@ -497,6 +515,7 @@ export class Snapshots {
     const request = parseOrThrow(AgentSnapshotRestored, body, "snapshot");
     const env = await this.#envOn(agent, request.token, false);
     if (env.restoreFrom !== request.snapshotId) return;
+    if (request.digest) await this.#o.store.setSnapshotDigest(request.snapshotId, request.digest);
     if (env.restoredFrom !== request.snapshotId) await this.#o.store.setRestoredFrom(env.envId, request.snapshotId);
     this.#o.audit(`env:${env.envId}`, `snapshots.restore:${request.snapshotId}`, env.envId, "ok");
   }
