@@ -191,11 +191,11 @@ Before adaptive polling, one agent online all month cost $41.25 (fra1) or $34.61
 | Postgres statements | 0 | 0, and about 7 once an hour (below) |
 | S3 GET requests: the agent's signal and the newest revocation, one of each per poll | 4 | 240 |
 | S3 PUT requests: the agent's last poll, written every fourth poll | 0.5 | 30, and 1 once an hour |
-| Function time per poll | 5 ms (MinIO on the same host) | |
+| Function time per poll | 5 to 6 ms (MinIO on the same host) | |
 
 `apps/broker/src/hosted/presence.test.ts` measures the same in process: 4 idle polls in 4 seconds and no query.
 
-**Picking up your call, measured** in the same run: an idle agent took a create 26.2 seconds after it was requested (at most one interval, 30 s). Hot, it took a snapshot's call 0.33 seconds after the call was queued, 1.39 seconds after the request began (the rest is the request's own work before it queues the call).
+**Picking up your call, measured** in the same test file, over four runs: an idle agent took a create 25.9 to 26.5 seconds after it was requested (at most one interval, 30 s). Hot, it took a snapshot's call 0.33 to 0.70 seconds after the call was queued, 1.4 to 2.8 seconds after the request began (the rest is the request's own work before it queues the call).
 
 How the rows are worked out:
 
