@@ -933,6 +933,9 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   // The idle marker's back-off (hosted/idle.ts): an environment still due after a tick ran (its agent offline, its
   // provider not answering) is predicted due again only at wake_retry_at, doubling each time, so Postgres can sleep.
   [`alter table environments add column wake_retry_at timestamptz, add column wake_retries integer not null default 0`],
+  // When the idle marker's recompute first saw the environment due (or its back-off end): it backs off only once
+  // the jobs that act on environments have run since, so another job's tick never counts as their try.
+  [`alter table environments add column due_since timestamptz`],
 ];
 
 const LOCK = 0x49534c54; // "ISLT"

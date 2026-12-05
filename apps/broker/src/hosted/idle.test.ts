@@ -370,6 +370,10 @@ describe("fixes from the review", () => {
     expect(await other.decide()).toEqual({ skip: false, why: "due" });
   });
 
+  /** reap, recover and offboarding finished a run at `at`. */
+  const envJobsRan = (db: Db, at: number) =>
+    db.query("insert into jobs (name, last_finished_at) select unnest($1::text[]), $2 on conflict (name) do update set last_finished_at = excluded.last_finished_at", [["reap", "recover", "offboarding"], iso(at)]);
+
   it("R4: an environment that cannot progress backs off, doubling up to the cap, and is cleared once it can", async () => {
     const db = countingDb();
     await insertEnv(db, "env-stuck", "ready", iso(clock - 3600_000));
@@ -377,8 +381,13 @@ describe("fixes from the review", () => {
     const gate = new IdleGate({ store: marker, logger: silentLogger, offlineAfterMs: 90_000, now });
     const start = clock;
     const gaps: number[] = [];
+    // The first recompute that sees it due only records when; the jobs that act on environments then run once.
+    expect(await gate.recompute(db)).toBe("written");
+    expect(Date.parse(marker.marker!.dueAt!)).toBeLessThanOrEqual(clock);
+    clock += MINUTE;
     // Each tick that runs leaves it as it was (its agent is offline); the next is predicted later each time.
     for (let i = 0; i < 9; i++) {
+      await envJobsRan(db, clock + 1000);
       expect(await gate.recompute(db)).toBe("written");
       const due = Date.parse(marker.marker!.dueAt!);
       gaps.push((due - clock) / MINUTE);
@@ -426,5 +435,29 @@ describe("fixes from the review", () => {
     const [reads, writes] = [marker.reads, marker.writes];
     for (let i = 0; i < 100; i++) await console.workMayExist();
     expect({ reads: marker.reads - reads, writes: marker.writes - writes }).toEqual({ reads: 101, writes: 100 });
+  });
+});
+
+describe("fixes from the second review", () => {
+  it("S3: another job's tick never counts as the environment jobs' try: reap's tick of the same minute runs", async () => {
+    const db = countingDb();
+    const minute = Date.parse("2026-12-05T12:00:30.000Z");
+    // Idle since 12:00:00 (reap's work), never acted on yet; the marker as the last tick before the deadline left it.
+    await insertEnv(db, "env-idle", "ready", "2026-12-05T12:00:00.000Z");
+    const marker = new MemoryMarker();
+    marker.body = JSON.stringify({ v: 1, dueAt: "2026-12-05T12:00:00.000Z", computedAt: "2026-12-05T11:00:00.000Z" });
+    let at = minute;
+    const gate = new IdleGate({ store: marker, logger: silentLogger, offlineAfterMs: 300_000, now: () => at });
+    const reapSkipped: string[] = [];
+    for (let m = 0; m < 8; m++) {
+      // The minute's crons: forge-refresh's tick runs first and recomputes (no environment job ran)...
+      if (!(await gate.decide()).skip) await gate.recompute(db);
+      // ...then reap's tick of the same minute.
+      if ((await gate.decide()).skip) reapSkipped.push(new Date(at).toISOString());
+      at += MINUTE;
+    }
+    // Before: skipped from 12:00:30 on, backed off to 12:15:30 (wake_retries 4) without reap ever running.
+    expect(reapSkipped).toEqual([]);
+    expect((await db.query<{ wake_retries: number }>("select wake_retries from environments where env_id = 'env-idle'")).rows[0]?.wake_retries).toBe(0);
   });
 });

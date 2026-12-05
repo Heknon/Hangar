@@ -364,28 +364,44 @@ const ENV_DUE = `least(
           case when state not in ('ready', 'paused', 'failed') then $1::timestamptz end
         )`;
 
+/** The jobs that act on environments' deadlines (ENV_DUE): reap, recover and offboarding. */
+const ENV_JOBS = ["reap", "recover", "offboarding"];
+
 /**
  * After a tick ran with no agent online: an environment the jobs still have due work on could not progress (its
  * agent is offline, its provider does not answer), so it is predicted due again only after a back-off, from a
- * minute doubling up to `maxMs`. One whose due time has moved into the future is cleared. The jobs themselves are
- * unchanged: every tick that runs still acts on it, and a request that touches it marks work as any request does.
+ * minute doubling up to `maxMs`. Only once they tried: the first recompute that sees it due records when
+ * (`due_since`), and it backs off at a later one only if every job that acts on environments finished a run after
+ * that (a tick of another job, forge-refresh say, never counts). A back-off's end is its next `due_since`. One whose
+ * due time has moved into the future is cleared. The jobs themselves are unchanged: every tick that runs still acts
+ * on it, and a request that touches it marks work as any request does.
  */
 export async function backOffStuck(db: Queryable, now: string, maxMs: number): Promise<number> {
   const { rows } = await db.query<{ n: number }>(
     `with due as (select env_id, ${ENV_DUE} as d from environments where state <> 'deleted'),
+     tried as (
+       select e.env_id,
+         e.due_since is not null and coalesce((select bool_and(coalesce(j.last_finished_at > e.due_since, false)) and count(*) = $4::int from jobs j where j.name = any($5::text[])), false) as tried
+       from environments e join due on due.env_id = e.env_id
+       where due.d <= $1::timestamptz),
      changed as (
        update environments e set
-         wake_retries = case when due.d <= $1::timestamptz then e.wake_retries + 1 else 0 end,
-         wake_retry_at = case when due.d <= $1::timestamptz
-           then $1::timestamptz + make_interval(secs => least($3::float8, 60 * power(2, least(e.wake_retries, 20))))
-           end
-       from due
+         wake_retries = case when due.d > $1::timestamptz or due.d is null then 0 when tried.tried then e.wake_retries + 1 else e.wake_retries end,
+         wake_retry_at = case
+           when due.d > $1::timestamptz or due.d is null then null
+           when tried.tried then $1::timestamptz + make_interval(secs => least($3::float8, 60 * power(2, least(e.wake_retries, 20))))
+           else e.wake_retry_at end,
+         due_since = case
+           when due.d > $1::timestamptz or due.d is null then null
+           when tried.tried then $1::timestamptz + make_interval(secs => least($3::float8, 60 * power(2, least(e.wake_retries, 20))))
+           else coalesce(e.due_since, $1::timestamptz) end
+       from due left join tried on tried.env_id = due.env_id
        where e.env_id = due.env_id
-         and ((due.d <= $1::timestamptz and (e.wake_retry_at is null or e.wake_retry_at <= $1::timestamptz))
-           or ((due.d is null or due.d > $1::timestamptz) and e.wake_retries > 0))
+         and ((due.d <= $1::timestamptz and (e.wake_retry_at is null or e.wake_retry_at <= $1::timestamptz) and (e.due_since is null or tried.tried))
+           or ((due.d is null or due.d > $1::timestamptz) and (e.wake_retries > 0 or e.due_since is not null)))
        returning 1)
      select count(*)::int as n from changed`,
-    [now, [...ACTIVE_STATES], maxMs / 1000],
+    [now, [...ACTIVE_STATES], maxMs / 1000, ENV_JOBS.length, ENV_JOBS],
   );
   return Number(rows[0]?.n ?? 0);
 }
