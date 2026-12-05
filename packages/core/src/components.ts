@@ -1,3 +1,4 @@
+/// <reference path="./assets.d.ts" />
 import COMPONENTS_SH from "./components.sh" with { type: "text" };
 import type { ComponentName, IsletCustomizations } from "@islet/protocol";
 
