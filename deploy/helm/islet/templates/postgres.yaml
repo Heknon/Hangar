@@ -25,8 +25,6 @@ metadata:
     app.kubernetes.io/name: islet-postgres
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/managed-by: {{ .Release.Service }}
-  annotations:
-    islet.dev/purpose: evaluation-only
 spec:
   serviceName: {{ include "islet.fullname" . }}-postgres
   replicas: 1

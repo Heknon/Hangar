@@ -48,7 +48,7 @@ const DOMAINS = [
   "npmjs.org", "npmjs.com", "pypi.org", "nodejs.org", "golang.org", "go.dev", "terraform.io", "hashicorp.com", "opentelemetry.io",
   "hetzner.cloud", "hetzner.com", "your-objectstorage.com", "microsoft.com", "microsoftonline.com", "openshift.io", "nvidia.com", "nvcr.io",
   "rancher.io", "pytorch.org", "fly.io", "apache.org", "duke.edu", "openssh.com", "opencode.ai", "anthropic.com", "claude.ai", "cloudflare.com", "letsencrypt.org", "sigstore.dev",
-  "schemastore.org", "containers.dev", "mozilla.org", "ietf.org", "jsdelivr.net", "unpkg.com", "fonts.googleapis.com", "debian.org", "ubuntu.com",
+  "schemastore.org", "coreos.com", "external-secrets.io", "containers.dev", "mozilla.org", "ietf.org", "jsdelivr.net", "unpkg.com", "fonts.googleapis.com", "debian.org", "ubuntu.com",
 ];
 const publicHost = (host: string) => DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`));
 

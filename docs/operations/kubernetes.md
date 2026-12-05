@@ -66,6 +66,7 @@ helm install islet oci://ghcr.io/heknon/charts/islet --version 0.1.0 -n islet -f
 `deploy/helm/islet/examples/production.yaml` is a complete values file: an external Postgres, S3 snapshots, OpenID Connect sign-in, an ingress-nginx Ingress with TLS, metrics. The smallest one:
 
 ```yaml
+# values.yaml
 publicUrl: https://islet.acme.example
 gatewayUrl: wss://gw.acme.example
 keys: { existingSecret: islet-keys }
@@ -216,6 +217,7 @@ Given `encryption_key` and `gateway_secret`, the module creates the keys Secret,
 In CI, after the checks:
 
 ```yaml
+# .github/workflows/release.yml
 - run: bun run build:image --push ghcr.io/heknon/islet:${{ github.ref_name }}
   env:
     ISLET_REGISTRY_USERNAME: ${{ github.actor }}

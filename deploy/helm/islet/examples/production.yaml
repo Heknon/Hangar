@@ -35,7 +35,7 @@ snapshots:
   s3:
     endpoint: https://s3.eu-central-1.amazonaws.com
     region: eu-central-1
-    bucket: acme-islet-snapshots
+    bucket: example-islet-snapshots
     existingSecret: islet-s3
 
 metrics:
