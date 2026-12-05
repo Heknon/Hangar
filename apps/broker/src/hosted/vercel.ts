@@ -1,10 +1,12 @@
+import { timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createLogger, initTracing, registerSecret, type Logger, type Tracing } from "@islet/telemetry";
 import { createBroker, type Broker } from "../broker/broker.ts";
 import { createBrokerHandler } from "../broker/http.ts";
 import { hostedS3Credentials, OidcTokenSource, type HostedCredentialOptions } from "./credentials.ts";
-import { hostedProfile, type Env } from "./profile.ts";
+import { IdleGate, s3MarkerStore } from "./idle.ts";
+import { hostedProfile, type Env, type HostedProfile } from "./profile.ts";
 
 /**
  * The control plane as one Vercel function (Bun runtime): `api/islet.ts` exports what this returns. Each function
@@ -18,13 +20,17 @@ import { hostedProfile, type Env } from "./profile.ts";
  *   the response's stream ends only once the spans it made are exported (Tracing.flush);
  * - anything held in memory (credentials, caches, the bridge itself) is safe to lose: an instance may be
  *   stopped between requests, or in the middle of one at maxDuration, and the next starts afresh;
- * - a bridge that cannot start, or stops answering, is a 503 at once, never a request left to hang.
+ * - a bridge that cannot start, or stops answering, is a 503 at once, never a request left to hang;
+ * - a tick with nothing to do answers from the idle marker (idle.ts) without building the broker or touching
+ *   Postgres, so Neon can scale to zero while no agent is online.
  */
 export interface HostedHandlerOptions extends HostedCredentialOptions {
   /** A broker already built (tests); otherwise the hosted profile builds one from `env`. */
   broker?: (env: Env, credentials: OidcTokenSource) => Promise<Broker>;
   /** How long a request may take end to end through the bridge before it is a 503: under maxDuration. */
   requestTimeoutMs?: number;
+  /** The idle gate (tests); otherwise the hosted profile's marker when it has one. False: every tick runs. */
+  idleGate?: IdleGate | false;
   /** The longest an event stream stays open (HttpOptions.streamMaxMs). */
   streamMaxMs?: number;
   logger?: Logger;
@@ -45,6 +51,16 @@ export const MAX_DURATION_SECONDS = 60;
 
 const HOP_BY_HOP = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-connection", "te", "trailer", "host", "content-length"]);
 
+const TICK_PATH = /^\/internal\/tick\/([a-z][a-z-]{0,31})$/;
+/** Requests that make no work for a job: they never mark the idle marker due. */
+const NO_WORK = /^\/(?:healthz|readyz|\.well-known\/|v1\/internal\/revocations$)/;
+
+const bearerMatches = (header: string | null, secret: string): boolean => {
+  const given = Buffer.from(header ?? "", "utf8");
+  const wanted = Buffer.from(`Bearer ${secret}`, "utf8");
+  return given.length === wanted.length && timingSafeEqual(given, wanted);
+};
+
 const unavailable = (message: string, retryAfter = 5) =>
   new Response(JSON.stringify({ error: { code: "backend_unavailable", message, retryable: true } }), {
     status: 503,
@@ -64,23 +80,50 @@ export function createHostedHandler(env: Env = process.env, options: HostedHandl
   const requestTimeoutMs = options.requestTimeoutMs ?? (MAX_DURATION_SECONDS - 5) * 1000;
   let starting: Promise<Instance> | undefined;
   let current: Instance | undefined;
+  let profiled: { profile?: HostedProfile; gate?: IdleGate } | undefined;
+  /** The hosted profile, read once; a profile that cannot be read leaves the gate off (the broker then says why). */
+  const profileOnce = () => {
+    if (profiled) return profiled;
+    profiled = {};
+    if (options.broker && options.idleGate === undefined) return profiled;
+    try {
+      if (!options.broker) profiled.profile = hostedProfile(env);
+    } catch {
+      return profiled;
+    }
+    if (options.idleGate !== undefined) {
+      if (options.idleGate) profiled.gate = options.idleGate;
+      return profiled;
+    }
+    const profile = profiled.profile!;
+    if (profile.idle) {
+      profiled.gate = new IdleGate({
+        store: s3MarkerStore({ ...profile.idle, credentials: hostedS3Credentials(profile.s3, env, tokens, options) }),
+        logger,
+        offlineAfterMs: profile.config.agents.offlineAfterSeconds * 1000,
+      });
+    }
+    return profiled;
+  };
 
   const build = async (): Promise<Instance> => {
     const tracing = await initTracing({ service: "islet-broker", env: env as NodeJS.ProcessEnv });
     let broker: Broker;
     if (options.broker) broker = await options.broker(env, tokens);
     else {
-      const profile = hostedProfile(env);
+      const profile = profileOnce().profile ?? hostedProfile(env);
       for (const name of ["AUTH_SECRET", "AUTH_GOOGLE_SECRET", "CRON_SECRET", "ISLET_ENCRYPTION_SECRET", "ISLET_GATEWAY_SECRET", "S3_SECRET_ACCESS_KEY"]) {
         const value = env[name];
         if (value) registerSecret(value);
       }
+      const gate = profileOnce().gate;
       broker = await createBroker({
         config: profile.config,
         env: env as NodeJS.ProcessEnv,
         logger,
         policy: profile.policy,
         snapshotCredentials: hostedS3Credentials(profile.s3, env, tokens, options),
+        ...(gate ? { ticksIdle: async () => (await gate.decide()).skip } : {}),
       });
     }
     const handler = createBrokerHandler(broker, { logger, streamMaxMs: options.streamMaxMs ?? (MAX_DURATION_SECONDS - 10) * 1000 });
@@ -183,6 +226,20 @@ export function createHostedHandler(env: Env = process.env, options: HostedHandl
     },
     async fetch(request: Request): Promise<Response> {
       tokens.note(request.headers.get("x-vercel-oidc-token"));
+      const gate = profileOnce().gate;
+      const path = new URL(request.url).pathname;
+      const tick = gate ? TICK_PATH.exec(path) : null;
+      const cronSecret = env.CRON_SECRET?.trim();
+      let decision: Awaited<ReturnType<IdleGate["decide"]>> | undefined;
+      if (gate && tick && cronSecret && bearerMatches(request.headers.get("authorization"), cronSecret)) {
+        decision = await gate.decide();
+        if (decision.skip) {
+          return new Response(JSON.stringify({ job: tick[1], ran: false, reason: "idle", message: "idle, skipped: no agent is online and no job has work due", dueAt: decision.dueAt }), {
+            status: 200,
+            headers: { "content-type": "application/json", "cache-control": "no-store" },
+          });
+        }
+      }
       let target: Instance;
       try {
         target = await instance();
@@ -190,7 +247,20 @@ export function createHostedHandler(env: Env = process.env, options: HostedHandl
         logger.error("The control plane could not start in this function instance", { error });
         return unavailable(`the control plane could not start: ${error instanceof Error ? error.message : String(error)}`, 30);
       }
-      return forward(request, target);
+      if (!gate) return forward(request, target);
+      if (decision) {
+        // A tick that ran: once it has finished, the next due time, computed while no agent is online.
+        const response = await forward(request, target);
+        const body = await response.arrayBuffer();
+        if (response.ok && !decision.skip && decision.why !== "agent-online") await gate.recompute(target.broker.store.db);
+        return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+      }
+      const response = await forward(request, target);
+      // An agent's poll the broker accepted: the agent is online, so the ticks run.
+      if (path === "/v1/agent/poll" && response.ok) await gate.agentPolled();
+      // Its work is committed once the broker answers: the next tick runs (a stream's later events make none).
+      if (!tick && !NO_WORK.test(path)) await gate.workMayExist();
+      return response;
     },
     async close(): Promise<void> {
       const running = current ?? (await starting?.catch(() => undefined));

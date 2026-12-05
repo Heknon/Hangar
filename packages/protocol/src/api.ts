@@ -309,9 +309,11 @@ export const Readiness = z.object({
    * Background jobs (`background.mode`), reported and never failing readiness: `in-process` runs them on timers;
    * in external mode `ok` means a scheduler calls the tick endpoint as often as each job needs, `stale` that some
    * job's last pass is older than twice its interval (named in `stale`: a cron missing, or a plan that runs crons
-   * once a day), and `off` that ticks are off, the tick secret unset (a dev or preview deployment).
+   * once a day), `idle` that they have not run because nothing needs them (the hosted control plane skips ticks while
+   * no agent is online and no job has work due), and `off` that ticks are off, the tick secret unset (a dev or
+   * preview deployment).
    */
-  ticks: z.object({ state: z.enum(["in-process", "ok", "stale", "off"]), stale: z.array(z.string()).optional() }).optional(),
+  ticks: z.object({ state: z.enum(["in-process", "ok", "stale", "idle", "off"]), stale: z.array(z.string()).optional() }).optional(),
   details: z.record(z.string(), z.object({ ms: z.number(), error: z.string().optional() })).optional(),
 });
 export type Readiness = z.infer<typeof Readiness>;

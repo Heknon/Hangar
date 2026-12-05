@@ -288,6 +288,11 @@ export interface BrokerOptions {
   zoneProviders?: Record<string, ProviderClient>;
   repoReader?: RepoReader;
   policy?: Policy;
+  /**
+   * Whether the ticks are skipped now because nothing needs them (the hosted idle marker, hosted/idle.ts): readiness
+   * then reports jobs that have not run as `idle`, not `stale`.
+   */
+  ticksIdle?: () => Promise<boolean>;
   templates?: Map<string, SharedTemplate>;
   audit?: AuditLog;
   now?: () => number;
@@ -623,9 +628,11 @@ export class Broker {
   /** Whether the snapshot store's readiness probe is written; a write in flight; when one was last tried. */
   #probe: { written: boolean; writing?: Promise<void> | undefined; triedAt: number } = { written: false, triedAt: -Infinity };
   readonly #gaugeTimer: NodeJS.Timeout | undefined;
+  readonly #ticksIdle: (() => Promise<boolean>) | undefined;
 
   constructor(options: BrokerOptions, store: Store, signer: Signer) {
     const { config } = options;
+    this.#ticksIdle = options.ticksIdle;
     this.config = config;
     const offered = config.runtimes ?? (config.bundleManifest ? runtimesFromBundle(config.bundleManifest) : DEFAULT_RUNTIMES);
     // Every environment runs control, so the broker always offers it (always on): a list written without it gets it.
@@ -1037,8 +1044,10 @@ export class Broker {
     if (!this.cronSecret) return { state: "off" };
     const stale = await this.jobs.stale().catch(() => undefined);
     if (stale === undefined) return { state: "ok" };
-    if (stale.length) this.logger.warn("Background jobs have not run for longer than twice their interval; is the scheduler calling /internal/tick?", { failed_checks: stale });
-    return stale.length ? { state: "stale", stale } : { state: "ok" };
+    if (!stale.length) return { state: "ok" };
+    if (await this.#ticksIdle?.().catch(() => false)) return { state: "idle", stale };
+    this.logger.warn("Background jobs have not run for longer than twice their interval; is the scheduler calling /internal/tick?", { failed_checks: stale });
+    return { state: "stale", stale };
   }
 
   /** `auth.password` (beyond the contract's fields) tells clients that POST /v1/auth/login works. */

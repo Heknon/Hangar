@@ -69,6 +69,7 @@ export const HOSTED_VARIABLES: readonly { name: string; from: "kit" | "generated
   { name: "ISLET_INLINE_WAIT_SECONDS", from: "plain", about: "optional: how long a request waits on an agent before answering 202 (default 20)" },
   { name: "ISLET_DB_MAX_CONNECTIONS", from: "plain", about: "optional: connections per function instance (default 3)" },
   { name: "ISLET_POLICY", from: "plain", about: "optional: the policy, as YAML or one line of JSON (default: everything allowed, snapshots on)" },
+  { name: "ISLET_IDLE_TICKS", from: "plain", about: "optional: off runs every tick against Postgres, even with nothing to do (default on)" },
   { name: "OTEL_EXPORTER_OTLP_ENDPOINT", from: "plain", about: "optional: where traces and metrics are pushed (OTLP over HTTP)" },
   { name: "AUTH_GOOGLE_ISSUER", from: "local", about: "local only: another OpenID Connect issuer in place of Google's (a test identity provider)" },
   { name: "ISLET_ENVIRONMENT_BROKER_URL", from: "local", about: "local only: where environments reach the control plane when APP_URL is not reachable from them" },
@@ -83,6 +84,8 @@ export interface HostedProfile {
   returnOrigins: string[];
   /** ISLET_POLICY, or everything allowed with snapshots on (no policy file is deployed). */
   policy: Policy;
+  /** The idle marker (hosted/idle.ts), when ticks may skip Postgres: production, unless ISLET_IDLE_TICKS is off. */
+  idle?: { endpoint: string; region: string; bucket: string; key: string; forcePathStyle: boolean };
 }
 
 /** The hosted policy without ISLET_POLICY: the permissive one, with light snapshots on (they go to agents' stores). */
@@ -235,5 +238,8 @@ export function hostedProfile(env: Env): HostedProfile {
     // No query at an instance's start or between its requests: the agent-calls tick re-reads the gauges.
     telemetry: { gaugeRefresh: "tick" },
   };
-  return { config: parseOrThrow(BrokerConfig, raw, "the hosted profile"), s3, returnOrigins, policy: hostedPolicy(env) };
+  const idleTicks = env.ISLET_IDLE_TICKS?.trim().toLowerCase() || "on";
+  if (!["on", "off"].includes(idleTicks)) throw new Error("ISLET_IDLE_TICKS must be on or off");
+  const idle = idleTicks === "on" && env.CRON_SECRET?.trim() ? { endpoint, region, bucket, key: `${prefix}islet/idle.json`, forcePathStyle: pathStyle } : undefined;
+  return { config: parseOrThrow(BrokerConfig, raw, "the hosted profile"), s3, returnOrigins, policy: hostedPolicy(env), ...(idle ? { idle } : {}) };
 }

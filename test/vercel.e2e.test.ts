@@ -42,7 +42,7 @@ let dir = "";
 let idp: FakeIdp | undefined;
 const children: ChildProcess[] = [];
 let agent: ChildProcess | undefined;
-const sites: Record<"production" | "dev" | "preview", { url: string; port: number; log: string }> = {} as never;
+const sites: Record<"production" | "dev" | "preview" | "quiet", { url: string; port: number; log: string }> = {} as never;
 let token = "";
 let agentStore = "";
 let slowState = "";
@@ -157,7 +157,7 @@ describe.skipIf(!dockerOk)("the hosted control plane, simulated as Vercel runs i
     // Postgres, with a database per deployment as Neon gives a branch per deployment; PgBouncer in transaction mode.
     const direct = await startPostgresContainer(PG);
     const pgPort = new URL(direct).port;
-    for (const db of ["dev", "preview"]) expect(docker("exec", PG, "psql", "-U", "postgres", "-c", `create database ${db}`).status).toBe(0);
+    for (const db of ["dev", "preview", "quiet"]) expect(docker("exec", PG, "psql", "-U", "postgres", "-c", `create database ${db}`).status).toBe(0);
     const pgbPort = await unusedPort();
     expect(docker("run", "-d", "--name", PGB, "--network", "host", "-e", "DB_HOST=127.0.0.1", "-e", `DB_PORT=${pgPort}`, "-e", "DB_USER=postgres", "-e", "DB_PASSWORD=islet", "-e", "POOL_MODE=transaction", "-e", `LISTEN_PORT=${pgbPort}`, "-e", "AUTH_TYPE=scram-sha-256", "-e", "MAX_CLIENT_CONN=500", "-e", "DEFAULT_POOL_SIZE=10", "mirror.gcr.io/edoburu/pgbouncer:latest").status).toBe(0);
     const pooled = (db: string) => `postgres://postgres:islet@127.0.0.1:${pgbPort}/${db}`;
@@ -179,14 +179,14 @@ describe.skipIf(!dockerOk)("the hosted control plane, simulated as Vercel runs i
     await until("MinIO", async () => ((await fetch(`http://127.0.0.1:${minioPort}/minio/health/live`)).ok ? true : undefined), 90_000);
 
     // The kit runs db:migrate:deploy over the direct URL before each deploy.
-    for (const db of ["islet", "dev", "preview"]) {
+    for (const db of ["islet", "dev", "preview", "quiet"]) {
       const migrated = spawnSync(process.execPath, ["run", "db:migrate:deploy"], { cwd: ROOT, encoding: "utf8", env: { ...process.env, DATABASE_URL_UNPOOLED: unpooled(db), DATABASE_URL: "" } });
       expect(migrated.status, migrated.stderr).toBe(0);
       expect(migrated.stdout).toContain("applied migrations");
     }
 
     idp = await startFakeIdp({ clientId: "sim-google-client", clientSecret: "sim-google-secret-0123456789", person: PERSON });
-    for (const name of ["production", "dev", "preview"] as const) {
+    for (const name of ["production", "dev", "preview", "quiet"] as const) {
       const port = await unusedPort();
       sites[name] = { port, url: name === "preview" ? `http://127.0.0.1:${port}` : `http://localhost:${port}`, log: join(dir, `${name}.log`) };
     }
@@ -213,6 +213,8 @@ describe.skipIf(!dockerOk)("the hosted control plane, simulated as Vercel runs i
     startSite("dev", { ...common("dev", other, "dev/"), APP_ENV: "dev", APP_URL: sites.dev.url, AUTH_URL: sites.dev.url, AUTH_REDIRECT_PROXY_URL: `${sites.dev.url}/api/auth` }, { protect: true });
     // A preview has no APP_URL on Vercel (its branch URL is https); here it is plain http on 127.0.0.1.
     startSite("preview", { ...common("preview", other, "preview/pr-1/"), APP_ENV: "preview", APP_URL: sites.preview.url, AUTH_REDIRECT_PROXY_URL: `${sites.dev.url}/api/auth` }, { protect: true });
+    // A second production deployment no agent ever joins, on a database of its own: its crons find nothing to do.
+    startSite("quiet", { ...common("quiet", production, "quiet/"), APP_ENV: "production", APP_URL: sites.quiet.url, AUTH_URL: sites.quiet.url, CRON_SECRET }, { crons: true });
     for (const site of Object.values(sites)) await until(`${site.url}`, async () => ((await fetch(`${site.url}/__sim`)).ok ? true : undefined), 30_000);
 
     agentStore = join(dir, "agent-snapshots");
@@ -277,6 +279,34 @@ describe.skipIf(!dockerOk)("the hosted control plane, simulated as Vercel runs i
     expect(dev).toMatchObject({ ready: true, ticks: { state: "off" } });
     expect((await sim("/__sim")) as { cronFailures: string[] }).toMatchObject({ cronFailures: [] });
   }, 180_000);
+
+  it("lets Postgres idle while no agent is online and nothing is due: Cron's ticks answer from the marker in S3", async () => {
+    const quiet = sites.quiet;
+    const xact = () => Number(docker("exec", PG, "psql", "-U", "postgres", "-d", "postgres", "-tAc", "select xact_commit + xact_rollback from pg_stat_database where datname = 'quiet'").stdout.trim());
+    const tick = async () => (await (await fetch(`${quiet.url}/internal/tick/reap`, { headers: { authorization: `Bearer ${CRON_SECRET}` } })).json()) as { ran: boolean; reason?: string };
+    // The first ticks run and write the marker (MinIO takes the conditional writes); then they skip.
+    await until("the quiet deployment's ticks to skip Postgres", async () => ((await tick()).reason === "idle" ? true : undefined), 60_000);
+    const ready = (await (await fetch(`${quiet.url}/readyz`)).json()) as { ready: boolean; ticks: { state: string } };
+    expect(ready).toMatchObject({ ready: true, ticks: { state: "idle" } });
+    // Postgres counts an idle connection's transactions up to 10 s late: readiness's own are in before the baseline.
+    await Bun.sleep(12_000);
+    const before = { xact: xact(), crons: ((await sim("/__sim", "GET", quiet)) as { cronCalls: number }).cronCalls };
+    // Cron calls every job every 2 s here: 10 s of it, none reaching Postgres.
+    await Bun.sleep(10_000);
+    const after = { xact: xact(), crons: ((await sim("/__sim", "GET", quiet)) as { cronCalls: number }).cronCalls };
+    expect(after.crons - before.crons).toBeGreaterThan(20);
+    expect(after.xact - before.xact).toBe(0);
+
+    // Any request that may make work (here one refused for want of a token) makes the next tick use Postgres.
+    await sim("/__sim/crons?on=0", "POST", quiet);
+    expect((await fetch(`${quiet.url}/v1/environments`)).status).toBe(401);
+    const marked = xact();
+    expect((await tick()).reason).not.toBe("idle");
+    await until("the tick's transactions in pg_stat_database", () => (xact() > marked ? true : undefined), 20_000);
+    // That tick computed the due time again: idle once more.
+    expect((await tick()).reason).toBe("idle");
+    await sim("/__sim/crons?on=1", "POST", quiet);
+  }, 150_000);
 
   it("signs in with Google on production, and on a preview through the dev deployment's callback", async () => {
     // Dev and previews are behind Deployment Protection.
