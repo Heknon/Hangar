@@ -1481,8 +1481,8 @@ before the revocation, and refuses such tokens for the next 16 minutes. A gatewa
 last 16 minutes. Like a share link's re-check, this fails open: while the broker does not answer, open
 tunnels stay, and are cut on the first check that works. An agent's gateway asks once at start and then gets the same pages with the
 agent's polls (`revocations` in `POST /v1/agent/poll`, offered by the registration's `pollRevocations`): it
-learns of a revocation when the next poll answers, at most `pollWaitSeconds` (25 s) later, and asks itself again
-only when no poll came back for that long and 35 s more.
+learns of a revocation when the next poll answers, at most `pollWaitSeconds` (25 s) later (with adaptive polling,
+`pollIdleSeconds`, 30 s, and up to 10 s more while an instance trusts the newest revocation it read), and asks itself again only when no poll came back for that long and 35 s more.
 
 **Orgs** are optional. An org has a slug (from the same namespace as user ids, so `slug/name` addresses
 are unambiguous: an org cannot take a user's id, and a new identity, an invite or an LDAP user never gets an
@@ -1631,7 +1631,8 @@ or `expired`, lease and expiry times, attempts). A provider an agent registers i
 `DELETE /v1/agents/{id}`. The agent's, with its `isla_` credential (or, for the first, the `isle_` token in
 the body): `POST /v1/agent/enroll`, `POST /v1/agent/register` (its providers, capabilities and gateway URL;
 answers with a new `islw_` gateway token when the gateway is new or the agent asks), `POST /v1/agent/poll`
-(held up to `agents.pollWaitSeconds`; `working` renews the leases of calls still running),
+(held up to `agents.pollWaitSeconds`; `working` renews the leases of calls still running; with adaptive polling, held
+only while the agent is hot, see below),
 `POST /v1/agent/calls/{id}/result` and `POST /v1/agent/credential:rotate`.
 
 **A call.** `Agents.call` inserts the row (or, with a dedupe key, finds the queued or recently finished one:
@@ -2445,9 +2446,21 @@ what a function cannot do is handled as follows:
 - **Event streams** end at `HttpOptions.streamMaxMs` (50 s) with `retry: 1000`; EventSource, the console and
   the CLI reconnect.
 - **WebSockets and CLI providers** stay off the function: providers run on agents only
-  (`agents.custody: agent-only`), and so does the gateway. The agent's polls last at most
-  `agents.pollWaitSeconds` (25 s); a held poll looks at the queue every `pollIntervalMs` (1 s), so an online
-  agent keeps a scale-to-zero Postgres such as Neon awake.
+  (`agents.custody: agent-only`), and so does the gateway.
+- **Adaptive polling** (`agents.pollIdleSeconds`, 30 s in the hosted profile; `ISLET_AGENT_POLL=long` turns it
+  off). The registration says `pollIdleSeconds`; the agent then names itself in each poll (`agentId`) and waits
+  the answer's `nextPollSeconds` before the next. Each agent has a signal object in the bucket
+  (`<S3_PREFIX>islet/agents/<agentId>.json`, hosted/presence.ts: its credential's hash, `seenAt`, `wakeAt`,
+  `hotUntil`, `servedAt`) and one more holds the newest revocation's id. The function answers an idle poll from
+  them, before building the broker: no call in flight, no call queued since a poll last reached the database
+  (`Agents.call`, `send` and the store's queue write `wakeAt`), not hot, a poll reached the database within the
+  hour, and the gateway's revocation cursor at the newest. It writes `seenAt` every fourth poll (115 s), and the
+  hosted profile counts an agent offline after ten intervals (5 minutes). The console's online state and
+  `Agents#online` read it (`Agents#seen`), since last_seen_at moves only on polls that reach the database. Any other poll goes to the database and is held up to `pollWaitSeconds` only while the agent is hot
+  (`hotSeconds`, 120 s after a call was queued for it); its answer's `nextPollSeconds` is 0 while hot, else
+  `pollIdleSeconds`. Only such busy polls mark the idle marker's agent online, so the ticks stay idle too. A
+  revocation's signal that could not be written reaches gateways at the next poll that goes to the database, at
+  the latest within the hour.
 - **Disk.** Nothing is written outside `/tmp`: the encryption key comes from ISLET_ENCRYPTION_SECRET (HKDF),
   snapshots go to S3 under S3_PREFIX with the function's web identity (`snapshotCredentials`), and the audit
   log goes to Postgres (`audit.sinks: postgres`).

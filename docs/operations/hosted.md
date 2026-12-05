@@ -92,6 +92,7 @@ The kit sets every variable; you set none by hand. `.env.example` lists them all
 | `ISLET_POLICY` | you, optional | any | The [policy](configuration.md#templates-policy-and-images), as YAML or one line of JSON. Unset: everything allowed, light snapshots on |
 | `ISLET_PREVIEW_ORIGINS` | you, optional | dev, previews | More preview origins dev returns sign-ins to. See [Sign-in on previews](#sign-in-on-previews) |
 | `ISLET_IDLE_TICKS` | you, optional | production | `off` makes every tick use Postgres. See [Costs](#costs) |
+| `ISLET_AGENT_POLL` | you, optional | all | `long` holds every agent poll open against Postgres. Default `adaptive`: idle agents poll every 30 s, answered from S3. See [Costs](#costs) |
 | `ISLET_INLINE_WAIT_SECONDS`, `ISLET_DB_MAX_CONNECTIONS`, `ISLET_INSTANCE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT` | you, optional | any | See `.env.example` |
 
 Keep `ISLET_ENCRYPTION_SECRET` for the life of the database: data encrypted with it cannot be read with another one.
@@ -162,65 +163,83 @@ The agent and the CLI send these headers to the control plane's origin only, and
 
 ## Costs
 
-The prices below are the published ones on 5 December 2026: [Vercel Fluid compute](https://vercel.com/docs/functions/usage-and-pricing) (Pro, on demand) and [Neon's Launch plan](https://neon.com/pricing). Check them against your plans' current rates. Each figure says whether it was measured, and where, or estimated, and from what. Your plans' own fees and storage are not included.
+The prices below are the published ones on 5 December 2026: [Vercel Fluid compute](https://vercel.com/docs/functions/usage-and-pricing) (Pro, on demand), [Neon's Launch plan](https://neon.com/pricing) and [Amazon S3](https://aws.amazon.com/s3/pricing/) (Standard, us-east-1). Check them against your plans' and your bucket's region's current rates. Each figure says whether it was measured, and where, or estimated, and from what. Your plans' own fees and storage are not included.
 
 ### What a month costs
 
+An agent is **idle** while nobody uses it: it polls every 30 seconds and each poll is answered from S3, without Postgres. It is **hot** for 2 minutes after a call is queued for it (you create, run, snapshot or pause something on it): its polls then reach Postgres and are held there, so the next call starts at once.
+
 | Per 30 days | fra1 (Frankfurt) | iad1 (Washington, D.C.) |
 |---|---|---|
-| Vercel, while any agent is online: one 2 GB instance up all month (1,440 GB-hours at $0.0152 or $0.0106) | $21.89 | $15.26 |
-| Vercel Cron: 272,880 ticks ($0.60 per million invocations; 1.66 ms of CPU each, measured) | $0.19 | $0.18 |
-| Each online agent: 129,600 requests (3 a minute, measured) and their CPU (estimated at 2 ms each) | $0.09 | $0.09 |
-| 10 agents | $0.91 | $0.87 |
-| 100 agents | $9.10 | $8.70 |
-| Neon, while any agent is online: 0.25 CU × 720 hours = 180 CU-hours at $0.106 | $19.08 | $19.08 |
-| **One agent online all month** | **$41.25** | **$34.61** |
-| **No agent online all month** (estimated below) | $1.78 | $1.77 |
+| Vercel Cron: 272,880 ticks ($0.60 per million invocations; 1.66 ms of CPU each, measured; 2 GB for 50 ms each, estimated) | $0.30 | $0.26 |
+| S3: the ticks' 272,880 reads of the idle marker ($0.0004 per 1,000 GET requests) | $0.11 | $0.11 |
+| Neon: awake about 5 minutes an hour for the ticks, 15 CU-hours at $0.106 (estimated) | $1.59 | $1.59 |
+| **Floor, with or without agents** | **$2.00** | **$1.96** |
+| Each idle agent (worked out below) | $0.28 | $0.26 |
+| **1 idle agent all month** | **$2.28** | **$2.22** |
+| **10 idle agents all month** | **$4.78** | **$4.61** |
+| **100 idle agents all month** | **$29.78** | **$28.45** |
+| Each hour that any agents are hot (worked out below) | $0.06 | $0.05 |
+
+Before adaptive polling, one agent online all month cost $41.25 (fra1) or $34.61 (iad1): its held polls kept one 2 GB instance and Neon awake all month.
+
+**One idle agent, measured** in the simulation (`test/vercel.e2e.test.ts`, 2 minutes with Cron paused; Postgres logs every statement and MinIO counts every request):
+
+| | Per minute | Per hour |
+|---|---|---|
+| Function requests: polls, all answered from S3 | 2 | 120 |
+| Postgres statements | 0 | 0, and about 7 once an hour (below) |
+| S3 GET requests: the agent's signal and the newest revocation, one of each per poll | 4 | 240 |
+| S3 PUT requests: the agent's last poll, written every fourth poll | 0.5 | 30, and 1 once an hour |
+| Function time per poll | 5 ms (MinIO on the same host) | |
+
+`apps/broker/src/hosted/presence.test.ts` measures the same in process: 4 idle polls in 4 seconds and no query.
+
+**Picking up your call, measured** in the same run: an idle agent took a create 26.2 seconds after it was requested (at most one interval, 30 s). Hot, it took a snapshot's call 0.33 seconds after the call was queued, 1.39 seconds after the request began (the rest is the request's own work before it queues the call).
 
 How the rows are worked out:
 
-- **Memory is the floor.** Vercel bills provisioned memory for as long as an instance has a request in flight. An agent always has a poll open (each is held up to 25 s and the next follows at once), so while any agent is online one instance is up all month. The function runs at Vercel's Standard size, 2 GB with 1 vCPU: the default, and the smallest Fluid compute offers (it is set in the project's settings, not in `vercel.json`). The simulation runs each instance in 2 GB with no swap, and measures its peak resident memory: 94 MB in the full run (`test/vercel.e2e.test.ts`, which fails above 1 GB).
-- **Agents share that instance.** Fluid compute serves many requests at once on one instance, and a held poll waits on I/O, which costs no CPU time. So 10 or 100 agents add their requests and CPU, not memory (estimated: if Vercel runs a second instance for them, add the floor once more while it runs).
-- **CPU is small.** Measured for one instance: 1.66 ms of CPU per tick, 0.96 ms per `/healthz`. A poll was not measured on its own; it is counted at 2 ms. At $0.184 (fra1) or $0.128 (iad1) per CPU-hour, 100 agents' polls come to about 7.2 CPU-hours, $1.32 or $0.92 a month.
-- **Hobby.** Hobby includes 360 GB-hours of memory a month: one agent online all month needs 1,440. Use Pro for an agent that stays online.
-- **No agent online.** Ticks answer from the S3 marker in milliseconds, so the Vercel cost is Cron's row. Neon wakes for about 5 minutes at least once an hour: 60 hours a month at 0.25 CU, 15 CU-hours, $1.59 (estimated). Each job that falls due in between adds about 5 minutes more.
+- **Each idle agent, $0.28 (fra1) or $0.26 (iad1).** 86,400 polls per 30 days: $0.05 of invocations. Memory: Vercel bills an instance's 2 GB while it has a request in flight; a poll is counted at 50 ms (estimated: two S3 reads from Vercel to the bucket; the simulation's 5 ms reads MinIO on the same host), 2.4 GB-hours, $0.04 or $0.03. CPU is counted at 2 ms a poll (estimated from the tick's measured 1.66 ms), under $0.01. S3: 172,800 GET requests, $0.07, and 22,320 PUT requests, $0.11 ($0.005 per 1,000). Postgres: nothing (the next bullet). Concurrent requests share an instance's memory, and an instance reads the newest revocation at most every 10 seconds for all its agents, so with many agents these are upper bounds: 100 agents' revocation reads come to at most 259,200 a month per instance, not 8,640,000.
+- **Once an hour each agent's poll reaches Postgres**, so its last poll and its queue are looked at there: about 7 statements. It waits for a tick that ran against Postgres after its last such poll, so it comes while Neon is awake for that tick and never wakes it on its own (at most a day apart, whatever the ticks do).
+- **Hot.** While any agent is hot, one instance holds its polls (up to 25 s each, the next follows at once) and Postgres is awake: 2 GB for the hour, $0.03 (fra1) or $0.02 (iad1), and 0.25 CU for the hour and the 5 minutes after it, $0.03. Agents hot at the same time share the instance and Neon's compute (estimated), adding only their requests and CPU, about $0.01 an hour for 100 agents. A team that works with its agents 2 hours each workday (44 hours a month) adds about $2.60 (fra1) or $2.20 (iad1).
+- **Memory size.** The function runs at Vercel's Standard size, 2 GB with 1 vCPU: the default, and the smallest Fluid compute offers (it is set in the project's settings, not in `vercel.json`). The simulation runs each instance in 2 GB with no swap and measures its peak resident memory: 92 MB in the full run (`test/vercel.e2e.test.ts`, which fails above 1 GB).
+- **Hobby.** Hobby includes 360 GB-hours of memory, 4 CPU-hours and 1,000,000 invocations a month. Idle agents fit: 10 of them make 864,000 polls a month and Cron 272,880 ticks, over the invocations for 10, so count about 8 idle agents on Hobby (estimated). Hot hours use 2 GB-hours each, so about 160 of them a month fit beside Cron's and 8 idle agents' memory (estimated).
 
-### Neon sleeps while no agent is online
+### Neon sleeps while agents are idle
 
-Every online agent keeps the database awake, on purpose: it polls the control plane for work, and each poll looks at the queue once a second. While no agent is online, the control plane leaves the database alone so Neon can suspend it:
+An idle agent's polls never reach Postgres, and while no agent is hot the control plane leaves the database alone so Neon can suspend it:
 
-- A Cron tick first reads a small marker in the bucket, `<S3_PREFIX>islet/idle.json`. When no agent has polled for its offline time plus six minutes and no job has work due, the tick answers `idle, skipped` without touching Postgres.
+- An idle poll is answered from the agent's object in the bucket, `<S3_PREFIX>islet/agents/<agentId>.json`, and the newest revocation's, `.../agents/_revocations.json`. Anything in doubt sends the poll to Postgres instead: a credential that does not match, a call in flight or queued, the agent hot, an hour since its last poll that reached Postgres, or its gateway behind on revocations.
+- A Cron tick first reads a small marker in the bucket, `<S3_PREFIX>islet/idle.json`. When no agent's poll reached Postgres for its offline time plus six minutes and no job has work due, the tick answers `idle, skipped` without touching Postgres.
 - The tick that last ran computed, from the database, when a job next has work: a queued agent call that expires, a webhook to retry, an environment's idle or TTL deadline, a token to refresh. At that time the ticks run again.
 - Any API request that could make work marks the marker due, after its work is saved; the next tick then runs. Sign-ins, the console and `/readyz` use the database as they always do.
 - If that mark cannot be written (S3 refuses it), the function instance keeps it: its own ticks run, and it writes the mark again before anything else. Other instances' ticks run within the hour (the next bullet).
 - However long nothing is due, the ticks run at least every hour, so retention, budgets and cost estimates still catch up.
 - An environment the jobs cannot move on, such as one whose agent is offline, backs off: the ticks for it run 1, 2, 4 and up to 60 minutes apart, not every minute. Any request about it runs the next tick at once.
-- If the marker is missing or unreadable, every tick runs. Writes to it are conditional, so two writers racing cost at most one extra tick, never a skipped job.
+- If the marker is missing or unreadable, every tick runs. Writes to the marker and to the agents' objects are conditional, so two writers racing cost at most one extra tick or one poll that reaches Postgres, never a skipped job or a missed call.
 
-Set `ISLET_IDLE_TICKS=off` to make every tick use Postgres.
+Set `ISLET_IDLE_TICKS=off` to make every tick use Postgres, and `ISLET_AGENT_POLL=long` to make agents hold their polls in Postgres as a self-hosted control plane does (one instance and Neon then stay awake while any agent is online, the $41.25 or $34.61 a month above).
+
+What adaptive polling changes for you:
+
+- **An idle agent takes a call within 30 seconds**, then calls start at once for 2 minutes. Only queued calls make an agent hot: opening the console or listing environments does not. If S3 refuses the write that wakes it, the call waits for the agent's hourly poll that reaches Postgres; the control plane logs `An agent signal could not be written`.
+- **Offline means no poll for 5 minutes** (ten intervals; `agents.offlineAfterSeconds`), not 90 seconds. The console reads an agent's last poll from its object; the database's `last_seen_at`, and `islet_agents_online` in `/metrics`, move only with polls that reach Postgres.
+- **A revoked token or session reaches a gateway within 40 seconds** (one interval and the 10 seconds an instance trusts the newest revocation it read), not 25.
 
 In Neon's console, set the production branch's compute to autoscale between its minimum and at most 0.25 CU, and keep scale to zero on. Then:
 
 | | Neon compute |
 |---|---|
-| No agent online, nothing due | Suspended: no compute hours, except about 5 minutes each time a job falls due and at least once an hour |
-| One or more agents online | Awake all the time: 0.25 CU × 720 hours is 180 CU-hours, $19.08 at $0.106, whatever the number of agents |
+| No agent online, or every agent idle, nothing due | Suspended: no compute hours, except about 5 minutes each time a job falls due and at least once an hour |
+| Any agent hot | Awake while it is hot and 5 minutes after |
 
 ### Vercel requests
 
 **Cron.** The schedules in `vercel.json` make 272,880 tick requests per 30 days, whatever the number of agents: six jobs every minute (259,200), `budgets` (8,640), `retention` (4,320) and `cost-refresh` (720). Ticks answered from the marker take one S3 read and milliseconds of function time.
 
-**Agents.** An online agent sends one kind of request while it is idle: a poll, held for up to `pollWaitSeconds` (25 s) while there is nothing to do. The poll also carries its gateway's revoked-access updates, so the gateway skips its own check every 10 seconds while polls keep it up to date. One idle agent, measured in the simulation (`test/vercel.e2e.test.ts`) over 2 minutes with Cron paused:
+**Agents.** An idle agent sends one poll every 30 seconds, 86,400 per 30 days; the poll also carries its gateway's revoked-access updates, so the gateway makes no requests of its own while polls answer. A hot agent's polls are held up to 25 s each. Measured above: 2 requests a minute for an idle agent. Before adaptive polling the same measurement was 3 a minute (2 polls held 25 s and a revocation check), and 8 before polls carried revocations.
 
-| | Per agent | 10 agents | 100 agents |
-|---|---|---|---|
-| Function requests (measured: 3 a minute, 2 polls and 1 revocation check) | 129,600 per 30 days | 1,296,000 | 12,960,000 |
-| Function wall time held by polls (estimated: one poll always open) | 720 hours per 30 days | 7,200 hours | 72,000 hours |
-| Postgres transactions (measured: 88 a minute in the latest run, 95 to 120 in four earlier runs; counted here at 110) | 4,752,000 per 30 days | 47,520,000 | 475,200,000 |
-
-Before polls carried revocations, the same measurement was 8 requests a minute (2 polls and 6 revocation checks). A revoked token or session now reaches a gateway within one poll, at most 25 s, instead of 10 s.
-
-**S3.** Each tick reads the marker once while no agent is online: at most 272,880 GET requests per 30 days. While an agent is online, an API request writes nothing: each function instance reads the marker at most every 30 seconds to see that, and the instance serving an agent's polls writes once every 5 minutes. While no agent is online, each API request reads and writes the marker once. Measured in `apps/broker/src/hosted/idle.test.ts` for 100 requests: with an agent online, at most 5 reads and no writes; with none, 101 reads and 100 writes.
+**S3.** Each tick reads the idle marker once while it has nothing to do: at most 272,880 GET requests per 30 days. Each idle poll reads its agent's object and, at most every 10 seconds per instance, the newest revocation, and writes the agent's object every fourth poll. API requests: with an agent's poll reaching Postgres in the last minutes, an API request writes nothing (each instance reads the marker at most every 30 seconds to see that); otherwise each API request reads and writes the marker once. Measured in `apps/broker/src/hosted/idle.test.ts` for 100 requests: with an agent online, at most 5 reads and no writes; with none, 101 reads and 100 writes.
 
 **Requests that wait.** A create, pause, resume, delete or move holds a request for at most `ISLET_INLINE_WAIT_SECONDS` (20 s), then a retry every 5 s until it is done.
 
