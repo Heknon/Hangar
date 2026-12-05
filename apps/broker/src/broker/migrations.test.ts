@@ -233,3 +233,39 @@ describe("network ports", () => {
     await pg.close();
   });
 });
+
+/**
+ * Replicas roll one at a time (the Helm chart's Deployment, docs/operations/kubernetes.md): the first new broker
+ * migrates at startup while the old ones keep serving on the new schema. That holds only while a migration adds
+ * and never takes away what older code reads or writes. There is no migration Job to fall back on, so this test is
+ * the guard: from version 50 on, a statement that drops, renames, retypes or tightens is refused. A change that
+ * needs one ships in two releases: the first stops using the thing, the next removes it.
+ */
+describe("migrations stay additive for rolling updates", () => {
+  /** The versions released before the chart existed, when brokers were stopped for an upgrade. */
+  const BEFORE_ROLLING = 49;
+  const TAKES_AWAY: [RegExp, string][] = [
+    [/\bdrop\b/i, "drops something older replicas may still use"],
+    [/\brename\b/i, "renames something older replicas still use by its old name"],
+    [/\balter\s+column\b/i, "changes a column older replicas write"],
+    [/\btruncate\b|\bdelete\s+from\b/i, "removes rows"],
+    [/\badd\s+column\s+(?:if\s+not\s+exists\s+)?\w+[^,]*\bnot\s+null\b(?![^,]*\bdefault\b)/i, "adds a NOT NULL column without a default, which older replicas' inserts would fail"],
+  ];
+  const problems = (statement: string) => TAKES_AWAY.filter(([pattern]) => pattern.test(statement)).map(([, why]) => why);
+
+  it("refuses a statement that takes something away from older replicas", () => {
+    expect(problems("alter table environments drop column ttl")).not.toEqual([]);
+    expect(problems("alter table environments rename column a to b")).not.toEqual([]);
+    expect(problems("alter table environments alter column name set not null")).not.toEqual([]);
+    expect(problems("alter table environments add column due text not null")).not.toEqual([]);
+    expect(problems("alter table environments add column due text not null default ''")).toEqual([]);
+    expect(problems("alter table environments add column due_since timestamptz")).toEqual([]);
+    expect(problems("create index environments_due on environments (due_since)")).toEqual([]);
+  });
+
+  it("holds for every migration after the chart's first release", () => {
+    expect(MIGRATIONS.length).toBeGreaterThanOrEqual(BEFORE_ROLLING);
+    const found = MIGRATIONS.flatMap((statements, index) => (index + 1 > BEFORE_ROLLING ? statements.flatMap((statement) => problems(statement).map((why) => `migration ${index + 1}: ${why}: ${statement.slice(0, 80)}`)) : []));
+    expect(found).toEqual([]);
+  });
+});

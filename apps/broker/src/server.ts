@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import { isIP, type AddressInfo } from "node:net";
 import type { BrokerConfig, GatewayFileConfig } from "./config.ts";
 import { createBroker, metricsToken, type Broker, type BrokerOptions } from "./broker/broker.ts";
-import { createBrokerServer, listen } from "./broker/http.ts";
+import { createBrokerServer, drainServer, listen } from "./broker/http.ts";
 import { SESSION_COOKIES } from "./broker/accounts.ts";
 import { defaultUiDir, staticHandler } from "./broker/static.ts";
 import { createGateway, type Gateway } from "./gateway/gateway.ts";
@@ -130,7 +130,10 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
   const uiDir = config.ui.dir ?? defaultUiDir();
   // Cloud mode shows the public landing page at / to a browser that is not signed in; self-hosted, / is the console.
   const landing = config.mode === "cloud" ? { sessionCookies: SESSION_COOKIES } : undefined;
-  const httpOptions = { eventPollMs, ui: uiDir ? staticHandler(uiDir, landing ? { landing } : {}) : undefined };
+  // Aborted at the start of close(): readiness fails, held polls and event streams end so their clients come back
+  // at once (to another replica), and the servers drain (drainServer).
+  const drain = new AbortController();
+  const httpOptions = { eventPollMs, drain: drain.signal, ui: uiDir ? staticHandler(uiDir, landing ? { landing } : {}) : undefined };
   const server = createBrokerServer(broker, httpOptions);
   try {
     await listen(server, config.listen.port, config.listen.host);
@@ -141,12 +144,14 @@ export async function startBroker(config: BrokerConfig, options: StartBrokerOpti
   const extra: Server[] = [];
   let metricsServer: Server | undefined;
   let stopTimers = () => {};
+  const graceMs = config.shutdownGraceSeconds * 1000;
   const close = async () => {
+    drain.abort();
     stopTimers();
-    for (const each of [server, ...extra, ...(metricsServer ? [metricsServer] : [])]) {
-      if (!each.listening) continue;
-      each.closeAllConnections();
-      await new Promise<void>((resolve) => each.close(() => resolve()));
+    await Promise.all([server, ...extra].map((each) => drainServer(each, graceMs)));
+    if (metricsServer?.listening) {
+      metricsServer.closeAllConnections();
+      await new Promise<void>((resolve) => metricsServer!.close(() => resolve()));
     }
     await broker.close();
   };

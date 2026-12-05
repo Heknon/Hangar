@@ -482,6 +482,11 @@ export const BrokerConfig = z.strictObject({
    * right; 0 (default) uses the connection's own address and ignores the header, which a client can forge.
    */
   trustedProxyHops: z.number().int().min(0).max(5).default(0),
+  /**
+   * On SIGTERM the broker stops accepting connections, fails /readyz, answers held agent polls and ends event
+   * streams at once, then waits up to this long for requests in flight before cutting what is left.
+   */
+  shutdownGraceSeconds: z.number().min(0).max(600).default(20),
   /** Browser origins allowed to call the API (harnesses like T3 Code's web app). Bearer auth only, so "*" is safe. */
   corsOrigins: z.array(z.string()).default(["*"]),
   /**
@@ -809,9 +814,13 @@ export function readYaml(path: string): unknown {
   return parseYaml(readFileSync(path, "utf8"));
 }
 
-/** Load broker.yaml; relative paths resolve against the file's directory, and ISLET_DATABASE_URL / ISLET_ENCRYPTION_KEY override the file. */
+/** Load broker.yaml; relative paths resolve against the file's directory, and ISLET_DATABASE_URL / ISLET_ENCRYPTION_KEY / ISLET_GATEWAY_SECRET override the file. */
 export function loadBrokerConfig(path: string, env: NodeJS.ProcessEnv = process.env): BrokerConfig {
-  const config = parseOrThrow(BrokerConfig, readYaml(path), path);
+  // ISLET_GATEWAY_SECRET stands in for gatewaySecret before validation, so a file without one (the Helm chart's,
+  // whose secrets come from a Kubernetes Secret) still loads.
+  const raw = readYaml(path);
+  const file = env.ISLET_GATEWAY_SECRET && raw && typeof raw === "object" ? { ...(raw as Record<string, unknown>), gatewaySecret: env.ISLET_GATEWAY_SECRET } : raw;
+  const config = parseOrThrow(BrokerConfig, file, path);
   const base = dirname(resolve(path));
   const rel = (p: string | undefined) => (p === undefined ? undefined : resolve(base, p));
   const encryptionKey = env.ISLET_ENCRYPTION_KEY ? parseOrThrow(Base64Key, env.ISLET_ENCRYPTION_KEY, "ISLET_ENCRYPTION_KEY") : config.encryptionKey;

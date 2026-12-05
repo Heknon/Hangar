@@ -319,6 +319,8 @@ export const Readiness = z.object({
    */
   ticks: z.object({ state: z.enum(["in-process", "ok", "stale", "idle", "off"]), stale: z.array(z.string()).optional() }).optional(),
   details: z.record(z.string(), z.object({ ms: z.number(), error: z.string().optional() })).optional(),
+  /** True while this replica shuts down: it answers 503 at once and runs no checks. */
+  draining: z.boolean().optional(),
 });
 export type Readiness = z.infer<typeof Readiness>;
 
