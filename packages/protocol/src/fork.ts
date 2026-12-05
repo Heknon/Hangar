@@ -138,6 +138,8 @@ export const ForkRequest = z.object({
    */
   provider: z.string().min(1).optional(),
   overrides: SpecOverrides.optional(),
+  /** Makes the fork idempotent: the same requestId from the same source gets the same fork back. */
+  requestId: z.string().min(1).optional(),
 });
 export type ForkRequest = z.input<typeof ForkRequest>;
 

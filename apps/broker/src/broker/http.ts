@@ -1158,8 +1158,12 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         if (method === "POST" && action === "fork") {
           const body = await readJson(req);
           const dryRun = (body as { dryRun?: unknown } | undefined)?.dryRun === true;
-          const forked = await broker.fork(user, envId, body);
-          return sendJson(res, dryRun ? 200 : 202, forked.environment ? { ...forked, environment: (await broker.withCost([forked.environment]))[0] } : forked);
+          const fork = async (op: { body?: unknown }) => {
+            const forked = await broker.fork(user, envId, op.body ?? body);
+            return forked.environment ? { ...forked, environment: (await broker.withCost([forked.environment]))[0] } : forked;
+          };
+          if (dryRun) return sendJson(res, 200, await fork({}));
+          return answerBounded(res, 202, await broker.bounded(user, { operation: "fork", ref: envId, body: (body ?? {}) as Record<string, unknown> }, (op) => fork(op as { body?: unknown })));
         }
         if (method === "POST" && action === "restore") return sendJson(res, 202, await broker.restoreSnapshot(user, envId, await readJson(req)));
         if (method === "POST" && (action === "resume" || action === "pause")) {
@@ -1169,7 +1173,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         }
         if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId, await readJson(req)));
         if (method === "POST" && action === "run") return streamRun(broker, user, envId, await readJson(req), req, res);
-        if (method === "POST" && action === "recreate") return sendJson(res, 202, await broker.recreate(user, envId));
+        if (method === "POST" && action === "recreate") {
+          const body = ((await readJson(req)) ?? {}) as Record<string, unknown>;
+          return answerBounded(res, 202, await broker.bounded(user, { operation: "recreate", ref: envId, body }, (op) => broker.recreate(user, envId, (op as { body?: unknown }).body)));
+        }
         if (method === "POST" && action === "move") {
           const body = await readJson(req);
           return answerBounded(res, 200, await broker.bounded(user, { operation: "move", ref: envId, body }, () => broker.move(user, envId, body)));

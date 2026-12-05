@@ -8,6 +8,7 @@ import { api, tempDir, testBroker, TOKENS } from "../testkit.ts";
 import { enroll, startAgent } from "../agent/agent.ts";
 import { AgentPolicy } from "../agent/config.ts";
 import { AgentState } from "../agent/state.ts";
+import { createHostedHandler } from "../hosted/vercel.ts";
 import { inlineRemaining, Pending, stopWaitingIfDue, withInlineWait } from "./pending.ts";
 
 /**
@@ -23,8 +24,8 @@ afterEach(async () => {
 
 const AGENTS = { pollWaitSeconds: 1, pollIntervalMs: 50, offlineAfterSeconds: 3600, leaseSeconds: 30, backgroundWaitSeconds: 1, inlineWaitSeconds: 1 };
 
-function slowed() {
-  const memory = inProcessClient(memoryProvider({ readyAfterMs: 0 }));
+function slowed(options: Parameters<typeof memoryProvider>[0] = {}) {
+  const memory = inProcessClient(memoryProvider({ readyAfterMs: 0, ...options }));
   const ran: string[] = [];
   const slow = new Map<string, number>();
   const client: ProviderClient = {
@@ -39,11 +40,11 @@ function slowed() {
   return { client, memory, ran, slow };
 }
 
-async function setup() {
+async function setup(memory: Parameters<typeof memoryProvider>[0] = {}) {
   const t = await testBroker({ config: { agents: AGENTS } });
   closers.push(t.close);
   const alice = t.as(TOKENS.alice);
-  const provider = slowed();
+  const provider = slowed(memory);
   const dir = tempDir();
   const state = new AgentState(join(dir, "state"));
   const created = await alice<AgentEnrollment>("POST", "/v1/agents/enrollments", {});
@@ -169,6 +170,58 @@ describe("pending lifecycle operations", () => {
     await reach(alice, "s", "paused");
     await adoptAll(t);
     expect(provider.ran.filter((v) => v === "pause")).toHaveLength(1);
+  });
+
+  it("R-recreate: a slow recreate through the function answers 202 pending in time, not 503, and the job adopts it", async () => {
+    const { t, alice, provider } = await setup();
+    expect((await alice("POST", "/v1/environments", { name: "r", provider: "mem" })).status).toBe(202);
+    const before = (await reach(alice, "r", "ready"))!;
+    expect((await alice("DELETE", "/v1/environments/r")).status).toBe(200);
+    provider.slow.set("create", 4000);
+    // The bridge's limit is 3 s here; before, the recreate rode it and answered 503 while the work went on.
+    const handler = createHostedHandler({}, { broker: async () => t.broker, idleGate: false, requestTimeoutMs: 3000 });
+    closers.push(() => handler.close());
+    const started = Date.now();
+    const res = await handler.fetch(new Request(`http://localhost/v1/environments/${before.envId}:recreate`, { method: "POST", headers: { authorization: `Bearer ${TOKENS.alice}` } }));
+    expect(Date.now() - started).toBeLessThan(2900);
+    expect(res.status).toBe(202);
+    const answer = (await res.json()) as PendingAnswer;
+    expect(answer.pending).toMatchObject({ operation: "recreate" });
+    expect(answer.pending.requestId).toBeTruthy();
+    // Nobody comes back (the instance froze after answering): the job finishes it from the agent's answer.
+    await Bun.sleep(4200);
+    await adoptAll(t);
+    const again = (await reach(alice, "r", "ready"))!;
+    expect(again.envId).not.toBe(before.envId);
+    expect(provider.ran.filter((v) => v === "create")).toHaveLength(2);
+    expect(provider.ran.filter((v) => v === "delete")).toHaveLength(1);
+    // The same requestId again gets the same environment, and runs nothing.
+    const retried = await alice<Environment>("POST", `/v1/environments/${before.envId}:recreate`, { requestId: answer.pending.requestId });
+    expect(retried.status).toBe(202);
+    expect(retried.body.envId).toBe(again.envId);
+    expect(provider.ran.filter((v) => v === "create")).toHaveLength(2);
+  });
+
+  it("answers a slow fork 202 pending with its requestId, and the same request again takes the fork", async () => {
+    const { alice, provider } = await setup({ disk: { methods: ["volume-clone"] } });
+    expect((await alice("POST", "/v1/environments", { name: "src", provider: "mem" })).status).toBe(202);
+    await reach(alice, "src", "ready");
+    provider.slow.set("create", 3000);
+    const creates = provider.ran.filter((v) => v === "create").length;
+    const first = await alice<PendingAnswer>("POST", "/v1/environments/src:fork", { name: "copy" });
+    expect(first.status).toBe(202);
+    expect(first.body.pending).toMatchObject({ operation: "fork" });
+    const requestId = first.body.pending.requestId!;
+    await Bun.sleep(3000);
+    const again = await alice<{ envId: string; name: string; method: string }>("POST", "/v1/environments/src:fork", { name: "copy", requestId });
+    expect(again.status).toBe(202);
+    expect(again.body.name).toBe("copy");
+    await reach(alice, "copy", "ready");
+    // A retry after it is made gets it back rather than "you already have an environment named copy".
+    const third = await alice<{ envId: string }>("POST", "/v1/environments/src:fork", { name: "copy", requestId });
+    expect(third.status).toBe(202);
+    expect(third.body.envId).toBe(again.body.envId);
+    expect(provider.ran.filter((v) => v === "create").length - creates).toBe(1);
   });
 
   it("waits as long as it always did without a bound (islet server start)", async () => {

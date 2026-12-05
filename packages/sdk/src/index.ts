@@ -184,15 +184,16 @@ export class Islet {
   async call<K extends OperationId>(operation: K, ...rest: keyof Operations[K]["params"] extends never ? [args?: Args<K>] : [args: Args<K>]): Promise<Operations[K]["response"]> {
     const json = OPERATIONS[operation].content === "json";
     let args = (rest[0] ?? {}) as Args<K>;
-    // A create, pause, resume, delete or move a control plane with bounded requests (the hosted one) answers as
-    // pending (202 with `pending`) is asked again until it is done: a create with the requestId the answer names.
+    // A create, recreate, fork, pause, resume, delete or move a control plane with bounded requests (the hosted one) answers as
+    // pending (202 with `pending`) is asked again until it is done: a create, recreate or fork with the requestId
+    // the answer names.
     for (const until = Date.now() + PENDING_LIMIT_MS; ; ) {
       const answer = await this.#send(operation, args, async (response) => (json ? { status: response.status, body: (await response.json()) as unknown } : (await response.body?.cancel(), { status: response.status, body: undefined })));
       const pending = answer.status === 202 ? pendingOf(answer.body) : undefined;
       if (!pending) return answer.body as Operations[K]["response"];
       if (Date.now() >= until) throw new IsletError(202, { code: "backend_unavailable", message: pending.message, retryable: true });
       const body = (args as { body?: unknown }).body;
-      if (pending.requestId && body && typeof body === "object") args = { ...args, body: { ...body, requestId: pending.requestId } } as Args<K>;
+      if (pending.requestId && (body === undefined || (body && typeof body === "object"))) args = { ...args, body: { ...((body as object | undefined) ?? {}), requestId: pending.requestId } } as Args<K>;
       await new Promise((resolve) => setTimeout(resolve, pending.retryAfterSeconds * 1000));
     }
   }

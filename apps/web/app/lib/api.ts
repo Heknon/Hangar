@@ -201,7 +201,7 @@ export function createClient(options: ClientOptions = {}) {
   /**
    * One request. An operation the control plane answers as pending (202 with `pending`: a control plane with
    * bounded requests, the hosted one) is asked again until it is done: the same request, a create with the
-   * requestId the answer names.
+   * requestId the answer names (a recreate's and a fork's too).
    */
   async function call<S extends z.ZodType | undefined = undefined>(
     method: string,
@@ -216,7 +216,7 @@ export function createClient(options: ClientOptions = {}) {
       if (!pending.success) return read(method, path, opts, response);
       if (Date.now() >= until) throw new ApiError("backend_unavailable", pending.data.pending.message, { status: 202 });
       const { requestId, retryAfterSeconds: wait } = pending.data.pending;
-      if (requestId && opts.body && typeof opts.body === "object") opts = { ...opts, body: { ...(opts.body as object), requestId } };
+      if (requestId && (opts.body === undefined || (opts.body && typeof opts.body === "object"))) opts = { ...opts, body: { ...((opts.body as object | undefined) ?? {}), requestId } };
       await new Promise<void>((resolve, reject) => {
         if (opts.signal?.aborted) return reject(opts.signal.reason);
         const timer = setTimeout(resolve, wait * 1000);

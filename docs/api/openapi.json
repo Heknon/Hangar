@@ -3439,6 +3439,10 @@
             "minLength": 1,
             "type": "string"
           },
+          "requestId": {
+            "minLength": 1,
+            "type": "string"
+          },
           "snapshot": {
             "minLength": 1,
             "type": "string"
@@ -6801,6 +6805,15 @@
           "startedAt",
           "lastProblem"
         ],
+        "type": "object"
+      },
+      "RecreateRequest": {
+        "properties": {
+          "requestId": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "Region": {
@@ -15355,6 +15368,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecreateRequest"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "202": {
             "content": {

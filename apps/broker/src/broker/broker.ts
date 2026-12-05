@@ -7,6 +7,7 @@ import {
   CreateEnvironmentRequest,
   EnvironmentName,
   ForkRequest,
+  ForkMethod as ForkMethodSchema,
   IsletError,
   HelloRequest,
   ListEnvironmentsQuery,
@@ -40,6 +41,7 @@ import {
   RedeemPreviewLinkRequest,
   RenameEnvironmentRequest,
   RestoreSnapshotRequest,
+  RecreateRequest,
   SaveSnapshotRequest,
   parseRuntimeRef,
   SpecCheckRequest,
@@ -1243,7 +1245,8 @@ export class Broker {
    * POST /v1/environments/{id}:recreate: a new environment from a recently deleted one's resolved spec,
    * template, runtimes and labels, through today's policy, quotas and secrets.
    */
-  async recreate(user: Principal, ref: string): Promise<Environment> {
+  async recreate(user: Principal, ref: string, body?: unknown): Promise<Environment> {
+    const request = parseOrThrow(RecreateRequest, body ?? {}, "recreate");
     let specHashForAudit: string | null = null;
     const envId = ref.startsWith("env-") ? ref : null;
     return this.#auditedEnv(user.id, "recreate", envId, () => specHashForAudit, async () => {
@@ -1258,12 +1261,16 @@ export class Broker {
       const found = await this.#access(user, candidate.envId, { includeDeleted: true, action: "restore" }).catch((error: unknown) => {
         throw error instanceof IsletError && error.code === "not_found" ? missing() : error;
       });
-      return this.#leased(found.envId, async (row) => this.#recreateFrom(user, ref, row, (hash) => (specHashForAudit = hash)));
+      // The same requestId gets the same new environment back (a retried or pending recreate), however it ended.
+      const requestId = `recreate:${found.envId}:${request.requestId ?? randomUUID()}`;
+      const made = await this.store.findByRequest(found.owner, requestId);
+      if (made) return { result: await this.#view(made), envId: made.envId };
+      return this.#leased(found.envId, async (row) => this.#recreateFrom(user, ref, row, requestId, (hash) => (specHashForAudit = hash)));
     }, { from: ref });
   }
 
   /** A recreate, holding the deleted environment's lease (so two recreates of it never run at once). */
-  async #recreateFrom(user: Principal, ref: string, row: EnvRow, audit: (hash: string) => void): Promise<{ result: Environment; envId: string }> {
+  async #recreateFrom(user: Principal, ref: string, row: EnvRow, requestId: string, audit: (hash: string) => void): Promise<{ result: Environment; envId: string }> {
     {
       // Checked again under the lease: the row as it is now (the caller's role was checked on it by recreate).
       if (!row || row.state !== "deleted" || !row.deletedAt || (await this.retention.deletedUntil(row.owner, row.deletedAt)) <= this.#now()) {
@@ -1279,7 +1286,7 @@ export class Broker {
       const owner = row.owner;
       const generatedName = await this.store.nameTaken(owner, row.name);
       const name = generatedName ? await this.#freeName(owner) : row.name;
-      const created = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: row.labels, template: row.template, requestId: randomUUID(), owner });
+      const created = await this.#provision(user, { name, generatedName, provider, spec, runtimes, labels: row.labels, template: row.template, requestId, owner });
       // Made as the deleted one was: a resume of this one reads the repo's own config only if that one did.
       if (row.useRepoConfig === false) await this.store.setUseRepoConfig(created.envId, false);
       return { result: this.#toEnvironment(created, { state: created.state }, await this.#pauseLevels(created)), envId: created.envId };
@@ -3399,7 +3406,7 @@ export class Broker {
   async bounded<T>(user: Principal, op: PendingRequest, run: (op: PendingRequest) => Promise<T>): Promise<{ done: T } | { pending: PendingAnswer }> {
     const ms = this.inlineWaitMs;
     if (ms === undefined) return { done: await run(op) };
-    const fixed: PendingRequest = op.operation === "create" ? { ...op, body: { ...op.body, requestId: typeof op.body.requestId === "string" ? op.body.requestId : randomUUID() } } : op;
+    const fixed: PendingRequest = CREATES.has(op.operation) ? ({ ...op, body: withRequestId((op as { body: unknown }).body) } as PendingRequest) : op;
     try {
       return { done: await withInlineWait(ms, () => run(fixed)) };
     } catch (error) {
@@ -3416,12 +3423,12 @@ export class Broker {
       [`op-${randomBytes(9).toString("base64url")}`, pending.callId ?? null, op.operation, op.operation === "create" ? null : op.ref, this.store.seal(JSON.stringify(user)), this.store.seal(JSON.stringify(op)), at, next],
     );
     this.logger.info("A lifecycle request was answered as pending; the agent-calls job finishes it if the caller does not come back", { verb: op.operation, call_id: pending.callId });
-    const doing = { create: "creating", pause: "pausing", resume: "resuming", delete: "deleting", move: "moving" }[op.operation];
+    const doing = { create: "creating", recreate: "recreating", fork: "forking", pause: "pausing", resume: "resuming", delete: "deleting", move: "moving" }[op.operation];
     const message = `${pending.message}; send the same request again in a few seconds to take its answer, or watch the environment: Islet finishes ${doing} it either way`;
     const answer: PendingAnswer = {
-      pending: { operation: op.operation, retryAfterSeconds: PENDING_RETRY_SECONDS, message, ...(op.operation === "create" ? { requestId: String(op.body.requestId) } : {}) },
+      pending: { operation: op.operation, retryAfterSeconds: PENDING_RETRY_SECONDS, message, ...(CREATES.has(op.operation) ? { requestId: String(((op as { body: Record<string, unknown> }).body).requestId) } : {}) },
     };
-    if (op.operation !== "create") {
+    if (op.operation !== "create" && op.operation !== "recreate" && op.operation !== "fork") {
       const env = await this.get(user, op.ref).catch(() => undefined);
       if (env) answer.environment = { ...env, ...(op.operation === "pause" ? { state: "pausing" as const } : op.operation === "resume" ? { state: "provisioning" as const } : {}), phase: doing, message };
     }
@@ -3475,7 +3482,7 @@ export class Broker {
           continue;
         }
         if (call.consumedAt) {
-          if (op.operation !== "create") {
+          if (!CREATES.has(op.operation)) {
             await drop("taken");
             continue;
           }
@@ -3507,6 +3514,10 @@ export class Broker {
     switch (op.operation) {
       case "create":
         return this.create(user, op.body);
+      case "recreate":
+        return this.recreate(user, op.ref, op.body);
+      case "fork":
+        return this.fork(user, op.ref, op.body);
       case "pause":
         return this.pause(user, op.ref, op.body);
       case "resume":
@@ -3929,6 +3940,17 @@ export class Broker {
       }
       const owner = await this.#landing(user, row, request, "fork");
       const org = orgSlugOf(owner);
+      // The same requestId gets the same fork back (a retried or pending fork): one per method it may have tried.
+      const forkId = request.requestId ?? randomUUID();
+      const requestIdFor = (method: ForkMethod) => `fork:${row.envId}:${forkId}:${method}`;
+      if (request.requestId !== undefined && !request.dryRun) {
+        for (const method of ForkMethodSchema.options) {
+          const made = await this.store.findByRequest(owner, requestIdFor(method));
+          if (!made) continue;
+          const environment = await this.#view(made);
+          return { name: made.name, method, fidelity: method === "light" ? "workspace" : "disk", skipped: [], notes: [], ...(org ? { org } : {}), envId: made.envId, environment };
+        }
+      }
       if (await this.store.nameTaken(owner, name)) throw new IsletError("conflict", org ? `${org} already has an environment named ${name}` : `you already have an environment named ${name}`, { path: "name" });
       const client = await this.providers.forEnv(row);
       const from = request.snapshot ? await this.#snapshotOf(row, request.snapshot) : undefined;
@@ -3972,10 +3994,10 @@ export class Broker {
           let created: EnvRow;
           if (method === "light") {
             const restore = from ?? (await this.#lightSource(row));
-            created = await this.#provision(user, { ...base, requestId: `fork:${row.envId}:${randomUUID()}`, restore, owner });
+            created = await this.#provision(user, { ...base, requestId: requestIdFor(method), restore, owner });
           } else {
             const source = from?.kind === "disk" ? { method, handle: from.handle! } : { method, envId: row.envId };
-            created = await this.#provision(user, { ...base, requestId: `fork:${row.envId}:${randomUUID()}`, source, owner });
+            created = await this.#provision(user, { ...base, requestId: requestIdFor(method), source, owner });
           }
           if (row.useRepoConfig === false) await this.store.setUseRepoConfig(created.envId, false);
           this.metrics.forks.add(1, { method, result: "ok" });
@@ -5387,11 +5409,21 @@ export class Broker {
 /** A request answered as pending (Broker.bounded): enough to run it again as its user. */
 export type PendingRequest =
   | { operation: "create"; body: Record<string, unknown> }
+  | { operation: "recreate" | "fork"; ref: string; body: Record<string, unknown> }
   | { operation: "pause" | "resume" | "move"; ref: string; body: unknown }
   | { operation: "delete"; ref: string; keepDisk: boolean; keepSnapshots: boolean };
 
 /** The agent call each pending operation waits for (a move carries on from its record instead). */
-const PENDING_VERBS: Record<Exclude<PendingRequest["operation"], "move">, string> = { create: "create", pause: "pause", resume: "resume", delete: "delete" };
+const PENDING_VERBS: Record<Exclude<PendingRequest["operation"], "move">, string> = { create: "create", recreate: "create", fork: "create", pause: "pause", resume: "resume", delete: "delete" };
+
+/** The operations that make a new environment: idempotent by their requestId, which a pending answer names. */
+const CREATES = new Set<PendingRequest["operation"]>(["create", "recreate", "fork"]);
+
+/** `body` with a requestId: its own, or a new one (the caller's retry and the agent-calls job's both need it). */
+const withRequestId = (body: unknown): Record<string, unknown> => {
+  const object = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+  return { ...object, requestId: typeof object.requestId === "string" && object.requestId ? object.requestId : randomUUID() };
+};
 /** How long past moveTimeoutMs a pending move may still be carried on before it is settled as interrupted. */
 const MOVE_PENDING_GRACE_MS = 60_000;
 /** How soon a caller may ask again, and the job looks again. */

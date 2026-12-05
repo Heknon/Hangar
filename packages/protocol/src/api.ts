@@ -147,13 +147,13 @@ export const Environment = Status.extend({
 export type Environment = z.infer<typeof Environment>;
 
 /**
- * A create, pause, resume, delete or move the control plane answered (202) before the agent running it was done,
- * which a control plane with a bounded request time does (the hosted one). Send the same request again after
- * `retryAfterSeconds` (a create with this `requestId`) to take the answer; nobody coming back, the control plane
- * finishes it on its own once the agent answers.
+ * A create, recreate, fork, pause, resume, delete or move the control plane answered (202) before the agent
+ * running it was done, which a control plane with a bounded request time does (the hosted one). Send the same
+ * request again after `retryAfterSeconds` (a create, recreate or fork with this `requestId`) to take the answer;
+ * nobody coming back, the control plane finishes it on its own once the agent answers.
  */
 export const PendingOperation = z.object({
-  operation: z.enum(["create", "pause", "resume", "delete", "move"]),
+  operation: z.enum(["create", "recreate", "fork", "pause", "resume", "delete", "move"]),
   requestId: z.string().optional(),
   retryAfterSeconds: z.number().int().positive(),
   message: z.string(),
@@ -203,6 +203,10 @@ export type SpecCheckResponse = z.infer<typeof SpecCheckResponse>;
 
 /** POST /v1/environments/{id}:pause. Without `level`: policy's default, the provider's, then the cheapest that keeps the disk. */
 export const PauseRequest = z.object({ level: PauseLevel.optional() });
+
+/** POST /v1/environments/{id}:recreate. `requestId` makes it idempotent: the same one gets the same new environment. */
+export const RecreateRequest = z.object({ requestId: z.string().min(1).optional() });
+export type RecreateRequest = z.infer<typeof RecreateRequest>;
 export type PauseRequest = z.infer<typeof PauseRequest>;
 
 /** A stored snapshot of an environment's state. */

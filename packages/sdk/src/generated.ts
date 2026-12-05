@@ -909,6 +909,7 @@ export type ForkRequest = {
   overrides?: SpecOverrides;
   personal?: boolean;
   provider?: string;
+  requestId?: string;
   snapshot?: string;
 };
 
@@ -1813,6 +1814,10 @@ export type Recovery = {
   maxAttempts: number;
   nextAttemptAt?: string;
   startedAt: string;
+};
+
+export type RecreateRequest = {
+  requestId?: string;
 };
 
 export type Region = string;
@@ -3191,7 +3196,7 @@ export interface Operations {
   putForgeToken: { params: { host: string }; query: {}; body: ForgeTokenRequest; bodyRequired: true; response: ForgeView };
   putOrgMember: { params: { org: string }; query: {}; body: OrgMemberRequest; bodyRequired: true; response: Org };
   ready: { params: {}; query: {}; body: never; bodyRequired: false; response: Readiness };
-  recreateEnvironment: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: Environment };
+  recreateEnvironment: { params: { env: string }; query: {}; body: RecreateRequest; bodyRequired: false; response: Environment };
   redeliverWebhook: { params: { webhook: string; delivery: string }; query: {}; body: never; bodyRequired: false; response: WebhookDelivery };
   releaseZone: { params: { env: string; zone: string }; query: {}; body: never; bodyRequired: false; response: Zone };
   removeNetworkMember: { params: { network: string; member: string }; query: {}; body: never; bodyRequired: false; response: Empty };

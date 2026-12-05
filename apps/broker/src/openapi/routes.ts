@@ -339,7 +339,7 @@ export const ROUTE_DOCS: Record<string, RouteDoc> = {
     content: "ndjson",
   },
   "GET /v1/environments/{id}:run": { operationId: "runCommandSocket", summary: "Run a command over a WebSocket (an upgrade; a plain GET finds nothing)", tag: env, content: "websocket" },
-  "POST /v1/environments/{id}:recreate": { operationId: "recreateEnvironment", summary: "Make a deleted environment again from its spec", tag: env, response: P.Environment, status: 202 },
+  "POST /v1/environments/{id}:recreate": { operationId: "recreateEnvironment", summary: "Make a deleted environment again from its spec", tag: env, body: P.RecreateRequest, response: P.Environment, status: 202 },
   "POST /v1/environments/{id}:takeover": { operationId: "takeoverEnvironment", summary: "Take over what a member who left made (org admins)", tag: env, response: P.Environment },
   "POST /v1/environments/{id}:fork": { operationId: "forkEnvironment", summary: "Fork an environment (202; 200 for a dry run)", tag: snap, body: P.ForkRequest, response: P.ForkResponse, status: 202, also: { status: 200, description: "A dry run (`dryRun: true`): the plan, nothing made." } },
   "POST /v1/environments/{id}:restore": { operationId: "restoreSnapshot", summary: "Restore one of an environment's snapshots into it", tag: snap, body: P.RestoreSnapshotRequest, response: P.Environment, status: 202 },

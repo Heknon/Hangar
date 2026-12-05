@@ -723,6 +723,7 @@ ForkRequest = TypedDict("ForkRequest", {
     "overrides": NotRequired["SpecOverrides"],
     "personal": NotRequired[bool],
     "provider": NotRequired[str],
+    "requestId": NotRequired[str],
     "snapshot": NotRequired[str],
 }, total=False)
 
@@ -1416,6 +1417,10 @@ Recovery = TypedDict("Recovery", {
     "maxAttempts": Required[int],
     "nextAttemptAt": NotRequired[str],
     "startedAt": Required[str],
+}, total=False)
+
+RecreateRequest = TypedDict("RecreateRequest", {
+    "requestId": NotRequired[str],
 }, total=False)
 
 Region = str

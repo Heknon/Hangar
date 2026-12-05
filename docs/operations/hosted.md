@@ -107,13 +107,15 @@ A preview signs you in on the host you opened it on, its deployment URL or its b
 
 ## Requests that wait on an agent
 
-A create, pause, resume, delete or move runs on an agent and can take minutes on a real cloud. The function waits for the agent at most `ISLET_INLINE_WAIT_SECONDS` (20 s by default, at most 40), well under the 60 s limit, and then answers `202` with the operation pending:
+A create, recreate, fork, pause, resume, delete or move runs on an agent and can take minutes on a real cloud. The function waits for the agent at most `ISLET_INLINE_WAIT_SECONDS` (20 s by default, at most 40), well under the 60 s limit, and then answers `202` with the operation pending:
 
 ```json
 { "pending": { "operation": "create", "requestId": "…", "retryAfterSeconds": 5, "message": "…" } }
 ```
 
-Send the same request again after `retryAfterSeconds` to take the answer (a create with the `requestId` it names). The CLI, the console and the TypeScript SDK do this for you. If nobody comes back, the `agent-calls` job finishes the operation from the agent's answer: a create is recorded, never deleted as an orphan.
+Send the same request again after `retryAfterSeconds` to take the answer (a create, recreate or fork with the `requestId` it names: the same `requestId` always gets the same new environment). The CLI, the console and the TypeScript SDK do this for you. If nobody comes back, because the client gave up or the function instance stopped after answering, the `agent-calls` job finishes the operation from the agent's answer: a new environment is recorded, never deleted as an orphan.
+
+A snapshot restore is not bounded this way: it stops, replaces and starts the environment under its lease, which cannot be cut short halfway. It waits on the agent for as long as the function may run (55 s); past that the request answers `503` and the restore may stop where it was. The environment's lease then runs out, and the `recover` job checks the environment against its agent. Check it with `islet get <name>` before you restore again.
 
 The Python SDK and the Terraform provider do not repeat a pending request yet: they return the `202` answer.
 

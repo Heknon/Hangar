@@ -103,7 +103,7 @@ export class BrokerClient {
   /**
    * JSON request validated against `schema`; an empty body parses as `{}`. An operation the control plane answers
    * as pending (202 with `pending`, a control plane with bounded requests) is asked again until it is done: the
-   * same request, a create with the requestId the answer names.
+   * same request, a create, recreate or fork with the requestId the answer names.
    */
   async json<T extends z.ZodType>(schema: T, method: string, path: string, options: RequestOptions = {}): Promise<z.output<T>> {
     let body: unknown = {};
@@ -122,7 +122,7 @@ export class BrokerClient {
       if (!pending?.success) break;
       if (Date.now() >= until) throw new IsletError("backend_unavailable", `${method} ${path}: ${pending.data.pending.message}`, { retryable: true });
       const { requestId, retryAfterSeconds } = pending.data.pending;
-      if (requestId && options.body && typeof options.body === "object") options = { ...options, body: { ...(options.body as object), requestId } };
+      if (requestId && (options.body === undefined || (options.body && typeof options.body === "object"))) options = { ...options, body: { ...((options.body as object | undefined) ?? {}), requestId } };
       await abortableSleep(retryAfterSeconds * 1000, options.signal);
     }
     const parsed = schema.safeParse(body);
