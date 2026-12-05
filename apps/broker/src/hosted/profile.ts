@@ -72,6 +72,7 @@ export const HOSTED_VARIABLES: readonly { name: string; from: "kit" | "generated
   { name: "ISLET_DB_MAX_CONNECTIONS", from: "plain", about: "optional: connections per function instance (default 3)" },
   { name: "ISLET_POLICY", from: "plain", about: "optional: the policy, as YAML or one line of JSON (default: everything allowed, snapshots on)" },
   { name: "ISLET_IDLE_TICKS", from: "plain", about: "optional: off runs every tick against Postgres, even with nothing to do (default on)" },
+  { name: "ISLET_AGENT_POLL", from: "plain", about: "optional: long holds every agent poll open and answers it from Postgres (default adaptive)" },
   { name: "OTEL_EXPORTER_OTLP_ENDPOINT", from: "plain", about: "optional: where traces and metrics are pushed (OTLP over HTTP)" },
   { name: "AUTH_GOOGLE_ISSUER", from: "local", about: "local only: another OpenID Connect issuer in place of Google's (a test identity provider)" },
   { name: "ISLET_ENVIRONMENT_BROKER_URL", from: "local", about: "local only: where environments reach the control plane when APP_URL is not reachable from them" },
@@ -88,7 +89,12 @@ export interface HostedProfile {
   policy: Policy;
   /** The idle marker (hosted/idle.ts), when ticks may skip Postgres: production, unless ISLET_IDLE_TICKS is off. */
   idle?: { endpoint: string; region: string; bucket: string; key: string; forcePathStyle: boolean };
+  /** Adaptive polling's agent signals (hosted/presence.ts): keys under `prefix`, unless ISLET_AGENT_POLL is long. */
+  agentSignals?: { endpoint: string; region: string; bucket: string; prefix: string; forcePathStyle: boolean };
 }
+
+/** How often an idle agent polls a hosted control plane (adaptive polling), in seconds. */
+export const AGENT_IDLE_POLL_SECONDS = 30;
 
 /** The hosted policy without ISLET_POLICY: the permissive one, with light snapshots on (they go to agents' stores). */
 export function hostedPolicy(env: Env): Policy {
@@ -215,6 +221,9 @@ export function hostedProfile(env: Env): HostedProfile {
   // a call a little early still runs it.
   const minute = 50;
 
+  const agentPoll = env.ISLET_AGENT_POLL?.trim().toLowerCase() || "adaptive";
+  if (!["adaptive", "long"].includes(agentPoll)) throw new Error("ISLET_AGENT_POLL must be adaptive or long");
+  const adaptive = agentPoll === "adaptive";
   const raw = {
     instanceName: env.ISLET_INSTANCE_NAME?.trim() || (appEnv === "production" || appEnv === "local" ? "Islet" : `Islet (${appEnv})`),
     publicUrl,
@@ -258,7 +267,13 @@ export function hostedProfile(env: Env): HostedProfile {
       retentionSeconds: 10 * 60 - 10,
     },
     cost: { budgetSeconds: 5 * 60 - 10, repriceSeconds: 60 * 60 - 10 },
-    agents: { custody: "agent-only", inlineWaitSeconds: seconds(env, "ISLET_INLINE_WAIT_SECONDS", 20, 1, 40) },
+    agents: {
+      custody: "agent-only",
+      inlineWaitSeconds: seconds(env, "ISLET_INLINE_WAIT_SECONDS", 20, 1, 40),
+      // Adaptive polling: an idle agent polls every 30 s and is answered from S3, which records its last poll
+      // every fourth poll (presence.ts): offline after ten intervals, 5 minutes.
+      ...(adaptive ? { pollIdleSeconds: AGENT_IDLE_POLL_SECONDS, offlineAfterSeconds: 10 * AGENT_IDLE_POLL_SECONDS } : {}),
+    },
     snapshots: {
       store: { kind: "s3", endpoint, region, bucket, prefix: `${prefix}islet/snapshots/`, forcePathStyle: pathStyle },
       hosted: { endpoint, region, bucket, prefix: `${prefix}islet/hosted/`, forcePathStyle: pathStyle },
@@ -268,7 +283,8 @@ export function hostedProfile(env: Env): HostedProfile {
     telemetry: { gaugeRefresh: "tick" },
   };
   const idleTicks = env.ISLET_IDLE_TICKS?.trim().toLowerCase() || "on";
+  const agentSignals = adaptive ? { endpoint, region, bucket, prefix: `${prefix}islet/agents/`, forcePathStyle: pathStyle } : undefined;
   if (!["on", "off"].includes(idleTicks)) throw new Error("ISLET_IDLE_TICKS must be on or off");
   const idle = idleTicks === "on" && env.CRON_SECRET?.trim() ? { endpoint, region, bucket, key: `${prefix}islet/idle.json`, forcePathStyle: pathStyle } : undefined;
-  return { config: parseOrThrow(BrokerConfig, raw, "the hosted profile"), s3, returnOrigins, policy: hostedPolicy(env), ...(idle ? { idle } : {}) };
+  return { config: parseOrThrow(BrokerConfig, raw, "the hosted profile"), s3, returnOrigins, policy: hostedPolicy(env), ...(idle ? { idle } : {}), ...(agentSignals ? { agentSignals } : {}) };
 }

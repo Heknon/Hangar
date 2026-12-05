@@ -61,6 +61,7 @@ export type AgentEnrollmentRequest = {
 };
 
 export type AgentPollRequest = {
+  agentId?: string;
   max?: number;
   revocations?: {
     after?: string;
@@ -71,6 +72,7 @@ export type AgentPollRequest = {
 
 export type AgentPollResponse = {
   calls: AgentCall[];
+  nextPollSeconds?: number;
   revocations?: AgentRevocations;
 };
 
@@ -137,6 +139,7 @@ export type AgentRegistered = {
   gatewayId?: string;
   gatewayToken?: string;
   owner: string;
+  pollIdleSeconds?: number;
   pollRevocations?: boolean;
   pollWaitSeconds: number;
 };

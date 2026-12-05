@@ -207,6 +207,10 @@
       "AgentPollRequest": {
         "additionalProperties": false,
         "properties": {
+          "agentId": {
+            "maxLength": 64,
+            "type": "string"
+          },
           "max": {
             "default": 8,
             "maximum": 32,
@@ -246,6 +250,11 @@
               "$ref": "#/components/schemas/AgentCall"
             },
             "type": "array"
+          },
+          "nextPollSeconds": {
+            "maximum": 300,
+            "minimum": 0,
+            "type": "number"
           },
           "revocations": {
             "$ref": "#/components/schemas/AgentRevocations"
@@ -514,6 +523,11 @@
           },
           "owner": {
             "type": "string"
+          },
+          "pollIdleSeconds": {
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991,
+            "type": "integer"
           },
           "pollRevocations": {
             "type": "boolean"

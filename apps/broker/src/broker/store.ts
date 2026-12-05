@@ -1419,7 +1419,14 @@ export class Store {
       ]);
     });
     await this.db.query("delete from revocations where at < now() - interval '1 day'");
+    if (this.onRevoked) {
+      const top = Number((await this.db.query("select coalesce(max(id), 0) as top from revocations")).rows[0]?.top ?? 0);
+      await this.onRevoked(top);
+    }
   }
+
+  /** Told the newest revocation's id after each insert (adaptive polling's signals: hosted/presence.ts). */
+  onRevoked: ((top: number) => Promise<void>) | undefined;
 
   /**
    * One page of revocations, by their id (which only grows, where many made at once share one `at`): those after

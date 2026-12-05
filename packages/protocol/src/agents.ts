@@ -130,6 +130,11 @@ export const AgentRegistered = z.object({
   pollWaitSeconds: z.number(),
   /** A poll can carry the gateway's revocations (AgentPollRequest.revocations): the gateway need not ask itself. */
   pollRevocations: z.boolean().optional(),
+  /**
+   * Adaptive polling (a hosted control plane): an idle poll is answered at once, and the agent polls again after
+   * the answer's `nextPollSeconds`, this many seconds while nobody is using it. Polls then carry `agentId`.
+   */
+  pollIdleSeconds: z.number().int().positive().optional(),
 });
 export type AgentRegistered = z.infer<typeof AgentRegistered>;
 
@@ -144,6 +149,8 @@ export const AgentPollRequest = z.strictObject({
    * GET /v1/internal/revocations would answer them. Only to a control plane whose registration says pollRevocations.
    */
   revocations: z.strictObject({ after: z.string().max(40).optional() }).optional(),
+  /** The agent's id, with adaptive polling (AgentRegistered.pollIdleSeconds): an idle poll is answered from it without the database. */
+  agentId: z.string().max(64).optional(),
 });
 export type AgentPollRequest = z.input<typeof AgentPollRequest>;
 
@@ -166,7 +173,12 @@ export const AgentRevocations = z.object({
 });
 export type AgentRevocations = z.infer<typeof AgentRevocations>;
 
-export const AgentPollResponse = z.object({ calls: z.array(AgentCall), revocations: AgentRevocations.optional() });
+export const AgentPollResponse = z.object({
+  calls: z.array(AgentCall),
+  revocations: AgentRevocations.optional(),
+  /** Adaptive polling: when to poll again, in seconds (0: at once, while someone is using the agent). */
+  nextPollSeconds: z.number().min(0).max(300).optional(),
+});
 export type AgentPollResponse = z.infer<typeof AgentPollResponse>;
 
 /** POST /v1/agent/calls/{id}/result: the provider's answer, or its error. */

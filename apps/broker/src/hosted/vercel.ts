@@ -5,7 +5,8 @@ import { createLogger, initTracing, type Logger, type Tracing } from "@islet/tel
 import { createBroker, type Broker } from "../broker/broker.ts";
 import { createBrokerHandler } from "../broker/http.ts";
 import { hostedS3Credentials, OidcTokenSource, registerHostedSecrets, type HostedCredentialOptions } from "./credentials.ts";
-import { IdleGate, s3MarkerStore } from "./idle.ts";
+import { IdleGate, s3JsonObject, s3MarkerStore } from "./idle.ts";
+import { AgentPresence } from "./presence.ts";
 import { hostedProfile, type Env, type HostedProfile } from "./profile.ts";
 
 /**
@@ -25,7 +26,9 @@ import { hostedProfile, type Env, type HostedProfile } from "./profile.ts";
  * - every secret of the contract is registered for redaction before anything is logged: the variables, the
  *   connection strings' passwords, each request's OIDC token and the role credentials STS gives for it;
  * - a tick with nothing to do answers from the idle marker (idle.ts) without building the broker or touching
- *   Postgres, so Neon can scale to zero while no agent is online.
+ *   Postgres, so Neon can scale to zero while no agent is online;
+ * - an idle agent's poll answers from its signal in S3 (presence.ts), the same way, so an online agent nobody is
+ *   using keeps neither the database awake nor an instance busy.
  */
 export interface HostedHandlerOptions extends HostedCredentialOptions {
   /** A broker already built (tests); otherwise the hosted profile builds one from `env`. */
@@ -34,6 +37,8 @@ export interface HostedHandlerOptions extends HostedCredentialOptions {
   requestTimeoutMs?: number;
   /** The idle gate (tests); otherwise the hosted profile's marker when it has one. False: every tick runs. */
   idleGate?: IdleGate | false;
+  /** Adaptive polling's signals (tests); otherwise the hosted profile's, when it has them. False: none. */
+  agentPresence?: AgentPresence | false;
   /** The longest an event stream stays open (HttpOptions.streamMaxMs). */
   streamMaxMs?: number;
   logger?: Logger;
@@ -84,16 +89,25 @@ export function createHostedHandler(env: Env = process.env, options: HostedHandl
   const requestTimeoutMs = options.requestTimeoutMs ?? (MAX_DURATION_SECONDS - 5) * 1000;
   let starting: Promise<Instance> | undefined;
   let current: Instance | undefined;
-  let profiled: { profile?: HostedProfile; gate?: IdleGate } | undefined;
+  let profiled: { profile?: HostedProfile; gate?: IdleGate; presence?: AgentPresence } | undefined;
   /** The hosted profile, read once; a profile that cannot be read leaves the gate off (the broker then says why). */
   const profileOnce = () => {
     if (profiled) return profiled;
     profiled = {};
+    if (options.agentPresence) profiled.presence = options.agentPresence;
     if (options.broker && options.idleGate === undefined) return profiled;
     try {
       if (!options.broker) profiled.profile = hostedProfile(env);
     } catch {
       return profiled;
+    }
+    const signals = profiled.profile?.agentSignals;
+    if (signals && options.agentPresence === undefined) {
+      const credentials = hostedS3Credentials(profiled.profile!.s3, env, tokens, options);
+      profiled.presence = new AgentPresence({
+        object: (name) => s3JsonObject({ ...signals, key: `${signals.prefix}${name}.json`, credentials }),
+        idleSeconds: profiled.profile!.config.agents.pollIdleSeconds!,
+      });
     }
     if (options.idleGate !== undefined) {
       if (options.idleGate) profiled.gate = options.idleGate;
@@ -124,6 +138,7 @@ export function createHostedHandler(env: Env = process.env, options: HostedHandl
         policy: profile.policy,
         snapshotCredentials: hostedS3Credentials(profile.s3, env, tokens, options),
         ...(gate ? { ticksIdle: async () => (await gate.decide()).skip } : {}),
+        ...(profileOnce().presence ? { agentSignals: profileOnce().presence! } : {}),
       });
     }
     const handler = createBrokerHandler(broker, { logger, streamMaxMs: options.streamMaxMs ?? (MAX_DURATION_SECONDS - 10) * 1000 });
@@ -247,8 +262,25 @@ export function createHostedHandler(env: Env = process.env, options: HostedHandl
     },
     async fetch(request: Request): Promise<Response> {
       tokens.note(request.headers.get("x-vercel-oidc-token"));
-      const gate = profileOnce().gate;
+      const { gate, presence } = profileOnce();
       const path = new URL(request.url).pathname;
+      if (presence && path === "/v1/agent/poll" && request.method === "POST") {
+        // An idle agent's poll: answered from its signal when nothing needs the database, else passed on as sent.
+        const text = await request.text();
+        let body: unknown;
+        try {
+          body = JSON.parse(text);
+        } catch {
+          body = undefined;
+        }
+        const credential = /^Bearer\s+(isla_\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+        const answer = await presence.answerIdlePoll(credential, body, gate ? () => gate.lastComputedAt() : undefined).catch((error: unknown) => {
+          logger.warn("An agent's signal could not be read; its poll goes to the database", { error });
+          return undefined;
+        });
+        if (answer) return new Response(JSON.stringify(answer), { status: 200, headers: { "content-type": "application/json", "cache-control": "no-store", "x-islet-answered": "signal" } });
+        request = new Request(request.url, { method: request.method, headers: request.headers, body: text, signal: request.signal });
+      }
       const tick = gate ? TICK_PATH.exec(path) : null;
       const cronSecret = env.CRON_SECRET?.trim();
       let decision: Awaited<ReturnType<IdleGate["decide"]>> | undefined;
@@ -277,9 +309,25 @@ export function createHostedHandler(env: Env = process.env, options: HostedHandl
         if (response.ok && !decision.skip && decision.why !== "agent-online") await gate.recompute(target.broker.store.db);
         return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
       }
-      const response = await forward(request, target);
-      // An agent's poll the broker accepted: the agent is online, so the ticks run.
-      if (path === "/v1/agent/poll" && response.ok) await gate.agentPolled();
+      let response = await forward(request, target);
+      if (path === "/v1/agent/poll" && response.ok) {
+        // An agent's poll the broker accepted: the agent is online, so the ticks run. With adaptive polling, only
+        // while it is in use (calls, or hot): an idle agent's hourly poll to the database leaves the ticks idle.
+        let busy = true;
+        if (presence) {
+          const text = await response.text();
+          const polled = (() => {
+            try {
+              return JSON.parse(text) as { calls?: unknown[]; nextPollSeconds?: number };
+            } catch {
+              return undefined;
+            }
+          })();
+          busy = !polled || !!polled.calls?.length || !polled.nextPollSeconds;
+          response = new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers });
+        }
+        if (busy) await gate.agentPolled();
+      }
       // Its work is committed once the broker answers: the next tick runs (a stream's later events make none).
       if (!tick && !NO_WORK.test(path)) await gate.workMayExist();
       return response;

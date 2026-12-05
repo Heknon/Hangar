@@ -46,6 +46,18 @@ const sites: Record<"production" | "dev" | "preview" | "quiet", { url: string; p
 let token = "";
 let agentStore = "";
 let slowState = "";
+let minioUrl = "";
+
+/** S3 requests MinIO has served, by API (GetObject, PutObject, ...), from its Prometheus metrics. */
+async function s3Requests(): Promise<Record<string, number>> {
+  const text = await (await fetch(`${minioUrl}/minio/v2/metrics/cluster`)).text();
+  const out: Record<string, number> = {};
+  for (const line of text.split("\n")) {
+    const m = /^minio_s3_requests_total\{[^}]*api="([^"]+)"[^}]*\} ([0-9.e+]+)$/.exec(line);
+    if (m) out[m[1]!] = (out[m[1]!] ?? 0) + Number(m[2]);
+  }
+  return out;
+}
 
 const docker = (...args: string[]) => spawnSync("docker", args, { encoding: "utf8" });
 
@@ -158,6 +170,10 @@ describe.skipIf(!dockerOk)("the hosted control plane, simulated as Vercel runs i
     const direct = await startPostgresContainer(PG);
     const pgPort = new URL(direct).port;
     for (const db of ["dev", "preview", "quiet"]) expect(docker("exec", PG, "psql", "-U", "postgres", "-c", `create database ${db}`).status).toBe(0);
+    // No autovacuum: its own transactions would count in pg_stat_database beside the control plane's, which the
+    // measurements here are about (Neon runs it only while the compute is awake anyway).
+    expect(docker("exec", PG, "psql", "-U", "postgres", "-c", "alter system set autovacuum = off").status).toBe(0);
+    expect(docker("exec", PG, "psql", "-U", "postgres", "-c", "select pg_reload_conf()").status).toBe(0);
     const pgbPort = await unusedPort();
     expect(docker("run", "-d", "--name", PGB, "--network", "host", "-e", "DB_HOST=127.0.0.1", "-e", `DB_PORT=${pgPort}`, "-e", "DB_USER=postgres", "-e", "DB_PASSWORD=islet", "-e", "POOL_MODE=transaction", "-e", `LISTEN_PORT=${pgbPort}`, "-e", "AUTH_TYPE=scram-sha-256", "-e", "MAX_CLIENT_CONN=500", "-e", "DEFAULT_POOL_SIZE=10", "mirror.gcr.io/edoburu/pgbouncer:latest").status).toBe(0);
     const pooled = (db: string) => `postgres://postgres:islet@127.0.0.1:${pgbPort}/${db}`;
@@ -175,8 +191,10 @@ describe.skipIf(!dockerOk)("the hosted control plane, simulated as Vercel runs i
     // MinIO, with the bucket the kit would have made.
     const minioPort = await unusedPort();
     const minioConsole = await unusedPort();
-    expect(docker("run", "-d", "--name", MINIO, "--network", "host", "-e", "MINIO_ROOT_USER=sim-access", "-e", "MINIO_ROOT_PASSWORD=sim-secret-0123456789", "-e", "MINIO_DEFAULT_BUCKETS=islet", "-e", `MINIO_API_PORT_NUMBER=${minioPort}`, "-e", `MINIO_CONSOLE_PORT_NUMBER=${minioConsole}`, "mirror.gcr.io/bitnamilegacy/minio:2024.11.7").status).toBe(0);
-    await until("MinIO", async () => ((await fetch(`http://127.0.0.1:${minioPort}/minio/health/live`)).ok ? true : undefined), 90_000);
+    expect(docker("run", "-d", "--name", MINIO, "--network", "host", "-e", "MINIO_ROOT_USER=sim-access", "-e", "MINIO_ROOT_PASSWORD=sim-secret-0123456789", "-e", "MINIO_DEFAULT_BUCKETS=islet", "-e", "MINIO_PROMETHEUS_AUTH_TYPE=public", "-e", `MINIO_API_PORT_NUMBER=${minioPort}`, "-e", `MINIO_CONSOLE_PORT_NUMBER=${minioConsole}`, "mirror.gcr.io/bitnamilegacy/minio:2024.11.7").status).toBe(0);
+    // The image starts MinIO, makes the bucket, stops it and starts it again: wait for the second start.
+    await until("MinIO", async () => ((({ stdout, stderr }) => `${stdout}${stderr}`)(docker("logs", MINIO)).includes("** Starting MinIO **") && (await fetch(`http://127.0.0.1:${minioPort}/minio/health/live`).catch(() => undefined))?.ok ? true : undefined), 90_000);
+    minioUrl = `http://127.0.0.1:${minioPort}`;
 
     // The kit runs db:migrate:deploy over the direct URL before each deploy.
     for (const db of ["islet", "dev", "preview", "quiet"]) {
@@ -286,13 +304,11 @@ describe.skipIf(!dockerOk)("the hosted control plane, simulated as Vercel runs i
     const tick = async () => (await (await fetch(`${quiet.url}/internal/tick/reap`, { headers: { authorization: `Bearer ${CRON_SECRET}` } })).json()) as { ran: boolean; reason?: string };
     // The first ticks run and write the marker (MinIO takes the conditional writes); then they skip.
     await until("the quiet deployment's ticks to skip Postgres", async () => ((await tick()).reason === "idle" ? true : undefined), 60_000);
-    // Readiness says idle once the skipped jobs are past twice their interval (a simulated minute is 2 s): until
-    // then the ticks that ran before the marker was written keep them "ok".
-    const ready = await until("readiness to say the ticks are idle", async () => {
-      const answer = (await (await fetch(`${quiet.url}/readyz`)).json()) as { ready: boolean; ticks: { state: string } };
-      return answer.ticks.state === "ok" ? undefined : answer;
-    }, 30_000);
-    expect(ready).toMatchObject({ ready: true, ticks: { state: "idle" } });
+    // Readiness never calls skipped ticks stale: "ok" while the jobs last ran within twice their interval (real
+    // minutes, whatever Cron's pace here), "idle" after.
+    const ready = (await (await fetch(`${quiet.url}/readyz`)).json()) as { ready: boolean; ticks: { state: string } };
+    expect(ready.ready).toBe(true);
+    expect(["ok", "idle"]).toContain(ready.ticks.state);
     // Postgres counts an idle connection's transactions up to 10 s late: readiness's own are in before the baseline.
     await Bun.sleep(12_000);
     const before = { xact: xact(), crons: ((await sim("/__sim", "GET", quiet)) as { cronCalls: number }).cronCalls };
@@ -362,36 +378,80 @@ describe.skipIf(!dockerOk)("the hosted control plane, simulated as Vercel runs i
     expect(`${withHeader.stdout}${withHeader.stderr}`).not.toContain(BYPASS);
   }, 180_000);
 
-  it("measures what one idle agent costs: function requests and Postgres transactions per minute", async () => {
+  it("measures what one idle agent costs: function requests, their time, Postgres statements and S3 requests per minute", async () => {
     const stats = async () => {
-      const counters = (await sim("/__sim")) as { functionRequests: number; cronCalls: number; paths: Record<string, number> };
+      const counters = (await sim("/__sim")) as { functionRequests: number; cronCalls: number; paths: Record<string, number>; pathMs: Record<string, number>; answeredBySignal: number };
       const xact = docker("exec", PG, "psql", "-U", "postgres", "-tAc", "select xact_commit + xact_rollback from pg_stat_database where datname = 'islet'").stdout.trim();
-      return { functions: counters.functionRequests, crons: counters.cronCalls, xact: Number(xact), paths: counters.paths };
+      return { at: Date.now(), functions: counters.functionRequests, crons: counters.cronCalls, xact: Number(xact), paths: counters.paths, pathMs: counters.pathMs, bySignal: counters.answeredBySignal, s3: await s3Requests() };
     };
-    // Cron is paused for the measurement: the simulation calls it every 2 s, not once a minute.
+    // Cron is paused for the measurement, here and on the quiet deployment (which shares the bucket): the
+    // simulation calls it every 2 s, not once a minute.
     await fetch(`${sites.production.url}/__sim/crons?on=0`, { method: "POST" });
+    await fetch(`${sites.quiet.url}/__sim/crons?on=0`, { method: "POST" });
+    // Postgres logs every statement, with its database, for the measurement: pg_stat_database's transaction count
+    // also moves with no statement run (pgbouncer's checks, statistics flushed late), so statements are counted.
+    docker("exec", PG, "psql", "-U", "postgres", "-c", "alter system set log_statement = 'all'", "-c", "alter system set log_line_prefix = '%m [%p] db=%d '", "-c", "select pg_reload_conf()");
+    // ISLET_SIM_TRACE=<file>: also every S3 request, from MinIO's trace.
+    const trace = process.env.ISLET_SIM_TRACE;
+    const s3Trace = trace ? spawn("docker", ["exec", MINIO, "sh", "-c", `mc alias set sim ${minioUrl} sim-access sim-secret-0123456789 >/dev/null && exec mc admin trace sim`], { stdio: ["ignore", "pipe", "pipe"] }) : undefined;
+    if (s3Trace && trace) s3Trace.stdout!.pipe(createWriteStream(`${trace}.s3`));
+    const logSince = new Date().toISOString();
     await Bun.sleep(3000);
     const before = await stats();
-    const started = Date.now();
     await Bun.sleep(120_000);
     const after = await stats();
     await fetch(`${sites.production.url}/__sim/crons?on=1`, { method: "POST" });
-    const minutes = (Date.now() - started) / 60_000;
+    await fetch(`${sites.quiet.url}/__sim/crons?on=1`, { method: "POST" });
+    const logs = docker("logs", "--since", logSince, PG);
+    docker("exec", PG, "psql", "-U", "postgres", "-c", "alter system reset log_statement", "-c", "alter system reset log_line_prefix", "-c", "select pg_reload_conf()");
+    s3Trace?.kill();
+    if (trace) writeFileSync(trace, `${logs.stdout}${logs.stderr}`);
+    const statements = `${logs.stdout}${logs.stderr}`
+      .split("\n")
+      .map((line) => /^(\S+ \S+) UTC \[\d+\] db=islet LOG:\s+(statement|execute [^:]*):/.exec(line))
+      .filter((m): m is RegExpExecArray => !!m && Date.parse(`${m[1]!.replace(" ", "T")}Z`) >= before.at && Date.parse(`${m[1]!.replace(" ", "T")}Z`) <= after.at).length;
+    const minutes = (after.at - before.at) / 60_000;
+    const perMinute = (n: number) => Number((n / minutes).toFixed(1));
+    const polls = (after.paths["/v1/agent/poll"] ?? 0) - (before.paths["/v1/agent/poll"] ?? 0);
     const measured = {
       minutes: Number(minutes.toFixed(2)),
-      agentRequestsPerMinute: Number(((after.functions - before.functions) / minutes).toFixed(1)),
-      postgresTransactionsPerMinute: Number(((after.xact - before.xact) / minutes).toFixed(0)),
+      agentRequestsPerMinute: perMinute(after.functions - before.functions),
+      postgresStatementsPerMinute: perMinute(statements),
+      postgresTransactionsPerMinute: perMinute(after.xact - before.xact),
       paths: Object.fromEntries(Object.entries(after.paths).map(([path, n]) => [path, n - (before.paths[path] ?? 0)]).filter(([, n]) => Number(n) > 0)),
+      pollsAnsweredFromS3: after.bySignal - before.bySignal,
+      // S3 requests a minute, by API: the agent's signal and the newest revocation read on each poll, its last
+      // poll written every fourth.
+      s3PerMinute: Object.fromEntries(Object.entries(after.s3).map(([api, n]) => [api, perMinute(n - (before.s3[api] ?? 0))]).filter(([, n]) => Number(n) > 0)),
+      // The function's time per poll, on average.
+      msPerPoll: Math.round(((after.pathMs["/v1/agent/poll"] ?? 0) - (before.pathMs["/v1/agent/poll"] ?? 0)) / Math.max(1, polls)),
     };
     console.log(`measured: ${JSON.stringify(measured)}`);
     if (process.env.ISLET_SIM_REPORT) writeFileSync(process.env.ISLET_SIM_REPORT, JSON.stringify(measured, null, 2));
-    // A held poll lasts pollWaitSeconds (25 s): a few requests a minute, never one per second.
+    // Adaptive polling: an idle agent polls every 30 s, answered from its signal in S3, so Postgres runs nothing
+    // for it and no instance is held open between polls.
     expect(measured.agentRequestsPerMinute).toBeGreaterThan(1);
-    expect(measured.agentRequestsPerMinute).toBeLessThan(10);
+    expect(measured.agentRequestsPerMinute).toBeLessThan(4);
+    expect(measured.pollsAnsweredFromS3).toBe(polls);
+    expect(measured.postgresStatementsPerMinute).toBe(0);
+    expect(measured.msPerPoll).toBeLessThan(1000);
+    expect(measured.s3PerMinute.getobject).toBeGreaterThan(0);
+    expect(measured.s3PerMinute.getobject).toBeLessThan(10);
   }, 200_000);
 
   it("creates a Docker environment on the agent, opens a shell through the agent's gateway, snapshots to the agent's store, and the cron reaper pauses it", async () => {
     const spec = { image: IMAGE, customizations: { islet: { state: ["~/notes"], lifecycle: { idleTimeout: "1m" } } } };
+    // When the agent took a call: its audit line's time, less how long it ran.
+    const pickedUp = (verb: string, after: number) =>
+      readFileSync(join(dir, "agent-state", "audit.jsonl"), "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { ts: string; verb: string; ms?: number })
+        .filter((line) => line.verb === verb)
+        .map((line) => Date.parse(line.ts) - (line.ms ?? 0))
+        .find((at) => at >= after - 1000);
+    // The agent has been idle (the measurement before): the create waits for its next poll, at most 30 s.
+    const posted = Date.now();
     let created = await call<Env & { pending?: { requestId?: string } }>("POST", "/v1/environments", { name: "d1", provider: "docker", spec, runtimes: ["control"] });
     // A cold image pull can take longer than the inline wait: the answer is then pending, and asked again.
     while (created.status === 202 && created.body.pending) {
@@ -404,12 +464,26 @@ describe.skipIf(!dockerOk)("the hosted control plane, simulated as Vercel runs i
       if (state === "failed") throw new GiveUp("d1 failed; see the environment container's log");
       return state === "ready" ? true : undefined;
     }, 5 * 60_000);
+    const cold = pickedUp("create", posted)! - posted;
     const ran = islet("run", "d1", "--", "sh", "-c", "mkdir -p ~/notes && echo kept > ~/notes/a && echo hello from $(hostname)");
     expect(ran.code, ran.err).toBe(0);
     expect(ran.out).toStartWith("hello from ");
 
+    // Hot now (a call was queued for it in the last 2 minutes): the snapshot's call is taken by a held poll at once.
+    const snapshotAt = Date.now();
     const saved = await call<{ id: string; store?: string }>("POST", "/v1/environments/d1/snapshots", { name: "before" });
     expect(saved.status, JSON.stringify(saved.body)).toBeLessThan(300);
+    const hotPicked = pickedUp("control.run", snapshotAt)!;
+    const hot = hotPicked - snapshotAt;
+    // From the call's row in the queue: what polling adds, without the request's own work before it queued the call.
+    const queuedAt = Number(docker("exec", PG, "psql", "-U", "postgres", "-d", "islet", "-tAc", `select floor(extract(epoch from created_at) * 1000) from agent_calls where verb = 'control.run' and created_at >= to_timestamp(${(snapshotAt - 1000) / 1000}) order by created_at limit 1`).stdout.trim());
+    const hotQueued = hotPicked - queuedAt;
+    console.log(`pickup: cold ${cold} ms (idle interval 30 s), hot ${hot} ms from the request, ${hotQueued} ms from the queue`);
+    if (process.env.ISLET_SIM_PICKUP_REPORT) writeFileSync(process.env.ISLET_SIM_PICKUP_REPORT, JSON.stringify({ coldMs: cold, hotMs: hot, hotFromQueueMs: hotQueued }));
+    expect(cold).toBeLessThan(31_000);
+    // A held poll looks at the queue every pollIntervalMs (1 s).
+    expect(hotQueued).toBeLessThan(1500);
+    expect(hot).toBeLessThan(5000);
     await until("the snapshot in the agent's store", () => (existsSync(agentStore) && readdirSync(agentStore, { recursive: true }).some((f) => String(f).endsWith(".tar.gz")) ? true : undefined), 120_000);
     // Nothing of it reached the control plane's bucket.
     const bucket = docker("exec", MINIO, "sh", "-c", "ls -R /bitnami/minio/data/islet 2>/dev/null || true").stdout;

@@ -721,6 +721,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         // The agent's gateway's revocations ride on the poll, so the gateway does not ask every few seconds itself.
         const wanted = (body as { revocations?: { after?: string } } | null)?.revocations;
         const revocations = wanted && agent.gatewayId ? await broker.revocations(wanted.after, agent.gatewayId) : undefined;
+        if (revocations) await broker.revocationsServed(revocations);
         return sendJson(res, 200, revocations ? { ...polled, revocations } : polled, { "cache-control": "no-store" });
       }
       return sendJson(res, 200, await broker.agents.result(agent, decodeSegment(AGENT_RESULT_ROUTE.exec(path)![1]!), await readJson(req, AGENT_RESULT_LIMIT)));

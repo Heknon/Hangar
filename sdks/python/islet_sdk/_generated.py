@@ -53,6 +53,7 @@ AgentEnrollmentRequest = TypedDict("AgentEnrollmentRequest", {
 }, total=False)
 
 AgentPollRequest = TypedDict("AgentPollRequest", {
+    "agentId": NotRequired[str],
     "max": NotRequired[int],
     "revocations": NotRequired[dict[str, Any]],
     "waitSeconds": NotRequired[float],
@@ -61,6 +62,7 @@ AgentPollRequest = TypedDict("AgentPollRequest", {
 
 AgentPollResponse = TypedDict("AgentPollResponse", {
     "calls": Required[list["AgentCall"]],
+    "nextPollSeconds": NotRequired[float],
     "revocations": NotRequired["AgentRevocations"],
 }, total=False)
 
@@ -90,6 +92,7 @@ AgentRegistered = TypedDict("AgentRegistered", {
     "gatewayId": NotRequired[str],
     "gatewayToken": NotRequired[str],
     "owner": Required[str],
+    "pollIdleSeconds": NotRequired[int],
     "pollRevocations": NotRequired[bool],
     "pollWaitSeconds": Required[float],
 }, total=False)

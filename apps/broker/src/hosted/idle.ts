@@ -66,7 +66,15 @@ export interface S3MarkerOptions {
   timeoutMs?: number;
 }
 
-export function s3MarkerStore(options: S3MarkerOptions): MarkerStore {
+/** One JSON object in the bucket, read with its version and written conditionally (idle marker, agent signals). */
+export interface S3JsonObject {
+  /** Undefined when there is no object. */
+  read(): Promise<{ text: string; etag?: string } | undefined>;
+  /** Writes only if the object is still at `etag` (none: only if there is none). False if it moved. */
+  write(body: string, etag: string | undefined): Promise<boolean>;
+}
+
+export function s3JsonObject(options: S3MarkerOptions): S3JsonObject {
   const fetchImpl = options.fetch ?? fetch;
   const endpoint = new URL(options.endpoint);
   const objectPath = options.key.split("/").map(awsEncode).join("/");
@@ -91,24 +99,36 @@ export function s3MarkerStore(options: S3MarkerOptions): MarkerStore {
       const response = await send("GET", undefined, {});
       if (response.status === 404) {
         await response.body?.cancel();
-        return {};
+        return undefined;
       }
       if (!response.ok) {
         await response.body?.cancel();
-        throw new Error(`reading the idle marker failed: ${response.status}`);
+        throw new Error(`reading ${options.key} failed: ${response.status}`);
       }
       const etag = response.headers.get("etag") ?? undefined;
-      const marker = parseMarker(await response.text());
-      return { ...(etag ? { etag } : {}), ...(marker ? { marker } : {}) };
+      return { text: await response.text(), ...(etag ? { etag } : {}) };
     },
-    async write(marker, etag) {
-      const response = await send("PUT", JSON.stringify(marker), etag ? { "if-match": etag } : { "if-none-match": "*" });
+    async write(body, etag) {
+      const response = await send("PUT", body, etag ? { "if-match": etag } : { "if-none-match": "*" });
       await response.body?.cancel();
       // 412: the object moved since it was read. 409: another conditional write to it is in progress.
       if (response.status === 412 || response.status === 409) return false;
-      if (!response.ok) throw new Error(`writing the idle marker failed: ${response.status}`);
+      if (!response.ok) throw new Error(`writing ${options.key} failed: ${response.status}`);
       return true;
     },
+  };
+}
+
+export function s3MarkerStore(options: S3MarkerOptions): MarkerStore {
+  const object = s3JsonObject(options);
+  return {
+    async read() {
+      const read = await object.read();
+      if (!read) return {};
+      const marker = parseMarker(read.text);
+      return { ...(read.etag ? { etag: read.etag } : {}), ...(marker ? { marker } : {}) };
+    },
+    write: (marker, etag) => object.write(JSON.stringify(marker), etag),
   };
 }
 
@@ -200,6 +220,15 @@ export class IdleGate {
     if (!this.#cache || at - this.#cache.at > (this.#o.cacheMs ?? 30_000)) await this.#read();
     const seen = this.#cache?.marker?.agentSeenAt;
     return seen !== undefined && at < Date.parse(seen) + this.windowMs - (this.#o.marginMs ?? 60_000);
+  }
+
+  /**
+   * When a tick last ran against the database and computed the next due time (the marker's computedAt), read at
+   * most every cacheMs: Postgres was awake then, which adaptive polling's hourly refresh waits for (presence.ts).
+   */
+  async lastComputedAt(): Promise<string | undefined> {
+    if (!this.#cache || this.#now() - this.#cache.at > (this.#o.cacheMs ?? 30_000)) await this.#read();
+    return this.#cache?.marker?.computedAt;
   }
 
   /** Writes the work mark this instance owes, if any. False while it still does not land. */

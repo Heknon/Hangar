@@ -56,7 +56,7 @@ const maxDurationMs = Object.values(vercel.functions)[0]!.maxDuration * 1000;
 /** Vercel's Standard size, 2 GB with 1 vCPU: the default, and the smallest Fluid compute offers. */
 const memoryMb = 2048;
 
-const counters = { requests: 0, functionRequests: 0, instancesStarted: 0, instancesKilled: 0, timeouts: 0, cronCalls: 0, cronFailures: [] as string[], statuses: {} as Record<string, number>, paths: {} as Record<string, number>, memoryMb, peakRssBytes: 0 };
+const counters = { requests: 0, functionRequests: 0, instancesStarted: 0, instancesKilled: 0, timeouts: 0, cronCalls: 0, cronFailures: [] as string[], statuses: {} as Record<string, number>, paths: {} as Record<string, number>, pathMs: {} as Record<string, number>, answeredBySignal: 0, memoryMb, peakRssBytes: 0 };
 
 interface Instance {
   id: number;
@@ -281,6 +281,8 @@ async function serveFunction(req: IncomingMessage, res: ServerResponse, url: URL
     if (cookies.length) out["set-cookie"] = cookies;
     res.writeHead(answer.status, out);
     counters.statuses[answer.status] = (counters.statuses[answer.status] ?? 0) + 1;
+    // An idle agent's poll answered from its signal in S3, not the database (hosted/presence.ts).
+    if (answer.headers.get("x-islet-answered") === "signal") counters.answeredBySignal++;
     if (answer.body) for await (const chunk of answer.body) res.write(chunk);
     res.end();
   } catch {
@@ -288,6 +290,9 @@ async function serveFunction(req: IncomingMessage, res: ServerResponse, url: URL
     res.end();
   } finally {
     clearTimeout(timer);
+    // The instance's time on the request (what provisioned memory is billed by), per path.
+    const started = instance.inFlight.get(id)?.started;
+    if (started !== undefined) counters.pathMs[path] = (counters.pathMs[path] ?? 0) + (Date.now() - started);
     instance.inFlight.delete(id);
   }
 }

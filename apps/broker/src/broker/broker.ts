@@ -120,7 +120,7 @@ import { WebSocket as WsWebSocket } from "ws";
 import { addEnvironmentNames, addImageReferences, addPersonal, addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@islet/telemetry";
 import { custodyOf, DEFAULT_RUNTIMES, runtimesFromBundle, type BrokerConfig, type RuntimeInfo } from "../config.ts";
 import { Accounts } from "./accounts.ts";
-import { AGENT_KIND, Agents } from "./agents.ts";
+import { AGENT_KIND, Agents, type AgentSignals } from "./agents.ts";
 import { Artifactory } from "./artifactory.ts";
 import { auditor, auditSinks, type Audited, type AuditEntry, type AuditLog } from "./audit.ts";
 import type { Principal } from "./auth.ts";
@@ -295,6 +295,8 @@ export interface BrokerOptions {
    * then reports jobs that have not run as `idle`, not `stale`.
    */
   ticksIdle?: () => Promise<boolean>;
+  /** Adaptive polling's signals outside the database (the hosted profile's bucket), with agents.pollIdleSeconds. */
+  agentSignals?: AgentSignals;
   templates?: Map<string, SharedTemplate>;
   audit?: AuditLog;
   now?: () => number;
@@ -671,9 +673,19 @@ export class Broker {
     if (this.custody === "agent-only" && Object.keys(config.providers).length) {
       throw new Error(`agents.custody is agent-only, so this control plane keeps no provider credentials, but broker.yaml configures providers (${Object.keys(config.providers).join(", ")}): remove them and run them on an agent (docs/agent.md)`);
     }
+    const signals = options.agentSignals;
+    if (signals && config.agents.pollIdleSeconds) {
+      store.onRevoked = (top) =>
+        signals.revoked(top).catch((error: unknown) => {
+          // Until it is written, idle polls answered from the signal miss this revocation: the gateway learns of it
+          // at its next poll that reaches the database (at the latest, an hour later).
+          this.logger.error("The newest revocation could not be written to the agent signals", { error });
+        });
+    }
     this.agents = new Agents({
       store,
       config: config.agents,
+      ...(signals && config.agents.pollIdleSeconds ? { signals } : {}),
       publicUrl: config.publicUrl,
       audited: this.#audited,
       now: this.#now,
@@ -3263,6 +3275,14 @@ export class Broker {
     const providers = gatewayId === undefined ? undefined : await this.store.providersOnGateway(gatewayId);
     const page = await this.store.revocationsAfter(after === undefined ? undefined : Number(after), providers, REVOCATION_PAGE);
     return { items: page.items, cursor: String(page.cursor) };
+  }
+
+  /**
+   * A poll answered `page` of revocations: when it was the last page, its cursor is the newest revocation, which
+   * adaptive polling's signals keep so an idle poll knows whether its gateway is up to date.
+   */
+  async revocationsServed(page: { items: unknown[]; cursor: string }): Promise<void> {
+    if (page.items.length < REVOCATION_PAGE) await this.agents.revocationsServed(Number(page.cursor));
   }
 
   /** `alice` or `org:acme`: someone who has signed in at least once, so a typo never shares with nobody. */

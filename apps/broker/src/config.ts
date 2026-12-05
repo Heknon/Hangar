@@ -639,8 +639,16 @@ export const BrokerConfig = z.strictObject({
        * under a function's maximum duration.
        */
       inlineWaitSeconds: z.number().min(1).max(600).optional(),
+      /**
+       * Adaptive polling, for a control plane that runs as functions (hosted): an idle agent's poll is answered at
+       * once and the agent polls again after this many seconds; with an agent signal store (the hosted profile's
+       * S3), that answer comes without the database. Unset: polls are held up to pollWaitSeconds (self-hosted).
+       */
+      pollIdleSeconds: z.number().int().min(1).max(300).optional(),
+      /** With adaptive polling: how long an agent stays hot (held polls, calls picked up at once) after a call is queued for it. */
+      hotSeconds: z.number().int().min(1).max(3600).default(120),
     })
-    .default({ pollWaitSeconds: 25, pollIntervalMs: 1000, offlineAfterSeconds: 90, callTtlSeconds: 3600, leaseSeconds: 120, keepCallsHours: 24, enrollMinutes: 15, backgroundWaitSeconds: 5, attachWindowSeconds: 600 }),
+    .default({ pollWaitSeconds: 25, pollIntervalMs: 1000, offlineAfterSeconds: 90, callTtlSeconds: 3600, leaseSeconds: 120, keepCallsHours: 24, enrollMinutes: 15, backgroundWaitSeconds: 5, attachWindowSeconds: 600, hotSeconds: 120 }),
   userProviders: UserProviders.default({
     enabled: false,
     bundleImage: "ghcr.io/heknon/islet-bundle:0.1.0",

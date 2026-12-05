@@ -181,7 +181,7 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
   let gateway: RunningGateway | undefined;
   // A control plane that answers revocations with the poll: the gateway asks itself only when no poll came back
   // for a poll's wait and more (so a hosted control plane gets one request a poll, not one every 10 s as well).
-  const fed = (r: AgentRegistered) => (r.pollRevocations ? { revocationsFedMs: (r.pollWaitSeconds + 35) * 1000 } : {});
+  const fed = (r: AgentRegistered) => (r.pollRevocations ? { revocationsFedMs: (Math.max(r.pollWaitSeconds, r.pollIdleSeconds ?? 0) + 35) * 1000 } : {});
   if (gatewayListen && gatewayToken) {
     try {
       gateway = await startRegisteredGateway({ brokerUrl: controlPlane, token: gatewayToken, listen: gatewayListen, ...(options.gateway?.hostSuffix ? { hostSuffix: options.gateway.hostSuffix } : {}), ...(options.fetch ? { fetch: options.fetch } : {}), logger, agent: true, ...fed(registered) });
@@ -340,7 +340,9 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
       }
       try {
         const revocations = registered.pollRevocations && gateway ? { revocations: { ...(gateway.gateway.revocations.cursor() ? { after: gateway.gateway.revocations.cursor() } : {}) } } : {};
-        const polled = AgentPollResponse.parse(await post("/v1/agent/poll", { waitSeconds: inFlight.size >= concurrency ? 0 : waitSeconds, working: [...inFlight.keys()], max: Math.max(1, concurrency - inFlight.size), ...revocations }, (waitSeconds + 30) * 1000));
+        // Adaptive polling (a hosted control plane): the poll names the agent, so an idle one is answered without the database.
+        const adaptive = registered.pollIdleSeconds ? { agentId: registered.agentId } : {};
+        const polled = AgentPollResponse.parse(await post("/v1/agent/poll", { waitSeconds: inFlight.size >= concurrency ? 0 : waitSeconds, working: [...inFlight.keys()], max: Math.max(1, concurrency - inFlight.size), ...revocations, ...adaptive }, (waitSeconds + 30) * 1000));
         if (polled.revocations && gateway) gateway.gateway.revocations.apply(polled.revocations);
         failures = 0;
         status.lastPollAt = new Date().toISOString();
@@ -361,6 +363,9 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
         }
         status.running = inFlight.size;
         saveStatus();
+        // Nothing new and nobody using it: come back when the control plane said (a call queued meanwhile waits at
+        // most this long; calls in flight renew their leases, far longer, on that poll).
+        if (polled.nextPollSeconds && !polled.calls.length) await sleep(polled.nextPollSeconds * 1000, stop.signal);
       } catch (error) {
         if (stop.signal.aborted) break;
         if (error instanceof Refused) {
