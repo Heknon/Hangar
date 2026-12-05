@@ -10,7 +10,7 @@
  * - the function runs in instances of its own: each a container with a read-only root and a tmpfs /tmp (no
  *   disk), host networking, Bun and the repository mounted read-only, serving api/islet.js. An instance serves a
  *   batch of requests (`batch`) and is then retired; up to `instances` run at once, taking requests in turn;
- * - an instance has 2 GB, no swap and 1 CPU, Vercel's Standard size (the smallest under Fluid compute, set in the
+ * - an instance has 2 GB and no swap, Vercel's Standard size (the smallest under Fluid compute, set in the
  *   project's settings: vercel.json cannot set it): past it, the kernel kills the instance. The peak resident
  *   memory of every instance is in the counters (`peakRssBytes`), read from each instance as it runs and before
  *   it goes;
@@ -95,7 +95,7 @@ async function startInstance(): Promise<Instance> {
   const port = await freePort();
   const name = `islet-sim-${config.name}-${process.pid}-${id}`;
   const env = { ...config.env, ISLET_SIM_PORT: String(port), HOME: "/tmp", TMPDIR: "/tmp" };
-  const args = ["run", "-d", "--rm", "--name", name, "--network", "host", "--read-only", "--tmpfs", "/tmp:rw,size=256m", "--memory", `${memoryMb}m`, "--memory-swap", `${memoryMb}m`, "--cpus", "1", "--user", `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, "-v", `${config.repo}:${config.repo}:ro`, "-v", `${config.bun}:/usr/local/bin/bun:ro`, "-w", "/tmp"];
+  const args = ["run", "-d", "--rm", "--name", name, "--network", "host", "--read-only", "--tmpfs", "/tmp:rw,size=256m", "--memory", `${memoryMb}m`, "--memory-swap", `${memoryMb}m`, "--user", `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, "-v", `${config.repo}:${config.repo}:ro`, "-v", `${config.bun}:/usr/local/bin/bun:ro`, "-w", "/tmp"];
   for (const [key, value] of Object.entries(env)) args.push("-e", `${key}=${value}`);
   args.push(config.image, "bun", join(config.repo, "test", "vercel-instance.ts"));
   const run = spawnSync("docker", args, { encoding: "utf8" });
