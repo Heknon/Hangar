@@ -236,6 +236,19 @@ describe("the agent call queue", () => {
     await answering;
   });
 
+  it("keeps a call's own secrets out of the error the agent answers with, stored and returned", async () => {
+    const t = await setup();
+    const agent = await manual(t);
+    const secret = "agent-call-secret-value-7d2f";
+    const waiting = t.broker.agents.call(agent.agentId, "mem", "pause", { protocol: "islet/1", envId: "env-secret", secrets: { TOKEN: secret } }).catch((error: unknown) => error as Error);
+    let call: AgentPollResponse["calls"][number] | undefined;
+    while (!call) call = (await agent.as<AgentPollResponse>("POST", "/v1/agent/poll", { waitSeconds: 1 })).body.calls.find((c) => c.verb === "pause");
+    await agent.as("POST", `/v1/agent/calls/${call.id}/result`, { error: { code: "backend_unavailable", message: `the cloud refused ${secret}` } });
+    expect(((await waiting) as Error).message).toBe("the cloud refused [redacted]");
+    const stored = (await t.broker.store.db.query("select error from agent_calls where id = $1", [call.id])).rows[0]!;
+    expect(JSON.stringify(stored.error)).not.toContain(secret);
+  });
+
   it("gives a call whose lease lapsed to the next poll, and keeps a lease the agent says it is working on", async () => {
     const t = await setup();
     const agent = await manual(t);

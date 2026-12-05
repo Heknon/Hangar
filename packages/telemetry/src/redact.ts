@@ -287,7 +287,7 @@ type Rule = "id" | "ids" | "pseudonym" | "hash" | "ip" | "label" | "labels" | "r
  */
 export const TELEMETRY_FIELDS: Readonly<Record<string, Rule>> = {
   // Opaque ids.
-  request_id: "id", env_id: "id", zone_id: "id", gateway_id: "id", trace_id: "id", span_id: "id", zone_ids: "ids", snapshot_ids: "ids",
+  request_id: "id", env_id: "id", zone_id: "id", gateway_id: "id", trace_id: "id", span_id: "id", zone_ids: "ids", snapshot_ids: "ids", agent_id: "id", call_id: "id",
   // Pseudonyms and hashed addresses.
   user_id: "pseudonym", org_id: "pseudonym", client_ip: "ip",
   // Values from a user's spec or request, as a keyed hash: equal values correlate, nothing can be read back.

@@ -27,7 +27,7 @@ import {
 } from "@islet/protocol";
 import { parseOrThrow } from "@islet/core";
 import type { CallOptions, ProviderClient } from "@islet/provider-kit";
-import { addSecrets, type Logger } from "@islet/telemetry";
+import { addSecrets, redactSecrets, type Logger } from "@islet/telemetry";
 import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import type { Db } from "./db.ts";
@@ -337,6 +337,7 @@ export class Agents {
     const result = parseOrThrow(AgentCallResult, body, "result");
     const at = new Date(this.#o.now()).toISOString();
     const sealed = "response" in result ? this.#o.store.seal(JSON.stringify(result.response ?? null)) : null;
+    if ("error" in result) result.error = { ...result.error, message: await this.#redactWithCall(agent.id, id, result.error.message) };
     const { rows } = await this.#db.query(
       `update agent_calls set state = 'done', result = $3, error = $4, finished_at = $5, lease_until = null
        where id = $1 and agent_id = $2 and state in ('queued', 'leased') returning verb, created_at`,
@@ -351,6 +352,19 @@ export class Agents {
     const row = rows[0]!;
     this.#o.onCall?.(String(row.verb), (this.#o.now() - Date.parse(iso(row.created_at)!)) / 1000, "error" in result ? result.error.code : "ok");
     return { accepted: true };
+  }
+
+  /**
+   * An agent's error text, without the secrets its call carried (the environment's secrets and credential): the
+   * provider's error may repeat them, and the broker stores, logs and returns this text. In-process providers get
+   * the same from provider-kit's dispatch.
+   */
+  async #redactWithCall(agentId: string, id: string, message: string): Promise<string> {
+    const row = (await this.#db.query("select request from agent_calls where id = $1 and agent_id = $2", [id, agentId])).rows[0];
+    if (!row) return redactSecrets(message);
+    const request = JSON.parse(this.#unseal(row.request)) as { secrets?: Record<string, unknown>; islet?: { token?: unknown }; token?: unknown };
+    const secrets = [...Object.values(request.secrets ?? {}), request.islet?.token, request.token].filter((value): value is string => typeof value === "string");
+    return redactSecrets(message, secrets);
   }
 
   // The queue: the broker's side

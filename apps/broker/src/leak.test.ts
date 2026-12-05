@@ -19,7 +19,10 @@ import { loadEncryptionKey, secretBox, sha256Hex } from "./broker/secretbox.ts";
 import { Store } from "./broker/store.ts";
 import { MAX_ATTEMPTS } from "./broker/webhooks.ts";
 import { startFakeIdp, type FakeIdp } from "./fake-idp.ts";
-import { inProcessClient } from "@islet/provider-kit";
+import { inProcessClient, type ProviderClient } from "@islet/provider-kit";
+import { startAgent } from "./agent/agent.ts";
+import { AgentPolicy } from "./agent/config.ts";
+import { AgentState } from "./agent/state.ts";
 import { memoryProvider } from "@islet/provider-memory";
 import { FakePaddle } from "./billing/paddle-fake.ts";
 import { startBroker, type RunningBroker } from "./server.ts";
@@ -284,6 +287,7 @@ const heads: Record<string, Record<string, string | string[] | undefined>> = {};
 /** A gateway someone runs themselves, as its own process. */
 let registered: ChildProcess | undefined;
 const registeredLines: string[] = [];
+const agentLogger = capturingLogger("islet-agent");
 
 async function userCluster(): Promise<void> {
   kube = new FakeKubeApi();
@@ -1027,6 +1031,41 @@ async function phaseFour(): Promise<void> {
   registered.kill("SIGTERM");
   await new Promise((resolve) => registered!.once("exit", resolve));
 
+  // An agent the person runs: a wrong enrollment token, the enrollment, a provider on the agent whose every create
+  // fails with every fixture in its error (the agent logs it, posts it, the broker logs and stores it), a wrong
+  // agent credential, a rotation while it runs, and its revocation.
+  await call("agent-enroll-wrong", "POST", "/v1/agent/enroll", { token: LEAK_SECRETS.agentEnrollment, name: "leak-agent" }, { authorization: "" });
+  const enrollment = await call("agent-enrollment", "POST", "/v1/agents/enrollments", {});
+  remember("agentEnrollment", enrollment.token);
+  const agentEnrolled = await call("agent-enroll", "POST", "/v1/agent/enroll", { token: enrollment.token, name: "leak-agent" }, { authorization: "" });
+  remember("agentCredential", agentEnrolled.credential);
+  const agentState = new AgentState(join(dir, "agent-state"));
+  const agentCredential = { controlPlane: broker.url, agentId: String(agentEnrolled.agentId), owner: String(agentEnrolled.owner), name: "leak-agent", credential: String(agentEnrolled.credential) };
+  agentState.saveCredential(agentCredential);
+  const agentMemory = inProcessClient(memoryProvider({ readyAfterMs: 0 }));
+  const { secretValue: _plain, awsSecretAccessKey: _aws, bearer: _bearer, ...agentShaped } = LEAK_SECRETS;
+  const agentProvider: ProviderClient = {
+    description: agentMemory.description,
+    async call(verb, request) {
+      // Every fixture with a shape the redaction knows (as the leaky provider's errors carry them): the agent cannot know the others.
+      if (verb === "create") throw new IsletError("backend_unavailable", `the cloud refused ${Object.values(agentShaped).join(" ")} for ${email}`);
+      return agentMemory.call(verb, request);
+    },
+  } as ProviderClient;
+  const agent = await startAgent({ controlPlane: broker.url, state: agentState, credential: agentCredential, providers: { "leak-cloud": agentProvider }, policy: AgentPolicy.parse({}), auditPath: join(dir, "agent-state", "audit.jsonl"), version: "leak", pollWaitSeconds: 1, logger: agentLogger });
+  await call("agent-env", "POST", "/v1/environments", { template: "default", name: "leak-agent-env", provider: "leak-cloud" });
+  for (let i = 0; i < 200; i++) {
+    const shown = await call("agent-env-status", "GET", "/v1/environments/leak-agent-env");
+    if (shown.state === "failed" || (shown.error as { code?: string } | undefined)?.code === "not_found") break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  await call("agent-poll-wrong", "POST", "/v1/agent/poll", { waitSeconds: 0 }, { authorization: `Bearer ${LEAK_SECRETS.agentCredential}` });
+  await call("agent-list", "GET", "/v1/agents");
+  remember("agentRotated", (await call("agent-rotate", "POST", "/v1/agent/credential:rotate", {}, { authorization: `Bearer ${String(agentEnrolled.credential)}` })).credential);
+  await agent.close();
+  await call("agent-env-delete", "DELETE", "/v1/environments/leak-agent-env");
+  await call("agent-revoke", "DELETE", `/v1/agents/${String(agentEnrolled.agentId)}`);
+
   // Round 2: an environment behind that gateway, which no longer listens. `:run`, its WebSocket form and a rename
   // dial the address the broker checks then (and pins), and say back nothing of what answered there.
   await call("gw-provider", "POST", "/v1/providers", { name: NAMES.gwProvider, kind: "kubernetes", apiServer: kubeUrl, namespace: SPARE_NS, auth: { method: "token", token: kube.token }, gateway: String(mine.id) });
@@ -1750,6 +1789,14 @@ describe("leak test: secrets and personal data", () => {
   it("exercised every path (so a clean result means something)", async () => {
     expect(Object.keys(responses).length).toBeGreaterThanOrEqual(16);
     expect(responses["provider-error"]).toMatch(/^503/);
+    expect(responses["agent-enroll-wrong"]).toMatch(/^401/);
+    expect(responses["agent-enroll"]).toMatch(/^201/);
+    expect(responses["agent-env"]).toMatch(/^(202|5\d\d)/);
+    expect(responses["agent-env-status"]).toMatch(/^(404|200 .*"state":"failed")/);
+    expect(agentLogger.text()).toContain("A provider call failed on the agent");
+    expect(responses["agent-poll-wrong"]).toMatch(/^401/);
+    expect(responses["agent-rotate"]).toMatch(/^200/);
+    expect(responses["agent-revoke"]).toMatch(/^20\d/);
     expect(responses["private-image-fails"]).toMatch(/^503/);
     for (const name of ["pull-hub-untagged", "pull-port-registry", "pull-single-tagged", "pull-single-digest"]) expect(responses[name], name).toMatch(/^503 .*pull access denied for/);
     expect(responses["user-cluster"]).toMatch(/^201/);
@@ -2021,6 +2068,7 @@ describe("leak test: secrets and personal data", () => {
       "broker metrics": metricsText,
       "control runtime log": controlLines.join("\n"),
       "registered gateway logs": registeredLines.join("\n"),
+      "agent logs": agentLogger.text(),
       // Its JSON lines are telemetry; the lines it prints for the person (the data path) are not.
       "local server logs": localLines.filter((line) => line.startsWith("{")).join("\n"),
     };

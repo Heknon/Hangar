@@ -17,7 +17,7 @@ import {
 } from "@islet/protocol";
 import { openControl } from "@islet/core";
 import type { ProviderClient } from "@islet/provider-kit";
-import { createLogger, registerSecret, type Logger } from "@islet/telemetry";
+import { addSecrets, createLogger, redactSecrets, registerSecret, withContext, type Logger } from "@islet/telemetry";
 import { WebSocket as WsWebSocket } from "ws";
 import { startRegisteredGateway, type RunningGateway } from "../server.ts";
 import type { AgentGatewayConfig, AgentPolicy } from "./config.ts";
@@ -198,7 +198,7 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
     }
   };
   saveStatus();
-  logger.info("Agent registered", { agent_id: registered.agentId, providers: status.providers.length, gateway: gatewayUrl !== undefined });
+  logger.info("Agent registered", { agent_id: registered.agentId, count: status.providers.length });
 
   /** Posts an answer until the control plane has it (or says the call is gone), kept on disk meanwhile. */
   const answer = async (id: string, body: unknown): Promise<void> => {
@@ -254,7 +254,15 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
     });
   };
 
-  const run = async (call: AgentCall): Promise<void> => {
+  // The call's own secrets (the environment's secrets and credential) stay out of what the agent logs and posts.
+  const run = (call: AgentCall): Promise<void> =>
+    withContext({ env_id: typeof call.request.envId === "string" ? call.request.envId : undefined }, () => {
+      const secrets = call.request.secrets && typeof call.request.secrets === "object" ? Object.values(call.request.secrets as Record<string, unknown>) : [];
+      addSecrets([...secrets, (call.request.islet as { token?: unknown } | undefined)?.token, call.request.token].filter((value): value is string => typeof value === "string"));
+      return runScoped(call);
+    });
+
+  const runScoped = async (call: AgentCall): Promise<void> => {
     const started = Date.now();
     const envId = typeof call.request.envId === "string" ? call.request.envId : undefined;
     const line = { call: call.id, provider: call.provider, verb: call.verb, ...(envId ? { envId } : {}) };
@@ -279,7 +287,8 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
       const wrapped = IsletError.wrap(error);
       status.failed++;
       audit.write({ ts: new Date().toISOString(), ...line, outcome: "error", code: wrapped.code, ms: Date.now() - started });
-      await answer(call.id, { error: { code: wrapped.code, message: wrapped.message, retryable: wrapped.retryable } });
+      logger.warn("A provider call failed on the agent", { call_id: call.id, verb: call.verb, error: wrapped });
+      await answer(call.id, { error: { code: wrapped.code, message: redactSecrets(wrapped.message), retryable: wrapped.retryable } });
     }
   };
 
