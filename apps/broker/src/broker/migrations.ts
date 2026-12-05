@@ -930,6 +930,9 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     )`,
     `create index pending_ops_call on pending_ops (call_id)`,
   ],
+  // The idle marker's back-off (hosted/idle.ts): an environment still due after a tick ran (its agent offline, its
+  // provider not answering) is predicted due again only at wake_retry_at, doubling each time, so Postgres can sleep.
+  [`alter table environments add column wake_retry_at timestamptz, add column wake_retries integer not null default 0`],
 ];
 
 const LOCK = 0x49534c54; // "ISLT"

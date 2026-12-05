@@ -169,7 +169,9 @@ Every online agent keeps the database awake, on purpose: it polls the control pl
 - A Cron tick first reads a small marker in the bucket, `<S3_PREFIX>islet/idle.json`. When no agent has polled for its offline time plus six minutes and no job has work due, the tick answers `idle, skipped` without touching Postgres.
 - The tick that last ran computed, from the database, when a job next has work: a queued agent call that expires, a webhook to retry, an environment's idle or TTL deadline, a token to refresh. At that time the ticks run again.
 - Any API request that could make work marks the marker due, after its work is saved; the next tick then runs. Sign-ins, the console and `/readyz` use the database as they always do.
-- However long nothing is due, the ticks run at least every 6 hours, so retention, budgets and cost estimates still catch up.
+- If that mark cannot be written (S3 refuses it), the function instance keeps it: its own ticks run, and it writes the mark again before anything else. Other instances' ticks run within the hour (the next bullet).
+- However long nothing is due, the ticks run at least every hour, so retention, budgets and cost estimates still catch up.
+- An environment the jobs cannot move on, such as one whose agent is offline, backs off: the ticks for it run 1, 2, 4 and up to 60 minutes apart, not every minute. Any request about it runs the next tick at once.
 - If the marker is missing or unreadable, every tick runs. Writes to it are conditional, so two writers racing cost at most one extra tick, never a skipped job.
 
 Set `ISLET_IDLE_TICKS=off` to make every tick use Postgres.
@@ -178,7 +180,7 @@ In Neon's console, set the production branch's compute to autoscale between its 
 
 | | Neon compute |
 |---|---|
-| No agent online, nothing due | Suspended: no compute hours, except a few minutes each time a job falls due and at least every 6 hours |
+| No agent online, nothing due | Suspended: no compute hours, except about 5 minutes each time a job falls due and at least once an hour |
 | One or more agents online | Awake all the time: 0.25 CU × 730 hours a month is about 182 CU-hours, about $19 a month at $0.106, whatever the number of agents |
 
 ### Vercel
@@ -195,7 +197,7 @@ In Neon's console, set the production branch's compute to autoscale between its 
 
 With Vercel's Fluid compute, polls from many agents share an instance and an idle poll uses little CPU, so active CPU grows far slower than wall time; provisioned memory is billed for as long as an instance is up, which is all the time while any agent is online.
 
-**S3.** Each tick reads the marker once while no agent is online: at most 272,880 GET requests per 30 days. Writes are a few per agent per hour (one per instance every 5 minutes while it serves polls) and one per API request while no agent is online.
+**S3.** Each tick reads the marker once while no agent is online: at most 272,880 GET requests per 30 days. While an agent is online, an API request writes nothing: each function instance reads the marker at most every 30 seconds to see that, and the instance serving an agent's polls writes once every 5 minutes. While no agent is online, each API request reads and writes the marker once. Measured in `apps/broker/src/hosted/idle.test.ts` for 100 requests: with an agent online, at most 5 reads and no writes; with none, 101 reads and 100 writes.
 
 **Requests that wait.** A create, pause, resume, delete or move holds a request for at most `ISLET_INLINE_WAIT_SECONDS` (20 s), then a retry every 5 s until it is done.
 

@@ -8,7 +8,7 @@ import { silentLogger } from "@islet/telemetry";
 import { testDb, testTemplates } from "../testkit.ts";
 import { createBroker } from "../broker/broker.ts";
 import type { Db, Row } from "../broker/db.ts";
-import { IdleGate, nextDue, parseMarker, s3MarkerStore, type IdleMarker, type MarkerRead, type MarkerStore } from "./idle.ts";
+import { backOffStuck, IdleGate, nextDue, parseMarker, s3MarkerStore, type IdleMarker, type MarkerRead, type MarkerStore } from "./idle.ts";
 import { hostedPolicy, hostedProfile, type Env } from "./profile.ts";
 import { createHostedHandler, type HostedHandler } from "./vercel.ts";
 
@@ -36,6 +36,8 @@ class MemoryMarker implements MarkerStore {
   version = 0;
   reads = 0;
   writes = 0;
+  /** Every write fails, as S3 does when it answers 503. */
+  failWrites = false;
   /** Runs inside a write, after its condition is checked and before it lands (a race test's hook). */
   beforeWrite: (() => Promise<void>) | undefined;
 
@@ -47,6 +49,7 @@ class MemoryMarker implements MarkerStore {
   }
 
   async write(marker: IdleMarker, etag: string | undefined): Promise<boolean> {
+    if (this.failWrites) throw new Error("503 from S3");
     const current = this.body === undefined ? undefined : `"v${this.version}"`;
     if (etag !== current) return false;
     const hook = this.beforeWrite;
@@ -132,9 +135,9 @@ describe("ticks while nothing needs the database", () => {
 
   it("run, compute the next due time once no agent is online, and then skip with zero queries", async () => {
     const { marker, db, tick } = setup();
-    // No marker yet: the first tick runs and writes one, due at the cap (nothing scheduled).
+    // No marker yet: the first tick runs and writes one, due at the cap (nothing scheduled): an hour.
     expect((await tick("reap")).ran).toBe(true);
-    expect(marker.marker?.dueAt).toBe(new Date(clock + 6 * 3600_000).toISOString());
+    expect(marker.marker?.dueAt).toBe(new Date(clock + 3600_000).toISOString());
     expect(marker.marker?.computedAt).toBe(new Date(clock).toISOString());
     clock += 1000;
     const before = db.count;
@@ -332,5 +335,96 @@ describe("the marker in S3", () => {
     expect(hostedProfile({ ...ENV, CRON_SECRET: undefined, APP_ENV: "dev" }).idle).toBeUndefined();
     expect(hostedProfile({ ...ENV, ISLET_IDLE_TICKS: "off" }).idle).toBeUndefined();
     expect(() => hostedProfile({ ...ENV, ISLET_IDLE_TICKS: "maybe" })).toThrow("ISLET_IDLE_TICKS");
+  });
+});
+
+const iso = (at: number) => new Date(at).toISOString();
+const insertEnv = (db: Db, id: string, state: string, idleAt: string | null) =>
+  db.query(
+    `insert into environments (env_id, name, created_by, provider_scope, provider, owner, request_id, spec_hash, spec, runtimes, labels, state, created_at, last_active_at, idle_at)
+     values ($1, $1, 'ada', 'shared', 'docker', 'ada', $1, 'h', '{}', '[]', '{}', $2, $3, $3, $4)`,
+    [id, state, iso(clock - 3600_000), idleAt],
+  );
+
+describe("fixes from the review", () => {
+  it("R3: a work mark that does not land is owed: this instance's ticks run until it does, every other's within the hour", async () => {
+    const marker = new MemoryMarker();
+    marker.body = idleMarker({ dueAt: iso(clock + 50 * MINUTE) });
+    const here = new IdleGate({ store: marker, logger: silentLogger, offlineAfterMs: 90_000, now });
+    const other = new IdleGate({ store: marker, logger: silentLogger, offlineAfterMs: 90_000, now });
+    marker.failWrites = true;
+    await here.workMayExist();
+    expect(here.owed).toBe(iso(clock));
+    // Before: decide() skipped here too, until the old due time (up to six hours).
+    expect(await here.decide()).toEqual({ skip: false, why: "owed" });
+    expect(await other.decide()).toMatchObject({ skip: true });
+    // Another instance's ticks run by the cap at the latest: a recomputed marker is never more than an hour out.
+    expect(await other.recompute(countingDb())).toBe("failed");
+    marker.failWrites = false;
+    expect(await other.recompute(countingDb())).toBe("written");
+    expect(marker.marker!.dueAt).toBe(iso(clock + 3600_000));
+    // Once S3 answers, the owed mark lands first: every instance's next tick runs.
+    marker.body = idleMarker({ dueAt: iso(clock + 50 * MINUTE) });
+    expect(await here.decide()).toEqual({ skip: false, why: "due" });
+    expect(here.owed).toBeUndefined();
+    expect(await other.decide()).toEqual({ skip: false, why: "due" });
+  });
+
+  it("R4: an environment that cannot progress backs off, doubling up to the cap, and is cleared once it can", async () => {
+    const db = countingDb();
+    await insertEnv(db, "env-stuck", "ready", iso(clock - 3600_000));
+    const marker = new MemoryMarker();
+    const gate = new IdleGate({ store: marker, logger: silentLogger, offlineAfterMs: 90_000, now });
+    const start = clock;
+    const gaps: number[] = [];
+    // Each tick that runs leaves it as it was (its agent is offline); the next is predicted later each time.
+    for (let i = 0; i < 9; i++) {
+      expect(await gate.recompute(db)).toBe("written");
+      const due = Date.parse(marker.marker!.dueAt!);
+      gaps.push((due - clock) / MINUTE);
+      expect((await gate.decide()).skip).toBe(true);
+      clock = due;
+      expect((await gate.decide()).skip).toBe(false);
+    }
+    expect(gaps).toEqual([1, 2, 4, 8, 16, 32, 60, 60, 60]);
+    // A request in between still runs the next tick at once.
+    await gate.recompute(db);
+    await gate.workMayExist();
+    expect((await gate.decide()).skip).toBe(false);
+    // Paused (its agent came back), it is no longer due: the back-off is cleared.
+    await db.query("update environments set state = 'paused', idle_at = null where env_id = 'env-stuck'");
+    expect(await backOffStuck(db, iso(clock), 3600_000)).toBe(1);
+    expect((await db.query<{ wake_retries: number; wake_retry_at: unknown }>("select wake_retries, wake_retry_at from environments where env_id = 'env-stuck'")).rows[0]).toEqual({ wake_retries: 0, wake_retry_at: null });
+    // A new deadline on another environment is not put off by the first one's back-off.
+    await insertEnv(db, "env-next", "ready", iso(clock + 5 * MINUTE));
+    expect(await nextDue(db, iso(clock))).toBe(iso(clock + 5 * MINUTE));
+    clock = start;
+  });
+
+  it("R5: while an agent is online no instance writes the marker for a request; with none, each request marks once", async () => {
+    const marker = new MemoryMarker();
+    const poller = new IdleGate({ store: marker, logger: silentLogger, offlineAfterMs: 90_000, now });
+    const console = new IdleGate({ store: marker, logger: silentLogger, offlineAfterMs: 90_000, now });
+    await poller.agentPolled();
+    const count = async (requests: number) => {
+      const [reads, writes] = [marker.reads, marker.writes];
+      for (let i = 0; i < requests; i++) {
+        await console.workMayExist();
+        clock += 1000;
+        // The agent polls through the other instance all along; it writes once per agentWriteMs.
+        await poller.agentPolled();
+      }
+      return { reads: marker.reads - reads, writes: marker.writes - writes };
+    };
+    // Online, 100 requests over 100 s: the console instance reads the marker once per 30 s, and writes nothing.
+    // (Before: 100 reads and 100 writes.) The poller's own writes are the agentPolled ones, once per 5 minutes.
+    const online = await count(100);
+    expect(online.reads).toBeLessThanOrEqual(5);
+    expect(online.writes).toBe(0);
+    // No agent: every request that may have made work reads and writes once (the race with a tick needs it).
+    clock += poller.windowMs;
+    const [reads, writes] = [marker.reads, marker.writes];
+    for (let i = 0; i < 100; i++) await console.workMayExist();
+    expect({ reads: marker.reads - reads, writes: marker.writes - writes }).toEqual({ reads: 101, writes: 100 });
   });
 });
