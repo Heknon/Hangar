@@ -1,5 +1,9 @@
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 import { IsletError } from "@islet/protocol";
+import { registerSecret } from "@islet/telemetry";
 import { sha256Bytes } from "./exec.ts";
 import { Descriptor, parseImageRef } from "./manifest.ts";
 
@@ -74,21 +78,69 @@ export function splitRepository(repository: string): { host: string; repo: strin
 
 const Challenge = /^Bearer\s+(.*)$/i;
 
+export interface RegistryCredentials {
+  username: string;
+  password: string;
+}
+
+/**
+ * Credentials for `host`: an entry in Docker's config.json (`$DOCKER_CONFIG/config.json`, else
+ * `~/.docker/config.json`, its `auths` only: credential helpers are not run), or, for the one registry a command
+ * names as its destination (`destination`), ISLET_REGISTRY_USERNAME and ISLET_REGISTRY_PASSWORD. The variables
+ * never go to another registry, so a mirror's source never sees the inside registry's password. Every value found
+ * is registered as a secret, so the redaction removes it from anything logged.
+ */
+export function registryCredentials(host: string, env: Record<string, string | undefined>, destination?: string): RegistryCredentials | undefined {
+  const found = (() => {
+    if (destination && host === destination && env.ISLET_REGISTRY_USERNAME && env.ISLET_REGISTRY_PASSWORD) return { username: env.ISLET_REGISTRY_USERNAME, password: env.ISLET_REGISTRY_PASSWORD };
+    const file = join(env.DOCKER_CONFIG ?? join(env.HOME ?? homedir(), ".docker"), "config.json");
+    if (!existsSync(file)) return undefined;
+    try {
+      const auths = (JSON.parse(readFileSync(file, "utf8")) as { auths?: Record<string, { auth?: string; username?: string; password?: string }> }).auths ?? {};
+      const names = host === "registry-1.docker.io" ? ["https://index.docker.io/v1/", "docker.io", "index.docker.io", host] : [host, `https://${host}`, `http://${host}`];
+      const entry = names.map((name) => auths[name]).find(Boolean);
+      if (!entry) return undefined;
+      if (entry.username && entry.password) return { username: entry.username, password: entry.password };
+      if (!entry.auth) return undefined;
+      const decoded = Buffer.from(entry.auth, "base64").toString("utf8");
+      const colon = decoded.indexOf(":");
+      return colon > 0 ? { username: decoded.slice(0, colon), password: decoded.slice(colon + 1) } : undefined;
+    } catch {
+      return undefined;
+    }
+  })();
+  if (found) registerSecret(found.password);
+  return found;
+}
+
 function parseChallenge(header: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const match of header.matchAll(/(\w+)="([^"]*)"/g)) out[match[1]!] = match[2]!;
   return out;
 }
 
-/** A minimal OCI distribution client: anonymous bearer-token auth, monolithic blob uploads. */
+export interface RegistryOptions {
+  plainHttp?: boolean;
+  /** Basic credentials, for a registry that asks for them and for a bearer token service; anonymous without. */
+  credentials?: RegistryCredentials;
+}
+
+/** A minimal OCI distribution client: anonymous or basic auth, bearer tokens, monolithic blob uploads. */
 export class Registry {
   readonly host: string;
   private readonly base: string;
   private readonly tokens = new Map<string, string>();
+  private readonly credentials: RegistryCredentials | undefined;
+  private basic = false;
 
-  constructor(host: string, options: { plainHttp?: boolean } = {}) {
+  constructor(host: string, options: RegistryOptions = {}) {
     this.host = host;
     this.base = `${options.plainHttp || LOCAL.test(host) ? "http" : "https"}://${host}`;
+    this.credentials = options.credentials;
+  }
+
+  private basicHeader(): string | undefined {
+    return this.credentials ? `Basic ${Buffer.from(`${this.credentials.username}:${this.credentials.password}`).toString("base64")}` : undefined;
   }
 
   private async request(repo: string, push: boolean, path: string, init: RequestInit = {}): Promise<Response> {
@@ -97,12 +149,20 @@ export class Registry {
       const token = this.tokens.get(scope);
       const headers = new Headers(init.headers);
       if (token) headers.set("authorization", `Bearer ${token}`);
+      else if (this.basic && this.basicHeader()) headers.set("authorization", this.basicHeader()!);
       return fetch(path.startsWith("http") ? path : `${this.base}${path}`, { ...init, headers, redirect: "follow" }).catch((error: unknown) => {
         throw new IsletError("backend_unavailable", `cannot reach registry ${this.host}: ${error instanceof Error ? (error.cause instanceof Error ? error.cause.message : error.message) : String(error)}`);
       });
     };
     let response = await send();
-    const challenge = Challenge.exec(response.headers.get("www-authenticate") ?? "");
+    const header = response.headers.get("www-authenticate") ?? "";
+    const challenge = Challenge.exec(header);
+    if (response.status === 401 && /^Basic\b/i.test(header) && !this.basic) {
+      if (!this.credentials) throw new IsletError("unauthorized", `registry ${this.host} asks for a user name and password: set ISLET_REGISTRY_USERNAME and ISLET_REGISTRY_PASSWORD, or log in with docker login`);
+      await response.body?.cancel();
+      this.basic = true;
+      return send();
+    }
     if (response.status === 401 && challenge && !this.tokens.has(scope)) {
       await response.body?.cancel();
       const params = parseChallenge(challenge[1]!);
@@ -110,10 +170,12 @@ export class Registry {
       const url = new URL(params.realm);
       if (params.service) url.searchParams.set("service", params.service);
       url.searchParams.set("scope", scope);
-      const tokenResponse = await fetch(url).catch(() => undefined);
+      const authorization = this.basicHeader();
+      const tokenResponse = await fetch(url, authorization ? { headers: { authorization } } : {}).catch(() => undefined);
       const body = z.object({ token: z.string().optional(), access_token: z.string().optional() }).safeParse(await tokenResponse?.json().catch(() => ({})));
       const token = body.success ? (body.data.token ?? body.data.access_token) : undefined;
-      if (!tokenResponse?.ok || !token) throw new IsletError("unauthorized", `registry ${this.host} refused an anonymous token for ${scope}`);
+      if (!tokenResponse?.ok || !token) throw new IsletError("unauthorized", `registry ${this.host} refused ${this.credentials ? "a token for these credentials" : "an anonymous token"} for ${scope}`);
+      registerSecret(token);
       this.tokens.set(scope, token);
       response = await send();
     }
@@ -167,9 +229,20 @@ export interface PulledArtifact {
 }
 
 /** Fetch an OCI artifact (or image) by digest with every manifest and blob it references, verifying each. */
-export async function pullArtifact(ref: string, digest: string, options: { plainHttp?: boolean } = {}): Promise<PulledArtifact> {
+/** How pullArtifact and pushArtifact reach a registry: plain HTTP or not, and the credentials for a host. */
+export interface TransferOptions {
+  plainHttp?: boolean;
+  auth?: (host: string) => RegistryCredentials | undefined;
+}
+
+const registryFor = (host: string, options: TransferOptions) => {
+  const credentials = options.auth?.(host);
+  return new Registry(host, { ...(options.plainHttp ? { plainHttp: true } : {}), ...(credentials ? { credentials } : {}) });
+};
+
+export async function pullArtifact(ref: string, digest: string, options: TransferOptions = {}): Promise<PulledArtifact> {
   const { host, repo } = splitRepository(parseImageRef(ref).repository);
-  const registry = new Registry(host, options);
+  const registry = registryFor(host, options);
   const top = await registry.getManifest(repo, digest);
   if (`sha256:${sha256Bytes(top.bytes)}` !== digest) throw new IsletError("invalid_spec", `manifest of ${ref} does not match ${digest}`);
   const parts: PulledArtifact["parts"] = [];
@@ -201,10 +274,10 @@ export async function pushArtifact(
   target: string,
   tag: string,
   artifact: { top: { bytes: Uint8Array; mediaType: string }; parts: { descriptor: Descriptor; bytes: Uint8Array }[] },
-  options: { plainHttp?: boolean } = {},
+  options: TransferOptions = {},
 ): Promise<void> {
   const { host, repo } = splitRepository(target);
-  const registry = new Registry(host, options);
+  const registry = registryFor(host, options);
   for (const part of artifact.parts) if (!isManifestType(part.descriptor.mediaType)) await registry.putBlob(repo, part.descriptor.digest, part.bytes);
   for (const part of [...artifact.parts].reverse()) {
     if (isManifestType(part.descriptor.mediaType)) await registry.putManifest(repo, part.descriptor.digest, part.bytes, part.descriptor.mediaType);

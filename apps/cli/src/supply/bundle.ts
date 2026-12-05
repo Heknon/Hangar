@@ -21,9 +21,9 @@ import {
   type ReleaseArtifact,
   type ReleaseManifest,
 } from "./manifest.ts";
-import { hexOf, isManifestType, pullArtifact, pushArtifact, walkGraph } from "./oci.ts";
+import { children, hexOf, isManifestType, pullArtifact, pushArtifact, registryCredentials, splitRepository, walkGraph, type TransferOptions } from "./oci.ts";
 
-const tool = (ctx: Ctx, name: "docker" | "npm") => ctx.env[name === "docker" ? "ISLET_DOCKER" : "ISLET_NPM"] ?? name;
+const tool = (ctx: Ctx) => ctx.env.ISLET_NPM ?? "npm";
 
 /** List a tar first and refuse anything but plain files and directories at relative paths, then extract it. */
 export async function safeExtract(tarPath: string, dir: string, allowed?: (path: string) => boolean): Promise<void> {
@@ -83,6 +83,54 @@ export async function verifyImageTar(tarPath: string, digest: string, scratch: s
   }
 }
 
+/**
+ * An image a docker-save mirror put in the bundle (an OCI layout tar), pushed through the registry API, so the
+ * inside needs no Docker either. Such a tar holds the platforms Docker had, often one: when every manifest the
+ * index names is there, the index goes under the tag, digest unchanged; otherwise each manifest present does, and
+ * the tag gets the first, which the result names.
+ */
+async function pushSavedImage(tarPath: string, digest: string, target: string, tag: string, work: string, transfer: TransferOptions): Promise<string> {
+  const dir = mkdtempSync(join(work, "saved-"));
+  try {
+    await safeExtract(tarPath, dir);
+    const read = (d: string) => {
+      const path = join(dir, blobPath(hexOf(d)));
+      return existsSync(path) ? readFileSync(path) : undefined;
+    };
+    const parts = (top: Uint8Array) => {
+      const out: { descriptor: { digest: string; size: number; mediaType: string }; bytes: Uint8Array }[] = [];
+      const visit = (bytes: Uint8Array) => {
+        const { manifests, blobs } = children(bytes);
+        for (const child of [...manifests, ...blobs]) {
+          const childBytes = read(child.digest);
+          if (!childBytes || out.some((p) => p.descriptor.digest === child.digest)) continue;
+          out.push({ descriptor: child, bytes: childBytes });
+          if (isManifestType(child.mediaType)) visit(childBytes);
+        }
+      };
+      visit(top);
+      return out;
+    };
+    const top = read(digest)!;
+    const shape = children(top);
+    const mediaType = shape.mediaType ?? "application/vnd.oci.image.index.v1+json";
+    const missing = shape.manifests.filter((m) => !read(m.digest));
+    if (!shape.manifests.length || !missing.length) {
+      await pushArtifact(target, tag, { top: { bytes: top, mediaType }, parts: parts(top) }, transfer);
+      return `pushed ${target}:${tag}`;
+    }
+    const present = shape.manifests.filter((m) => read(m.digest));
+    for (const [i, m] of present.entries()) {
+      const bytes = read(m.digest)!;
+      await pushArtifact(target, i === 0 ? tag : m.digest, { top: { bytes, mediaType: m.mediaType }, parts: parts(bytes) }, transfer);
+    }
+    const platform = (present[0] as { platform?: { os?: string; architecture?: string } } | undefined)?.platform;
+    return `pushed ${target}:${tag} as ${present[0]!.digest}${platform ? ` (${platform.os}/${platform.architecture})` : ""}, the one platform the bundle carries of ${digest}`;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 async function storeFile(work: string, source: string): Promise<{ hex: string; size: number }> {
   const hex = await sha256File(source);
   renameSync(source, join(work, blobPath(hex)));
@@ -95,32 +143,24 @@ const mismatch = (artifact: ReleaseArtifact, actual: string) =>
 interface MirrorOptions {
   ctx: Ctx;
   work: string;
-  plainHttp: boolean;
+  transfer: TransferOptions;
 }
 
-async function mirrorArtifact(artifact: ReleaseArtifact, { ctx, work, plainHttp }: MirrorOptions): Promise<BundleEntry> {
+async function mirrorArtifact(artifact: ReleaseArtifact, { ctx, work, transfer }: MirrorOptions): Promise<BundleEntry> {
   const base = { name: artifact.name, kind: artifact.kind, ref: artifact.ref, digest: artifact.digest };
   const scratch = mkdtempSync(join(work, "tmp-"));
   try {
-    if (artifact.kind === "image") {
-      const docker = tool(ctx, "docker");
-      const pinned = `${parseImageRef(artifact.ref).repository}@${artifact.digest}`;
-      await mustExec(docker, ["pull", pinned]);
-      const saved = join(scratch, "image.tar");
-      await mustExec(docker, ["save", "-o", saved, pinned]);
-      await verifyImageTar(saved, artifact.digest, scratch);
-      const { hex, size } = await storeFile(work, saved);
-      return { ...base, blob: blobPath(hex), sha256: hex, size };
-    }
-    if (artifact.kind === "oci-artifact") {
-      const pulled = await pullArtifact(artifact.ref, artifact.digest, { plainHttp });
+    // Images and OCI artifacts both come from the registry API, every platform of an image included, with each
+    // manifest and blob checked against its digest: no Docker on this side or the other.
+    if (artifact.kind === "image" || artifact.kind === "oci-artifact") {
+      const pulled = await pullArtifact(artifact.ref, artifact.digest, transfer);
       const hex = hexOf(artifact.digest);
       writeFileSync(join(work, blobPath(hex)), pulled.top.bytes);
       for (const part of pulled.parts) writeFileSync(join(work, blobPath(hexOf(part.descriptor.digest))), part.bytes);
       return { ...base, blob: blobPath(hex), sha256: hex, size: pulled.top.bytes.length, parts: pulled.parts.map((p) => p.descriptor) };
     }
     if (artifact.kind === "npm") {
-      const out = await mustExec(tool(ctx, "npm"), ["pack", artifact.ref, "--json", "--pack-destination", scratch], { cwd: scratch, env: ctx.env });
+      const out = await mustExec(tool(ctx), ["pack", artifact.ref, "--json", "--pack-destination", scratch], { cwd: scratch, env: ctx.env });
       const filename = (JSON.parse(out) as { filename?: string }[])[0]?.filename;
       if (!filename) throw new IsletError("backend_unavailable", `npm pack ${artifact.ref} did not report a tarball`);
       const path = join(scratch, basename(filename));
@@ -161,7 +201,8 @@ export async function mirror(argv: string[], ctx: Ctx): Promise<number> {
     const entries: BundleEntry[] = [];
     for (const artifact of manifest.artifacts) {
       ctx.err(`mirroring ${artifact.name} (${artifact.kind}) ${artifact.ref}\n`);
-      entries.push(await mirrorArtifact(artifact, { ctx, work, plainHttp: values["plain-http"] ?? false }));
+      const transfer: TransferOptions = { plainHttp: values["plain-http"] ?? false, auth: (host) => registryCredentials(host, ctx.env) };
+      entries.push(await mirrorArtifact(artifact, { ctx, work, transfer }));
     }
     writeFileSync(join(work, MANIFEST_FILE), text);
     const index: BundleIndex = { apiVersion: "islet/1", kind: "BundleIndex", version: manifest.version, manifestSha256: sha256(text), artifacts: entries };
@@ -213,7 +254,8 @@ export async function verifyBundle(work: string, manifest: ReleaseManifest, inde
       try {
         if (artifact.kind === "npm" || artifact.kind === "file") {
           if (`sha256:${actual}` !== artifact.digest) throw new IsletError("invalid_spec", `content is sha256:${actual}, the manifest pins ${artifact.digest}`);
-        } else if (artifact.kind === "image") {
+        } else if (artifact.kind === "image" && !entry.parts) {
+          // A bundle from a mirror that saved images with docker save.
           await verifyImageTar(path, artifact.digest, scratch);
         } else {
           const read = (d: string) => {
@@ -290,29 +332,28 @@ export async function importBundle(argv: string[], ctx: Ctx): Promise<number> {
     }
 
     const outDir = resolve(ctx.cwd, values.out ?? "islet-import");
+    // ISLET_REGISTRY_USERNAME and _PASSWORD go to --registry's host and nowhere else.
+    const destination = values.registry ? splitRepository(values.registry.replace(/\/+$/, "")).host : undefined;
+    const transfer: TransferOptions = { plainHttp: values["plain-http"] ?? false, auth: (host) => registryCredentials(host, ctx.env, destination) };
     const results: { name: string; kind: string; result: string }[] = [];
     for (const artifact of manifest.artifacts) {
       const entry = index.artifacts.find((e) => e.name === artifact.name)!;
       const path = join(work, entry.blob);
       let result: string;
-      if (artifact.kind === "image") {
-        const target = `${values.registry!.replace(/\/+$/, "")}/${artifact.name}:${pushTag(artifact, manifest.version)}`;
-        const docker = tool(ctx, "docker");
-        await mustExec(docker, ["load", "-i", path]);
-        await mustExec(docker, ["tag", artifact.digest, target]);
-        await mustExec(docker, ["push", target]);
-        result = `pushed ${target}`;
-      } else if (artifact.kind === "oci-artifact") {
+      if (artifact.kind === "image" && !entry.parts) {
+        const target = `${values.registry!.replace(/\/+$/, "")}/${artifact.name}`;
+        result = await pushSavedImage(path, artifact.digest, target, pushTag(artifact, manifest.version), work, transfer);
+      } else if (artifact.kind === "image" || artifact.kind === "oci-artifact") {
         const target = `${values.registry!.replace(/\/+$/, "")}/${artifact.name}`;
         const tag = pushTag(artifact, manifest.version);
         const read = (digest: string) => readFileSync(join(work, blobPath(hexOf(digest))));
         const top = read(artifact.digest);
         const topType = (JSON.parse(top.toString("utf8")) as { mediaType?: string }).mediaType ?? "application/vnd.oci.image.manifest.v1+json";
         const parts = (entry.parts ?? []).map((descriptor) => ({ descriptor, bytes: read(descriptor.digest) }));
-        await pushArtifact(target, tag, { top: { bytes: top, mediaType: isManifestType(topType) ? topType : "application/vnd.oci.image.manifest.v1+json" }, parts }, { plainHttp: values["plain-http"] ?? false });
+        await pushArtifact(target, tag, { top: { bytes: top, mediaType: isManifestType(topType) ? topType : "application/vnd.oci.image.manifest.v1+json" }, parts }, transfer);
         result = `pushed ${target}:${tag}`;
       } else if (artifact.kind === "npm" && values["npm-registry"]) {
-        await mustExec(tool(ctx, "npm"), ["publish", path, "--registry", values["npm-registry"]], { env: ctx.env });
+        await mustExec(tool(ctx), ["publish", path, "--registry", values["npm-registry"]], { env: ctx.env });
         result = `published ${npmRef(artifact.ref).name}@${npmRef(artifact.ref).version} to ${values["npm-registry"]}`;
       } else {
         const target = join(outDir, artifact.kind === "npm" ? (entry.filename ?? `${artifact.name.replace(/\//g, "-")}.tgz`) : artifact.name);
