@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { PREVIEW_LINK_PREFIX } from "@islet/protocol";
+import { AGENT_CREDENTIAL_PREFIX, AGENT_ENROLLMENT_PREFIX, PREVIEW_LINK_PREFIX } from "@islet/protocol";
 import { ISLET_TOKEN_KINDS, redactSecrets } from "@islet/telemetry";
 import { LOCAL_TOKEN_PREFIX } from "./commands/server.ts";
 import { API_TOKEN_PREFIX, CONSOLE_SESSION_PREFIX, INVITE_PREFIX, SESSION_PREFIX } from "../../broker/src/broker/accounts.ts";
@@ -8,7 +8,7 @@ import { GATEWAY_TOKEN_PREFIX } from "../../broker/src/broker/gateways.ts";
 
 /** Every token Islet mints starts with a prefix the redaction knows, and no two kinds share one. */
 describe("token prefixes", () => {
-  const minted = { ENV_TOKEN_PREFIX, SESSION_PREFIX, CONSOLE_SESSION_PREFIX, API_TOKEN_PREFIX, INVITE_PREFIX, GATEWAY_TOKEN_PREFIX, PREVIEW_LINK_PREFIX, LOCAL_TOKEN_PREFIX };
+  const minted = { ENV_TOKEN_PREFIX, SESSION_PREFIX, CONSOLE_SESSION_PREFIX, API_TOKEN_PREFIX, INVITE_PREFIX, GATEWAY_TOKEN_PREFIX, PREVIEW_LINK_PREFIX, LOCAL_TOKEN_PREFIX, AGENT_ENROLLMENT_PREFIX, AGENT_CREDENTIAL_PREFIX };
 
   it("are distinct, in the isl family, and each one the redaction knows", () => {
     const prefixes = Object.values(minted);
