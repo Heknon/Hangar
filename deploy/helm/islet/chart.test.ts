@@ -1,0 +1,163 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "bun:test";
+import { loadBrokerConfig } from "../../../apps/broker/src/config.ts";
+import { parseConfig } from "../../../providers/kubernetes/src/config.ts";
+
+/**
+ * The control-plane chart, rendered with `helm template`. Needs helm (ISLET_HELM or on PATH) and, for the schema
+ * check against the Kubernetes API, kubeconform (ISLET_KUBECONFORM or on PATH); each part is skipped without its tool.
+ */
+
+const CHART = import.meta.dir;
+const which = (name: string, env?: string) => {
+  const given = env ? process.env[env] : undefined;
+  if (given) return existsSync(given) ? given : undefined;
+  const found = spawnSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" });
+  return found.status === 0 ? found.stdout.trim() : undefined;
+};
+const HELM = which("helm", "ISLET_HELM");
+const KUBECONFORM = which("kubeconform", "ISLET_KUBECONFORM");
+const withHelm = HELM && existsSync(join(CHART, "charts")) ? describe : describe.skip;
+
+const SIGN_IN = { providers: [{ kind: "oidc", id: "company", label: "Company", issuer: "https://login.example.com", clientId: "islet", clientSecretEnv: "ISLET_OIDC_SECRET" }] };
+const REQUIRED = { publicUrl: "https://islet.example.com", gatewayUrl: "wss://gw.example.com", keys: { existingSecret: "islet-keys" }, auth: SIGN_IN };
+const DB_PASSWORD = "pw-4f1c9e2b7a";
+
+type Doc = { kind: string; apiVersion: string; metadata: { name: string; namespace?: string }; data?: Record<string, string>; stringData?: Record<string, string>; spec?: any };
+
+function render(values: Record<string, unknown>): { ok: true; docs: Doc[]; text: string } | { ok: false; error: string } {
+  const dir = mkdtempSync(join(tmpdir(), "islet-chart-"));
+  const file = join(dir, "values.json");
+  writeFileSync(file, JSON.stringify(values));
+  const run = spawnSync(HELM!, ["template", "t", CHART, "--namespace", "islet", "-f", file], { encoding: "utf8" });
+  if (run.status !== 0) return { ok: false, error: run.stderr };
+  const parsed = Bun.YAML.parse(run.stdout);
+  const docs = (Array.isArray(parsed) ? parsed : [parsed]).filter(Boolean) as Doc[];
+  return { ok: true, docs, text: run.stdout };
+}
+
+function rendered(values: Record<string, unknown>): Doc[] {
+  const out = render(values);
+  if (!out.ok) throw new Error(out.error);
+  return out.docs;
+}
+const refused = (values: Record<string, unknown>) => {
+  const out = render(values);
+  return out.ok ? "" : out.error;
+};
+const one = (docs: Doc[], kind: string, name?: string) => docs.find((d) => d.kind === kind && (!name || d.metadata.name === name))!;
+
+/** Every option on at once, for the checks that look at everything. */
+const EVERYTHING = {
+  ...REQUIRED,
+  database: { url: `postgres://islet:${DB_PASSWORD}@db.example.com:5432/islet` },
+  kubernetesProvider: { enabled: true },
+  ingress: { enabled: true, className: "nginx" },
+  httpRoute: { enabled: true, parentRefs: [{ name: "public" }] },
+  metrics: { enabled: true, serviceMonitor: { enabled: true } },
+  autoscaling: { enabled: true, maxReplicas: 4 },
+  networkPolicy: { egress: { restrict: true } },
+  snapshots: { store: "s3", s3: { endpoint: "https://s3.example.com", bucket: "islet", existingSecret: "islet-s3" } },
+  secretEnv: [{ name: "ISLET_OIDC_SECRET", secretName: "islet-oidc", key: "client-secret" }],
+};
+const BUNDLED = { ...REQUIRED, postgres: { bundled: { enabled: true } } };
+
+withHelm("the islet chart", () => {
+  it("runs the control plane as a restricted, read-only, non-root pod", () => {
+    for (const values of [EVERYTHING, BUNDLED]) {
+      const docs = rendered(values);
+      for (const workload of docs.filter((d) => d.kind === "Deployment" || d.kind === "StatefulSet")) {
+        const pod = workload.spec.template.spec;
+        expect(pod.securityContext).toMatchObject({ runAsNonRoot: true, seccompProfile: { type: "RuntimeDefault" } });
+        for (const container of [...pod.containers, ...(pod.initContainers ?? [])]) {
+          expect(container.securityContext).toMatchObject({ allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } });
+          expect(container.securityContext.privileged ?? false).toBe(false);
+        }
+      }
+      const deployment = one(docs, "Deployment");
+      expect(deployment.spec.template.spec.securityContext.runAsUser).toBe(65532);
+      expect(deployment.spec.strategy.rollingUpdate).toEqual({ maxSurge: 1, maxUnavailable: 0 });
+      const container = deployment.spec.template.spec.containers[0];
+      expect(container.readinessProbe.httpGet.path).toBe("/readyz");
+      expect(container.livenessProbe.httpGet.path).toBe("/healthz");
+      // The pod outlives the broker's own drain: preStop sleep, then shutdownGraceSeconds, then margin.
+      expect(deployment.spec.template.spec.terminationGracePeriodSeconds).toBeGreaterThan(25);
+    }
+  });
+
+  it("keeps secrets out of ConfigMaps, and takes the keys from a Secret it does not make", () => {
+    const docs = rendered(EVERYTHING);
+    for (const map of docs.filter((d) => d.kind === "ConfigMap")) {
+      const text = JSON.stringify(map.data ?? {});
+      expect(text).not.toContain(DB_PASSWORD);
+      expect(text).not.toMatch(/encryptionKey|gatewaySecret|secretAccessKey|clientSecret:/);
+    }
+    // The only Secret the chart makes holds the database URL; the keys Secret is referenced, never rendered.
+    const secrets = docs.filter((d) => d.kind === "Secret");
+    expect(secrets.map((s) => Object.keys(s.stringData ?? s.data ?? {}))).toEqual([["url"]]);
+    const env = one(docs, "Deployment").spec.template.spec.containers[0].env as { name: string; valueFrom?: any }[];
+    const from = (name: string) => env.find((e) => e.name === name)?.valueFrom?.secretKeyRef;
+    expect(from("ISLET_ENCRYPTION_KEY")).toEqual({ name: "islet-keys", key: "encryption-key" });
+    expect(from("ISLET_GATEWAY_SECRET")).toEqual({ name: "islet-keys", key: "gateway-secret" });
+    expect(from("ISLET_DATABASE_URL")).toEqual({ name: "t-islet-database", key: "url" });
+    expect(from("ISLET_OIDC_SECRET")).toEqual({ name: "islet-oidc", key: "client-secret" });
+    // Rendering twice gives the same manifests: nothing is generated per render.
+    expect(render(EVERYTHING)).toEqual(render(EVERYTHING));
+  });
+
+  it("renders a broker.yaml and kubernetes.yaml the broker and the provider accept", () => {
+    for (const values of [EVERYTHING, BUNDLED, { ...REQUIRED, database: { existingSecret: "db" }, snapshots: { store: "pvc", pvc: { accessMode: "ReadWriteMany" } } }]) {
+      const map = one(rendered(values), "ConfigMap", "t-islet");
+      const dir = mkdtempSync(join(tmpdir(), "islet-chart-config-"));
+      for (const [name, text] of Object.entries(map.data!)) writeFileSync(join(dir, name), text);
+      const config = loadBrokerConfig(join(dir, "broker.yaml"), { ISLET_GATEWAY_SECRET: "g".repeat(32), ISLET_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"), ISLET_DATABASE_URL: "postgres://x@db/islet" });
+      expect(config.listen).toEqual({ host: "0.0.0.0", port: 8080 });
+      expect(config.background).toMatchObject({ mode: "in-process" });
+      expect(config.agents.custody).toBe(values === EVERYTHING ? "broker" : "agent-only");
+      if (values === EVERYTHING) {
+        expect(Object.keys(config.providers)).toEqual(["cluster"]);
+        const kube = parseConfig(Bun.YAML.parse(map.data!["kubernetes.yaml"]!));
+        expect(kube.namespace).toBe("islet");
+      }
+      // The policy file parses as YAML; the broker validates it at start.
+      expect(Bun.YAML.parse(map.data!["policy.yaml"]!)).toBeTruthy();
+    }
+  });
+
+  it("validates values before rendering", () => {
+    expect(refused({})).toContain("is required");
+    expect(refused({ ...REQUIRED, publicUrl: "islet.example.com", database: { url: "postgres://x" } })).toContain("publicUrl");
+    expect(refused({ ...REQUIRED, replicaCount: 0, database: { url: "postgres://x" } })).toContain("replicaCount");
+    expect(refused({ ...REQUIRED, database: { url: "postgres://x" }, config: { encryptionKey: "x" } })).toContain("config");
+    expect(refused({ ...REQUIRED, database: { url: "postgres://x" }, config: { gatewaySecret: "x" } })).toContain("config");
+    expect(refused({ ...REQUIRED, database: { url: "postgres://x" }, image: { digest: "latest" } })).toContain("digest");
+    expect(refused({ ...REQUIRED, database: { url: "postgres://x" }, agents: { custody: "both" } })).toContain("custody");
+    expect(refused({ ...REQUIRED, database: { url: "postgres://x" }, snapshots: { store: "gcs" } })).toContain("store");
+    expect(refused({ ...REQUIRED, database: { url: "postgres://x" }, unknownTopLevel: true })).toContain("unknownTopLevel");
+    expect(refused({ ...REQUIRED, database: { url: "postgres://x" }, exchangeRates: { source: "fixed" } })).toContain("perUsd");
+    // Rules a JSON schema cannot say, from the chart's own checks.
+    expect(refused({ ...REQUIRED })).toContain("database");
+    expect(refused({ ...REQUIRED, database: { url: "postgres://x", existingSecret: "db" } })).toContain("database");
+    expect(refused({ ...REQUIRED, database: { url: "postgres://x" }, snapshots: { store: "pvc", pvc: { accessMode: "ReadWriteOnce" } } })).toContain("ReadWriteMany");
+    expect(refused({ ...REQUIRED, database: { url: "postgres://x" }, snapshots: { store: "s3" } })).toContain("s3");
+    expect(refused({ ...REQUIRED, auth: { providers: [] }, database: { url: "postgres://x" } })).toContain("auth.providers");
+    expect(refused({ ...REQUIRED, keys: { existingSecret: "" }, database: { url: "postgres://x" } })).toContain("keys.existingSecret");
+    expect(refused({ ...REQUIRED, database: { url: "postgres://x" } })).toBe("");
+  });
+
+  it("is valid against the Kubernetes API schemas (kubeconform)", () => {
+    if (!KUBECONFORM) return console.warn("kubeconform not found: skipped (set ISLET_KUBECONFORM)");
+    for (const values of [EVERYTHING, BUNDLED]) {
+      const out = render(values);
+      if (!out.ok) throw new Error(out.error);
+      const file = join(mkdtempSync(join(tmpdir(), "islet-chart-kc-")), "all.yaml");
+      writeFileSync(file, out.text);
+      const crds = "https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json";
+      const result = execFileSync(KUBECONFORM, ["-strict", "-summary", "-kubernetes-version", "1.30.0", "-schema-location", "default", "-schema-location", crds, file], { encoding: "utf8" });
+      expect(result).toMatch(/Invalid: 0, Errors: 0, Skipped: 0/);
+    }
+  }, 120_000);
+});
