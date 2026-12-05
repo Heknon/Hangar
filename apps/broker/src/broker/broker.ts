@@ -2401,6 +2401,7 @@ export class Broker {
   async deleteNetwork(user: Principal, ref: string): Promise<void> {
     return this.#audited(user.id, "networks.delete", async () => {
       const network = await this.#network(user, ref, true);
+      await this.#revocationAhead();
       const members = await this.networks.delete(network.id);
       await this.#peersLost(members, members);
     });
@@ -2459,6 +2460,7 @@ export class Broker {
       return undefined;
     };
     const remove = async (row: EnvRow) => {
+      await this.#revocationAhead();
       if (!(await this.networks.remove(network.id, row.envId))) throw new IsletError("not_found", `${env} is not in network ${network.name}`);
       await this.#peersLost([row.envId], members.map((m) => m.envId));
       return { result: undefined, envId: row.envId };
@@ -2749,6 +2751,7 @@ export class Broker {
   async cutTeamAccess(slug: string): Promise<number> {
     const org = await this.store.orgBySlug(slug);
     if (!org) return 0;
+    await this.#revocationAhead();
     const members = await this.store.orgMembers(org.id);
     const lost: Revocation[] = [];
     for (const row of await this.store.liveEnvsOf(orgOwner(slug))) {
@@ -3175,6 +3178,7 @@ export class Broker {
         const current = (await this.store.listShares(row.envId)).find((s) => s.kind === target.kind && s.subject === target.subject);
         if (current?.role === "admin") throw new IsletError("forbidden", `${request.with} is an admin of ${ref}; only its owner can change that`);
       }
+      await this.#revocationAhead();
       await this.store.putShare({ envId: row.envId, kind: target.kind, subject: target.subject, role: request.role, grantedBy: user.id });
       // Made a viewer: their tunnels to its runtimes are cut.
       await this.#revokeLost([row.envId], await this.#people(target));
@@ -3197,6 +3201,7 @@ export class Broker {
         requireRole(role, "share", ref);
         if (role !== "owner" && current.role === "admin") throw new IsletError("forbidden", `${subject} is an admin of ${ref}; only its owner can remove that`);
       }
+      await this.#revocationAhead();
       await this.store.deleteShare(row.envId, target.kind, target.subject);
       await this.#revokeLost([row.envId], await this.#people(target));
       return { items: (await this.store.listShares(row.envId)).map(shareView), notes: [] };
@@ -3223,6 +3228,15 @@ export class Broker {
     return [...(await this.orgs.memberships(row.owner)).keys()].filter((each) => theirs.has(each)).sort();
   }
 
+  /**
+   * Before a change that takes access away is saved: with adaptive polling, the gateways' signal in S3 says a
+   * revocation is being written, so their polls ask Postgres until it is. If S3 refuses, this throws (503) and the
+   * change is not made. Self-hosted, nothing to do.
+   */
+  async #revocationAhead(): Promise<void> {
+    if (this.store.onRevoking) await this.store.onRevoking();
+  }
+
   /** Who a share is with: the user, or the org's members. */
   async #people(target: { kind: "user" | "org"; subject: string }): Promise<string[]> {
     if (target.kind === "user") return [target.subject];
@@ -3232,6 +3246,7 @@ export class Broker {
 
   /** Before `users`' membership of org `slug` changes: the environments they reach through it, checked once it has. */
   async #orgChanging(slug: string, users: string[]): Promise<() => Promise<void>> {
+    await this.#revocationAhead();
     const envIds = await this.store.envsReachedThrough(slug, users);
     // Where shares stay within orgs, an owner who leaves one voids what they shared with its members: those people
     // lose access to the owner's environments, not the owner.

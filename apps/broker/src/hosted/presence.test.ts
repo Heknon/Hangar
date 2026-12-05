@@ -328,6 +328,21 @@ describe("S3 state errs only toward Postgres (second review)", () => {
     expect(await presence.answerIdlePoll(s.credential, { ...idle, revocations: { after: newest } })).toBeDefined();
   }, 30_000);
 
+  it("S1: a change that takes access away marks the revocation first; S3 refusing the mark leaves it unmade", async () => {
+    const s = await setup(true);
+    const made = await s.alice<{ id: string }>("POST", "/v1/networks", { name: "rv-net" });
+    expect(made.status).toBe(201);
+    s.objects.failWrites = true;
+    // Before: the change was saved first, so a refused revocation failed the request after the network was gone.
+    const refused = await s.alice<{ error: { code: string } }>("DELETE", "/v1/networks/rv-net");
+    expect(refused.status).toBe(503);
+    expect(refused.body.error.code).toBe("backend_unavailable");
+    expect((await s.alice("GET", "/v1/networks/rv-net")).status).toBe(200);
+    s.objects.failWrites = false;
+    expect((await s.alice("DELETE", "/v1/networks/rv-net")).status).toBeLessThan(300);
+    expect((await s.alice("GET", "/v1/networks/rv-net")).status).toBe(404);
+  }, 30_000);
+
   it("S6: a revoke S3 refuses changes nothing; one that lands sends every poll to Postgres, which refuses it", async () => {
     const s = await setup();
     await s.agent("POST", "/v1/agent/poll", { agentId: s.agentId, working: [], waitSeconds: 0 });
