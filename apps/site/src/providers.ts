@@ -20,7 +20,7 @@ export interface ProviderRow {
   description: string;
   /** Who adds it: anyone with an account (a kind), or the operator in broker.yaml. */
   addedBy: "anyone" | "operator";
-  pauses: { label: string; survives: string; billing: string }[];
+  pauses: { level: string; label: string; survives: string; billing: string; isDefault: boolean }[];
   diskSnapshots: boolean;
   forkMethods: string[];
   capacity: string[];
@@ -71,7 +71,7 @@ export async function providerRows(): Promise<ProviderRow[]> {
       label: kind?.label ?? own!.label,
       description: kind?.description ?? own!.description,
       addedBy: kind ? "anyone" : "operator",
-      pauses: (caps.pause ?? []).map((p) => ({ label: p.label, survives: p.survives, billing: p.billing })),
+      pauses: (caps.pause ?? []).map((p) => ({ level: p.level, label: p.label, survives: p.survives, billing: p.billing, isDefault: !!p.default })),
       diskSnapshots: !!caps.snapshots?.disk,
       forkMethods: caps.fork?.methods ?? [],
       capacity: caps.placement?.capacity ?? ["on-demand"],

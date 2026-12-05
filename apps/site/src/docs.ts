@@ -1,3 +1,4 @@
+import { cardPath } from "./og.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { html, raw } from "./html.ts";
@@ -121,6 +122,7 @@ export function buildDocs(api: { index: ApiPage; tags: ApiPage[] }, generated: R
         nav: navFor(url),
         prev: prev && { href: prev.url, label: prev.label },
         next: next && { href: next.url, label: next.label },
+        card: cardPath(url),
       }),
     });
   };

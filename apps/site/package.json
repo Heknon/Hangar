@@ -15,6 +15,7 @@
     "@fontsource/jetbrains-mono": "^5.3.0",
     "@islet/broker": "workspace:*",
     "@islet/cli": "workspace:*",
+    "@islet/brand": "workspace:*",
     "@islet/pricing": "workspace:*",
     "@islet/protocol": "workspace:*",
     "@islet/provider-aws": "workspace:*",

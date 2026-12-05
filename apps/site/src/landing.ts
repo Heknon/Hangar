@@ -5,7 +5,9 @@ import { VERSION } from "../../cli/src/commands/index.ts";
 import { moneyIn } from "../../web/app/lib/format.ts";
 import { readDemo, type Demo, type DemoCommand, type DemoId } from "./demo.ts";
 import { html, raw, type Raw } from "./html.ts";
-import { ASSETS, shell, topbar, LOGO } from "./layout.ts";
+import { ASSETS, shell, topbar, LOCKUP } from "./layout.ts";
+import { keepDiagram, moveDiagram, pauseDiagram } from "./diagrams.ts";
+import { providerRows } from "./providers.ts";
 import { month, priceTable, rateKey, SIZES, type PriceTable } from "./prices.ts";
 import { BRAND, CLI, FIRST_RUN_COMMAND, INSTALL_COMMAND, INSTALL_NEEDS, LOCAL_CLI, REPO_URL } from "./site-config.ts";
 
@@ -175,17 +177,28 @@ function keep(): Raw {
   return html`<section class="keep" aria-labelledby="keep-title">
 <h2 id="keep-title">What you keep</h2>
 <dl>${KEEP.map((k) => html`<div><dt>${k.term}</dt><dd>${k.text} <a href="${k.href}">${k.link}</a></dd></div>`)}</dl>
+${raw(keepDiagram())}
+</section>`;
+}
+
+/** Right after the hero: what a move does, drawn from the command's own semantics. */
+function moves(): Raw {
+  return html`<section class="flow" id="how-a-move-works" aria-labelledby="flow-title">
+<h2 id="flow-title">One environment, wherever you run it</h2>
+<p>An environment is its identity, its files and its history, not the machine under it. A move takes the files and history in a snapshot, keeps the identity in the broker, and builds a new machine on the other side.</p>
+${raw(moveDiagram())}
 </section>`;
 }
 
 /** A problem, the sentence that answers it, and one demo; sections alternate sides on wide screens. */
-function problem(id: string, title: string, text: Raw, demo: Raw): Raw {
+function problem(id: string, title: string, text: Raw, demo: Raw, after?: Raw): Raw {
   return html`<section class="problem" id="${id}" aria-labelledby="${id}-title">
 <div class="problem-text">
 <h2 id="${id}-title">${title}</h2>
 <p>${text}</p>
 </div>
 <div class="problem-demo">${demo}</div>
+${after ?? ""}
 </section>`;
 }
 
@@ -245,6 +258,7 @@ const FAQ: { q: string; a: Raw }[] = [
 export async function buildLanding(): Promise<{ html: string; files: Record<string, Uint8Array | string> }> {
   const demo = readDemo();
   const table = await priceTable();
+  const rows = await providerRows();
   const files: Record<string, Uint8Array | string> = { "_site/prices.json": JSON.stringify(table) };
   for (const [name, bytes] of Object.entries(consoleShots())) files[`_site/${name}`] = bytes;
 
@@ -264,6 +278,8 @@ ${terminal(transcript(demo, CUTS.hero), {
 })}
 </section>
 
+${moves()}
+
 ${keep()}
 
 <div class="problems">
@@ -278,6 +294,11 @@ ${problem(
   "Stop paying for machines nobody is using",
   html`A paused environment keeps its disk and bills only for storage. Idle ones pause on their own, and the ledger shows what each state cost. <a href="/docs/pricing#cost-estimates">Cost estimates</a>`,
   terminal(transcript(demo, CUTS.pause), { title: "~/api", label: "Terminal recording: islet pause, then islet cost with the ledger" }),
+  html`<div class="flow-pause">
+<h3 id="pause-title">What each pause level still bills</h3>
+<p>Each provider declares its pause levels and what each keeps billing; this is drawn from those declarations. <a href="/docs/concepts#pause-levels">Pause levels</a></p>
+${raw(pauseDiagram(rows))}
+</div>`,
 )}
 ${problem(
   "fork",
@@ -321,13 +342,13 @@ ${installLine()}
 </section>
 <footer class="footer">
 <div class="footer-inner">
-<p class="brand">${LOGO}<span>${BRAND}</span></p>
+<p class="brand">${LOCKUP}</p>
 <p class="muted">Version ${VERSION}, protocol <code>islet/1</code>, MIT license.</p>
 <nav aria-label="Footer"><a href="/docs/">Docs</a><a href="/docs/pricing#plans">Pricing</a><a href="/docs/api/">API</a><a href="${REPO_URL}">Source</a><a href="/environments">Sign in</a></nav>
 </div>
 </footer>`;
   return {
-    html: shell({ kind: "landing", title: `${BRAND}: dev environments you can move between clouds`, description: `${HEADLINE}. ${SUBHEAD}`, body }),
+    html: shell({ kind: "landing", card: "/_site/og/landing.png", title: `${BRAND}: dev environments you can move between clouds`, description: `${HEADLINE}. ${SUBHEAD}`, body }),
     files,
   };
 }

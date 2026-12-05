@@ -1,0 +1,193 @@
+/* Diagrams (diagrams.ts): inline SVG drawn with the console's tokens only. Hairlines in the border colours, labels
+   in the mono face, the accent for one thing per diagram (the environment after a move, the waterline, compute
+   billed while paused). Wide on desktops, a narrow drawing on phones. */
+
+.diagram {
+  margin: 0;
+  container-type: inline-size;
+}
+.dg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-ligatures: none;
+}
+.dg-narrow {
+  display: none;
+  max-width: 520px;
+  margin: 0 auto;
+}
+/* By the width the diagram has, not the window's: a docs column is narrower than the landing page. */
+@container (max-width: 800px) {
+  .dg-wide {
+    display: none;
+  }
+  .dg-narrow {
+    display: block;
+  }
+}
+.diagram figcaption {
+  margin-top: 16px;
+  font-size: 13.5px;
+  color: var(--muted);
+  max-width: 72ch;
+}
+.dg text {
+  fill: var(--text-2);
+}
+.dg .dg-strong {
+  fill: var(--text);
+  font-weight: 500;
+}
+.dg .dg-muted,
+.dg .dg-label {
+  fill: var(--muted);
+}
+.dg .dg-label {
+  font-size: 11px;
+}
+.dg .dg-faint {
+  fill: var(--border-strong);
+}
+.dg-box,
+.dg-env {
+  fill: var(--surface);
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+.dg-frame {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-dasharray: 4 4;
+}
+.dg-accent-box {
+  stroke: var(--text-2);
+}
+.dg-land {
+  fill: var(--surface-2);
+  stroke: var(--border);
+}
+.dg-line {
+  stroke: var(--border-strong);
+}
+.dg-line-faint {
+  stroke: var(--border);
+}
+.dg-sea {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.dg-env-before {
+  stroke-dasharray: 4 3;
+}
+.dg-env-after {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+.dg-route {
+  fill: none;
+  stroke: var(--text-2);
+  stroke-width: 1.25;
+}
+.dg-head {
+  fill: none;
+  stroke: var(--text-2);
+  stroke-width: 1.25;
+  stroke-linejoin: round;
+}
+.dg-step {
+  fill: var(--bg);
+  stroke: var(--text-2);
+}
+.dg .dg-step-n {
+  font-size: 10px;
+  fill: var(--text);
+}
+.dg-dot {
+  fill: var(--muted);
+}
+.dg-token {
+  fill: var(--accent);
+}
+.dg-chip {
+  fill: var(--surface-2);
+  stroke: var(--border-strong);
+}
+.dg-chip-none {
+  fill: none;
+  stroke: var(--border);
+  stroke-dasharray: 3 3;
+}
+.dg-chip-compute {
+  fill: var(--accent);
+  stroke: var(--accent);
+}
+.dg .dg-chip-t {
+  font-size: 11px;
+  fill: var(--text-2);
+}
+.dg .dg-chip-t-compute {
+  fill: var(--accent-contrast);
+}
+
+/* The logo: the island in the text colour, the waterline in the accent. */
+.logo-sea {
+  fill: var(--accent);
+}
+
+/* Diagrams on the landing page. */
+.flow {
+  max-width: 1080px;
+  padding: 56px 0;
+  border-top: 1px solid var(--border);
+}
+.flow h2 {
+  margin: 0 0 8px;
+  font-size: 24px;
+  letter-spacing: -0.015em;
+}
+.flow > p {
+  margin: 0 0 32px;
+  max-width: 64ch;
+  font-size: 16px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+.flow-pause {
+  grid-column: 1 / -1;
+  order: 3;
+  padding-top: 16px;
+}
+.flow-pause h3 {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+.flow-pause > p {
+  margin: 0 0 20px;
+  font-size: 14.5px;
+  color: var(--text-2);
+}
+.keep .diagram {
+  margin-top: 32px;
+}
+.problem-wide {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+.problem-wide .problem-text {
+  order: 0 !important;
+  max-width: 64ch;
+}
+.doc .diagram {
+  margin: 24px 0;
+}
+@media (max-width: 720px) {
+  .flow {
+    padding: 40px 0;
+  }
+  .flow h2 {
+    font-size: 21px;
+  }
+}
