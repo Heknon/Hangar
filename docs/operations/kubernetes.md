@@ -143,7 +143,16 @@ When Kubernetes stops a replica, it first sleeps `preStopSleepSeconds` (endpoint
 4. closes gateway tunnels, so shells reconnect through another replica;
 5. lets requests in flight finish, for up to `shutdownGraceSeconds`, then closes what is left.
 
-`terminationGracePeriodSeconds` is the sum of the two settings plus 10 seconds. Measured on k3s with two replicas and four clients sending requests in a loop (half of them reading from Postgres): see [What is verified](#what-is-verified).
+`terminationGracePeriodSeconds` is the sum of the two settings plus 10 seconds.
+
+Measured on k3s with two replicas and four clients sending requests in a loop, half of them reading from Postgres:
+
+| Roll | Requests | 5xx | Failed connections |
+| --- | --- | --- | --- |
+| Drain off (`shutdownGraceSeconds: 0`, `preStopSleepSeconds: 0`), `kubectl rollout restart` | 496 | 0 | 1 (refused) |
+| Drain on (the defaults), `helm upgrade` to an image with a new migration | 509 | 0 | 0 |
+
+The test fails if the drained upgrade loses any request, 5xx or connection, and checks that the migration was applied once.
 
 Read the release notes first, back up the database, then upgrade. [Upgrades](upgrades.md) covers the bundle environments mount.
 
