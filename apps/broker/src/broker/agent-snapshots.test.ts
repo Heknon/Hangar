@@ -141,24 +141,29 @@ describe("light snapshots in an agent's store", () => {
     await until("the archive to go", async () => (existsSync(join(shared, row.key)) ? undefined : true));
   });
 
-  it("refuses up front what cannot restore: an agent's store onto a provider that cannot read it", async () => {
+  it("refuses up front what cannot restore: an agent's store onto a provider that cannot read it, or an agent with another store", async () => {
     const t = await setup();
     const a = await agentWith(t, "ma", { name: "laptop", filesystem: { dir: tempDir() } });
+    const other = await agentWith(t, "mo", { name: "server", filesystem: { dir: tempDir() } });
     const env = (await t.alice<Environment>("POST", "/v1/environments", { name: "app", provider: "ma" })).body;
     expect((await put(t.accessOf(a.spy), "state")).status).toBe(201);
     await t.alice("POST", `/v1/environments/${env.envId}:pause`, {});
     const creates = t.local.calls.filter((c) => c.verb === "create").length;
-    for (const [path, body] of [
-      [`/v1/environments/${env.envId}:move`, { provider: "local" }],
-      [`/v1/environments/${env.envId}:fork`, { name: "elsewhere", provider: "local" }],
+    for (const [path, body, on] of [
+      [`/v1/environments/${env.envId}:move`, { provider: "local" }, "provider local runs on no agent with that store"],
+      [`/v1/environments/${env.envId}:fork`, { name: "elsewhere", provider: "local" }, "provider local runs on no agent with that store"],
+      [`/v1/environments/${env.envId}:move`, { provider: "mo" }, "provider mo keeps its snapshots in agent mo-agent's store server"],
+      [`/v1/environments/${env.envId}:fork`, { name: "elsewhere", provider: "mo" }, "provider mo keeps its snapshots in agent mo-agent's store server"],
     ] as const) {
       const refused = await t.alice<{ error: { code: string; message: string } }>("POST", path, body);
       expect(refused.status).toBe(409);
       expect(refused.body.error.message).toContain("agent store laptop");
-      expect(refused.body.error.message).toContain("add that bucket to Islet as a store of yours");
+      expect(refused.body.error.message).toContain(on);
+      expect(refused.body.error.message).toContain("use a provider on an agent whose agent.yaml has the same store, or add that bucket to Islet as a store of yours");
     }
     // Nothing was made there, and the environment stayed where it was.
     expect(t.local.calls.filter((c) => c.verb === "create").length).toBe(creates);
+    expect(other.spy.calls.filter((c) => c.verb === "create").length).toBe(0);
     expect((await t.alice<Environment>("GET", `/v1/environments/${env.envId}`)).body.provider).toBe("ma");
   });
 
