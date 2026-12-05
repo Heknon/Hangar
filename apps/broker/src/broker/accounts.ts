@@ -22,6 +22,7 @@ import { USER_ID, type BrokerConfig } from "../config.ts";
 import type { Audited } from "./audit.ts";
 import { bearer, chainAuthenticator, staticTokenVerifier, type Authenticator, type Principal, type Verifier } from "./auth.ts";
 import { INVALID_LOGIN, ldapBackend, type PasswordBackend } from "./ldap.ts";
+import { AUTHJS_CALLBACK_PREFIX, originAllowed, readState, signState, stateKey } from "./authjs.ts";
 import { OidcProvider, randomToken } from "./oidc.ts";
 import { checkNewPassword, hashPassword, localPasswordBackend } from "./passwords.ts";
 import { narrower } from "./scopes.ts";
@@ -228,6 +229,8 @@ export class Accounts {
   /** `auth.admins`: plain user ids, and `provider:subject` bindings for an identity provider's people. */
   readonly #adminIds = new Set<string>();
   readonly #adminBindings = new Set<string>();
+  /** auth.authjs: the key its states are signed with, and where callbacks go (authjs.ts). */
+  readonly #authjs: { key: Buffer; proxy: string | undefined; origins: readonly string[]; self: readonly string[] } | undefined;
 
   constructor(options: AccountsOptions) {
     this.#policy = options.policy;
@@ -239,6 +242,11 @@ export class Accounts {
     this.#limiter = options.limiter ?? new LoginLimiter(options.store, { now: options.now });
     const env = options.env ?? process.env;
     const { auth } = options.config;
+    if (auth.authjs) {
+      const secret = env[auth.authjs.secretEnv];
+      if (!secret || secret.length < 16) throw new Error(`auth.authjs signs sign-in states with ${auth.authjs.secretEnv}, which is ${secret ? "shorter than 16 characters" : "not set"}`);
+      this.#authjs = { key: stateKey(secret), proxy: auth.authjs.redirectProxyUrl?.replace(/\/$/, ""), origins: auth.authjs.returnOrigins, self: auth.authjs.selfOrigins.map((o) => new URL(o).origin) };
+    }
     this.#providers = auth.providers.map((p): SignInProvider => {
       if (p.kind === "ldap") return { id: p.id, kind: "ldap", label: p.label ?? "Directory (LDAP)", password: ldapBackend(p, env), emailVerified: p.emailVerified };
       if (p.kind === "password") return { id: p.id, kind: "password", label: p.label ?? "Islet account", password: localPasswordBackend(options.store) };
@@ -370,6 +378,7 @@ export class Accounts {
     if (!/^[\w-]+\.[\w-]+\.[\w-]*$/.test(token)) return undefined;
     const identity = await oidc.verifyBearer(token);
     if (!identity) return undefined;
+    if (oidc.config.requireVerifiedEmail && !(identity.email && identity.emailVerified)) throw new IsletError("unauthorized", "the identity provider has not verified this account's email address");
     const user = await this.#userFor({ ...identity, source: "oidc", admin: false, linkByEmail: oidc.config.linkByEmail });
     return { ...user, via: "oidc" };
   }
@@ -509,7 +518,7 @@ export class Accounts {
   }
 
   /** GET /v1/auth/oidc/{id}/start: where to send the browser, and the nonce for its flow cookie. */
-  async oidcStart(providerId: string, returnTo: string | null, remember: boolean): Promise<{ location: string; browserNonce: string }> {
+  async oidcStart(providerId: string, returnTo: string | null, remember: boolean, requestOrigin?: string): Promise<{ location: string; browserNonce: string }> {
     const provider = this.#providers.find((p) => p.id === providerId && p.oidc);
     if (!provider) throw new IsletError("not_found", `no browser sign-in provider ${providerId}; GET /v1/auth/providers lists them`);
     const [state, nonce, verifier, browserNonce] = [randomToken(), randomToken(), randomToken(), randomToken()];
@@ -522,12 +531,55 @@ export class Accounts {
       remember,
       expiresAt: this.#iso(FLOW_TTL_MS),
     });
-    const location = await provider.oidc!.authorizeUrl({ state, nonce, verifier, redirectUri: this.#redirectUri() });
+    // With auth.authjs the provider gets the state signed with this deployment's origin, for a proxy to check.
+    const origin = this.signInOrigin(requestOrigin);
+    const sent = this.#authjs ? signState(this.#authjs.key, { origin, inner: state }, this.#now()) : state;
+    const location = await provider.oidc!.authorizeUrl({ state: sent, nonce, verifier, redirectUri: this.#redirectUri(providerId, origin) });
     return { location, browserNonce };
   }
 
-  #redirectUri(): string {
-    return `${this.#config.publicUrl.replace(/\/$/, "")}${OIDC_CALLBACK_PATH}`;
+  #origin(): string {
+    return new URL(this.#config.publicUrl).origin;
+  }
+
+  /**
+   * The origin a sign-in on this request belongs to: the request's own origin when it is one of
+   * auth.authjs.selfOrigins (a preview's deployment or branch URL) and, with a redirect proxy, one the proxy
+   * returns sign-ins to (the same returnOrigins); else publicUrl's.
+   */
+  signInOrigin(requestOrigin: string | undefined): string {
+    const a = this.#authjs;
+    if (!a || !requestOrigin || !a.self.includes(requestOrigin)) return this.#origin();
+    return !a.proxy || originAllowed(requestOrigin, a.origins) ? requestOrigin : this.#origin();
+  }
+
+  /** The origins this deployment signs in on: publicUrl's and auth.authjs.selfOrigins. */
+  get ownOrigins(): readonly string[] {
+    return [this.#origin(), ...(this.#authjs?.self ?? [])];
+  }
+
+  /** Where the provider sends the browser back: the same URI at the start and in the code exchange. */
+  #redirectUri(providerId: string, origin = this.#origin()): string {
+    if (!this.#authjs) return `${this.#config.publicUrl.replace(/\/$/, "")}${OIDC_CALLBACK_PATH}`;
+    return this.#authjs.proxy ? `${this.#authjs.proxy}/callback/${providerId}` : `${origin}${AUTHJS_CALLBACK_PREFIX}${providerId}`;
+  }
+
+  /**
+   * GET /api/auth/callback/<provider> (auth.authjs) on the deployment that is the redirect proxy, for a sign-in
+   * another deployment started: where to send the browser (that origin's callback, query unchanged). Undefined
+   * when the sign-in is this deployment's own. A state that is altered, too old, or for an origin this
+   * deployment does not serve is refused.
+   */
+  authjsForward(providerId: string, params: URLSearchParams, rawQuery: string, requestOrigin?: string): string | undefined {
+    if (!this.#authjs) throw new IsletError("not_found", `no route GET ${AUTHJS_CALLBACK_PREFIX}${providerId}`);
+    const state = readState(this.#authjs.key, params.get("state"), this.#now());
+    if (state.origin === this.signInOrigin(requestOrigin)) return undefined;
+    const proxy = this.#authjs.proxy;
+    const isProxy = proxy !== undefined && new URL(proxy).origin === this.#origin();
+    if (!isProxy || !originAllowed(state.origin, this.#authjs.origins)) {
+      throw new IsletError("unauthorized", "the sign-in did not complete: it was started on a deployment this one does not return sign-ins to; start again from the sign-in page");
+    }
+    return `${state.origin}${AUTHJS_CALLBACK_PREFIX}${providerId}${rawQuery}`;
   }
 
   /**
@@ -535,8 +587,14 @@ export class Accounts {
    * this browser (its cookie); then the code is exchanged with the PKCE verifier and the ID token checked
    * against the flow's nonce. Any failure says so without saying which secret was wrong.
    */
-  async oidcCallback(params: URLSearchParams, browserNonce: string | undefined): Promise<FinishedSignIn> {
-    const state = params.get("state") ?? "";
+  async oidcCallback(params: URLSearchParams, browserNonce: string | undefined, pathProvider?: string, requestOrigin?: string): Promise<FinishedSignIn> {
+    let state = params.get("state") ?? "";
+    const origin = this.signInOrigin(requestOrigin);
+    if (this.#authjs) {
+      const signed = readState(this.#authjs.key, state, this.#now());
+      if (signed.origin !== origin) throw new IsletError("unauthorized", "the sign-in did not complete: it was started on another deployment; start again from the sign-in page");
+      state = signed.inner;
+    }
     const flow = state ? await this.#store.takeOidcFlow(sha256Hex(state), this.#iso()) : undefined;
     return this.#audited(flow ? `oidc:${flow.providerId}` : "(none)", "auth.oidc", async () => {
       const failed = (why: string) => new IsletError("unauthorized", `the sign-in did not complete: ${why}; start again from the sign-in page`);
@@ -548,7 +606,9 @@ export class Accounts {
       if (!code) throw failed("the provider sent no code");
       const provider = this.#providers.find((p) => p.id === flow.providerId && p.oidc);
       if (!provider) throw failed(`sign-in provider ${flow.providerId} is no longer configured`);
-      const identity = await provider.oidc!.exchange({ code, verifier: flow.verifier, redirectUri: this.#redirectUri(), nonce: flow.nonce });
+      if (pathProvider !== undefined && pathProvider !== flow.providerId) throw failed("it came back to another provider's callback");
+      const identity = await provider.oidc!.exchange({ code, verifier: flow.verifier, redirectUri: this.#redirectUri(flow.providerId, origin), nonce: flow.nonce });
+      if (provider.oidc!.config.requireVerifiedEmail && !(identity.email && identity.emailVerified)) throw failed("the identity provider has not verified this account's email address");
       const user = await this.#userFor({ ...identity, source: "oidc", admin: false, linkByEmail: provider.oidc!.config.linkByEmail });
       return { ...(await this.#start(user, flow.remember)), returnTo: flow.returnTo };
     });

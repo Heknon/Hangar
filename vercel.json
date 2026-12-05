@@ -1,0 +1,61 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "bunVersion": "1.x",
+  "installCommand": "bun install --frozen-lockfile",
+  "buildCommand": "bun run vercel:build",
+  "outputDirectory": "vercel-static",
+  "cleanUrls": true,
+  "git": { "deploymentEnabled": false },
+  "functions": {
+    "api/islet.js": { "maxDuration": 60 }
+  },
+  "rewrites": [
+    { "source": "/v1/:islet_rest*", "destination": "/api/islet?_islet_path=/v1/:islet_rest*" },
+    { "source": "/v1", "destination": "/api/islet?_islet_path=/v1" },
+    { "source": "/internal/:islet_rest*", "destination": "/api/islet?_islet_path=/internal/:islet_rest*" },
+    { "source": "/.well-known/:islet_rest*", "destination": "/api/islet?_islet_path=/.well-known/:islet_rest*" },
+    { "source": "/api/auth/:islet_rest*", "destination": "/api/islet?_islet_path=/api/auth/:islet_rest*" },
+    { "source": "/healthz", "destination": "/api/islet?_islet_path=/healthz" },
+    { "source": "/readyz", "destination": "/api/islet?_islet_path=/readyz" },
+    { "source": "/", "has": [{ "type": "cookie", "key": "__Host-islet_session" }], "destination": "/console.html" },
+    { "source": "/", "destination": "/site/index.html" },
+    { "source": "/((?!docs(?:/|$)|assets/|api/).*)", "destination": "/console.html" }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "x-content-type-options", "value": "nosniff" },
+        { "key": "referrer-policy", "value": "same-origin" }
+      ]
+    },
+    {
+      "source": "/((?!v1|internal|api|\\.well-known|healthz|readyz).*)",
+      "headers": [
+        { "key": "content-security-policy", "value": "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'" },
+        { "key": "x-frame-options", "value": "DENY" },
+        { "key": "cache-control", "value": "no-cache" }
+      ]
+    },
+    {
+      "source": "/assets/(.*)",
+      "headers": [{ "key": "cache-control", "value": "public, max-age=31536000, immutable" }]
+    },
+    {
+      "source": "/",
+      "headers": [{ "key": "vary", "value": "Cookie" }]
+    }
+  ],
+  "crons": [
+    { "path": "/internal/tick/reap", "schedule": "* * * * *" },
+    { "path": "/internal/tick/recover", "schedule": "* * * * *" },
+    { "path": "/internal/tick/agent-calls", "schedule": "* * * * *" },
+    { "path": "/internal/tick/webhooks", "schedule": "* * * * *" },
+    { "path": "/internal/tick/offboarding", "schedule": "* * * * *" },
+    { "path": "/internal/tick/forge-refresh", "schedule": "* * * * *" },
+    { "path": "/internal/tick/budgets", "schedule": "*/5 * * * *" },
+    { "path": "/internal/tick/retention", "schedule": "*/10 * * * *" },
+    { "path": "/internal/tick/cost-refresh", "schedule": "17 * * * *" }
+  ]
+}

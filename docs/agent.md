@@ -194,7 +194,7 @@ islet agent list
 
 ## When the agent is offline
 
-An agent that has not polled for 90 seconds (`agents.offlineAfterSeconds`) is offline. Then:
+An agent that has not polled for 90 seconds (`agents.offlineAfterSeconds`; 5 minutes on a hosted control plane, where an idle agent polls every 30 seconds) is offline. Then:
 
 - Anything you ask of its environments fails at once with the agent's name and what to do: `agent laptop (ag-4f2c9a01b3d7) is offline (last seen 2026-12-05T08:31:02.000Z); start it (islet agent start on the machine it runs on) and try again`. Nothing waits.
 - `islet list` shows `laptop-docker (agent offline)` for its environments, and the console marks them.
@@ -318,4 +318,6 @@ islet agent start --config agent.yaml --enroll isle_9Xb…
 
 ## Cost of an online agent
 
-A held poll looks at the queue once a second (`agents.pollIntervalMs`), with one indexed query that finds nothing when there is no work. While any agent is online, the control plane's database is therefore never idle. On Neon or another Postgres that scales to zero, an online agent keeps the database's compute awake. Stop agents you do not use, or raise `pollIntervalMs` to trade how fast calls are picked up for fewer queries.
+Against a self-hosted control plane, a held poll looks at the queue once a second (`agents.pollIntervalMs`), with one indexed query that finds nothing when there is no work. While any agent is online, that database is therefore never idle: on a Postgres that scales to zero, an online agent keeps its compute awake. Stop agents you do not use, or raise `pollIntervalMs` to trade how fast calls are picked up for fewer queries.
+
+Against the hosted control plane, the agent polls adaptively (`agents.pollIdleSeconds`, set by the hosted profile). While nobody uses it, it polls every 30 seconds and each poll is answered from a small object in the control plane's bucket, without the database. A call queued for it (you create, run or snapshot something on it) makes its next poll go to the database, so it starts within 30 seconds, and keeps it hot for 2 minutes: polls are then held and calls start at once. See [Costs](operations/hosted.md#costs).

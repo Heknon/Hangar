@@ -15,5 +15,5 @@
     "resolveJsonModule": true,
     "types": ["bun"]
   },
-  "include": ["packages/*/src", "providers/*/src", "apps/*/src", "apps/web/dev/dev-real.ts", "test", "sdks/*/*.ts", "examples/*/*.ts"]
+  "include": ["deploy", "packages/*/src", "providers/*/src", "apps/*/src", "apps/web/dev/dev-real.ts", "test", "sdks/*/*.ts", "examples/*/*.ts"]
 }

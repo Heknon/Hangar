@@ -8,7 +8,7 @@ import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import { allowList, checkedFetch, SMALL_ANSWER } from "./outbound.ts";
 import { withinLimits } from "./scopes.ts";
-import { s3Store, storeLocation, type S3StoreOptions, type SnapshotStore } from "./snapshot-store.ts";
+import { s3Store, storeLocation, type S3Credentials, type S3StoreOptions, type SnapshotStore } from "./snapshot-store.ts";
 import type { AgentSnapshotStore } from "@islet/protocol";
 import type { EnvRow, SnapshotStoreRow, Store } from "./store.ts";
 
@@ -142,7 +142,7 @@ export class SnapshotStores {
       const bucket = await this.#o.providerBucket(env.providerOwner, env.provider);
       if (bucket) {
         const { credentials, ...settings } = bucket;
-        const row = await this.#o.store.providerSnapshotStore(env.providerOwner, env.provider, providerSettings(settings), credentials());
+        const row = await this.#o.store.providerSnapshotStore(env.providerOwner, env.provider, providerSettings(settings), credentials() as S3Credentials);
         return { ref: bucketRef(row.id), store: this.#bucket(row), settings: row.settings };
       }
     }
@@ -220,7 +220,7 @@ export class SnapshotStores {
       const live = await this.#o.providerBucket(row.owner, row.provider).catch(() => undefined);
       if (live) {
         const { credentials, ...settings } = live;
-        if (JSON.stringify(providerSettings(settings)) === JSON.stringify(row.settings)) return this.#bucket({ ...row, credentials: credentials() });
+        if (JSON.stringify(providerSettings(settings)) === JSON.stringify(row.settings)) return this.#bucket({ ...row, credentials: credentials() as S3Credentials });
       }
     }
     return this.#bucket(row);
@@ -256,7 +256,8 @@ export class SnapshotStores {
   /** A person's bucket, reached through the outbound checks; what names it is kept out of telemetry by whoever uses it. */
   #s3(options: Omit<S3StoreOptions, "fetch" | "now">, row?: Pick<SnapshotStoreRow, "owner" | "name">): SnapshotStore {
     if (options.prefix?.split("/").some((part) => part === "." || part === "..")) throw new IsletError("invalid_spec", "a bucket's prefix cannot hold . or .. folders", { path: "prefix" });
-    const credentials = options.credentials();
+    // A person's bucket has keys of its own, never temporary ones.
+    const credentials = options.credentials() as S3Credentials;
     const names = [options.bucket, options.endpoint, new URL(options.endpoint).host, ...(options.prefix ? [options.prefix] : []), ...(row ? [row.owner, row.name] : [])];
     addPersonal(names);
     addSecrets([credentials.accessKeyId, credentials.secretAccessKey, credentials.sessionToken]);

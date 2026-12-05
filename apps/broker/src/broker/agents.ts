@@ -33,6 +33,7 @@ import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import type { Db } from "./db.ts";
 import { GATEWAY_TOKEN_PREFIX } from "./gateways.ts";
+import { adoptingCall, inlineRemaining, Pending } from "./pending.ts";
 import { sha256Hex } from "./secretbox.ts";
 import type { SnapshotStore } from "./snapshot-store.ts";
 import type { ProviderRow, Store } from "./store.ts";
@@ -100,6 +101,36 @@ export interface AgentRow {
   revokedAt: string | undefined;
   /** Its snapshot store, when it keeps light snapshots (agent.yaml `snapshots`): where environments reach it, and the store. */
   snapshots: { url: string; store: AgentSnapshotStore } | undefined;
+  /** sha256 of its credential. */
+  credentialHash: string | undefined;
+}
+
+/**
+ * Adaptive polling's signals, outside the database (the hosted profile keeps one small object per agent in its
+ * bucket, hosted/presence.ts): an idle agent's poll is answered from them, so the database is not touched while
+ * nobody uses the agent. Every method may throw; the caller logs it and the next poll that reaches the database
+ * writes again.
+ */
+export interface AgentSignals {
+  /** The agent's credential (its hash): idle polls carrying it are answered from the signal. */
+  registered(agentId: string, credentialHash: string): Promise<void>;
+  /** A call was queued for the agent: its next poll reaches the database, and it is hot until `hotUntil`. */
+  wake(agentId: string, hotUntil: string): Promise<void>;
+  /**
+   * A poll the database answered, started at `at`: calls queued before then are served. `credentialHash`: the
+   * credential the poll carried, so a registration whose signal was lost heals here.
+   */
+  served(agentId: string, at: string, credentialHash?: string): Promise<void>;
+  /** Until when it is hot, and when it last polled (polls answered from the signal update only this). */
+  state(agentId: string): Promise<{ hotUntil?: string; seenAt?: string } | undefined>;
+  /** Revoked: its polls reach the database again, which refuses them. */
+  forget(agentId: string): Promise<void>;
+  /** A revocation is about to be saved: idle polls go to the database until `revoked`. Returns its start. */
+  revoking(): Promise<string>;
+  /** The newest revocation's id, once saved: an idle poll whose gateway has read up to it learns nothing new. */
+  revoked(top: number, startedAt?: string): Promise<void>;
+  /** The newest revocation's id as a poll the database answered read it; clears a pending mark left behind. */
+  revocationsServed(top: number): Promise<void>;
 }
 
 const iso = (value: unknown): string | undefined => (value === null || value === undefined ? undefined : value instanceof Date ? value.toISOString() : new Date(String(value)).toISOString());
@@ -116,6 +147,7 @@ const agentFrom = (r: Record<string, unknown>): AgentRow => ({
   providers: (typeof r.providers === "string" ? JSON.parse(r.providers) : r.providers) as AgentProviderView[],
   revokedAt: iso(r.revoked_at),
   snapshots: ((typeof r.snapshots === "string" ? JSON.parse(r.snapshots) : r.snapshots) ?? undefined) as AgentRow["snapshots"],
+  credentialHash: (r.credential_hash as string | null) ?? undefined,
 });
 
 export interface AgentsOptions {
@@ -130,7 +162,11 @@ export interface AgentsOptions {
     enrollMinutes: number;
     backgroundWaitSeconds: number;
     attachWindowSeconds: number;
+    pollIdleSeconds?: number | undefined;
+    hotSeconds?: number;
   };
+  /** Adaptive polling's signals (the hosted profile's bucket), with `pollIdleSeconds`. */
+  signals?: AgentSignals;
   publicUrl: string;
   audited: Audited;
   now: () => number;
@@ -170,8 +206,64 @@ export class Agents {
     return plain;
   }
 
+  /** Adaptive polling: idle polls answered at once, and without the database when there are signals. */
+  get #adaptive(): boolean {
+    return !!this.#o.config.pollIdleSeconds;
+  }
+
   get settings(): AgentsOptions["config"] {
     return this.#o.config;
+  }
+
+  /** Logs a signal that could not be written: it costs latency (the agent waits for its next full poll), never a call. */
+  async #signal(what: string, write: () => Promise<void>): Promise<void> {
+    try {
+      await write();
+    } catch (error) {
+      this.#o.logger.warn("An agent signal could not be written; the agent sees the change on a later poll", { step: what, error });
+    }
+  }
+
+  /** The row with its last poll from the signals too: polls answered without the database leave last_seen_at behind. */
+  async #seen(row: AgentRow): Promise<AgentRow> {
+    if (!this.#o.signals || row.revokedAt) return row;
+    const seenAt = await this.#o.signals.state(row.id).then((state) => state?.seenAt, () => undefined);
+    return seenAt && (!row.lastSeenAt || Date.parse(seenAt) > Date.parse(row.lastSeenAt)) ? { ...row, lastSeenAt: seenAt } : row;
+  }
+
+  /** Adaptive polling: whether the agent is hot (someone is using it) at `now`. */
+  async #hot(agentId: string): Promise<boolean> {
+    const state = await this.#o.signals?.state(agentId).catch(() => undefined);
+    return !!state?.hotUntil && Date.parse(state.hotUntil) > this.#o.now();
+  }
+
+  /** The newest revocation, as a poll that reached the database answered it (Broker.revocationsServed). */
+  async revocationsServed(top: number): Promise<void> {
+    const signals = this.#o.signals;
+    if (signals && this.#adaptive) await this.#signal("revocations", () => signals.revocationsServed(top));
+  }
+
+  /** A signal the request cannot do without: tried twice, then the request fails, retryable. */
+  async #required(what: string, write: () => Promise<void>): Promise<void> {
+    try {
+      await write().catch(() => write());
+    } catch (error) {
+      this.#o.logger.warn("An agent signal could not be written, so the request was refused", { step: what, error });
+      throw new IsletError("backend_unavailable", `the control plane could not write the agent's signal to its bucket (${what}); nothing was changed, try again`, { retryable: true });
+    }
+  }
+
+  /**
+   * Before a call is queued or made claimable again for `agentId`: with adaptive polling, its next poll then comes to
+   * the database and finds it. Written before the database commits the call, and a write S3 refuses (tried twice)
+   * fails the request, so no call is ever queued that the agent's idle polls would not see. A wake with no call
+   * after it costs one poll at the database.
+   */
+  async #wake(agentId: string): Promise<void> {
+    const signals = this.#o.signals;
+    if (!signals || !this.#o.config.pollIdleSeconds) return;
+    const hotUntil = new Date(this.#o.now() + (this.#o.config.hotSeconds ?? 120) * 1000).toISOString();
+    await this.#required("wake", () => signals.wake(agentId, hotUntil));
   }
 
   #online(row: Pick<AgentRow, "lastSeenAt" | "revokedAt">): boolean {
@@ -235,6 +327,10 @@ export class Agents {
   async rotate(agent: AgentRow): Promise<{ credential: string }> {
     const credential = `${AGENT_CREDENTIAL_PREFIX}${randomBytes(32).toString("base64url")}`;
     addSecrets([credential]);
+    // The new credential's hash goes to the agent's signal first: until the database has it too, polls with the new
+    // credential go to the database, the safe side. A write S3 refuses fails the rotation.
+    const signals = this.#o.signals;
+    if (this.#adaptive && signals) await this.#required("rotate", () => signals.registered(agent.id, sha256Hex(credential)));
     await this.#db.query("update agents set credential_hash = $2 where id = $1 and revoked_at is null", [agent.id, sha256Hex(credential)]);
     return this.#o.audited(agent.createdBy, `agents.rotate:${agent.id}`, async () => ({ credential }), () => agent.owner);
   }
@@ -305,7 +401,13 @@ export class Agents {
       ...(gatewayId ? { gatewayId } : {}),
       ...(gatewayToken ? { gatewayToken } : {}),
       pollWaitSeconds: this.#o.config.pollWaitSeconds,
-    }), () => agent.owner);
+      pollRevocations: true,
+      ...(this.#adaptive ? { pollIdleSeconds: this.#o.config.pollIdleSeconds! } : {}),
+    }), () => agent.owner).then(async (registered) => {
+      const signals = this.#o.signals;
+      if (this.#adaptive && signals && agent.credentialHash) await this.#signal("registered", () => signals.registered(agent.id, agent.credentialHash!));
+      return registered;
+    });
   }
 
   // The queue: the agent's side
@@ -315,22 +417,35 @@ export class Agents {
    * look is one indexed lookup. Calls in `working` keep their leases. A lease that lapsed (the agent died holding it)
    * goes back to the queue first.
    */
-  async poll(agent: AgentRow, body: unknown, signal?: AbortSignal): Promise<{ calls: AgentCall[] }> {
+  async poll(agent: AgentRow, body: unknown, signal?: AbortSignal): Promise<{ calls: AgentCall[]; nextPollSeconds?: number }> {
     const request = parseOrThrow(AgentPollRequest, body ?? {}, "poll");
-    const wait = Math.min(request.waitSeconds ?? this.#o.config.pollWaitSeconds, this.#o.config.pollWaitSeconds) * 1000;
+    const at = () => new Date(this.#o.now()).toISOString();
+    const startedAt = at();
+    // Adaptive polling: a poll is held only while the agent is hot (someone is using it); otherwise it is answered
+    // at once, and the agent comes back after pollIdleSeconds.
+    const hot = this.#adaptive ? await this.#hot(agent.id) : true;
+    const asked = Math.min(request.waitSeconds ?? this.#o.config.pollWaitSeconds, this.#o.config.pollWaitSeconds);
+    const wait = (hot ? asked : 0) * 1000;
     const deadline = this.#o.now() + wait;
     const lease = this.#o.config.leaseSeconds;
-    const at = () => new Date(this.#o.now()).toISOString();
-    await this.#db.query("update agents set last_seen_at = $2 where id = $1", [agent.id, at()]);
+    const next = this.#adaptive ? { nextPollSeconds: hot ? 0 : this.#o.config.pollIdleSeconds! } : {};
+    const signals = this.#o.signals;
+    if (this.#adaptive && signals) await this.#signal("served", () => signals.served(agent.id, startedAt, agent.credentialHash));
+    await this.#db.query("update agents set last_seen_at = $2 where id = $1", [agent.id, startedAt]);
     if (request.working.length) {
       await this.#db.query(`update agent_calls set lease_until = $3::timestamptz + make_interval(secs => $4::double precision) where agent_id = $1 and id = any($2) and state = 'leased'`, [agent.id, request.working, at(), lease]);
     }
-    await this.#db.query(`update agent_calls set state = 'queued', lease_until = null where agent_id = $1 and state = 'leased' and lease_until < $2`, [agent.id, at()]);
+    // A lapsed lease is claimable again: woken first (#wake), like every call made claimable.
+    const lapsedAt = at();
+    if ((await this.#db.query("select 1 from agent_calls where agent_id = $1 and state = 'leased' and lease_until < $2 limit 1", [agent.id, lapsedAt])).rows.length) {
+      await this.#wake(agent.id);
+      await this.#db.query(`update agent_calls set state = 'queued', lease_until = null where agent_id = $1 and state = 'leased' and lease_until < $2`, [agent.id, lapsedAt]);
+    }
     for (;;) {
       const claimed = await this.#claim(agent.id, request.max, at(), lease);
       if (claimed.length || this.#o.now() >= deadline || signal?.aborted) {
         if (claimed.length) await this.#db.query("update agents set last_seen_at = $2 where id = $1", [agent.id, at()]);
-        return { calls: claimed };
+        return { calls: claimed, ...next };
       }
       await this.#sleep(Math.min(this.#o.config.pollIntervalMs, Math.max(0, deadline - this.#o.now())));
     }
@@ -436,10 +551,16 @@ export class Agents {
       );
       id = (await this.#db.query<{ id: string }>("select id from agent_calls where agent_id = $1 and dedupe = $2 and consumed_at is null and state <> 'expired'", [agentId, dedupe])).rows[0]?.id;
     }
+    // Finishing a pending operation (Broker.adoptPending): its own call's answer or nothing, never a new call.
+    const adopting = adoptingCall();
+    if (adopting && adopting.verb === verb && id !== adopting.callId) {
+      throw new IsletError("conflict", `the ${verb} this finished was superseded by another operation on the environment`, { retryable: false });
+    }
     if (!id) {
       if (!online && !background) throw this.#offline(agent);
       id = `call-${randomBytes(9).toString("base64url")}`;
       const ttl = background ? this.#o.config.callTtlSeconds : Math.max(60, Math.ceil((options.timeoutMs ?? 10 * 60_000) / 1000));
+      await this.#wake(agentId);
       const inserted = await this.#db.query(
         `insert into agent_calls (id, agent_id, owner, provider, verb, dedupe, background, request, state, created_at, expires_at, env_id)
          values ($1, $2, $3, $4, $5, $6, $7, $8, 'queued', $9, $9::timestamptz + make_interval(secs => $10::double precision), $11)
@@ -452,9 +573,14 @@ export class Agents {
     }
     // Background work never waits on an agent that is away: the call stays queued (its TTL) for the next pass, and
     // nothing the job holds meanwhile (an environment's lifecycle lease) keeps a user's request waiting.
-    if (background && !online) throw this.#offline(agent);
+    // (The job finishing a pending operation takes an answer already given, from an agent that may be away by now.)
+    if (background && !online && !(adopting && adopting.callId === id)) throw this.#offline(agent);
     const limit = background ? this.#o.config.backgroundWaitSeconds * 1000 : (options.timeoutMs ?? 10 * 60_000);
     const deadline = started + limit;
+    // A request bounded below its platform's limit (the hosted profile): a lifecycle call still running past the
+    // bound is answered as pending, the call left to run; the caller asks again, or the job finishes it.
+    const inline = !background && LIFECYCLE_VERBS.includes(verb) ? inlineRemaining() : undefined;
+    const pendingAt = inline === undefined ? undefined : this.#o.now() + inline;
     for (let checks = 0; ; checks++) {
       const raw = (await this.#db.query("select state, result, error, expires_at from agent_calls where id = $1", [id])).rows[0];
       if (!raw) throw new IsletError("backend_unavailable", `call ${id} to the agent was purged before it was answered`);
@@ -473,6 +599,9 @@ export class Agents {
         return JSON.parse(this.#unseal(raw.result)) as unknown;
       }
       if (raw.state === "expired") throw new IsletError("backend_unavailable", `agent ${agent.name} did not run the call in time, so it expired; ${this.#startHint(agent)}`);
+      if (pendingAt !== undefined && this.#o.now() >= pendingAt && this.#online((await this.#get(agentId)) ?? agent)) {
+        throw new Pending(id, `agent ${agent.name} is still running ${verb === "create" ? "the create" : verb}`);
+      }
       if (options.signal?.aborted || this.#o.now() >= deadline) {
         if (background) throw new IsletError("backend_unavailable", `queued for agent ${agent.name}; the next pass takes its answer`, { retryable: true });
         // A user's call nobody took is dropped rather than run later by surprise; one under way is left to finish.
@@ -487,7 +616,7 @@ export class Agents {
           throw this.#offline(fresh ?? agent);
         }
       }
-      await this.#sleep(Math.min(this.#o.config.pollIntervalMs, Math.max(0, deadline - this.#o.now())));
+      await this.#sleep(Math.min(this.#o.config.pollIntervalMs, Math.max(0, Math.min(deadline, pendingAt ?? deadline) - this.#o.now())));
     }
   }
 
@@ -505,6 +634,7 @@ export class Agents {
     const agent = await this.#get(agentId);
     if (!agent || agent.revokedAt) return;
     const at = new Date(this.#o.now()).toISOString();
+    await this.#wake(agentId);
     await this.#db.query(
       `insert into agent_calls (id, agent_id, owner, provider, verb, background, request, state, created_at, expires_at, consumed_at)
        values ($1, $2, $3, $4, $5, true, $6, 'queued', $7, $7::timestamptz + make_interval(secs => 300), $7)`,
@@ -515,6 +645,7 @@ export class Agents {
   /** Queues a call to an agent's store nobody waits for; a repeat of one still queued is the same call. */
   async #queue(agent: AgentRow, verb: string, request: Record<string, unknown>, dedupe: string): Promise<void> {
     const at = new Date(this.#o.now()).toISOString();
+    await this.#wake(agent.id);
     await this.#db.query(
       `insert into agent_calls (id, agent_id, owner, provider, verb, dedupe, background, request, state, created_at, expires_at)
        values ($1, $2, $3, '', $4, $5, true, $6, 'queued', $7, $7::timestamptz + make_interval(secs => $8::double precision))
@@ -545,7 +676,21 @@ export class Agents {
       `update agent_calls set state = 'expired', finished_at = $1, lease_until = null where expires_at <= $1 and (state = 'queued' or (state = 'leased' and lease_until < $1)) returning id`,
       [at],
     );
-    const requeued = await this.#db.query(`update agent_calls set state = 'queued', lease_until = null where state = 'leased' and lease_until < $1 returning id`, [at]);
+    // Lapsed leases are claimable again: each agent is woken first (#wake), and only the calls of agents woken are
+    // requeued; one S3 refused stays leased and lapsed, and the next tick tries again.
+    const lapsed = (await this.#db.query<{ agent_id: string }>("select distinct agent_id from agent_calls where state = 'leased' and lease_until < $1", [at])).rows.map((r) => r.agent_id);
+    const woken: string[] = [];
+    for (const agentId of lapsed) {
+      try {
+        await this.#wake(agentId);
+        woken.push(agentId);
+      } catch {
+        // Logged by #wake.
+      }
+    }
+    const requeued = woken.length
+      ? await this.#db.query(`update agent_calls set state = 'queued', lease_until = null where state = 'leased' and lease_until < $1 and agent_id = any($2) returning id`, [at, woken])
+      : { rows: [] };
     const orphans = await this.#settleCreates(at);
     const purged = await this.#db.query(`delete from agent_calls where state in ('done', 'expired') and finished_at < $1::timestamptz - make_interval(secs => $2::double precision) returning id`, [at, this.#o.config.keepCallsHours * 3600]);
     await this.#db.query("delete from agent_enrollments where expires_at < $1::timestamptz - interval '1 day'", [at]);
@@ -562,6 +707,7 @@ export class Agents {
   async #settleCreates(at: string): Promise<number> {
     const { rows } = await this.#db.query(
       `select id, agent_id, provider, result, consumed_at from agent_calls where verb = 'create' and state = 'done' and settled_at is null and error is null
+       and not exists (select 1 from pending_ops p where p.call_id = agent_calls.id)
        and finished_at < $1::timestamptz - make_interval(secs => case when consumed_at is null then $2::double precision else 60 end) order by finished_at limit 50`,
       [at, this.#o.config.attachWindowSeconds],
     );
@@ -606,6 +752,31 @@ export class Agents {
     return orphans;
   }
 
+  /** Where a call stands, for the job finishing a pending operation (Broker.adoptPending); undefined once purged. */
+  async callState(id: string): Promise<{ state: string; consumedAt: string | undefined } | undefined> {
+    const row = (await this.#db.query("select state, consumed_at from agent_calls where id = $1", [id])).rows[0];
+    return row ? { state: String(row.state), consumedAt: iso(row.consumed_at) } : undefined;
+  }
+
+  /**
+   * Makes a create's answer takeable again: its taker took it `graceSeconds` ago and never recorded the
+   * environment (a function stopped at its maximum duration), so the job finishing the operation takes it instead
+   * of the orphan pass deleting what it made. Not one the orphan pass claimed.
+   */
+  async untake(id: string, graceSeconds: number): Promise<boolean> {
+    const at = new Date(this.#o.now()).toISOString();
+    try {
+      const { rows } = await this.#db.query(
+        `update agent_calls set consumed_at = null where id = $1 and state = 'done' and settled_at is null and consumed_at < $2::timestamptz - make_interval(secs => $3::double precision) returning id`,
+        [id, at, graceSeconds],
+      );
+      return rows.length > 0;
+    } catch {
+      // A newer call with the same dedupe key holds the unique index: that one is the operation now.
+      return false;
+    }
+  }
+
   /** Calls waiting, for the queue-depth gauge. */
   async depth(): Promise<number> {
     const { rows } = await this.#db.query<{ n: number }>("select count(*)::int as n from agent_calls where state in ('queued', 'leased')");
@@ -616,7 +787,7 @@ export class Agents {
 
   async list(user: Principal): Promise<AgentView[]> {
     const { rows } = await this.#db.query("select * from agents where owner = $1 and revoked_at is null order by created_at", [user.id]);
-    return Promise.all(rows.map((r) => this.#view(agentFrom(r))));
+    return Promise.all(rows.map(async (r) => this.#view(await this.#seen(agentFrom(r)))));
   }
 
   async get(user: Principal, id: string): Promise<AgentView> {
@@ -631,6 +802,10 @@ export class Agents {
     await this.#o.audited(user.id, `agents.revoke:${id}`, async () => {
       const row = await this.#mine(user, id);
       const at = new Date(this.#o.now()).toISOString();
+      // Forgotten in the bucket before the database revokes it: from then on its polls go to the database, which
+      // refuses them. A write S3 refuses fails the revoke, and nothing is revoked.
+      const signals = this.#o.signals;
+      if (signals) await this.#required("revoke", () => signals.forget(row.id));
       await this.#db.query("update agents set revoked_at = $2 where id = $1", [row.id, at]);
       await this.#db.query("update agent_calls set state = 'expired', finished_at = $2, lease_until = null where agent_id = $1 and state in ('queued', 'leased')", [row.id, at]);
       if (row.gatewayId) {
@@ -700,7 +875,7 @@ export class Agents {
 
   async #get(id: string): Promise<AgentRow | undefined> {
     const raw = (await this.#db.query("select * from agents where id = $1", [id])).rows[0];
-    return raw && agentFrom(raw);
+    return raw && this.#seen(agentFrom(raw));
   }
 
   async #mine(user: Principal, id: string): Promise<AgentRow> {

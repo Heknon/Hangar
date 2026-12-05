@@ -13,15 +13,23 @@
   ],
   "scripts": {
     "test": "bun run test:unit && bun run test:web && bun run test:e2e",
-    "test:unit": "bun test --parallel --timeout 20000 ./packages ./providers ./apps/broker ./apps/cli ./apps/site ./sdks ./examples",
+    "test:unit": "bun test --parallel --timeout 20000 ./packages ./providers ./apps/broker ./apps/cli ./apps/site ./sdks ./examples ./deploy",
     "test:web": "cd apps/web && bun test --parallel",
     "test:e2e": "bun test --timeout 20000 ./test",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p apps/web/tsconfig.json && tsc -p apps/site/client/tsconfig.json",
     "generate": "bun apps/broker/src/openapi/generate.ts && bun providers/kubernetes/src/setup.ts && bun providers/aws/src/setup.ts && bun apps/site/src/cli-reference.ts",
     "generate:check": "bun apps/broker/src/openapi/generate.ts --check",
-    "check": "bun run typecheck && bun run test",
+    "check": "bun run typecheck && bun run test:unit && bun run test:web",
+    "test:full": "bun run check && bun run test:e2e",
+    "db:migrate:deploy": "bun apps/broker/src/hosted/migrate.ts",
+    "vercel:build": "bun deploy/vercel/build-static.ts",
+    "kit:post-deploy": "bun deploy/vercel/post-deploy.ts",
     "build:binaries": "bun apps/cli/src/build.ts",
     "build:local": "bun packages/bundle/src/build.ts && bun apps/cli/src/build.ts"
+  },
+  "dependencies": {
+    "@islet/broker": "workspace:*",
+    "@islet/core": "workspace:*"
   },
   "devDependencies": {
     "@types/bun": "1.4.4",

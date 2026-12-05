@@ -53,11 +53,11 @@ describe("release manifest", () => {
     expect(refused(manifest(`  - { name: busybox, kind: image, ref: "busybox@sha256:${"b".repeat(64)}", digest: "${digest}" }\n`))).toMatch(/differs from digest/);
     expect(refused(manifest(`  - { name: x, kind: npm, ref: "x@^1.0.0", digest: "${digest}" }\n`))).toMatch(/exact version/);
     expect(refused(manifest(`  - { name: x, kind: npm, ref: "x@latest", digest: "${digest}" }\n`))).toMatch(/exact version/);
-    expect(refused(manifest(`  - { name: ../etc, kind: file, ref: "https://e.com/x", digest: "${digest}" }\n`))).toMatch(/plain name/);
-    expect(refused(manifest(`  - { name: x, kind: file, ref: "ftp://e.com/x", digest: "${digest}" }\n`))).toMatch(/URL/);
+    expect(refused(manifest(`  - { name: ../etc, kind: file, ref: "https://e.example.com/x", digest: "${digest}" }\n`))).toMatch(/plain name/);
+    expect(refused(manifest(`  - { name: x, kind: file, ref: "ftp://e.example.com/x", digest: "${digest}" }\n`))).toMatch(/URL/);
     expect(refused(manifest(`  - { name: Busy, kind: image, ref: "busybox:1", digest: "${digest}" }\n`))).toMatch(/repository path/);
-    expect(refused(manifest(`  - { name: a, kind: file, ref: "https://e.com/x", digest: "${digest}" }\n  - { name: a, kind: file, ref: "https://e.com/y", digest: "${digest}" }\n`))).toMatch(/duplicate/);
-    expect(refused(manifest(`  - { name: a, kind: file, ref: "https://e.com/x", digest: "${digest}", extra: 1 }\n`))).toMatch(/unknown key/);
-    expect(refused(`apiVersion: islet/1\nkind: Release\nversion: latest\nartifacts:\n  - { name: a, kind: file, ref: "https://e.com/x", digest: "${digest}" }\n`)).toMatch(/latest/);
+    expect(refused(manifest(`  - { name: a, kind: file, ref: "https://e.example.com/x", digest: "${digest}" }\n  - { name: a, kind: file, ref: "https://e.example.com/y", digest: "${digest}" }\n`))).toMatch(/duplicate/);
+    expect(refused(manifest(`  - { name: a, kind: file, ref: "https://e.example.com/x", digest: "${digest}", extra: 1 }\n`))).toMatch(/unknown key/);
+    expect(refused(`apiVersion: islet/1\nkind: Release\nversion: latest\nartifacts:\n  - { name: a, kind: file, ref: "https://e.example.com/x", digest: "${digest}" }\n`)).toMatch(/latest/);
   });
 });

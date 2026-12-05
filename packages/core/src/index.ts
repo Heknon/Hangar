@@ -11,3 +11,4 @@ export * from "./zones.ts";
 export * from "./pause.ts";
 export * from "./contract.ts";
 export * from "./control.ts";
+export * from "./control-plane-headers.ts";

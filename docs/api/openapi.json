@@ -207,11 +207,25 @@
       "AgentPollRequest": {
         "additionalProperties": false,
         "properties": {
+          "agentId": {
+            "maxLength": 64,
+            "type": "string"
+          },
           "max": {
             "default": 8,
             "maximum": 32,
             "minimum": 1,
             "type": "integer"
+          },
+          "revocations": {
+            "additionalProperties": false,
+            "properties": {
+              "after": {
+                "maxLength": 40,
+                "type": "string"
+              }
+            },
+            "type": "object"
           },
           "waitSeconds": {
             "maximum": 60,
@@ -236,6 +250,14 @@
               "$ref": "#/components/schemas/AgentCall"
             },
             "type": "array"
+          },
+          "nextPollSeconds": {
+            "maximum": 300,
+            "minimum": 0,
+            "type": "number"
+          },
+          "revocations": {
+            "$ref": "#/components/schemas/AgentRevocations"
           }
         },
         "required": [
@@ -502,6 +524,14 @@
           "owner": {
             "type": "string"
           },
+          "pollIdleSeconds": {
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991,
+            "type": "integer"
+          },
+          "pollRevocations": {
+            "type": "boolean"
+          },
           "pollWaitSeconds": {
             "type": "number"
           }
@@ -521,6 +551,48 @@
         },
         "required": [
           "accepted"
+        ],
+        "type": "object"
+      },
+      "AgentRevocations": {
+        "properties": {
+          "cursor": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "properties": {
+                "at": {
+                  "type": "string"
+                },
+                "envId": {
+                  "type": "string"
+                },
+                "scope": {
+                  "enum": [
+                    "connect",
+                    "all"
+                  ],
+                  "type": "string"
+                },
+                "user": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "envId",
+                "user",
+                "scope",
+                "at"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items",
+          "cursor"
         ],
         "type": "object"
       },
@@ -3436,6 +3508,10 @@
             "type": "boolean"
           },
           "provider": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "requestId": {
             "minLength": 1,
             "type": "string"
           },
@@ -6803,6 +6879,15 @@
         ],
         "type": "object"
       },
+      "RecreateRequest": {
+        "properties": {
+          "requestId": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Region": {
         "pattern": "^[a-z0-9][a-z0-9-]{0,40}$",
         "type": "string"
@@ -10156,6 +10241,48 @@
         "summary": "The workload identity issuer's discovery document",
         "tags": [
           "System"
+        ]
+      }
+    },
+    "/api/auth/callback/{callback}": {
+      "get": {
+        "operationId": "authjsCallback",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "callback",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "A redirect.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [],
+        "summary": "Where the identity provider sends the browser back with auth.authjs (the project-kit contract); a redirect proxy forwards previews' sign-ins",
+        "tags": [
+          "Auth"
         ]
       }
     },
@@ -15313,6 +15440,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecreateRequest"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "202": {
             "content": {

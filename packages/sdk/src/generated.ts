@@ -61,13 +61,19 @@ export type AgentEnrollmentRequest = {
 };
 
 export type AgentPollRequest = {
+  agentId?: string;
   max?: number;
+  revocations?: {
+    after?: string;
+  };
   waitSeconds?: number;
   working?: string[];
 };
 
 export type AgentPollResponse = {
   calls: AgentCall[];
+  nextPollSeconds?: number;
+  revocations?: AgentRevocations;
 };
 
 export type AgentProviderName = string;
@@ -133,11 +139,23 @@ export type AgentRegistered = {
   gatewayId?: string;
   gatewayToken?: string;
   owner: string;
+  pollIdleSeconds?: number;
+  pollRevocations?: boolean;
   pollWaitSeconds: number;
 };
 
 export type AgentResultResponse = {
   accepted: boolean;
+};
+
+export type AgentRevocations = {
+  cursor: string;
+  items: {
+    at: string;
+    envId: string;
+    scope: "connect" | "all";
+    user: string;
+  }[];
 };
 
 export type AgentSnapshotBegin = {
@@ -909,6 +927,7 @@ export type ForkRequest = {
   overrides?: SpecOverrides;
   personal?: boolean;
   provider?: string;
+  requestId?: string;
   snapshot?: string;
 };
 
@@ -1815,6 +1834,10 @@ export type Recovery = {
   startedAt: string;
 };
 
+export type RecreateRequest = {
+  requestId?: string;
+};
+
 export type Region = string;
 
 export type RemovedApps = {
@@ -2662,6 +2685,8 @@ export const OPERATIONS = {
   artifactory: { method: "GET", path: "/v1/artifactory", params: [], query: [], status: 200, content: "json", scope: "envs:read" },
   /** Artifactory repositories you can reach */
   artifactoryRepositories: { method: "GET", path: "/v1/artifactory/repositories", params: [], query: ["type"], status: 200, content: "json", scope: "envs:read" },
+  /** Where the identity provider sends the browser back with auth.authjs (the project-kit contract); a redirect proxy forwards previews' sign-ins */
+  authjsCallback: { method: "GET", path: "/api/auth/callback/{callback}", params: ["callback"], query: [], status: 302, content: "redirect" },
   /** The ways to sign in */
   authProviders: { method: "GET", path: "/v1/auth/providers", params: [], query: [], status: 200, content: "json" },
   /** Subscriptions Islet's records refused (operator admins) */
@@ -3048,6 +3073,7 @@ export interface Operations {
   approveZoneRequest: { params: { request: string }; query: {}; body: ZoneDecision; bodyRequired: false; response: ZoneApproval };
   artifactory: { params: {}; query: {}; body: never; bodyRequired: false; response: ArtifactoryView };
   artifactoryRepositories: { params: {}; query: { type?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: ArtifactoryRepositoryList };
+  authjsCallback: { params: { callback: string }; query: {}; body: never; bodyRequired: false; response: void };
   authProviders: { params: {}; query: {}; body: never; bodyRequired: false; response: AuthProviderInfoList };
   billingConflicts: { params: {}; query: { all?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: BillingConflictList };
   bindSubscription: { params: { subscription: string }; query: {}; body: BindSubscriptionRequest; bodyRequired: true; response: BoundSubscription };
@@ -3188,7 +3214,7 @@ export interface Operations {
   putForgeToken: { params: { host: string }; query: {}; body: ForgeTokenRequest; bodyRequired: true; response: ForgeView };
   putOrgMember: { params: { org: string }; query: {}; body: OrgMemberRequest; bodyRequired: true; response: Org };
   ready: { params: {}; query: {}; body: never; bodyRequired: false; response: Readiness };
-  recreateEnvironment: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: Environment };
+  recreateEnvironment: { params: { env: string }; query: {}; body: RecreateRequest; bodyRequired: false; response: Environment };
   redeliverWebhook: { params: { webhook: string; delivery: string }; query: {}; body: never; bodyRequired: false; response: WebhookDelivery };
   releaseZone: { params: { env: string; zone: string }; query: {}; body: never; bodyRequired: false; response: Zone };
   removeNetworkMember: { params: { network: string; member: string }; query: {}; body: never; bodyRequired: false; response: Empty };

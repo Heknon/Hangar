@@ -53,13 +53,17 @@ AgentEnrollmentRequest = TypedDict("AgentEnrollmentRequest", {
 }, total=False)
 
 AgentPollRequest = TypedDict("AgentPollRequest", {
+    "agentId": NotRequired[str],
     "max": NotRequired[int],
+    "revocations": NotRequired[dict[str, Any]],
     "waitSeconds": NotRequired[float],
     "working": NotRequired[list[str]],
 }, total=False)
 
 AgentPollResponse = TypedDict("AgentPollResponse", {
     "calls": Required[list["AgentCall"]],
+    "nextPollSeconds": NotRequired[float],
+    "revocations": NotRequired["AgentRevocations"],
 }, total=False)
 
 AgentProviderName = str
@@ -88,11 +92,18 @@ AgentRegistered = TypedDict("AgentRegistered", {
     "gatewayId": NotRequired[str],
     "gatewayToken": NotRequired[str],
     "owner": Required[str],
+    "pollIdleSeconds": NotRequired[int],
+    "pollRevocations": NotRequired[bool],
     "pollWaitSeconds": Required[float],
 }, total=False)
 
 AgentResultResponse = TypedDict("AgentResultResponse", {
     "accepted": Required[bool],
+}, total=False)
+
+AgentRevocations = TypedDict("AgentRevocations", {
+    "cursor": Required[str],
+    "items": Required[list[dict[str, Any]]],
 }, total=False)
 
 AgentSnapshotBegin = TypedDict("AgentSnapshotBegin", {
@@ -723,6 +734,7 @@ ForkRequest = TypedDict("ForkRequest", {
     "overrides": NotRequired["SpecOverrides"],
     "personal": NotRequired[bool],
     "provider": NotRequired[str],
+    "requestId": NotRequired[str],
     "snapshot": NotRequired[str],
 }, total=False)
 
@@ -1418,6 +1430,10 @@ Recovery = TypedDict("Recovery", {
     "startedAt": Required[str],
 }, total=False)
 
+RecreateRequest = TypedDict("RecreateRequest", {
+    "requestId": NotRequired[str],
+}, total=False)
+
 Region = str
 
 RemovedApps = TypedDict("RemovedApps", {
@@ -2056,6 +2072,7 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "approveZoneRequest": ("POST", "/v1/zone-requests/{request}:approve", ("request",), (), 200, "json", "admin"),
     "artifactory": ("GET", "/v1/artifactory", (), (), 200, "json", "envs:read"),
     "artifactoryRepositories": ("GET", "/v1/artifactory/repositories", (), ("type",), 200, "json", "envs:read"),
+    "authjsCallback": ("GET", "/api/auth/callback/{callback}", ("callback",), (), 302, "redirect", None),
     "authProviders": ("GET", "/v1/auth/providers", (), (), 200, "json", None),
     "billingConflicts": ("GET", "/v1/billing/conflicts", (), ("all",), 200, "json", "admin"),
     "bindSubscription": ("POST", "/v1/billing/subscriptions/{subscription}:bind", ("subscription",), (), 200, "json", "admin"),

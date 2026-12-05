@@ -183,7 +183,19 @@ export class Islet {
   /** Calls any operation in the API by its operation id. */
   async call<K extends OperationId>(operation: K, ...rest: keyof Operations[K]["params"] extends never ? [args?: Args<K>] : [args: Args<K>]): Promise<Operations[K]["response"]> {
     const json = OPERATIONS[operation].content === "json";
-    return this.#send(operation, rest[0] ?? {}, async (response) => (json ? ((await response.json()) as Operations[K]["response"]) : (await response.body?.cancel(), undefined as Operations[K]["response"])));
+    let args = (rest[0] ?? {}) as Args<K>;
+    // A create, recreate, fork, pause, resume, delete or move a control plane with bounded requests (the hosted one) answers as
+    // pending (202 with `pending`) is asked again until it is done: a create, recreate or fork with the requestId
+    // the answer names.
+    for (const until = Date.now() + PENDING_LIMIT_MS; ; ) {
+      const answer = await this.#send(operation, args, async (response) => (json ? { status: response.status, body: (await response.json()) as unknown } : (await response.body?.cancel(), { status: response.status, body: undefined })));
+      const pending = answer.status === 202 ? pendingOf(answer.body) : undefined;
+      if (!pending) return answer.body as Operations[K]["response"];
+      if (Date.now() >= until) throw new IsletError(202, { code: "backend_unavailable", message: pending.message, retryable: true });
+      const body = (args as { body?: unknown }).body;
+      if (pending.requestId && (body === undefined || (body && typeof body === "object"))) args = { ...args, body: { ...((body as object | undefined) ?? {}), requestId: pending.requestId } } as Args<K>;
+      await new Promise((resolve) => setTimeout(resolve, pending.retryAfterSeconds * 1000));
+    }
   }
 
   /** An operation answering newline-delimited JSON (runCommand), one value per line as it comes. */
@@ -289,4 +301,14 @@ export class Islet {
 
   readonly templates = { list: async () => (await this.call("listTemplates")).items };
   readonly providers = { list: async () => (await this.call("listProviders")).items };
+}
+
+/** How long the SDK asks after a pending operation before it gives up (the control plane carries on). */
+const PENDING_LIMIT_MS = 60 * 60_000;
+
+/** A pending answer's operation (202 with `pending`), or undefined for any other answer. */
+function pendingOf(body: unknown): { requestId?: string; retryAfterSeconds: number; message: string } | undefined {
+  const pending = (body as { pending?: { requestId?: unknown; retryAfterSeconds?: unknown; message?: unknown } } | undefined)?.pending;
+  if (!pending || typeof pending.retryAfterSeconds !== "number" || typeof pending.message !== "string") return undefined;
+  return { ...(typeof pending.requestId === "string" ? { requestId: pending.requestId } : {}), retryAfterSeconds: pending.retryAfterSeconds, message: pending.message };
 }

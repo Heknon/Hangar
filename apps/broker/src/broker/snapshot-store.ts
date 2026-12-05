@@ -120,7 +120,8 @@ export interface S3StoreOptions {
   prefix: string;
   /** `bucket` in the path (MinIO, Ceph) rather than the host name (AWS virtual-hosted style). */
   forcePathStyle: boolean;
-  credentials: () => S3Credentials;
+  /** Called for each request: keys from the environment, or temporary ones (a web identity's, cached by whoever gives them). */
+  credentials: () => S3Credentials | Promise<S3Credentials>;
   /**
    * The most an object's GET reads (an archive: the policy's snapshot maxSize plus slack), passed to `fetch` as
    * `maxBytes` (checkedFetch, outbound.ts); every other answer is read up to SMALL_ANSWER. A plain fetch ignores it.
@@ -167,7 +168,7 @@ export function s3Store(options: S3StoreOptions): SnapshotStore {
       headers: body ? { "content-type": "application/gzip", "content-length": String(body.length) } : {},
       payloadHash: sha256Hex(body ?? ""),
       region: options.region,
-      credentials: options.credentials(),
+      credentials: await options.credentials(),
       now: new Date(now()),
     });
     let response: Response;
@@ -192,7 +193,7 @@ export function s3Store(options: S3StoreOptions): SnapshotStore {
     },
     async putFile(key, file, size, sha256) {
       const url = urlFor(key);
-      const headers = signRequest({ method: "PUT", url, headers: { "content-type": "application/gzip", "content-length": String(size) }, payloadHash: sha256, region: options.region, credentials: options.credentials(), now: new Date(now()) });
+      const headers = signRequest({ method: "PUT", url, headers: { "content-type": "application/gzip", "content-length": String(size) }, payloadHash: sha256, region: options.region, credentials: await options.credentials(), now: new Date(now()) });
       let response: Response;
       try {
         const body = Readable.toWeb(createReadStream(file)) as unknown as RequestInit["body"];

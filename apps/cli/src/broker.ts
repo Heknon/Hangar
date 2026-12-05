@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { Environment, ErrorResponse, IsletError, type ErrorCode } from "@islet/protocol";
+import { Environment, ErrorResponse, IsletError, PendingAnswer, type ErrorCode } from "@islet/protocol";
+import { controlPlaneHeaders } from "@islet/core";
 import { discover, refreshTokens } from "./auth.ts";
 import type { SelectedInstance, InstanceEntry } from "./config.ts";
 
@@ -80,7 +81,8 @@ export class BrokerClient {
   private async send(method: string, path: string, options: RequestOptions): Promise<Response> {
     const url = new URL(`${this.url}${path}`);
     for (const [key, value] of Object.entries(options.query ?? {})) if (value !== undefined) url.searchParams.set(key, value);
-    const headers: Record<string, string> = { accept: options.accept ?? "application/json" };
+    // ISLET_CONTROL_PLANE_HEADERS: a protected dev or preview control plane's bypass header, never printed.
+    const headers: Record<string, string> = { ...controlPlaneHeaders(process.env), accept: options.accept ?? "application/json" };
     if (this.entry.token) headers.authorization = `Bearer ${this.entry.token}`;
     if (options.body !== undefined) headers["content-type"] = "application/json";
     try {
@@ -98,17 +100,30 @@ export class BrokerClient {
     }
   }
 
-  /** JSON request validated against `schema`; an empty body parses as `{}`. */
+  /**
+   * JSON request validated against `schema`; an empty body parses as `{}`. An operation the control plane answers
+   * as pending (202 with `pending`, a control plane with bounded requests) is asked again until it is done: the
+   * same request, a create, recreate or fork with the requestId the answer names.
+   */
   async json<T extends z.ZodType>(schema: T, method: string, path: string, options: RequestOptions = {}): Promise<z.output<T>> {
-    const response = await this.fetch(method, path, options);
-    const text = await response.text();
     let body: unknown = {};
-    if (text.trim()) {
-      try {
-        body = JSON.parse(text);
-      } catch {
-        throw new IsletError("internal", `${method} ${path}: broker returned invalid JSON`);
+    for (const until = Date.now() + PENDING_LIMIT_MS; ; ) {
+      const response = await this.fetch(method, path, options);
+      const text = await response.text();
+      body = {};
+      if (text.trim()) {
+        try {
+          body = JSON.parse(text);
+        } catch {
+          throw new IsletError("internal", `${method} ${path}: broker returned invalid JSON`);
+        }
       }
+      const pending = response.status === 202 ? PendingAnswer.safeParse(body) : undefined;
+      if (!pending?.success) break;
+      if (Date.now() >= until) throw new IsletError("backend_unavailable", `${method} ${path}: ${pending.data.pending.message}`, { retryable: true });
+      const { requestId, retryAfterSeconds } = pending.data.pending;
+      if (requestId && (options.body === undefined || (options.body && typeof options.body === "object"))) options = { ...options, body: { ...((options.body as object | undefined) ?? {}), requestId } };
+      await abortableSleep(retryAfterSeconds * 1000, options.signal);
     }
     const parsed = schema.safeParse(body);
     if (!parsed.success) {
@@ -133,6 +148,16 @@ export class BrokerClient {
     return "ended";
   }
 }
+
+/** How long a pending operation is asked after before the CLI gives up on it (the control plane carries on). */
+const PENDING_LIMIT_MS = 60 * 60_000;
+
+const abortableSleep = (ms: number, signal: AbortSignal | undefined) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => (clearTimeout(timer), reject(signal.reason)), { once: true });
+  });
 
 export async function errorFrom(response: Response, what: string): Promise<IsletError> {
   const body: unknown = await response.json().catch(() => undefined);

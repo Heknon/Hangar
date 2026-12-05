@@ -147,6 +147,24 @@ export const Environment = Status.extend({
 export type Environment = z.infer<typeof Environment>;
 
 /**
+ * A create, recreate, fork, pause, resume, delete or move the control plane answered (202) before the agent
+ * running it was done, which a control plane with a bounded request time does (the hosted one). Send the same
+ * request again after `retryAfterSeconds` (a create, recreate or fork with this `requestId`) to take the answer;
+ * nobody coming back, the control plane finishes it on its own once the agent answers.
+ */
+export const PendingOperation = z.object({
+  operation: z.enum(["create", "recreate", "fork", "pause", "resume", "delete", "move"]),
+  requestId: z.string().optional(),
+  retryAfterSeconds: z.number().int().positive(),
+  message: z.string(),
+});
+export type PendingOperation = z.infer<typeof PendingOperation>;
+
+/** The answer to a request still under way: the operation, and the environment as it is now when there is one. */
+export const PendingAnswer = z.object({ pending: PendingOperation, environment: Environment.optional() });
+export type PendingAnswer = z.infer<typeof PendingAnswer>;
+
+/**
  * POST /v1/specs:check: resolve what a create would (template, repo, spec, runtimes) and check it against one
  * provider (`provider`) or every provider the caller can use, before anything is created. `islet spec`.
  */
@@ -185,6 +203,10 @@ export type SpecCheckResponse = z.infer<typeof SpecCheckResponse>;
 
 /** POST /v1/environments/{id}:pause. Without `level`: policy's default, the provider's, then the cheapest that keeps the disk. */
 export const PauseRequest = z.object({ level: PauseLevel.optional() });
+
+/** POST /v1/environments/{id}:recreate. `requestId` makes it idempotent: the same one gets the same new environment. */
+export const RecreateRequest = z.object({ requestId: z.string().min(1).optional() });
+export type RecreateRequest = z.infer<typeof RecreateRequest>;
 export type PauseRequest = z.infer<typeof PauseRequest>;
 
 /** A stored snapshot of an environment's state. */
@@ -287,6 +309,15 @@ export type ReadinessState = z.infer<typeof ReadinessState>;
 export const Readiness = z.object({
   ready: z.boolean(),
   checks: z.object({ postgres: ReadinessState, encryptionKey: ReadinessState, snapshotStore: ReadinessState }),
+  /**
+   * Background jobs (`background.mode`), reported and never failing readiness: `in-process` runs them on timers;
+   * in external mode `ok` means a scheduler calls the tick endpoint as often as each job needs, `stale` that some
+   * job's last pass is older than twice its interval (named in `stale`: a cron missing, or a plan that runs crons
+   * once a day), `idle` that they have not run because nothing needs them (the hosted control plane skips ticks while
+   * no agent is online and no job has work due), and `off` that ticks are off, the tick secret unset (a dev or
+   * preview deployment).
+   */
+  ticks: z.object({ state: z.enum(["in-process", "ok", "stale", "idle", "off"]), stale: z.array(z.string()).optional() }).optional(),
   details: z.record(z.string(), z.object({ ms: z.number(), error: z.string().optional() })).optional(),
 });
 export type Readiness = z.infer<typeof Readiness>;

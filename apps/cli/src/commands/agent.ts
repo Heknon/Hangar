@@ -72,6 +72,12 @@ async function start(argv: string[], ctx: Ctx): Promise<number> {
   const token = values.enroll ?? ctx.env.ISLET_AGENT_ENROLL;
   let credential = state.credential();
   const controlPlane = values["control-plane"] ?? ctx.env.ISLET_AGENT_CONTROL_PLANE ?? config.controlPlane ?? credential?.controlPlane;
+  // ISLET_CONTROL_PLANE_HEADERS (a protected dev or preview control plane's bypass header): sent to it alone, never logged.
+  if (controlPlane) {
+    const { installControlPlaneHeaders } = await import("@islet/core");
+    const { registerSecret } = await import("@islet/telemetry");
+    if (installControlPlaneHeaders(controlPlane, ctx.env, registerSecret)) logger.info("Sending the headers ISLET_CONTROL_PLANE_HEADERS names to the control plane", {});
+  }
   const enrollWith = async (url: string, enrollment: string) => {
     const enrolled = await enroll({ controlPlane: url, token: enrollment, name: values.name ?? ctx.env.ISLET_AGENT_NAME ?? config.name, version: VERSION });
     state.saveCredential(enrolled);

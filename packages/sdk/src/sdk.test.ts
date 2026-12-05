@@ -108,3 +108,25 @@ describe("@islet/sdk", () => {
     expect(() => verifyWebhook({ secret: "whsec_other", signature: both, body, now })).toThrow("does not match");
   });
 });
+
+describe("a control plane with bounded requests (the hosted one)", () => {
+  it("sends a pending create again, with the requestId the answer names, until it is done", async () => {
+    const bodies: unknown[] = [];
+    const fetcher = (async (_input: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      if (bodies.length < 3) return Response.json({ pending: { operation: "create", requestId: "req-1", retryAfterSeconds: 0, message: "the agent is still creating it" } }, { status: 202 });
+      return Response.json({ name: "slow", state: "provisioning" }, { status: 202 });
+    }) as typeof fetch;
+    const islet = new Islet({ url: "http://control-plane.example.test", token: "t", fetch: fetcher });
+    expect(await islet.environments.create({ name: "slow", provider: "mem" } as never)).toMatchObject({ name: "slow" });
+    expect(bodies).toEqual([{ name: "slow", provider: "mem" }, { name: "slow", provider: "mem", requestId: "req-1" }, { name: "slow", provider: "mem", requestId: "req-1" }]);
+  });
+
+  it("takes a 202 that is not pending as the answer", async () => {
+    let calls = 0;
+    const fetcher = (async () => (calls++, Response.json({ name: "p", state: "pausing" }, { status: 202 }))) as unknown as typeof fetch;
+    const islet = new Islet({ url: "http://control-plane.example.test", token: "t", fetch: fetcher });
+    expect(await islet.environments.pause("p")).toMatchObject({ state: "pausing" });
+    expect(calls).toBe(1);
+  });
+});

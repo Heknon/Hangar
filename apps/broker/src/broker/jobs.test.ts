@@ -97,6 +97,40 @@ describe("background jobs", () => {
     expect(seen).toEqual([["a", "b"], ["c", "d"], ["e"], ["a", "b"]]);
   });
 
+  it("calls a job stale when it has not started for twice its interval and two minutes more, or never", async () => {
+    const db = testDb();
+    let at = Date.parse("2026-12-01T00:00:00Z");
+    const jobs = new Jobs({ db, logger: silentLogger, batch: 10, at: () => new Date(at).toISOString() });
+    jobs.register({ name: "reap", everyMs: 50_000, run: async () => ({ counts: {} }) });
+    jobs.register({ name: "retention", everyMs: 590_000, run: async () => ({ counts: {} }) });
+    expect(await jobs.stale()).toEqual(["reap", "retention"]);
+    await jobs.tick("reap");
+    await jobs.tick("retention");
+    expect(await jobs.stale()).toEqual([]);
+    at += 4 * 60_000;
+    expect(await jobs.stale()).toEqual([]);
+    at += 2 * 60_000;
+    expect(await jobs.stale()).toEqual(["reap"]);
+    at += 20 * 60_000;
+    expect(await jobs.stale()).toEqual(["reap", "retention"]);
+  });
+
+  it("readiness reports the ticks: stale while the scheduler has not called them, ok once it has", async () => {
+    const start = async () => {
+      const running = await startBroker(testConfig(tempDir(), { background: { mode: "external" } }), { db: testDb(), policy: testPolicy(), templates: testTemplates(), providers: { local: inProcessClient(memoryProvider()) }, logger: silentLogger, env: { CRON_SECRET: CRON } });
+      open.push(running);
+      return running;
+    };
+    const ticks = async (b: RunningBroker) => ((await (await fetch(`${b.url}/readyz`)).json()) as { ticks: { state: string; stale?: string[] } }).ticks;
+    const idle = await start();
+    const missing = await ticks(idle);
+    expect(missing.state).toBe("stale");
+    expect(missing.stale).toEqual(idle.broker.jobs.names);
+    const called = await start();
+    for (const job of called.broker.jobs.names) expect((await fetch(`${called.url}/internal/tick/${job}`, { headers: { authorization: `Bearer ${CRON}` } })).status).toBe(200);
+    expect(await ticks(called)).toEqual({ state: "ok" });
+  });
+
   it("serves POST /internal/tick/<job> only with the cron secret, and GET for Vercel Cron", async () => {
     const without = await startBroker(testConfig(tempDir()), { db: testDb(), policy: testPolicy(), templates: testTemplates(), reaper: false, logger: silentLogger, env: {} });
     open.push(without);

@@ -22,6 +22,7 @@ const (
 	OpApproveZoneRequest         = "POST /v1/zone-requests/{request}:approve"
 	OpArtifactory                = "GET /v1/artifactory"
 	OpArtifactoryRepositories    = "GET /v1/artifactory/repositories"
+	OpAuthjsCallback             = "GET /api/auth/callback/{callback}"
 	OpAuthProviders              = "GET /v1/auth/providers"
 	OpBillingConflicts           = "GET /v1/billing/conflicts"
 	OpBindSubscription           = "POST /v1/billing/subscriptions/{subscription}:bind"

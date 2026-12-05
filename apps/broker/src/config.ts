@@ -48,6 +48,8 @@ export const OidcProviderConfig = z
     allowedDomains: z.array(z.string()).default([]),
     /** Seconds of clock difference allowed when checking `exp`, `iat` and `nbf`. */
     clockSkewSeconds: z.number().int().min(0).max(300).default(60),
+    /** Refuse a sign-in whose ID token does not say `email_verified: true`. */
+    requireVerifiedEmail: z.boolean().default(false),
   })
   .refine((o) => [o.clientSecret, o.clientSecretEnv, o.clientSecretFile].filter((v) => v !== undefined).length === 1, "oidc needs exactly one of clientSecret, clientSecretEnv or clientSecretFile");
 export type OidcProviderConfig = z.infer<typeof OidcProviderConfig>;
@@ -115,6 +117,26 @@ const Auth = z
      */
     admins: z.array(z.string()).default([]),
     sessionTtlHours: z.number().positive().default(12),
+    /**
+     * Browser sign-in redirects as Auth.js makes them (the project-kit contract): the callback is
+     * `/api/auth/callback/<provider id>`, and `state` carries this deployment's origin, signed with the secret in
+     * `secretEnv`. With `redirectProxyUrl` (previews), the identity provider is sent to
+     * `<redirectProxyUrl>/callback/<provider id>` instead; the deployment whose own origin is that URL's sends the
+     * browser back to the origin the state names, if it is in `returnOrigins` (exact origins, `http://localhost:*`,
+     * or one `*`: in a `*.vercel.app` pattern Vercel's generated hash or dashless `git-<branch>`, elsewhere a DNS
+     * label's letters, digits and dashes). `selfOrigins` are the exact origins besides `publicUrl` this deployment
+     * answers on and signs in from (a Vercel preview's deployment and branch URLs): a sign-in started on one of them
+     * names that origin in its state, so the state, the flow cookie and the callback all use the host the browser
+     * is on. A sign-in started on any other host is sent to `publicUrl` first.
+     */
+    authjs: z
+      .strictObject({
+        secretEnv: z.string().default("AUTH_SECRET"),
+        redirectProxyUrl: z.url({ protocol: /^https?$/ }).optional(),
+        returnOrigins: z.array(z.string()).default([]),
+        selfOrigins: z.array(z.url({ protocol: /^https?$/ })).default([]),
+      })
+      .optional(),
   })
   .refine((a) => a.tokens || a.providers.length, "auth needs static tokens or at least one sign-in provider")
   .refine((a) => new Set(a.providers.map((p) => p.id)).size === a.providers.length, "sign-in provider ids must be unique")
@@ -302,6 +324,12 @@ const Telemetry = z.strictObject({
   /** The key that turns user and org ids into the pseudonyms telemetry carries. Unset: derived from the encryption key. Never logged. */
   hashKey: z.string().min(16).optional(),
   metrics: MetricsListener,
+  /**
+   * When the gauges that count rows are re-read. `timer` (default): at start and every minute, in the process.
+   * `tick` (the hosted profile): by the agent-calls job only, so a function instance runs no query of its own
+   * at start or between requests.
+   */
+  gaugeRefresh: z.enum(["timer", "tick"]).default("timer"),
 });
 
 /** A price as a decimal string in the plan's currency: `"5.00"`. */
@@ -416,8 +444,20 @@ export const BrokerConfig = z.strictObject({
   alsoListen: z.array(z.strictObject({ host: z.string(), port: z.number().int().min(0).optional() })).default([]),
   /** Audit log and, without encryptionKey, the generated encryption key. */
   dataDir: z.string(),
-  /** Postgres. ISLET_DATABASE_URL takes precedence. */
-  database: z.strictObject({ url: z.string().optional() }).default({}),
+  /**
+   * Postgres. ISLET_DATABASE_URL takes precedence. `pooler: transaction` when the URL goes through a pooler in
+   * transaction mode (PgBouncer, Neon's pooled URL): no startup parameters and no session locks (db.ts).
+   * `maxConnections` bounds the API's pool (default 10). `migrate: false` applies no migrations at start and refuses
+   * a schema older than this code (functions, whose migrations run before each deploy).
+   */
+  database: z
+    .strictObject({
+      url: z.string().optional(),
+      pooler: z.enum(["direct", "transaction"]).optional(),
+      maxConnections: z.number().int().min(1).max(100).optional(),
+      migrate: z.boolean().optional(),
+    })
+    .default({}),
   /** AES-256-GCM key for secrets at rest. ISLET_ENCRYPTION_KEY takes precedence; without either, `dataDir/credentials.key`. */
   encryptionKey: Base64Key.optional(),
   auth: Auth,
@@ -461,6 +501,12 @@ export const BrokerConfig = z.strictObject({
       mode: z.enum(["in-process", "external"]).default("in-process"),
       /** The variable holding the tick endpoint's bearer secret; the endpoint answers only when it is set. */
       cronSecretEnv: z.string().default("CRON_SECRET"),
+      /**
+       * Whether `external` refuses to start without the secret. The hosted profile turns it off outside
+       * production, where the kit gives no CRON_SECRET and Vercel Cron does not call: jobs do not run there, and
+       * /readyz says so (ticks `off`).
+       */
+      cronSecretRequired: z.boolean().default(true),
       /** At most this many environments per job per tick. */
       batch: z.number().int().positive().default(100),
       reapSeconds: z.number().positive().default(60),
@@ -474,7 +520,7 @@ export const BrokerConfig = z.strictObject({
       /** Agents' queue: expiring calls nobody took, returning lapsed leases, purging finished calls. */
       agentCallsSeconds: z.number().positive().default(30),
     })
-    .default({ mode: "in-process", cronSecretEnv: "CRON_SECRET", batch: 100, reapSeconds: 60, recoverSeconds: 15, forgeRefreshSeconds: 60, retentionSeconds: 600, webhookSeconds: 5, agentCallsSeconds: 30 }),
+    .default({ mode: "in-process", cronSecretEnv: "CRON_SECRET", cronSecretRequired: true, batch: 100, reapSeconds: 60, recoverSeconds: 15, forgeRefreshSeconds: 60, retentionSeconds: 600, webhookSeconds: 5, agentCallsSeconds: 30 }),
   /**
    * Cost (next.md section 10). Pricing sources, rate cards and budgets' policy are in policy.yaml (`cost`); here
    * is how often the broker checks budgets and prices environments again, and the billing sources it syncs
@@ -586,8 +632,23 @@ export const BrokerConfig = z.strictObject({
        * agent-calls job deletes it.
        */
       attachWindowSeconds: z.number().positive().default(600),
+      /**
+       * The longest a person's request waits inline for an agent's lifecycle call (create, pause, resume, delete,
+       * move) before it answers 202 with the operation pending; the agent-calls job finishes it from the agent's
+       * answer. Unset: the request waits for the answer (self-hosted brokers have no request limit). Keep it well
+       * under a function's maximum duration.
+       */
+      inlineWaitSeconds: z.number().min(1).max(600).optional(),
+      /**
+       * Adaptive polling, for a control plane that runs as functions (hosted): an idle agent's poll is answered at
+       * once and the agent polls again after this many seconds; with an agent signal store (the hosted profile's
+       * S3), that answer comes without the database. Unset: polls are held up to pollWaitSeconds (self-hosted).
+       */
+      pollIdleSeconds: z.number().int().min(1).max(300).optional(),
+      /** With adaptive polling: how long an agent stays hot (held polls, calls picked up at once) after a call is queued for it. */
+      hotSeconds: z.number().int().min(1).max(3600).default(120),
     })
-    .default({ pollWaitSeconds: 25, pollIntervalMs: 1000, offlineAfterSeconds: 90, callTtlSeconds: 3600, leaseSeconds: 120, keepCallsHours: 24, enrollMinutes: 15, backgroundWaitSeconds: 5, attachWindowSeconds: 600 }),
+    .default({ pollWaitSeconds: 25, pollIntervalMs: 1000, offlineAfterSeconds: 90, callTtlSeconds: 3600, leaseSeconds: 120, keepCallsHours: 24, enrollMinutes: 15, backgroundWaitSeconds: 5, attachWindowSeconds: 600, hotSeconds: 120 }),
   userProviders: UserProviders.default({
     enabled: false,
     bundleImage: "ghcr.io/heknon/islet-bundle:0.1.0",
@@ -693,7 +754,7 @@ export const BrokerConfig = z.strictObject({
    * Logs, traces and metrics. The broker's own traces and metric pushes go to OTEL_EXPORTER_OTLP_ENDPOINT
    * when it is set; nothing is sent otherwise.
    */
-  telemetry: Telemetry.default({ metrics: {} }),
+  telemetry: Telemetry.default({ metrics: {}, gaugeRefresh: "timer" }),
   /** `require`: a failing snapshot store makes /readyz fail. `report` (default): /readyz shows it, and stays ready. */
   readiness: z.strictObject({ snapshotStore: z.enum(["report", "require"]).default("report") }).default({ snapshotStore: "report" }),
   /**
@@ -761,7 +822,7 @@ export function loadBrokerConfig(path: string, env: NodeJS.ProcessEnv = process.
     templates: rel(config.templates),
     ...(config.bundleManifest ? { bundleManifest: rel(config.bundleManifest) } : {}),
     policy: rel(config.policy),
-    database: { url: env.ISLET_DATABASE_URL || config.database.url },
+    database: { ...config.database, url: env.ISLET_DATABASE_URL || config.database.url },
     audit: { sinks: config.audit.sinks.map((sink) => (sink.kind === "file" && sink.path ? { ...sink, path: resolve(base, sink.path) } : sink)) },
     ...(encryptionKey ? { encryptionKey } : {}),
     // A client secret file is read relative to broker.yaml, like every other path in it.

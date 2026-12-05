@@ -1,3 +1,4 @@
+import { controlPlaneHeaders } from "@islet/core";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
@@ -40,7 +41,7 @@ async function passwordLogin(apiRoot: string, username: string, password: string
   try {
     response = await fetch(`${apiRoot}/v1/auth/login`, {
       method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json" },
+      headers: { ...controlPlaneHeaders(process.env), "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify({ username, password, ...(provider ? { provider } : {}) }),
     });
   } catch (error) {

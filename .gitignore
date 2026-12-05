@@ -3,3 +3,7 @@ dist/
 *.tsbuildinfo
 .islet-dev/
 __pycache__/
+# The hosted control plane's static output (deploy/vercel/build-static.ts) and the Vercel CLI's build.
+vercel-static/
+.vercel/
+api/_islet/

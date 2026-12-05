@@ -4,6 +4,10 @@
   "workspaces": {
     "": {
       "name": "islet",
+      "dependencies": {
+        "@islet/broker": "workspace:*",
+        "@islet/core": "workspace:*",
+      },
       "devDependencies": {
         "@types/bun": "1.4.4",
         "@types/node": "^22.19.0",

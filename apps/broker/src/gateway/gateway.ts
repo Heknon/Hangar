@@ -76,6 +76,11 @@ export interface GatewayOptions {
    * out of the org it came through): their open tunnels are cut and the tokens they hold refused. Default 10 s.
    */
   revocationCheckMs?: number;
+  /**
+   * Its revocations come from elsewhere (an agent's polls, through `revocations.apply`): it asks the broker itself
+   * only when none came for this long. Default: it always asks itself.
+   */
+  revocationsFedMs?: number;
 }
 
 /** Someone's access taken away, as GET /v1/internal/revocations answers it. */
@@ -140,6 +145,8 @@ export interface Gateway {
   readonly server: Server;
   readonly metrics: GatewayMetrics;
   flushActivity(): Promise<void>;
+  /** Revocations from elsewhere (an agent's poll): the cursor they start after, and a page of them to act on. */
+  readonly revocations: { cursor(): string | undefined; apply(page: { items: Revocation[]; cursor: string }): void };
   close(): Promise<void>;
 }
 
@@ -416,8 +423,15 @@ export function createGateway(options: GatewayOptions): Gateway {
   let checking = false;
   let checkFailing = false;
   const revocationToken = options.registered?.token ?? options.gatewaySecret;
-  const checkRevocations = async () => {
+  /** When revocations last came from elsewhere (revocations.apply). */
+  let fedAt = 0;
+  const applyPage = (page: { items: Revocation[]; cursor: string }) => {
+    for (const item of page.items) revoke(item);
+    cursor = page.cursor;
+  };
+  const checkRevocations = async (timer = false) => {
     if (checking || !revocationToken) return;
+    if (timer && options.revocationsFedMs !== undefined && Date.now() - fedAt < options.revocationsFedMs) return;
     checking = true;
     try {
       // Page after page while they come back full: many revoked at once (an org share removed) are all read now.
@@ -428,9 +442,8 @@ export function createGateway(options: GatewayOptions): Gateway {
         });
         if (!response.ok) throw new Error(`broker returned ${response.status}`);
         const page = (await response.json()) as { items: Revocation[]; cursor: string };
-        for (const item of page.items) revoke(item);
         const moved = page.cursor !== cursor;
-        cursor = page.cursor;
+        applyPage(page);
         if (page.items.length < REVOCATION_PAGE || !moved) break;
       }
       checkFailing = false;
@@ -978,7 +991,7 @@ export function createGateway(options: GatewayOptions): Gateway {
   );
   const timer = setInterval(() => void flushActivity(), options.activityIntervalMs ?? 30_000);
   timer.unref();
-  const revocationTimer = setInterval(() => void checkRevocations(), revocationCheckMs);
+  const revocationTimer = setInterval(() => void checkRevocations(true), revocationCheckMs);
   revocationTimer.unref();
   // A gateway that starts (or restarts) learns at once of the last minutes' revocations, for tokens still held.
   void checkRevocations();
@@ -987,6 +1000,13 @@ export function createGateway(options: GatewayOptions): Gateway {
     server,
     metrics,
     flushActivity,
+    revocations: {
+      cursor: () => cursor,
+      apply(page: { items: Revocation[]; cursor: string }) {
+        fedAt = Date.now();
+        applyPage(page);
+      },
+    },
     async close() {
       clearInterval(timer);
       clearInterval(revocationTimer);
