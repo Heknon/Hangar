@@ -1,0 +1,198 @@
+# Hosted control plane
+
+This page covers running the control plane (the API, the console, the landing page and these docs, at one origin) on Vercel as a [project-kit](https://github.com/Heknon/project-kit) app. GitHub Actions build and deploy it, Vercel Functions run it on the Bun runtime, Neon holds the database, S3 holds what the control plane stores, Vercel Cron runs the background jobs, and people sign in with Google. Providers run only on agents. A self-hosted `islet server start` is unchanged by any of this.
+
+## What runs where
+
+| Part | Runs on | Notes |
+|---|---|---|
+| API (`/v1`, `/internal`, `/.well-known`, `/healthz`, `/readyz`, `/api/auth`) | One Vercel Function, `api/islet.js` | Maximum duration 60 s. Each instance builds the broker on its first request. |
+| Console, docs, landing page | Vercel's static output (`vercel-static/`) | No function time. `/` is the landing page, or the console with a session cookie. |
+| Background jobs | Vercel Cron, production only | Calls `/internal/tick/<job>` with `CRON_SECRET`. See [Crons](#crons). |
+| Database | Neon | Requests use the pooled `DATABASE_URL`; migrations use `DATABASE_URL_UNPOOLED`. |
+| Control plane's own storage | S3, under `S3_PREFIX` | Reached with the function's Vercel OIDC token through `S3_ROLE_ARN`: no access keys exist. |
+| Sign-in | Google | Verified emails only. Previews sign in through the dev deployment. |
+| Providers, the gateway, environment snapshots | Your agents | `agents.custody: agent-only`: the control plane holds no provider credential. |
+
+The function writes nothing outside `/tmp`, does no work after its response, and keeps nothing in memory that it cannot lose.
+
+## Set it up
+
+You need the `kit` command set up on your machine (`kit init`), a Vercel team on the Pro plan (see [Crons](#crons)), and a GitHub repository with this code. The control plane is an isolated app, so you manage it from your machine, not from a control repository.
+
+1. Create the app. Replace `<owner>/<repo>` with the repository, and pick domains that are free on `vercel.app` (or your own):
+
+   ```sh
+   kit new islet --repo <owner>/<repo> --security isolated --with neon,s3,google,cron \
+     --production-branch master --generate ISLET_ENCRYPTION_SECRET,ISLET_GATEWAY_SECRET \
+     --domain <production domain> --dev-domain <dev domain> --starter none
+   ```
+
+   `kit new` asks for a Vercel token for this app (Account Settings, Tokens; name it after the app).
+
+2. Create the Google OAuth clients. `kit google` guides you through one for production and one for dev and previews:
+
+   ```sh
+   kit google islet
+   ```
+
+   Add exactly these two redirect URIs, one to each client:
+
+   | Client | Authorized redirect URI |
+   |---|---|
+   | Production | `https://<production domain>/api/auth/callback/google` |
+   | Dev and previews | `https://<dev domain>/api/auth/callback/google` |
+
+   Previews have no redirect URI of their own: Google sends them to the dev deployment, which checks the signed `state` and sends the browser on to the preview.
+
+3. Make yourself an operator admin. Admins are named by their Google subject (the `sub` claim Google's userinfo endpoint returns for your account), never by email:
+
+   ```sh
+   kit settings islet --set env.production.ISLET_ADMINS=google:<your subject>
+   kit apply islet
+   ```
+
+4. Push a `dev` branch, then `master`. Pushes to `dev` deploy the dev deployment, which previews need for sign-in; pushes to `master` deploy production. Each deploy migrates its database, deploys, and runs `kit:post-deploy` against the new deployment; production runs `test:full` first.
+
+   ```sh
+   git push origin master:dev
+   git push origin master
+   ```
+
+   The kit's workflows skip pushes that change only Markdown or `docs/`. The docs are part of this deployment, so after a docs-only change, run the Deploy workflow by hand (Actions, Deploy, Run workflow) on `master`.
+
+The repository already holds the caller workflows (`.github/workflows/preview.yml` and `deploy.yml`), pinned to a kit commit. When the kit moves on, merge Dependabot's pull request, or run:
+
+```sh
+kit sync islet
+```
+
+`kit check islet` reports drift and any committed identifier of your accounts. The repository also runs its own leak guard in `bun run check` (`deploy/account-ids.test.ts`): set `ISLET_ACCOUNT_DENYLIST` (comma-separated: your team slug, domains, bucket names, account numbers) on your machine to have it look for those values too.
+
+## Variables
+
+The kit sets every variable; you set none by hand. `.env.example` lists them all, with what each one is for.
+
+| Name | From | Scope | What the control plane does with it |
+|---|---|---|---|
+| `APP_ENV` | kit | all | `production`, `dev` or `preview`; names the instance outside production |
+| `APP_URL` | kit | production, dev | The public origin. Previews use `https://$VERCEL_BRANCH_URL` |
+| `DATABASE_URL` | kit (Neon) | all | Pooled connections, in transaction mode |
+| `DATABASE_URL_UNPOOLED` | kit (Neon) | all | `bun run db:migrate:deploy` only |
+| `S3_BUCKET`, `S3_REGION`, `S3_ROLE_ARN` | kit | all | The bucket, and the role the function assumes |
+| `S3_PREFIX` | kit | all | Before every key: empty in production, `dev/`, or `preview/pr-<n>/` |
+| `CRON_SECRET` | kit (generated) | production | Vercel Cron's bearer secret for the ticks |
+| `AUTH_SECRET` | kit (generated) | all | Signs the sign-in `state`; dev and previews share one |
+| `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET` | `kit google` | all | The Google client for that scope |
+| `AUTH_URL` | kit | production, dev | Checked against `APP_URL` |
+| `AUTH_REDIRECT_PROXY_URL` | kit | dev, previews | `https://<dev domain>/api/auth` |
+| `ISLET_ENCRYPTION_SECRET` | kit (generated, `--generate`) | separate for production and non-production | Derives the key for everything encrypted at rest |
+| `ISLET_GATEWAY_SECRET` | kit (generated, `--generate`) | separate for production and non-production | The shared secret of a gateway beside the control plane |
+| `ISLET_ADMINS` | you (`--set env.…`) | production | Operator admins, as `google:<subject>` |
+| `ISLET_POLICY` | you, optional | any | The [policy](configuration.md#templates-policy-and-images), as YAML or one line of JSON. Unset: everything allowed, light snapshots on |
+| `ISLET_IDLE_TICKS` | you, optional | production | `off` makes every tick use Postgres. See [Costs](#costs) |
+| `ISLET_INLINE_WAIT_SECONDS`, `ISLET_DB_MAX_CONNECTIONS`, `ISLET_INSTANCE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT` | you, optional | any | See `.env.example` |
+
+Keep `ISLET_ENCRYPTION_SECRET` for the life of the database: data encrypted with it cannot be read with another one.
+
+## Requests that wait on an agent
+
+A create, pause, resume, delete or move runs on an agent and can take minutes on a real cloud. The function waits for the agent at most `ISLET_INLINE_WAIT_SECONDS` (20 s by default, at most 40), well under the 60 s limit, and then answers `202` with the operation pending:
+
+```json
+{ "pending": { "operation": "create", "requestId": "…", "retryAfterSeconds": 5, "message": "…" } }
+```
+
+Send the same request again after `retryAfterSeconds` to take the answer (a create with the `requestId` it names). The CLI, the console and the TypeScript SDK do this for you. If nobody comes back, the `agent-calls` job finishes the operation from the agent's answer: a create is recorded, never deleted as an orphan.
+
+The Python SDK and the Terraform provider do not repeat a pending request yet: they return the `202` answer.
+
+## Crons
+
+`vercel.json` schedules every job, and Vercel runs them on production only:
+
+| Job | Schedule | What stops without it |
+|---|---|---|
+| `reap`, `recover`, `agent-calls`, `webhooks`, `offboarding`, `forge-refresh` | every minute | Idle environments are not paused, agent calls nobody took do not expire, pending operations nobody came back for are not finished, stuck environments are not recovered, webhooks are not delivered, forge tokens are not refreshed |
+| `budgets` | every 5 minutes | Budget alerts |
+| `retention` | every 10 minutes | Deleting what policy no longer keeps |
+| `cost-refresh` | hourly | Cost estimates |
+
+Run the control plane on the Pro plan. The Hobby plan runs a cron job at most once a day, so the jobs above would run once a day: environments would stay up long after their idle timeout, agent calls would wait a day to expire, and a stuck environment would wait a day to be recovered.
+
+Dev and previews get no `CRON_SECRET`, so no job runs there. `/readyz` says which case you are in, in `ticks`:
+
+| `ticks.state` | Meaning |
+|---|---|
+| `ok` | Every job has started within twice its interval |
+| `stale` | Jobs in `ticks.stale` have not started for longer than twice their interval plus two minutes: Cron is not calling them |
+| `idle` | Jobs have not run because nothing needs them: no agent is online and no job has work due (see [Costs](#costs)) |
+| `off` | No `CRON_SECRET`: ticks are refused and no job runs |
+
+`kit:post-deploy` prints this after each deploy.
+
+## Agents and Deployment Protection
+
+Point an agent at the production URL:
+
+```sh
+islet agent start --control-plane https://<production domain> --enroll <token>
+```
+
+Production needs no extra header. Dev and preview deployments sit behind Vercel's Deployment Protection. To use one from an agent or the CLI, create a "Protection Bypass for Automation" secret in the project's settings and pass it as an extra header:
+
+```sh
+export ISLET_CONTROL_PLANE_HEADERS='{"x-vercel-protection-bypass":"<secret>"}'
+islet agent start --control-plane https://<dev domain> --enroll <token>
+```
+
+The agent and the CLI send these headers to the control plane's origin only, and never log their values. Environments' own calls to the control plane do not send them: run environments against dev or a preview only with protection off, or test them on production.
+
+## Costs
+
+Prices change: the Neon figures below are the Launch plan's at the time of writing ($0.106 per compute-unit hour, compute suspended after 5 minutes without a query). Check them against your plans' current rates.
+
+### Neon sleeps while no agent is online
+
+Every online agent keeps the database awake, on purpose: it polls the control plane for work, and each poll looks at the queue once a second. While no agent is online, the control plane leaves the database alone so Neon can suspend it:
+
+- A Cron tick first reads a small marker in the bucket, `<S3_PREFIX>islet/idle.json`. When no agent has polled for its offline time plus six minutes and no job has work due, the tick answers `idle, skipped` without touching Postgres.
+- The tick that last ran computed, from the database, when a job next has work: a queued agent call that expires, a webhook to retry, an environment's idle or TTL deadline, a token to refresh. At that time the ticks run again.
+- Any API request that could make work marks the marker due, after its work is saved; the next tick then runs. Sign-ins, the console and `/readyz` use the database as they always do.
+- However long nothing is due, the ticks run at least every 6 hours, so retention, budgets and cost estimates still catch up.
+- If the marker is missing or unreadable, every tick runs. Writes to it are conditional, so two writers racing cost at most one extra tick, never a skipped job.
+
+Set `ISLET_IDLE_TICKS=off` to make every tick use Postgres.
+
+In Neon's console, set the production branch's compute to autoscale between its minimum and at most 0.25 CU, and keep scale to zero on. Then:
+
+| | Neon compute |
+|---|---|
+| No agent online, nothing due | Suspended: no compute hours, except a few minutes each time a job falls due and at least every 6 hours |
+| One or more agents online | Awake all the time: 0.25 CU × 730 hours a month is about 182 CU-hours, about $19 a month at $0.106, whatever the number of agents |
+
+### Vercel
+
+**Cron.** The schedules in `vercel.json` make 272,880 tick requests per 30 days, whatever the number of agents: six jobs every minute (259,200), `budgets` (8,640), `retention` (4,320) and `cost-refresh` (720). Ticks answered from the marker take one S3 read and milliseconds of function time.
+
+**Agents.** An online agent sends two kinds of request: a poll, held for up to `pollWaitSeconds` (25 s) while there is nothing to do, and its gateway's check for revoked access every 10 seconds. One idle agent, measured in the simulation (`test/vercel.e2e.test.ts`) over 2 minutes with Cron paused:
+
+| | Per agent | 10 agents | 100 agents |
+|---|---|---|---|
+| Function requests (measured: 8 a minute, 2 polls and 6 revocation checks) | 345,600 per 30 days | 3,456,000 | 34,560,000 |
+| Function wall time held by polls (estimated: one poll always open) | 720 hours per 30 days | 7,200 hours | 72,000 hours |
+| Postgres transactions (measured: 95 to 120 a minute over four runs; counted here at 110) | 4,752,000 per 30 days | 47,520,000 | 475,200,000 |
+
+With Vercel's Fluid compute, polls from many agents share an instance and an idle poll uses little CPU, so active CPU grows far slower than wall time; provisioned memory is billed for as long as an instance is up, which is all the time while any agent is online.
+
+**S3.** Each tick reads the marker once while no agent is online: at most 272,880 GET requests per 30 days. Writes are a few per agent per hour (one per instance every 5 minutes while it serves polls) and one per API request while no agent is online.
+
+**Requests that wait.** A create, pause, resume, delete or move holds a request for at most `ISLET_INLINE_WAIT_SECONDS` (20 s), then a retry every 5 s until it is done.
+
+## What is verified where
+
+The simulation in `test/vercel.e2e.test.ts` runs the deployment as Vercel would: instances in read-only containers with a tmpfs `/tmp`, a fresh instance for each batch of requests, killed at the 60 s limit, routing from `vercel.json`, Cron over HTTP with `CRON_SECRET`, PgBouncer in transaction mode, MinIO, the fake Google, a real `islet agent` with the Docker provider, and an instance killed in the middle of a 90 s create. `vercel build` was run offline against this `vercel.json` and produced the function (runtime `bun1.4.x`, 60 s) and the nine crons.
+
+The idle marker's conditional writes were run against MinIO in the simulation, and against a stand-in for S3 in the unit tests (`apps/broker/src/hosted/idle.test.ts`), races included; the simulation's second production deployment, which no agent joins, shows no Postgres transaction while Cron calls every job.
+
+Not verified until the first real deploy: Vercel's Bun runtime itself, the rewrites on Vercel's edge, Vercel's OIDC token reaching S3 through the role, AWS S3's own conditional writes (If-Match, If-None-Match), Neon's pooler and its suspend, and Google's own sign-in.

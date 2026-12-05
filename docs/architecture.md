@@ -2416,30 +2416,42 @@ Bun 1.2 cannot run the gateway, because a `node:http` server's upgrade socket ne
   needed;
   `packages/bundle/src/terminal.test.ts` holds both facts.
 
-**On Vercel's Bun runtime** (the hosted broker, next.md sections 11 and 16), what the broker does today that
-a function cannot, none of it built yet:
+**On Vercel's Bun runtime** (the hosted broker, next.md sections 11 and 16; docs/operations/hosted.md is the
+operator's side). The hosted profile (`apps/broker/src/hosted/`) runs the same broker as `islet server start`;
+what a function cannot do is handled as follows:
 
-- It listens: `islet server start` calls `listen` on the API port, and on a second port for `/metrics`. A
-  function is handed requests, so it needs an entry that passes them to the broker's request handler
-  (`createBrokerHandler`), and metrics go by OTLP push, not a scrape port.
-- It runs background loops on timers in the process: the jobs above, the metrics gauge refresh, and the
-  gateway's activity flush. A function does not run between requests; the jobs run from external ticks
-  (`background.mode: external`, Vercel Cron calling `/internal/tick/<job>`), the other two do not yet.
-- Event streams (`/v1/environments/{id}/events`, the list's stream) are responses that stay open while the
-  client watches; on a function they end at its maximum duration, and the console has to reconnect.
-- The gateway proxies WebSockets through `node:http`'s `upgrade` event, writing to the raw socket and piping
-  it to the runtime. Whether a Vercel function exposes that socket is unverified; the gateway is stateless,
-  so it can run as its own process anywhere (`islet gateway start`).
-  For an agent's environments the gateway runs inside the agent, so the hosted broker needs none of its own.
-- CLI providers are child processes (`docker`, `ssh`, a provider's own executable). A function can reach
-  HTTP providers and the in-process kubernetes provider only. Providers on an agent (Agents) need neither:
-  the agent runs them, and the broker only reads and writes `agent_calls`. The agent's polls are requests of
-  at most `agents.pollWaitSeconds` (25 s), under a function's maximum duration, and a held poll looks at the
-  queue every `pollIntervalMs` (1 s), so an online agent keeps a scale-to-zero Postgres such as Neon awake.
-- It writes to `dataDir`: the encryption key file (unless `ISLET_ENCRYPTION_KEY` is set), the filesystem
-  snapshot store, and the default audit file. A function has only an ephemeral `/tmp`, so it needs the key
-  in the environment, the S3 snapshot store, and an audit sink that is not a file.
-- State held in memory (login rate limits, caches) differs between instances; next.md section 11 moves it
-  to Postgres (phase 4).
-- Spans are exported in batches after the request that made them; a function frozen after its response
-  loses them unless the export is flushed before it returns.
+- **Listening.** `deploy/vercel/function.ts`, bundled by `bun run vercel:build` into `api/_islet/function.js`
+  and served by `api/islet.js`, builds the broker on an instance's first request and serves every request
+  through `createBrokerHandler`, unchanged, on a loopback bridge: a `node:http` server of the instance's own on
+  127.0.0.1, on a port the system picks. A bridge that cannot start or stops answering is a 503 at once, and the
+  next request builds it again. There is no `/metrics` port: metrics and spans go by OTLP push.
+- **Background work.** `background.mode: external`: Vercel Cron calls `/internal/tick/<job>` with CRON_SECRET,
+  in production only (`background.cronSecretRequired` is off elsewhere). `/readyz` reports `ticks`: `ok`,
+  `stale` with the jobs that have not started for twice their interval and two minutes, `idle`, or `off`. The metrics
+  gauge refresh and the gateway's activity flush do not run; neither is needed while gateways run on agents.
+- **Idle ticks.** So Neon can suspend while no agent is online, a tick first reads the idle marker
+  (`<S3_PREFIX>islet/idle.json`, `hosted/idle.ts`) and answers without building the broker when no agent polled
+  within its offline window plus six minutes and no job has work due. The due time is computed from the database by
+  the last tick that ran (`nextDue`), and is believed only if computed after the last agent left; an API request
+  marks it due after its work commits. Every write is conditional on the version read and merges only toward
+  "run": a race costs an extra tick, never a skipped one. A tick runs at least every 6 hours regardless.
+- **Requests that wait on an agent.** `agents.inlineWaitSeconds` (20 s in the profile) bounds a create, pause,
+  resume, delete or move: past it the answer is 202 with the operation pending, the caller sends the same
+  request again, and the agent-calls job finishes it from the agent's answer (`Broker.adoptPending`, the
+  `pending_ops` table). A move carries on from its record. Nothing rides a request to the 60 s maximum.
+- **Event streams** end at `HttpOptions.streamMaxMs` (50 s) with `retry: 1000`; EventSource, the console and
+  the CLI reconnect.
+- **WebSockets and CLI providers** stay off the function: providers run on agents only
+  (`agents.custody: agent-only`), and so does the gateway. The agent's polls last at most
+  `agents.pollWaitSeconds` (25 s); a held poll looks at the queue every `pollIntervalMs` (1 s), so an online
+  agent keeps a scale-to-zero Postgres such as Neon awake.
+- **Disk.** Nothing is written outside `/tmp`: the encryption key comes from ISLET_ENCRYPTION_SECRET (HKDF),
+  snapshots go to S3 under S3_PREFIX with the function's web identity (`snapshotCredentials`), and the audit
+  log goes to Postgres (`audit.sinks: postgres`).
+- **Postgres through a pooler.** `database.pooler: transaction` keeps session state off pooled connections
+  (no startup parameters, no session locks across statements), `maxConnections` is small per instance, and
+  `migrate: false` makes the function refuse a schema it would have to migrate: `bun run db:migrate:deploy`
+  migrates over DATABASE_URL_UNPOOLED before each deploy.
+- **Memory between instances.** Caches and rate limits held in memory are per instance and safe to lose;
+  what must be shared is in Postgres.
+- **Spans** made by a request are flushed (`Tracing.flush`) before its response ends.
