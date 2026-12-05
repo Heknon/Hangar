@@ -15,16 +15,16 @@ version: 0.1.0
 artifacts:
   - name: islet/islet
     kind: image
-    ref: ghcr.io/heknon/islet:0.1.0@sha256:82cd6ab12b7384704e8d8635c639a535e6db13f1b43390447cdae00387858d97
-    digest: sha256:82cd6ab12b7384704e8d8635c639a535e6db13f1b43390447cdae00387858d97
+    ref: ghcr.io/heknon/islet:0.1.0@sha256:aa794bf7a274bbd2d1befe7573bbe5ab35f910e5b7e0fdb842eb7857dfa3920c
+    digest: sha256:aa794bf7a274bbd2d1befe7573bbe5ab35f910e5b7e0fdb842eb7857dfa3920c
   - name: islet/charts/islet
     kind: oci-artifact
-    ref: ghcr.io/heknon/charts/islet:0.1.0@sha256:e3a547200a1137a27a93564c52b8a4c98e7b613fcf8823deaa504eeff185018a
-    digest: sha256:e3a547200a1137a27a93564c52b8a4c98e7b613fcf8823deaa504eeff185018a
+    ref: ghcr.io/heknon/charts/islet:0.1.0@sha256:95fa77852253d72670d1c9bc7ebf52115f62902b0705d062e3f8766027a5bb83
+    digest: sha256:95fa77852253d72670d1c9bc7ebf52115f62902b0705d062e3f8766027a5bb83
   - name: islet-linux-x64
     kind: file
     ref: https://github.com/heknon/islet/releases/download/v0.1.0/islet-linux-x64
-    digest: sha256:e60a013c764f6d74936ca05142d15b6c6d1e8baf574a0117d04e7a75e2504577
+    digest: sha256:23cfc2dfad620f04d043e3fc757d3afbdecfe22371cc99ff835503141de3f04c
   - name: gh_2.105.0_linux_amd64.tar.gz
     kind: file
     ref: https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_amd64.tar.gz
