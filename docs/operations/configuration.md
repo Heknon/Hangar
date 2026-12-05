@@ -90,6 +90,19 @@ userProviders:
 
 Each entry under `providers` is a provider the broker runs as a CLI (`cli`) or reaches over HTTP. The [provider guides](../providers/index.md) give each one's settings. `userProviders.enabled` lets people add their own clusters, AWS accounts and Hetzner projects.
 
+### Agents
+
+```yaml
+# broker.yaml
+agents:
+  custody: agent-only        # provider credentials only on agents (the default in cloud mode)
+  pollWaitSeconds: 25        # the longest a poll is held open
+  pollIntervalMs: 1000       # how often a held poll looks at the queue
+  offlineAfterSeconds: 90    # no poll for this long: the agent is offline, calls to it fail at once
+```
+
+People run [agents](../agent.md) that hold their providers' credentials and connect out to the broker. With `custody: agent-only` the broker refuses providers in this file, provider credentials through the API and bucket keys, and keeps light snapshots only in agents' own stores (agent.yaml `snapshots`). The rest: `leaseSeconds` (120, how long an agent holds a call before it is queued again), `callTtlSeconds` (3600, how long background work's calls wait for an offline agent), `keepCallsHours` (24, how long finished calls and their encrypted payloads are kept), `enrollMinutes` (15, an enrollment token's default life), `backgroundWaitSeconds` (5, how long a background job waits for an answer before its next pass takes it) and `attachWindowSeconds` (600, how long a finished call's answer waits for a repeat; a create's answer nobody took by then made an environment the broker never recorded, which the `agent-calls` job deletes). A held poll costs one indexed query per `pollIntervalMs`, so an online agent keeps a database that scales to zero awake.
+
 ## Templates, policy and images
 
 ```yaml

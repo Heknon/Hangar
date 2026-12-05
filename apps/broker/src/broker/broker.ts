@@ -115,8 +115,9 @@ import { cliClient, httpClient, latest, type ProviderClient } from "@islet/provi
 import type { KubeAuth, KubeClient } from "@islet/provider-kubernetes";
 import { WebSocket as WsWebSocket } from "ws";
 import { addEnvironmentNames, addImageReferences, addPersonal, addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@islet/telemetry";
-import { DEFAULT_RUNTIMES, runtimesFromBundle, type BrokerConfig, type RuntimeInfo } from "../config.ts";
+import { custodyOf, DEFAULT_RUNTIMES, runtimesFromBundle, type BrokerConfig, type RuntimeInfo } from "../config.ts";
 import { Accounts } from "./accounts.ts";
+import { AGENT_KIND, Agents } from "./agents.ts";
 import { Artifactory } from "./artifactory.ts";
 import { auditor, auditSinks, type Audited, type AuditEntry, type AuditLog } from "./audit.ts";
 import type { Principal } from "./auth.ts";
@@ -163,7 +164,24 @@ import { costExplorer, type BilledSource } from "./billed.ts";
 import { allowList } from "./outbound.ts";
 
 /** What a light fork brings over, and what it does not: said with every light fork. */
-const LIGHT_FORK_NOTE = "A light fork has the repository's files, uncommitted work included, and the paths the runtimes and agents keep; anything else on the disk (build output, installed packages) is rebuilt by the template's commands.";
+/**
+ * What a light snapshot of an environment carries (packages/bundle, snapshot.ts): its repository's files with
+ * uncommitted work, its agents' history, the paths it declares and those its runtimes keep. In words, with what it
+ * leaves behind when there is no repository: anything else in /workspace.
+ */
+function carried(spec: ResolvedSpec, runtimes: readonly { name: string }[]): { carries: string; leaves?: string } {
+  const islet = spec.customizations?.islet ?? {};
+  const parts = [
+    ...(islet.repo ? ["the repository's files with their uncommitted work"] : []),
+    ...(islet.agents?.length ? [`the history of ${listText(islet.agents)}`] : []),
+    ...(islet.state?.length ? [`the paths it declares (${islet.state.join(", ")})`] : []),
+    ...(runtimes.some((runtime) => runtime.name !== "control") ? ["what its runtimes keep"] : []),
+  ];
+  const carries = parts.length ? listText(parts) : "no files: it has no repository, no agents and no declared state paths";
+  return islet.repo ? { carries } : { carries, leaves: "It has no repository, so nothing else in /workspace is carried: files written there stay behind" };
+}
+const listText = (items: readonly string[]) => (items.length < 2 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
+const LIGHT_REBUILT = "Anything else on the disk (build output, installed packages) is rebuilt by the template's commands.";
 const probeKey = (row: Pick<EnvRow, "providerScope" | "providerOwner" | "provider">): ProbeKey => ({ providerScope: row.providerScope, providerOwner: row.providerOwner, provider: row.provider });
 const formatBytes = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.ceil(n / 1e3)} KB`);
 const TOKEN_TTL_MS = 15 * 60_000;
@@ -171,7 +189,14 @@ const TOKEN_TTL_MS = 15 * 60_000;
 const REVOCATION_PAGE = 1000;
 
 /** Where the broker dials an environment's control runtime: `pinned` for a registered gateway, the address checked. */
-export type ControlAccess = { url: string; token: string; pinned?: { address: string; family: 4 | 6 } };
+/** Where the control runtime is dialled, with what; `agent` when the environment's provider runs on an agent, which dials it itself. */
+/**
+ * Light snapshots under agent-only custody go to agents' own stores only: an environment on no agent (none run here
+ * then, but one created before) has nowhere to put them.
+ */
+export const AGENT_ONLY_LIGHT_SNAPSHOTS = "light snapshots on this control plane go to agents' own stores (agents.custody: agent-only), and this environment's provider runs on no agent; run it on an agent whose agent.yaml has a snapshots section (docs/agent.md, \"Snapshots\")";
+
+export type ControlAccess = { url: string; token: string; pinned?: { address: string; family: 4 | 6 }; agent?: { id: string; provider: string } };
 /** A share link's visitors get a token this short-lived, so a revoked link stops working soon after (the gateway asks again). */
 const LINK_TOKEN_TTL_MS = 5 * 60_000;
 /** Asking the environments a list left out: how long a list waits for all of them, how many at once, and how long a failed one is not asked again. */
@@ -211,6 +236,12 @@ function forProvider<S extends object>(spec: S): S {
 export const withControl = (runtimes: RuntimeRequest[]): RuntimeRequest[] =>
   runtimes.some((runtime) => runtime.name === CONTROL_RUNTIME) ? runtimes : [{ name: CONTROL_RUNTIME }, ...runtimes];
 /** When recovery attempts happen, from the moment the environment was first seen down. */
+/**
+ * A provider's answer to a create that says it made nothing (it refused the request as such), as opposed to one
+ * that leaves open whether it made something (unreachable, a timeout, an internal error).
+ */
+const REFUSALS: ReadonlySet<string> = new Set(["conflict", "invalid_spec", "unsupported", "forbidden", "policy_denied", "quota_exceeded", "not_found"]);
+const createRefused = (error: unknown) => error instanceof IsletError && REFUSALS.has(error.code);
 const RECOVERY_DELAYS_MS = [0, 30_000, 2 * 60_000, 10 * 60_000];
 const RECOVERY_RESET_MS = 15 * 60_000;
 const DEGRADED_GRACE_MS = 90_000;
@@ -229,6 +260,9 @@ export const ENV_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export const PROVIDER_ENV_ID = /^env-[a-z0-9]+(-[a-z0-9]+)*$/;
 const CREDENTIAL_NAME = /^[A-Za-z0-9_.-]+$/;
 export const ENV_TOKEN_PREFIX = "islv_";
+
+/** Agent call verbs metrics name; anything else counts as `other`. */
+const AGENT_VERB_LABELS: ReadonlySet<string> = new Set(["create", "resume", "pause", "delete", "status", "connect", "list", "probe", "estimate", "snapshotCreate", "snapshotStatus", "snapshotDelete", "snapshotRestore", "control.run", "control.context"]);
 /** Environments fetch tokens every few minutes; this leaves room for retries and restarts. */
 const ENV_TOKEN_FETCHES_PER_MINUTE = 30;
 /** A control runtime asks for its network this often; its peers' tokens last TOKEN_TTL_MS. */
@@ -563,6 +597,10 @@ export class Broker {
   readonly costs: Costs;
   readonly currencies: Currencies;
   readonly gateways: Gateways;
+  /** Agents people run: their providers, gateways and the queue of calls they run (docs/agent.md). */
+  readonly agents: Agents;
+  /** Where provider credentials may live (`agents.custody`). */
+  readonly custody: "broker" | "agent-only";
   /** Webhooks: who is told of which events, and the deliveries that tell them. */
   readonly webhooks: Webhooks;
   /** Plans and payments: cloud mode only (attachBilling); a self-hosted broker never loads them. */
@@ -611,7 +649,23 @@ export class Broker {
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
     this.probes = new ProbeStore(store.db);
+    this.custody = custodyOf(config);
+    if (this.custody === "agent-only" && Object.keys(config.providers).length) {
+      throw new Error(`agents.custody is agent-only, so this control plane keeps no provider credentials, but broker.yaml configures providers (${Object.keys(config.providers).join(", ")}): remove them and run them on an agent (docs/agent.md)`);
+    }
+    this.agents = new Agents({
+      store,
+      config: config.agents,
+      publicUrl: config.publicUrl,
+      audited: this.#audited,
+      now: this.#now,
+      logger: this.logger,
+      onCall: (verb, seconds, outcome) => this.metrics.agentCallDuration.record(seconds, { verb: AGENT_VERB_LABELS.has(verb) ? verb : "other", outcome }),
+      sharedProviders: () => Object.keys(this.providers.shared),
+    });
     this.providers = new Providers({
+      agentClient: (row) => this.agents.client(row),
+      custody: this.custody,
       ...common,
       onCall: (provider, verb, seconds, code) => this.metrics.providerDuration.record(seconds, { provider, verb, code }),
       beforeDelete: (owner, name) => this.stores.providerDeleting(owner, name),
@@ -709,6 +763,22 @@ export class Broker {
       ...(options.hostedLimit ? { hostedLimit: options.hostedLimit } : {}),
       wrap: traced,
       archiveMax: () => this.snapshots.maxBytes,
+      agentOf: async (place) => {
+        if (place.providerScope !== "user") return undefined;
+        const provider = await store.getProvider(place.providerOwner, place.provider);
+        const agent = provider && (await this.agents.ofProvider(provider));
+        if (!agent) return undefined;
+        return { id: agent.id, name: agent.name, ...(agent.snapshots ? { store: agent.snapshots.store, snapshotUrl: agent.snapshots.url } : {}) };
+      },
+      // An org's environments run on its members' agents, so an org row's archives are in one of theirs.
+      agentStore: async (owner, location) => {
+        const slug = orgSlugOf(owner);
+        const org = slug ? await store.orgBySlug(slug) : undefined;
+        const members = org && !org.deleted ? (await store.orgMembers(org.id)).map((member) => member.user) : [];
+        return this.agents.storeAt([owner, ...members], location);
+      },
+      custody: this.custody,
+      agentOnlyMessage: AGENT_ONLY_LIGHT_SNAPSHOTS,
     });
     this.snapshots = new Snapshots({
       store,
@@ -795,6 +865,7 @@ export class Broker {
         return { counts: { priced }, next };
       },
     });
+    this.jobs.register({ name: "agent-calls", everyMs: background.agentCallsSeconds * 1000, run: async () => ({ counts: await this.agents.tick() }) });
     if (this.costs.billedSources.length) this.jobs.register({ name: "cost-sync", everyMs: config.cost.syncSeconds * 1000, run: async () => ({ counts: await this.costs.sync(this.#now()) }) });
     traceMethods(this as Broker, "broker", ["reap", "recover", "prune", "budgetTick"]);
     traceMethods(this.costs, "cost", ["estimate", "report", "tick", "sync"]);
@@ -1006,7 +1077,7 @@ export class Broker {
     let restoreFrom: string | undefined;
     let owner: string;
     if (request.restoreFrom !== undefined) {
-      if (!this.snapshots.enabled) throw new IsletError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)", { path: "restoreFrom" });
+      if (!this.snapshots.enabled) throw new IsletError("policy_denied", this.snapshots.offReason, { path: "restoreFrom" });
       const snapshot = await this.#snapshotFor(user, request.restoreFrom, { path: "restoreFrom" });
       restoreFrom = snapshot.id;
       owner = await this.#landing(user, (await this.store.getEnv(snapshot.envId))!, request, "restore");
@@ -1202,7 +1273,14 @@ export class Broker {
 
     const hash = specHash(spec);
     const { secrets, git } = await this.#secrets(user.id, spec);
-    const access = this.#envAccess();
+    const place = { owner, providerScope: provider.scope as EnvRow["providerScope"], providerOwner: provider.owner, provider: provider.name };
+    // A snapshot it starts from must be one an environment there can restore: refused up front, saying what to configure.
+    if (input.restore) await this.snapshots.mustRestoreOn(input.restore, place);
+    if (input.restoreFrom) {
+      const from = await this.store.getSnapshot(input.restoreFrom);
+      if (from) await this.snapshots.mustRestoreOn(from, place);
+    }
+    const access = await this.#envAccess(place);
     // Starting from a snapshot: its restore step waits for the credential and the snapshot recorded below, which
     // can only be once the provider has said its envId, rather than start empty if it asks first.
     if (access && (input.restore || input.restoreFrom)) access.islet = { ...access.islet, restore: true };
@@ -1342,6 +1420,8 @@ export class Broker {
     if (!ACTIVE.has(row.state) || row.pause?.archived) return;
     try {
       const access = await this.#controlAccess(row, "system", "context");
+      // Queued for the agent, which pushes it through its own gateway; a stopped agent's environment takes it at its next start.
+      if (access.agent) return await this.agents.send(access.agent.id, access.agent.provider, "control.context", { envId: row.envId, token: access.token, open: { type: "context", name, version } });
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => (connection.close(), reject(new IsletError("backend_unavailable", "the environment did not answer within 5 s"))), 5000);
         const connection = openControl({
@@ -1414,6 +1494,36 @@ export class Broker {
 
   /** Each row with its provider's current status: one `list` call per provider. */
   async #live(rows: EnvRow[]): Promise<Environment[]> {
+    return this.#withAgents(await this.#liveNow(rows), rows);
+  }
+
+  /**
+   * Environments whose provider runs on an agent say which, and whether it is online: an offline agent's
+   * environments show their last known state, and calls to them wait or fail (docs/agent.md).
+   */
+  async #withAgents<E extends Environment>(envs: E[], rows: readonly Pick<EnvRow, "envId" | "providerScope" | "providerOwner" | "provider">[]): Promise<E[]> {
+    const seen = new Map<string, Promise<Environment["agent"]>>();
+    const agentOf = (row: Pick<EnvRow, "providerScope" | "providerOwner" | "provider">) => {
+      if (row.providerScope !== "user") return Promise.resolve(undefined);
+      const key = `${row.providerOwner}\0${row.provider}`;
+      let found = seen.get(key);
+      if (!found) {
+        found = this.store.getProvider(row.providerOwner, row.provider).then((provider) => (provider ? this.agents.forProvider(provider) : undefined));
+        seen.set(key, found);
+      }
+      return found;
+    };
+    const byId = new Map(rows.map((row) => [row.envId, row]));
+    return Promise.all(
+      envs.map(async (env) => {
+        const row = byId.get(env.envId);
+        const agent = row ? await agentOf(row) : undefined;
+        return agent ? { ...env, agent } : env;
+      }),
+    );
+  }
+
+  async #liveNow(rows: EnvRow[]): Promise<Environment[]> {
     const byProvider = new Map<string, EnvRow[]>();
     for (const row of rows) {
       const key = `${row.providerScope}/${row.providerOwner}/${row.provider}`;
@@ -1614,7 +1724,7 @@ export class Broker {
     if (used.running >= this.policy.limits.perUser.running) throw new IsletError("quota_exceeded", `user ${row.owner} already has ${used.running} running environments`);
     const provider = await this.providers.forEnv(row);
     const { secrets, git } = await this.#secrets(row.owner, row.spec);
-    const access = this.#envAccess();
+    const access = await this.#envAccess(row);
     // The snapshot must be named before the environment's restore step asks for it.
     await this.store.setRestoreFrom(row.envId, archived.snapshot);
     if (access) await this.store.setEnvToken(row.envId, access.hash);
@@ -1653,7 +1763,10 @@ export class Broker {
   /** The levels an environment can pause at: its provider's, then `archive` when snapshots are on. */
   async #pauseLevels(row: EnvRow): Promise<PauseDescriptor[]> {
     if (row.state === "deleted") return [];
-    return this.#rowLevels(row, await this.#providerLevels(await this.providers.forEnv(row).catch(() => undefined)));
+    const levels = await this.#providerLevels(await this.providers.forEnv(row).catch(() => undefined));
+    // Archive only where this environment's light snapshots have somewhere to go (an agent's store, under agent-only custody).
+    const archivable = !levels.some((level) => level.level === ARCHIVE.level) || (await this.snapshots.enabledFor(row).catch(() => false));
+    return this.#rowLevels(row, archivable ? levels : levels.filter((level) => level.level !== ARCHIVE.level));
   }
 
   /** The levels a provider offers, plus archive when snapshots are on. */
@@ -2584,6 +2697,8 @@ export class Broker {
    */
   async #controlAccess(row: EnvRow, sub: string, scope: "run" | "context" | "snapshot"): Promise<ControlAccess> {
     const gateway = await this.#gatewayFor(row);
+    const agentId = await this.#agentOf(row);
+    if (agentId && !gateway) throw new IsletError("backend_unavailable", `${row.name} runs on an agent that runs no gateway, so nothing can reach its control runtime; give the agent a gateway (gateway: in agent.yaml) and restart it`);
     const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId: row.envId });
     const endpoint = endpoints.find((each): each is Extract<Endpoint, { kind: "ws" }> => each.runtime === CONTROL_RUNTIME && each.kind === "ws");
     if (!endpoint) throw noControl(row.name);
@@ -2592,12 +2707,21 @@ export class Broker {
     const internal = gateway ? undefined : this.config.gatewayInternalUrl;
     const url = internal ? `${internal.replace(/\/$/, "")}/e/${row.envId}/${CONTROL_RUNTIME}/` : this.#gatewayUrl(row.envId, CONTROL_RUNTIME, gateway);
     if (!gateway) return { url, token };
+    // An agent's gateway is never dialled from here: the agent takes the token and dials its own.
+    if (agentId) return { url, token, agent: { id: agentId, provider: row.provider } };
     try {
       return { url, token, pinned: await resolveAllowed(new URL(url).hostname, this.gateways.allowPrivate) };
     } catch (error) {
       this.logger.warn("A registered gateway was not dialled: its name does not resolve to an address the broker may reach", { gateway_id: gateway.id, env_id: row.envId, reason: error instanceof OutboundRefused ? error.message : "lookup failed" });
       throw new IsletError("backend_unavailable", GATEWAY_UNREACHABLE);
     }
+  }
+
+  /** The agent the environment's provider runs on, if it runs on one. */
+  async #agentOf(row: EnvRow): Promise<string | undefined> {
+    if (row.providerScope !== "user") return undefined;
+    const provider = await this.store.getProvider(row.providerOwner, row.provider);
+    return provider?.kind === AGENT_KIND && typeof provider.settings.agent === "string" ? provider.settings.agent : undefined;
   }
 
   /** The registered gateway the environment's provider names, if any; refused (backend_unavailable) until it passes a check. */
@@ -3196,7 +3320,7 @@ export class Broker {
     for (let n = 2; (await this.store.findByRequest(owner, requestId))?.state === "deleted"; n++) requestId = `resume:${row.envId}:${chosen.id}:${n}`;
     const existing = await this.store.findByRequest(owner, requestId);
     if (existing) return this.#view(existing);
-    if (!this.snapshots.enabled) throw new IsletError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)", { path: "restoreFrom" });
+    if (!this.snapshots.enabled) throw new IsletError("policy_denied", this.snapshots.offReason, { path: "restoreFrom" });
     let specHashForAudit: string | null = null;
     // Made from the deleted one's resolved spec and runtimes, as recreate is: not re-resolved through the template and
     // the request, which could change what it runs (a template that locks its runtimes, a default that moved).
@@ -3305,9 +3429,9 @@ export class Broker {
    * snapshot's id. The environment takes and uploads it like any other.
    */
   async #takeLight(row: EnvRow): Promise<string> {
-    this.snapshots.mustBeEnabled();
+    await this.snapshots.mustBeEnabledFor(row);
     const access = await this.#controlAccess(row, "system", "snapshot");
-    const answer = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
+    const answer = access.agent ? await this.#agentSnapshot(row, access) : await new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
       let stdout = "";
       let stderr = "";
       const decoder = new TextDecoder();
@@ -3327,6 +3451,12 @@ export class Broker {
     const id = answer.code === 0 ? (JSON.parse(answer.stdout || "{}") as { id?: unknown }).id : undefined;
     if (typeof id !== "string") throw new IsletError("backend_unavailable", `the environment could not take a snapshot: ${answer.stderr.trim() || `it exited ${answer.code}`}`);
     return id;
+  }
+
+  /** The snapshot asked of an environment on an agent: a `control.run` call the agent takes to its own gateway. */
+  async #agentSnapshot(row: EnvRow, access: ControlAccess): Promise<{ code: number; stdout: string; stderr: string }> {
+    const answer = await this.agents.control(access.agent!.id, access.agent!.provider, "control.run", { envId: row.envId, token: access.token, open: { type: "snapshot" } }, { timeoutMs: 15 * 60_000 });
+    return { code: answer.code, stdout: Buffer.from(answer.stdout, "base64").toString(), stderr: Buffer.from(answer.stderr, "base64").toString() };
   }
 
   /** A snapshot of `row` by id or name, or not_found naming the environment. */
@@ -3392,7 +3522,7 @@ export class Broker {
   }
 
   async #saveLight(row: EnvRow, name: string, namedMax: number): Promise<SnapshotRow> {
-    this.snapshots.mustBeEnabled();
+    await this.snapshots.mustBeEnabledFor(row);
     const running = ACTIVE.has(row.state) && row.desiredState === "running" && !row.pause?.archived;
     if (running) {
       const id = await this.#takeLight(row);
@@ -3457,7 +3587,8 @@ export class Broker {
           throw await this.#afterFailedDiskRestore(row, client, restored, error);
         }
       } else {
-        this.snapshots.mustBeEnabled();
+        await this.snapshots.mustBeEnabledFor(row);
+        await this.snapshots.mustRestoreOn(snapshot, row);
         if (!row.pause?.archived) {
           await client.call("delete", { envId: row.envId }).catch((error: unknown) => {
             if (!(error instanceof IsletError && error.code === "not_found")) throw error;
@@ -3518,7 +3649,7 @@ export class Broker {
   /** The environment comes back under its own envId on a fresh disk that restores `snapshot`, as an archive's resume does. */
   async #recreateOnFreshDisk(row: EnvRow, client: ProviderClient, snapshot: string, tag: string): Promise<void> {
     const { secrets, git } = await this.#secrets(row.owner, row.spec);
-    const access = this.#envAccess();
+    const access = await this.#envAccess(row);
     await this.store.setRestoreFrom(row.envId, snapshot);
     if (access) await this.store.setEnvToken(row.envId, access.hash);
     const since = new Date(this.#now()).toISOString();
@@ -3593,10 +3724,11 @@ export class Broker {
       // From a light snapshot, or an archived environment, whose disk is gone: light is what there is.
       return { methods: ["light"] as ForkMethod[], skipped: [], notes };
     }
-    if (!this.snapshots.enabled && !usable.length) {
-      throw new IsletError("policy_denied", `${row.name} cannot be forked: its provider cannot copy its disk here${skipped[0] ? ` (${skipped[0].reason})` : ""}, and a light fork needs snapshots, which policy turns off (snapshots.enabled)`);
+    const off = await this.snapshots.whyOff(row);
+    if (off && !usable.length) {
+      throw new IsletError("policy_denied", `${row.name} cannot be forked: its provider cannot copy its disk here${skipped[0] ? ` (${skipped[0].reason})` : ""}, and a light fork needs light snapshots: ${off}`);
     }
-    const methods: ForkMethod[] = [...usable, ...(this.snapshots.enabled ? (["light"] as const) : [])];
+    const methods: ForkMethod[] = [...usable, ...(!off ? (["light"] as const) : [])];
     return { methods, skipped, notes };
   }
 
@@ -3629,17 +3761,20 @@ export class Broker {
       if (target) await this.#placeable(user, owner, target, `${name}, a fork of ${row.name},`);
       // A region of its own, likewise: a disk stays where it is.
       const relocate = cross || !!request.overrides?.region;
-      if (relocate) this.snapshots.mustBeEnabled();
+      // Refused up front unless the fork's provider can restore what the source's light snapshots are (docs/agent.md, "Snapshots").
+      if (relocate) await this.snapshots.mustCarry(row, target ? { owner, providerScope: target.scope as EnvRow["providerScope"], providerOwner: target.owner, provider: target.name } : row, from);
       const plan = relocate
         ? { methods: ["light"] as ForkMethod[], skipped: [], notes: [cross ? `A fork onto another provider (${target!.name}) is light: a disk cannot cross providers.` : "A fork into another region is light: a disk stays in its region."] }
         : await this.#forkPlan(row, client, from);
       const skipped: { method: ForkMethod; reason: string }[] = [...plan.skipped];
+      const light = carried(row.spec, this.#rowRuntimes(row));
       const describe = (method: ForkMethod) => ({
         name,
         method,
         fidelity: method === "light" ? ("workspace" as const) : ("disk" as const),
         skipped,
-        notes: method === "light" ? [...plan.notes, LIGHT_FORK_NOTE] : plan.notes,
+        notes: method === "light" ? [...plan.notes, LIGHT_REBUILT, ...(light.leaves ? [`${light.leaves}, in ${row.name}.`] : [])] : plan.notes,
+        ...(method === "light" ? { carries: light.carries } : {}),
         ...(org ? { org } : {}),
       });
       if (request.dryRun) return describe(plan.methods[0]!);
@@ -3759,14 +3894,19 @@ export class Broker {
         throw new IsletError("conflict", `${row.name} has ${zones.length === 1 ? "a zone" : `${zones.length} zones`} (${zones.map((z) => z.zoneId).join(", ")}) on ${row.provider}, which a move cannot take along; release ${zones.length === 1 ? "it" : "them"} first (islet zone release <zone>, inside it), then move it`, { retryable: false });
       }
       const spec = await this.#overridden(row.spec, request.overrides, target);
-      this.snapshots.mustBeEnabled();
+      await this.snapshots.mustBeEnabledFor(row);
       const running = ACTIVE.has(row.state) && row.desiredState === "running" && !row.pause?.archived;
       // Paused: it moves from its newest light snapshot, or archived, from the one a resume would restore; running:
       // from the one its pause takes.
       const archived = row.pause?.archived?.snapshot;
       const newest = running ? undefined : archived ? await this.#archivedSnapshot(row, archived) : await this.#newestLight(row, "move");
+      // The target must restore it: refused here, before anything pauses (an agent's store another provider cannot read).
+      await this.snapshots.mustCarry(row, { owner: row.owner, providerScope: target.scope as EnvRow["providerScope"], providerOwner: target.owner, provider: target.name }, newest);
+      const light = carried(row.spec, this.#rowRuntimes(row));
       const notes = [
-        "A move carries the repository's files, uncommitted work included, and the paths the runtimes and agents keep; anything else on the disk (build output, installed packages) is rebuilt by the template's commands.",
+        LIGHT_REBUILT,
+        // Said before anything happens: the old copy is deleted once the move is done, and what was only there with it.
+        ...(light.leaves ? [`${light.leaves}, and are deleted with the old copy once the move is done. Copy out what you need first.`] : []),
         running
           ? "It is paused first, and moves from the snapshot it takes as it pauses."
           : archived
@@ -3776,7 +3916,7 @@ export class Broker {
         "Its envId, name, shares, ports, networks and identity token subject stay the same.",
         ...(pending ? [pending] : []),
       ];
-      const result: MoveResult = { envId: row.envId, name: row.name, from: row.provider, to: target.name, fidelity: "workspace", notes, ...(request.dryRun ? { dryRun: true } : {}) };
+      const result: MoveResult = { envId: row.envId, name: row.name, from: row.provider, to: target.name, fidelity: "workspace", notes, carries: light.carries, ...(request.dryRun ? { dryRun: true } : {}) };
       if (request.dryRun) return result;
 
       const sourceClient = await this.providers.forEnv(row);
@@ -3814,7 +3954,7 @@ export class Broker {
       const moved = (await this.store.getEnv(row.envId))!;
       try {
         const { secrets, git } = await this.#secrets(row.owner, spec);
-        const access = this.#envAccess();
+        const access = await this.#envAccess(moved);
         await this.store.setRestoreFrom(row.envId, snapshot.id);
         if (access) await this.store.setEnvToken(row.envId, access.hash);
         const created = await target.client.call("create", {
@@ -3831,6 +3971,12 @@ export class Broker {
           ...(access ? { islet: { ...access.islet, restore: true } } : {}),
           ...this.#telemetry(),
           context: this.#context(row.name),
+        }).catch(async (error: unknown) => {
+          if (createRefused(error)) {
+            record.targetRefused = true;
+            await this.store.setMove(row.envId, record);
+          }
+          throw error;
         });
         if (created.envId !== row.envId) {
           await target.client.call("delete", { envId: created.envId }).catch(() => undefined);
@@ -3928,7 +4074,8 @@ export class Broker {
       // The target's copy holds the environment credential its create was given: revoked at once, whatever
       // happens to the copy, so it can no longer upload a snapshot or mint an identity token.
       await this.store.setEnvToken(row.envId, undefined);
-      const failure = targetClient ? await this.#boundedDelete(targetClient, row.envId) : new IsletError("backend_unavailable", "the move's target is not reachable");
+      // Unless its create refused: then nothing there is this move's (and what is there may be the source's).
+      const failure = record.targetRefused ? undefined : targetClient ? await this.#boundedDelete(targetClient, row.envId) : new IsletError("backend_unavailable", "the move's target is not reachable");
       left = failure ? this.#failedDelete(left, failure, true) : { ...left, targetLeft: undefined, error: undefined };
       await this.store.setMove(row.envId, left);
       await this.store.setProvider(row.envId, record.source, record.spec, record.specHash);
@@ -4107,7 +4254,7 @@ export class Broker {
 
   /** The light snapshot a fork starts from: one taken now if the source runs, else its newest. */
   async #lightSource(row: EnvRow): Promise<SnapshotRow> {
-    this.snapshots.mustBeEnabled();
+    await this.snapshots.mustBeEnabledFor(row);
     if (ACTIVE.has(row.state) && row.desiredState === "running" && !row.pause?.archived) {
       const id = await this.#takeLight(row);
       const taken = await this.snapshots.get(id);
@@ -4508,17 +4655,20 @@ export class Broker {
   }
 
   /** A fresh environment credential, when there is anything for it to fetch (tokens, snapshots, zones, networks, identity). Only its hash is stored. */
-  #envAccess(): { islet: IsletAccess; hash: string } | undefined {
+  async #envAccess(place: Pick<EnvRow, "owner" | "providerScope" | "providerOwner" | "provider">): Promise<{ islet: IsletAccess; hash: string } | undefined> {
     if (!this.config.forges.length && !this.policy.artifactory && !this.snapshots.enabled && !this.zones.possible && !this.policy.networks.enabled && !this.policy.identity.enabled) return undefined;
     const token = `${ENV_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
     addSecrets([token]);
-    return { islet: { url: (this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, ""), token }, hash: sha256Hex(token) };
+    // On an agent with a snapshot store, its light snapshots go to that agent, never through the control plane.
+    const agent = this.snapshots.enabled ? await this.stores.agentOf(place) : undefined;
+    const snapshotUrl = agent?.store ? agent.snapshotUrl : undefined;
+    return { islet: { url: (this.config.environmentBrokerUrl ?? this.config.publicUrl).replace(/\/$/, ""), token, ...(snapshotUrl ? { snapshotUrl } : {}) }, hash: sha256Hex(token) };
   }
 
   /** Secrets re-resolved and, unless it is still running, the environment credential rotated: the previous one stops working. */
   async #startRequest(row: EnvRow, rotate = true) {
     const { secrets, git } = await this.#secrets(row.owner, row.spec);
-    const access = rotate ? this.#envAccess() : undefined;
+    const access = rotate ? await this.#envAccess(row) : undefined;
     if (access) await this.store.setEnvToken(row.envId, access.hash);
     return {
       envId: row.envId,
@@ -4755,6 +4905,10 @@ export class Broker {
   }
 
   async #view(row: EnvRow): Promise<Environment> {
+    return (await this.#withAgents([await this.#viewNow(row)], [row]))[0]!;
+  }
+
+  async #viewNow(row: EnvRow): Promise<Environment> {
     if (row.state === "deleted") return this.#toEnvironment(row, { state: "deleted" });
     const levels = await this.#pauseLevels(row);
     if (row.pause?.archived) return this.#toEnvironment(row, { state: "paused" }, levels);
@@ -4911,6 +5065,9 @@ export class Broker {
   async #withLease<T>(envId: string, fn: (row: EnvRow) => Promise<T>, options: { background?: boolean } = {}): Promise<T | undefined> {
     const token = randomUUID();
     let row = await this.store.acquireLease(envId, token, this.#leaseMs, this.#leaseAt?.());
+    // Held by someone else, on an agent that is away: whatever this request would do fails on it, so it says so at
+    // once rather than wait for the lease (recovery's look at it, say).
+    if (!row && !options.background) await this.#agentReachable(envId);
     // A user's change waits a little for a short holder (recovery's look), asking after 50, 100, then every
     // 200 ms so that many waiters do not hammer the database; background work never waits.
     for (let pause = 50, until = Date.now() + this.#leaseWaitMs; !row && !options.background && Date.now() < until; pause = Math.min(pause * 2, 200)) {
@@ -4944,6 +5101,12 @@ export class Broker {
       clearInterval(heartbeat);
       await this.store.releaseLease(envId, token).catch((error: unknown) => this.logger.warn("Releasing a lifecycle lease failed; it runs out on its own", { env_id: envId, error }));
     }
+  }
+
+  async #agentReachable(envId: string): Promise<void> {
+    const env = await this.store.getEnv(envId);
+    const provider = env?.providerScope === "user" ? await this.store.getProvider(env.providerOwner, env.provider) : undefined;
+    if (provider) await this.agents.mustBeOnline(provider);
   }
 
   /** `#withLease` for a user's request: it gets the lease or a retryable conflict. */

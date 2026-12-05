@@ -237,7 +237,7 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
     await admin.query("create database hosted_quota");
     await admin.close();
     const dir = tempDir();
-    const config = testConfig(dir, { mode: "cloud", database: { url: url.replace(/\/islet$/, "/hosted_quota") }, encryptionKey: randomBytes(32).toString("base64") });
+    const config = testConfig(dir, { mode: "cloud", agents: { custody: "broker" }, database: { url: url.replace(/\/islet$/, "/hosted_quota") }, encryptionKey: randomBytes(32).toString("base64") });
     const tokens = new Map<string, string>();
     const memory = memoryProvider({ readyAfterMs: 0 });
     const provider = inProcessClient({
@@ -298,6 +298,7 @@ describe.skipIf(!dockerOk)("against a real Postgres server", () => {
     const token = (user: string) => `token-${user}-0123456789abcdef`;
     const config = testConfig(dir, {
       mode: "cloud",
+      agents: { custody: "broker" },
       database: { url: url.replace(/\/islet$/, "/many_saves") },
       encryptionKey: randomBytes(32).toString("base64"),
       auth: { tokens: Object.fromEntries(users.map((user) => [token(user), { user }])) },

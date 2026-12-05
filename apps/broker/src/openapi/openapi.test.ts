@@ -99,7 +99,7 @@ describe("the OpenAPI document", () => {
   });
 
   it("describes who may call each route: bearer tokens with the scope scopes.ts asks, the console's cookie with its CSRF header", () => {
-    expect(Object.keys(doc.components.securitySchemes).sort()).toEqual(["bearerToken", "consoleSession", "cronSecret", "csrfToken", "environmentCredential", "gatewaySecret", "paddleSignature"]);
+    expect(Object.keys(doc.components.securitySchemes).sort()).toEqual(["agentCredential", "bearerToken", "consoleSession", "cronSecret", "csrfToken", "environmentCredential", "gatewaySecret", "paddleSignature"]);
     for (const route of API_ROUTES) {
       const [method, template] = route.split(" ") as [string, string];
       const op = doc.paths[namedPath(template).path]![method.toLowerCase()]!;
@@ -110,7 +110,8 @@ describe("the OpenAPI document", () => {
         expect(op.security[0], route).toEqual({ bearerToken: scope === "any" ? [] : [scope] });
         expect(op.security[1], route).toEqual(["GET", "HEAD"].includes(method) ? { consoleSession: [] } : { consoleSession: [], csrfToken: [] });
         expect(op["x-islet-scope"], route).toBe(scope);
-      } else expect(op.security, route).toEqual([{ [{ gateway: "gatewaySecret", cron: "cronSecret", environment: "environmentCredential", "payment-provider": "paddleSignature" }[who]]: [] }]);
+      } else if (route === "POST /v1/agent/enroll") expect(op.security, route).toEqual([]);
+      else expect(op.security, route).toEqual([{ [{ gateway: "gatewaySecret", cron: "cronSecret", environment: "environmentCredential", "payment-provider": "paddleSignature", agent: "agentCredential" }[who]]: [] }]);
     }
     expect(methods("/v1/webhooks").map(([, op]) => op["x-islet-scope"])).toEqual(["webhooks:manage", "webhooks:manage"]);
   });

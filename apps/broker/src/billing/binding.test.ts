@@ -228,7 +228,7 @@ describe("what the provider says that Islet does not take (nits)", () => {
   });
 
   it("webhooks may be 5 seconds old by default (Paddle's own)", async () => {
-    expect(testConfig(tempDir(), { mode: "cloud", billing: { payments: { provider: "paddle", paddle: { prices: PRICES } } } }).billing.payments).toMatchObject({ paddle: { toleranceSeconds: 5 } });
+    expect(testConfig(tempDir(), { mode: "cloud", agents: { custody: "broker" }, billing: { payments: { provider: "paddle", paddle: { prices: PRICES } } } }).billing.payments).toMatchObject({ paddle: { toleranceSeconds: 5 } });
     const t = await setup();
     await acme(t);
     t.fake.deliver = false;
@@ -297,7 +297,7 @@ describe("the owners' notice (E2, E3)", () => {
   const quiet = { warn() {}, info() {}, error() {}, debug() {} } as never;
   const bill = (db: ReturnType<typeof testDb>, now: number, billing: Record<string, unknown>) =>
     loadBilling({
-      config: testConfig(tempDir(), { mode: "cloud", billing }),
+      config: testConfig(tempDir(), { mode: "cloud", agents: { custody: "broker" }, billing }),
       db,
       requireOrgRole: async () => {},
       audited: (async (_u: string, _a: string, fn: () => unknown) => fn()) as never,

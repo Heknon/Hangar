@@ -10,6 +10,15 @@ var _ = json.RawMessage(nil)
 const (
 	OpAcceptInvite               = "POST /v1/auth/invites:accept"
 	OpAddNetworkMember           = "POST /v1/networks/{network}/members"
+	OpAgentEnroll                = "POST /v1/agent/enroll"
+	OpAgentPoll                  = "POST /v1/agent/poll"
+	OpAgentRegister              = "POST /v1/agent/register"
+	OpAgentResult                = "POST /v1/agent/calls/{call}/result"
+	OpAgentRotate                = "POST /v1/agent/credential:rotate"
+	OpAgentSnapshotBegin         = "POST /v1/agent/snapshots:begin"
+	OpAgentSnapshotRecord        = "POST /v1/agent/snapshots"
+	OpAgentSnapshotRestore       = "POST /v1/agent/snapshots:restore"
+	OpAgentSnapshotRestored      = "POST /v1/agent/snapshots:restored"
 	OpApproveZoneRequest         = "POST /v1/zone-requests/{request}:approve"
 	OpArtifactory                = "GET /v1/artifactory"
 	OpArtifactoryRepositories    = "GET /v1/artifactory/repositories"
@@ -24,6 +33,7 @@ const (
 	OpConsoleSession             = "GET /v1/auth/session"
 	OpCopyPublishedTemplate      = "POST /v1/catalog/templates/{author}/{name}:copy"
 	OpCostReport                 = "GET /v1/costs"
+	OpCreateAgentEnrollment      = "POST /v1/agents/enrollments"
 	OpCreateConsoleSession       = "POST /v1/auth/session"
 	OpCreateEnvironment          = "POST /v1/environments"
 	OpCreateGateway              = "POST /v1/gateways"
@@ -85,6 +95,7 @@ const (
 	OpForgeOAuthCallback         = "GET /v1/oauth/callback"
 	OpForkEnvironment            = "POST /v1/environments/{env}:fork"
 	OpGatewaySelf                = "GET /v1/gateway/self"
+	OpGetAgent                   = "GET /v1/agents/{agent}"
 	OpGetEnvironment             = "GET /v1/environments/{env}"
 	OpGetNetwork                 = "GET /v1/networks/{network}"
 	OpGetOrg                     = "GET /v1/orgs/{org}"
@@ -97,6 +108,7 @@ const (
 	OpIdentityDiscovery          = "GET /.well-known/openid-configuration"
 	OpIdentityJwks               = "GET /.well-known/identity-jwks.json"
 	OpJwks                       = "GET /.well-known/jwks.json"
+	OpListAgents                 = "GET /v1/agents"
 	OpListBudgets                = "GET /v1/budgets"
 	OpListCredentials            = "GET /v1/me/credentials"
 	OpListEnvironments           = "GET /v1/environments"
@@ -161,6 +173,7 @@ const (
 	OpResolveBillingConflict     = "POST /v1/billing/conflicts/{conflict}:resolve"
 	OpRestoreSnapshot            = "POST /v1/environments/{env}:restore"
 	OpResumeEnvironment          = "POST /v1/environments/{env}:resume"
+	OpRevokeAgent                = "DELETE /v1/agents/{agent}"
 	OpRevokePreviewLinks         = "DELETE /v1/environments/{env}/ports/{port}/links"
 	OpRotateWebhookSecret        = "POST /v1/webhooks/{webhook}:rotate"
 	OpRunCommand                 = "POST /v1/environments/{env}:run"
@@ -262,6 +275,7 @@ type EnvIdForms struct {
 
 type Environment struct {
 	Access        *string                  `json:"access,omitempty"`
+	Agent         *EnvironmentAgent        `json:"agent,omitempty"`
 	Cost          *EnvironmentCost         `json:"cost,omitempty"`
 	CreatedAt     string                   `json:"createdAt"`
 	DeletedAt     *string                  `json:"deletedAt,omitempty"`
@@ -291,6 +305,14 @@ type Environment struct {
 	Template      *string                  `json:"template,omitempty"`
 	Unpriced      *string                  `json:"unpriced,omitempty"`
 	Zones         *EnvironmentZones        `json:"zones,omitempty"`
+}
+
+type EnvironmentAgent struct {
+	ID         string  `json:"id"`
+	LastSeenAt *string `json:"lastSeenAt,omitempty"`
+	Name       string  `json:"name"`
+	Online     bool    `json:"online"`
+	Revoked    *bool   `json:"revoked,omitempty"`
 }
 
 type EnvironmentCost struct {
@@ -332,15 +354,21 @@ type ErrorResponse struct {
 }
 
 type GatewayCreated struct {
-	Command    string  `json:"command"`
-	CreatedAt  string  `json:"createdAt"`
-	HostSuffix *string `json:"hostSuffix,omitempty"`
-	ID         string  `json:"id"`
-	LastError  *string `json:"lastError,omitempty"`
-	Owner      string  `json:"owner"`
-	Token      string  `json:"token"`
-	URL        string  `json:"url"`
-	VerifiedAt *string `json:"verifiedAt,omitempty"`
+	Agent      *GatewayCreatedAgent `json:"agent,omitempty"`
+	Command    string               `json:"command"`
+	CreatedAt  string               `json:"createdAt"`
+	HostSuffix *string              `json:"hostSuffix,omitempty"`
+	ID         string               `json:"id"`
+	LastError  *string              `json:"lastError,omitempty"`
+	Owner      string               `json:"owner"`
+	Token      string               `json:"token"`
+	URL        string               `json:"url"`
+	VerifiedAt *string              `json:"verifiedAt,omitempty"`
+}
+
+type GatewayCreatedAgent struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 type GatewayRequest struct {
@@ -350,13 +378,19 @@ type GatewayRequest struct {
 }
 
 type GatewayView struct {
-	CreatedAt  string  `json:"createdAt"`
-	HostSuffix *string `json:"hostSuffix,omitempty"`
-	ID         string  `json:"id"`
-	LastError  *string `json:"lastError,omitempty"`
-	Owner      string  `json:"owner"`
-	URL        string  `json:"url"`
-	VerifiedAt *string `json:"verifiedAt,omitempty"`
+	Agent      *GatewayViewAgent `json:"agent,omitempty"`
+	CreatedAt  string            `json:"createdAt"`
+	HostSuffix *string           `json:"hostSuffix,omitempty"`
+	ID         string            `json:"id"`
+	LastError  *string           `json:"lastError,omitempty"`
+	Owner      string            `json:"owner"`
+	URL        string            `json:"url"`
+	VerifiedAt *string           `json:"verifiedAt,omitempty"`
+}
+
+type GatewayViewAgent struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 type Labels = map[string]string

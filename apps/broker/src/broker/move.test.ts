@@ -6,6 +6,7 @@ import { silentLogger } from "@islet/telemetry";
 import { dockerProvider } from "../../../../providers/docker/src/index.ts";
 import { sshProvider } from "../../../../providers/ssh/src/index.ts";
 import { startBroker } from "../server.ts";
+import { AgentFileConfig } from "../agent/config.ts";
 import { api, readAudit, spyClient, tempDir, testBroker, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
 
 /**
@@ -438,4 +439,72 @@ describe("a broker that dies mid-move", () => {
       await second.close();
     }
   }, 30_000);
+});
+
+describe("a move whose target refuses its create (r2 walk2)", () => {
+  it("deletes nothing there: two providers on one backend (one docker daemon and name prefix) keep the source", async () => {
+    // Two providers over one memory provider, as two docker providers with one ISLET_DOCKER_NAME_PREFIX on one
+    // daemon: the target sees the source's environment under the envId, and refuses with "still exists".
+    const backend = inProcessClient(memoryProvider({ readyAfterMs: 0 }));
+    const a = spyClient(backend);
+    const b = spyClient(backend);
+    const t = await testBroker({ providers: { a, b }, policy: policy() });
+    try {
+      const alice = t.as(TOKENS.alice);
+      const env = (await alice<Environment>("POST", "/v1/environments", { name: "api", provider: "a" })).body;
+      await upload(t.url, tokenOf(a));
+      await alice("POST", `/v1/environments/${env.envId}:pause`, {});
+      const out = await alice<{ error: { code: string; message: string } }>("POST", `/v1/environments/${env.envId}:move`, { provider: "b" });
+      expect([out.status, out.body.error.message]).toEqual([409, `environment ${env.envId} still exists`]);
+      // Nothing was deleted on the target, which would have deleted the source.
+      expect(verbs(b, "delete")).toEqual([]);
+      const status = (await a.call("status", { envId: env.envId } as never)) as { state: string };
+      expect(status.state).toBe("paused");
+      const after = (await alice<Environment>("GET", `/v1/environments/${env.envId}`)).body;
+      expect([after.provider, after.state]).toEqual(["a", "paused"]);
+      // And it resumes where it was.
+      expect((await alice("POST", `/v1/environments/${env.envId}:resume`, {})).status).toBe(202);
+    } finally {
+      await t.close();
+    }
+  });
+
+  it("is refused up front where it can be: agent.yaml and broker.yaml take no two docker providers with one name prefix", () => {
+    const docker = (env: Record<string, string> = {}) => ({ cli: ["islet", "provider", "serve", "docker"], env, inheritEnv: false });
+    const same = AgentFileConfig.safeParse({ providers: { adock: docker(), adock2: docker() } });
+    expect(same.success).toBe(false);
+    expect(same.error?.issues[0]?.message).toContain("providers adock and adock2 are docker providers on one daemon with one name prefix (islet)");
+    expect(() => testConfig(tempDir(), { providers: { a: docker({ ISLET_DOCKER_NAME_PREFIX: "x" }), b: docker({ ISLET_DOCKER_NAME_PREFIX: "x" }) } })).toThrow(/providers a and b are docker providers on one daemon with one name prefix \(x\)/);
+    // Another prefix, or another daemon: fine.
+    expect(AgentFileConfig.safeParse({ providers: { adock: docker(), adock2: docker({ ISLET_DOCKER_NAME_PREFIX: "islet-two" }) } }).success).toBe(true);
+    expect(AgentFileConfig.safeParse({ providers: { adock: docker(), remote: docker({ DOCKER_HOST: "ssh://build" }) } }).success).toBe(true);
+  });
+});
+
+describe("what a light move or fork says it carries (r2 nit)", () => {
+  it("names what the snapshot holds, and warns about /workspace when there is no repository", async () => {
+    const a = memory();
+    const c = memory();
+    const t = await testBroker({ providers: { a, c }, policy: policy() });
+    try {
+      const alice = t.as(TOKENS.alice);
+      await alice("POST", "/v1/environments", { name: "bare", provider: "a" });
+      await alice("POST", "/v1/environments", { name: "repo", provider: "a", repo: { url: "https://git.example.com/app.git" }, useRepoConfig: false });
+      for (const [i, name] of ["bare", "repo"].entries()) {
+        await upload(t.url, tokenOf(a, i));
+        await alice("POST", `/v1/environments/${name}:pause`, {});
+      }
+      const bare = (await alice<MoveResult>("POST", "/v1/environments/bare:move", { provider: "c", dryRun: true })).body;
+      expect(bare.carries).toBe("what its runtimes keep");
+      expect(bare.notes).toContain("It has no repository, so nothing else in /workspace is carried: files written there stay behind, and are deleted with the old copy once the move is done. Copy out what you need first.");
+      const repo = (await alice<MoveResult>("POST", "/v1/environments/repo:move", { provider: "c", dryRun: true })).body;
+      expect(repo.carries).toStartWith("the repository's files with their uncommitted work");
+      expect(repo.notes.join("\n")).not.toContain("/workspace");
+      const fork = (await alice<{ carries?: string; notes: string[] }>("POST", "/v1/environments/bare:fork", { name: "bare2", provider: "c", dryRun: true })).body;
+      expect(fork.carries).toBe(bare.carries);
+      expect(fork.notes).toContain("It has no repository, so nothing else in /workspace is carried: files written there stay behind, in bare.");
+    } finally {
+      await t.close();
+    }
+  });
 });

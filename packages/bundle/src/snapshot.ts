@@ -321,7 +321,8 @@ export async function applySnapshot(archive: Buffer, options: ApplyOptions): Pro
 
 // ---- the broker ----
 
-const base = (access: IsletAccess) => access.url.replace(/\/$/, "");
+/** Where snapshots go: the agent's snapshot endpoint for an environment on an agent that keeps them, else the broker. */
+const base = (access: IsletAccess) => (access.snapshotUrl ?? access.url).replace(/\/$/, "");
 
 /** Uploads an archive; the broker answers with the snapshot it stored (its id). */
 export async function uploadSnapshot(access: IsletAccess, archive: Buffer, reason: "pause" | "periodic" | "manual", fetchImpl: typeof fetch = fetch): Promise<{ id?: string }> {

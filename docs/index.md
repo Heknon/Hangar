@@ -9,6 +9,7 @@ These pages are served by every Islet broker at `/docs`, so they work without an
 - [Getting started](getting-started.md) runs Islet on your machine and creates a first environment.
 - [Concepts](concepts.md) explains environments, providers, templates, pause levels, snapshots, forks and moves.
 - [Choosing a provider](providers/index.md) compares what each provider can do.
+- [Agents](agent.md) run your providers where your credentials are, for a control plane that holds none of them.
 
 ## Using Islet from code
 

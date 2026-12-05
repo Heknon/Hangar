@@ -78,8 +78,8 @@ export function forgetSecrets(): void {
  * `islo_` a local server's own admin token (`islet server start --local`). Redacted with the prefix kept, so a log
  * still says which kind of token was there.
  */
-export const ISLET_TOKEN_KINDS = { islv_: "environment credential", isls_: "CLI session", islc_: "console session", islr_: "personal API token", isli_: "invite", islw_: "registered gateway", isll_: "preview share link", islo_: "local server token" } as const;
-const ISLET_TOKEN = /\bisl[vscriwlo]_[A-Za-z0-9_-]{6,256}/g;
+export const ISLET_TOKEN_KINDS = { islv_: "environment credential", isls_: "CLI session", islc_: "console session", islr_: "personal API token", isli_: "invite", islw_: "registered gateway", isll_: "preview share link", islo_: "local server token", isle_: "agent enrollment token", isla_: "agent credential" } as const;
+const ISLET_TOKEN = /\bisl[vscriwloea]_[A-Za-z0-9_-]{6,256}/g;
 
 const TOKEN_PATTERNS: RegExp[] = [
   // PEM and PGP private keys (service account JSON, SSH keys, signing keys).
@@ -287,7 +287,7 @@ type Rule = "id" | "ids" | "pseudonym" | "hash" | "ip" | "label" | "labels" | "r
  */
 export const TELEMETRY_FIELDS: Readonly<Record<string, Rule>> = {
   // Opaque ids.
-  request_id: "id", env_id: "id", zone_id: "id", gateway_id: "id", trace_id: "id", span_id: "id", zone_ids: "ids", snapshot_ids: "ids",
+  request_id: "id", env_id: "id", zone_id: "id", gateway_id: "id", trace_id: "id", span_id: "id", zone_ids: "ids", snapshot_ids: "ids", agent_id: "id", call_id: "id",
   // Pseudonyms and hashed addresses.
   user_id: "pseudonym", org_id: "pseudonym", client_ip: "ip",
   // Values from a user's spec or request, as a keyed hash: equal values correlate, nothing can be read back.

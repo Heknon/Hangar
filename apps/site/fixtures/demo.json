@@ -9,7 +9,7 @@
       },
       {
         "command": "islet move api --provider hetzner --yes",
-        "output": "would move api from aws to hetzner: it carries the repository's files, uncommitted work included, and agent history\n  A move carries the repository's files, uncommitted work included, and the paths the runtimes and agents keep; anything else on the disk (build output, installed packages) is rebuilt by the template's commands.\n  It is paused first, and moves from the snapshot it takes as it pauses.\n  Memory and running processes do not move: its runtimes start fresh on the new provider.\n  Its envId, name, shares, ports, networks and identity token subject stay the same.\napi is ready on hetzner (it was on aws), with the same envId env-7f3k2q\nnext: islet shell api\n",
+        "output": "would move api from aws to hetzner: it carries the repository's files with their uncommitted work and what its runtimes keep\n  Anything else on the disk (build output, installed packages) is rebuilt by the template's commands.\n  It is paused first, and moves from the snapshot it takes as it pauses.\n  Memory and running processes do not move: its runtimes start fresh on the new provider.\n  Its envId, name, shares, ports, networks and identity token subject stay the same.\napi is ready on hetzner (it was on aws), with the same envId env-7f3k2q\nnext: islet shell api\n",
         "code": 0
       },
       {
@@ -26,7 +26,7 @@
       },
       {
         "command": "islet move api --provider hetzner --yes",
-        "output": "would move api from aws to hetzner: it carries the repository's files, uncommitted work included, and agent history\n  A move carries the repository's files, uncommitted work included, and the paths the runtimes and agents keep; anything else on the disk (build output, installed packages) is rebuilt by the template's commands.\n  It is paused first, and moves from the snapshot it takes as it pauses.\n  Memory and running processes do not move: its runtimes start fresh on the new provider.\n  Its envId, name, shares, ports, networks and identity token subject stay the same.\napi is ready on hetzner (it was on aws), with the same envId env-7f3k2q\nnext: islet shell api\n",
+        "output": "would move api from aws to hetzner: it carries the repository's files with their uncommitted work and what its runtimes keep\n  Anything else on the disk (build output, installed packages) is rebuilt by the template's commands.\n  It is paused first, and moves from the snapshot it takes as it pauses.\n  Memory and running processes do not move: its runtimes start fresh on the new provider.\n  Its envId, name, shares, ports, networks and identity token subject stay the same.\napi is ready on hetzner (it was on aws), with the same envId env-7f3k2q\nnext: islet shell api\n",
         "code": 0
       },
       {

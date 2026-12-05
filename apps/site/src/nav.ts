@@ -13,7 +13,7 @@ export interface NavSection {
 
 export const NAV: readonly NavSection[] = [
   { title: "Start", pages: ["index.md", "getting-started.md", "concepts.md"] },
-  { title: "Use", pages: ["ci.md", "sdks.md", "webhooks.md", "pricing.md"] },
+  { title: "Use", pages: ["agent.md", "ci.md", "sdks.md", "webhooks.md", "pricing.md"] },
   {
     title: "Providers",
     pages: ["providers/index.md", "providers/docker.md", "providers/ssh.md", "providers/kubernetes.md", "providers/aws.md", "providers/aws-permissions.md", "providers/hetzner.md"],

@@ -34,7 +34,7 @@ Each option is a flag of `islet provider serve docker`, or the environment varia
 | `--pull-policy` | `ISLET_DOCKER_PULL_POLICY` | `missing` | `missing`, `always` or `never`. |
 | `--build-root` | `ISLET_DOCKER_BUILD_ROOT` | | Where a spec's `build.dockerfile` and `build.context` resolve. |
 | `--allow-run-args` | `ISLET_DOCKER_ALLOW_RUN_ARGS` | | The `runArgs` flags a spec may use. |
-| `--name-prefix` | `ISLET_DOCKER_NAME_PREFIX` | `islet` | The prefix of containers, volumes and built images. |
+| `--name-prefix` | `ISLET_DOCKER_NAME_PREFIX` | `islet` | The prefix of containers, volumes and built images. Two providers on one daemon need different prefixes; `broker.yaml` and `agent.yaml` refuse two with the same one. |
 
 ## Run it over HTTP
 

@@ -136,6 +136,7 @@ const cost = "Cost";
 const net = "Networks";
 const billing = "Billing";
 const storage = "Storage";
+const agents = "Agents";
 
 export const ROUTE_DOCS: Record<string, RouteDoc> = {
   "GET /.well-known/islet": { operationId: "discover", summary: "What this broker is and how to sign in", tag: sys, response: P.WellKnown },
@@ -245,6 +246,20 @@ export const ROUTE_DOCS: Record<string, RouteDoc> = {
   "POST /v1/gateways": { operationId: "createGateway", summary: "Register a gateway; its token is shown once", tag: gw, body: P.GatewayRequest, response: P.GatewayCreated, status: 201 },
   "DELETE /v1/gateways/{id}": { operationId: "deleteGateway", summary: "Remove a gateway", tag: gw, response: Empty },
   "POST /v1/gateways/{id}:check": { operationId: "checkGateway", summary: "Check a gateway can be reached", tag: gw, response: P.GatewayView },
+
+  "GET /v1/agents": { operationId: "listAgents", summary: "Your agents: last seen, version, providers and gateway", tag: agents, response: listOf(P.AgentView) },
+  "POST /v1/agents/enrollments": { operationId: "createAgentEnrollment", summary: "A one-time token to start an agent with; shown once", tag: agents, body: P.AgentEnrollmentRequest, response: P.AgentEnrollment, status: 201 },
+  "GET /v1/agents/{id}": { operationId: "getAgent", summary: "One of your agents", tag: agents, response: P.AgentView },
+  "DELETE /v1/agents/{id}": { operationId: "revokeAgent", summary: "Revoke an agent: its credential stops working and its waiting calls expire", tag: agents, response: Empty },
+  "POST /v1/agent/enroll": { operationId: "agentEnroll", summary: "An agent trades its enrollment token for its credential", tag: agents, body: P.AgentEnrollRequest, response: P.AgentEnrolled, status: 201 },
+  "POST /v1/agent/register": { operationId: "agentRegister", summary: "An agent registers its providers and gateway", tag: agents, body: P.AgentRegisterRequest, response: P.AgentRegistered },
+  "POST /v1/agent/poll": { operationId: "agentPoll", summary: "An agent waits for calls (a bounded long poll)", tag: agents, body: P.AgentPollRequest, response: P.AgentPollResponse },
+  "POST /v1/agent/calls/{id}/result": { operationId: "agentResult", summary: "An agent answers one call; repeats are accepted and change nothing", tag: agents, body: P.AgentCallResult, response: z.object({ accepted: z.boolean() }) },
+  "POST /v1/agent/credential:rotate": { operationId: "agentRotate", summary: "An agent replaces its credential", tag: agents, response: P.AgentCredentialRotated },
+  "POST /v1/agent/snapshots:begin": { operationId: "agentSnapshotBegin", summary: "An agent asks where an environment's snapshot goes in its store", tag: agents, body: P.AgentSnapshotBegin, response: P.AgentSnapshotBegun },
+  "POST /v1/agent/snapshots": { operationId: "agentSnapshotRecord", summary: "An agent records a snapshot it stored: id, size and digest", tag: agents, body: P.AgentSnapshotRecord, response: P.Snapshot, status: 201 },
+  "POST /v1/agent/snapshots:restore": { operationId: "agentSnapshotRestore", summary: "An agent asks what an environment restores (410 when gone)", tag: agents, body: P.AgentSnapshotRestore, response: P.AgentSnapshotRestoring },
+  "POST /v1/agent/snapshots:restored": { operationId: "agentSnapshotRestored", summary: "An agent says an environment has its whole archive", tag: agents, body: P.AgentSnapshotRestored, response: Empty },
 
   "GET /v1/orgs": { operationId: "listOrgs", summary: "Orgs you belong to", tag: org, response: listOf(P.Org) },
   "POST /v1/orgs": { operationId: "createOrg", summary: "Create an org", tag: org, body: P.CreateOrgRequest, response: P.Org, status: 201 },

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { IsletError } from "@islet/protocol";
 import type { Logger } from "@islet/telemetry";
+import { inBackground } from "./agents.ts";
 import type { Db } from "./db.ts";
 
 /**
@@ -80,7 +81,8 @@ export class Jobs {
     const heartbeat = setInterval(() => void this.#renew(name, holder), this.#heartbeatMs);
     heartbeat.unref();
     try {
-      const out = (await spec.run(this.#batch, claim.cursor)) ?? {};
+      // Inside a pass, a call to an agent never holds the tick: it waits briefly, then stays queued for the next (agents.ts).
+      const out = (await inBackground(async () => spec.run(this.#batch, claim.cursor))) ?? {};
       counts = out.counts ?? {};
       next = out.next;
     } catch (error) {

@@ -98,6 +98,12 @@ export interface MoveRecord {
   running: boolean;
   /** The light snapshot the target restores. */
   snapshot?: string | undefined;
+  /**
+   * The target's create refused (another environment there has that envId, an invalid spec): it made nothing of
+   * this move's, so a rollback deletes nothing there. Deleting would remove what the refusal was about, which can
+   * be the source itself (two providers that share one docker daemon and name prefix).
+   */
+  targetRefused?: boolean | undefined;
   /** A rollback could not delete the target's copy: it is deleted (`target_delete`) once the rollback is done. */
   targetLeft?: boolean | undefined;
   /** Since when the provider of a copy left behind has not been configured (it is given up after a while). */
@@ -193,6 +199,8 @@ export interface SnapshotRow {
   failed?: string | undefined;
   /** Its store could not be reached as it was to be deleted, and why: kept until it can be, or is forgotten. */
   unreachable?: string | undefined;
+  /** `sha256:<hex>` of the archive, when the agent that stored it said (an agent's store, which the broker never reads). */
+  digest?: string | undefined;
 }
 
 export interface ZoneRow {
@@ -693,6 +701,7 @@ const snapshotFrom = (r: Raw): SnapshotRow => ({
   ...(r.pending === true ? { pending: true } : {}),
   ...(r.failed ? { failed: String(r.failed) } : {}),
   ...(r.unreachable ? { unreachable: String(r.unreachable) } : {}),
+  ...(r.digest ? { digest: String(r.digest) } : {}),
 });
 
 const userFrom = (r: Raw): UserRow => ({ id: String(r.id), name: str(r.name), email: str(r.email), admin: r.admin === true, emailVerified: r.email_verified === true });
@@ -2305,6 +2314,11 @@ export class Store {
     return raw ? this.getEnv(String(raw.env_id)) : undefined;
   }
 
+  /** The digest of a snapshot recorded without one, as it was first read; one it has already is kept. */
+  async setSnapshotDigest(id: string, digest: string): Promise<void> {
+    await this.db.query("update snapshots set digest = $2 where id = $1 and digest is null", [id, digest]);
+  }
+
   async setRestoredFrom(envId: string, snapshotId: string): Promise<void> {
     await this.#updateEnv(envId, "update environments set restored_from = $2 where env_id = $1", [envId, snapshotId]);
   }
@@ -2331,7 +2345,7 @@ export class Store {
       if (!rows.length) throw new StoreGone();
       if (!rows[0]!.same) throw new StoreGone(true);
     }
-    await db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at, name, kind, store, handle, pending) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)", [
+    await db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at, name, kind, store, handle, pending, digest) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)", [
       row.id,
       row.envId,
       row.owner,
@@ -2344,6 +2358,7 @@ export class Store {
       row.store ?? null,
       row.handle ?? null,
       row.pending ?? false,
+      row.digest ?? null,
     ]);
   }
 

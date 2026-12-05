@@ -241,10 +241,10 @@ const ROUTES: Row[] = [
  * Every other route: who may call it. `public`: anyone (a sign-in flow, discovery, health); `signed-in`: anyone
  * signed in, each route then deciding by what it touches (orgs, gateways, tokens: the tests below and its own);
  * `gateway`: the deployment's gateway secret or a registered gateway's token; `cron`: the scheduler's secret;
- * `environment`: an environment's own credential; `payment-provider`: no credential but the payment provider's
+ * `environment`: an environment's own credential; `agent`: an agent's own credential (enroll: its one-time token); `payment-provider`: no credential but the payment provider's
  * signature on the body (cloud mode with payments on; billing.test.ts has its cells).
  */
-type Who = "public" | "signed-in" | "gateway" | "cron" | "environment" | "payment-provider";
+type Who = "public" | "signed-in" | "gateway" | "cron" | "environment" | "payment-provider" | "agent";
 const ELSEWHERE: Record<string, Who> = {
   "GET /.well-known/islet": "public",
   "GET /.well-known/jwks.json": "public",
@@ -309,6 +309,20 @@ const ELSEWHERE: Record<string, Who> = {
   "DELETE /v1/me/credentials/{id}": "signed-in",
   "GET /v1/gateways": "signed-in",
   "POST /v1/gateways": "signed-in",
+  "GET /v1/agents": "signed-in",
+  "POST /v1/agents/enrollments": "signed-in",
+  "GET /v1/agents/{id}": "signed-in",
+  "DELETE /v1/agents/{id}": "signed-in",
+  // An agent: enrolling takes its one-time token (in the body), everything else its own credential.
+  "POST /v1/agent/enroll": "agent",
+  "POST /v1/agent/register": "agent",
+  "POST /v1/agent/poll": "agent",
+  "POST /v1/agent/calls/{id}/result": "agent",
+  "POST /v1/agent/credential:rotate": "agent",
+  "POST /v1/agent/snapshots:begin": "agent",
+  "POST /v1/agent/snapshots": "agent",
+  "POST /v1/agent/snapshots:restore": "agent",
+  "POST /v1/agent/snapshots:restored": "agent",
   "DELETE /v1/gateways/{id}": "signed-in",
   "POST /v1/gateways/{id}:check": "signed-in",
   "GET /v1/orgs": "signed-in",

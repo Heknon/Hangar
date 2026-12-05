@@ -1188,6 +1188,98 @@ dropped.
   -y, --yes   do not ask (needed without a terminal)
 ```
 
+### islet agent enroll
+
+A one-time token and the command that starts an agent. Part of `islet agent`: the agent that runs your providers (docs/agent.md).
+
+```text
+usage: islet agent enroll [--minutes <n>] [--json]
+
+Make a one-time enrollment token and print the command that starts an agent
+with it. Run that command on the machine that holds your provider
+credentials: a laptop, a server, or a pod in your cluster. The token works
+once, for 15 minutes unless --minutes says otherwise (at most 60).
+```
+
+### islet agent start
+
+Run the agent here: your providers, your gateway. Part of `islet agent`: the agent that runs your providers (docs/agent.md).
+
+```text
+usage: islet agent start [--control-plane <url>] [--enroll <token>]
+                         [--config <agent.yaml>] [--name <name>]
+                         [--state-dir <dir>]
+
+Run the agent: it registers the providers in agent.yaml (their credentials
+stay here) and its gateway with the control plane, then waits for work.
+Every connection is one it opens; nothing connects to it but your own
+shells, through its gateway. It runs until stopped (Ctrl-C, SIGTERM).
+
+  --control-plane <url>  the control plane (ISLET_AGENT_CONTROL_PLANE); once
+                         enrolled, the one it enrolled with
+  --enroll <token>       enroll first with a token from islet agent enroll
+                         (ISLET_AGENT_ENROLL); its credential is kept in the
+                         state directory
+  --config <file>        agent.yaml (ISLET_AGENT_CONFIG): providers, gateway,
+                         policy
+  --name <name>          its name in agent lists (default: this host's name)
+  --state-dir <dir>      credential, gateway token, audit log and status
+                         (ISLET_AGENT_STATE_DIR; default
+                         $XDG_STATE_HOME/islet/agent)
+```
+
+### islet agent status
+
+The agent on this machine, from its state. Part of `islet agent`: the agent that runs your providers (docs/agent.md).
+
+```text
+usage: islet agent status [--config <agent.yaml>] [--state-dir <dir>] [--json]
+
+What the agent on this machine last said about itself: whether it runs,
+when it last heard from the control plane, its providers and gateway, and
+the calls it ran, refused and failed. Read from its state directory (found
+as islet agent start finds it: --state-dir, ISLET_AGENT_STATE_DIR, then
+agent.yaml's stateDir); it asks nothing of the control plane.
+```
+
+### islet agent list
+
+Your agents, last seen, providers, gateway. Part of `islet agent`: the agent that runs your providers (docs/agent.md).
+
+```text
+usage: islet agent list [--json]
+
+Your agents: when each last polled, its version, providers and gateway,
+and calls waiting for it.
+```
+
+### islet agent revoke
+
+Stop an agent's credential working. Part of `islet agent`: the agent that runs your providers (docs/agent.md).
+
+```text
+usage: islet agent revoke <id> [-y]
+
+Revoke an agent: its credential stops working at once, calls waiting for
+it fail, and its gateway is unregistered. Its environments stay listed;
+calls to them fail until an agent registers their provider again.
+
+  -y, --yes   do not ask (needed without a terminal)
+```
+
+### islet agent rotate
+
+A new credential for the agent here. Part of `islet agent`: the agent that runs your providers (docs/agent.md).
+
+```text
+usage: islet agent rotate [--config <agent.yaml>] [--state-dir <dir>]
+
+Give the agent on this machine a new credential and keep it in its state
+directory (found as islet agent start finds it); the old one stops working.
+A running agent takes the new one from there the next time the old one is
+refused.
+```
+
 ### islet server start
 
 Run the broker and gateway (--local: here). Part of `islet server`: run Islet: the broker, with its gateway.

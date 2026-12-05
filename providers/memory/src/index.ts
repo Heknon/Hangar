@@ -18,6 +18,8 @@ interface Record_ {
   restored?: string;
   /** What a program in it would see (`inside`): no machine, so what the spec it was created with gives. */
   inside?: Inside;
+  /** The control plane access it was given (`islet`), as a program in it would read it: a test acts as the environment with it. */
+  islet?: { url: string; token: string; snapshotUrl?: string };
 }
 
 interface ZoneRecord {
@@ -310,7 +312,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       const expiresAt = new Date(now() + 3_600_000).toISOString();
       return { kind: "kubeconfig" as const, namespace: zone.handle, expiresAt, kubeconfig: `apiVersion: v1\nkind: Config\n# memory provider: no cluster\ncontexts: [{ name: ${zone.handle}, context: { namespace: ${zone.handle} } }]\n` };
     },
-    create: ({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, source }) => {
+    create: ({ requestId, envId: reuse, owner, spec, specHash, labels, runtimes, source, islet }) => {
       for (const field of OPTIONAL_FIELDS) {
         if (spec[field] !== undefined && !supported.includes(field)) {
           throw new IsletError("unsupported_field", `memory provider does not support ${field}`, { path: field });
@@ -336,6 +338,7 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
         target: "ready",
         status: { envId, owner, state: "pending", createdAt: at, lastActiveAt: at, specHash, labels, runtimes, placement: placementFor(spec, capabilities()) },
         ...(source ? { source } : {}),
+        ...(islet ? { islet: { url: islet.url, token: islet.token, ...(islet.snapshotUrl ? { snapshotUrl: islet.snapshotUrl } : {}) } } : {}),
         inside: {
           user: spec.remoteUser ?? "root",
           workspace: spec.workspaceFolder ?? "/workspace",
@@ -347,11 +350,13 @@ export function memoryProvider(options: MemoryProviderOptions = {}): Provider & 
       save(store);
       return { envId, state: "pending" };
     },
-    resume: ({ envId }) => {
+    resume: ({ envId, islet }) => {
       const store = load();
       const record = get(store, envId);
       const crashed = !!record.crash;
       delete record.crash;
+      // A resume rotates its credential, as it would reach a real environment.
+      if (islet) record.islet = { url: islet.url, token: islet.token, ...(islet.snapshotUrl ? { snapshotUrl: islet.snapshotUrl } : {}) };
       if (crashed || view(record).state !== "ready") {
         record.target = "ready";
         record.since = now();

@@ -179,7 +179,7 @@ instead, which needs the org's admin role.
 
 /** What a fork brings over, and the better methods it could not use and why (in the provider's words). */
 function planLines(plan: ForkPlan): string[] {
-  const what = plan.fidelity === "disk" ? "the whole disk" : KEEPS.light;
+  const what = plan.fidelity === "disk" ? "the whole disk" : (plan.carries ?? KEEPS.light);
   return [
     `fork copies ${what} (${capabilityLabel(`fork.${plan.method}`).toLowerCase()})`,
     ...plan.skipped.map((s) => `  not ${capabilityLabel(`fork.${s.method}`).toLowerCase()}: ${s.reason}`),
@@ -213,7 +213,7 @@ async function forkCommand(argv: string[], ctx: Ctx): Promise<number> {
     ctx.out(json({ ...forked, ...(env ? { environment: env } : {}) }));
     return 0;
   }
-  const how = forked.fidelity === "disk" ? "with the whole disk" : "with its files and agent history";
+  const how = forked.fidelity === "disk" ? "with the whole disk" : `with ${forked.carries ?? "its files and agent history"}`;
   const head = env?.state === "ready" ? `${name} is ready, forked from ${source} ${how}` : env ? describe(env) : `${name} is being forked from ${source}`;
   ctx.out(`${head}\n${next(env?.state === "ready" ? await workNext(env, api.client) : `islet status ${name} --watch`)}`);
   return 0;

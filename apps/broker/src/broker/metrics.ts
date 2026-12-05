@@ -35,6 +35,7 @@ export function brokerMetrics(options: { env?: NodeJS.ProcessEnv; db: Db }) {
     budgetAlerts: metrics.counter("islet_budget_alerts", "Budget thresholds passed, by budget kind (user, org, template) and level (warning, exceeded)"),
     estimates: metrics.counter("islet_estimates", "Environments priced, by the pricing source that answered (live, bundled, ratecard, none)"),
     costSyncs: metrics.counter("islet_cost_syncs", "Billed-cost syncs by billing source kind and result"),
+    agentCallDuration: metrics.histogram("islet_agent_call_duration_seconds", "Agent calls from queueing to the agent's answer, by verb and outcome (ok or the error code)", { unit: "s", buckets: SECONDS_BUCKETS }),
     forkDuration: metrics.histogram("islet_fork_duration_seconds", "Time for a fork's create to be accepted, by the method that made it", { unit: "s", buckets: SECONDS_BUCKETS }),
     /** Re-reads the row counts the gauges report: on a timer, never on a scrape, untraced, and never two at once. */
     refresh: () => {
@@ -53,9 +54,19 @@ export function brokerMetrics(options: { env?: NodeJS.ProcessEnv; db: Db }) {
     const zones = await rows<{ state: string; kind: string; n: string | number }>("select state, kind, count(*) as n from zones where state not in ('released', 'denied', 'failed') group by 1, 2");
     counts.environments = environments.map((row) => ({ value: Number(row.n), labels: { state: row.state, provider: row.provider } }));
     counts.zones = zones.map((row) => ({ value: Number(row.n), labels: { state: row.state, kind: row.kind } }));
+    const calls = await rows<{ state: string; n: string | number }>("select state, count(*) as n from agent_calls where state in ('queued', 'leased') group by 1");
+    const online = await rows<{ n: string | number }>("select count(*) as n from agents where revoked_at is null and last_seen_at > now() - interval '90 seconds'");
+    counts.agentCalls = calls.map((row) => ({ value: Number(row.n), labels: { state: row.state } }));
+    counts.agents = online.map((row) => ({ value: Number(row.n), labels: {} }));
   };
   // Every replica reports the same totals from Postgres; dashboards take the max.
-  const counts: Record<"environments" | "zones", { value: number; labels: Record<string, string> }[]> = { environments: [], zones: [] };
+  const counts: Record<"environments" | "zones" | "agentCalls" | "agents", { value: number; labels: Record<string, string> }[]> = { environments: [], zones: [], agentCalls: [], agents: [] };
+  metrics.gauge("islet_agent_queue_depth", "Agent calls waiting (queued) or being run (leased), across every agent").onCollect((observe) => {
+    for (const { value, labels } of counts.agentCalls) observe(value, labels);
+  });
+  metrics.gauge("islet_agents_online", "Agents that polled within the last 90 seconds").onCollect((observe) => {
+    for (const { value, labels } of counts.agents) observe(value, labels);
+  });
   metrics.gauge("islet_environments", "Environments by state and provider (user-defined providers count as `user`)").onCollect((observe) => {
     for (const { value, labels } of counts.environments) observe(value, labels);
   });

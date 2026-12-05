@@ -1,12 +1,19 @@
-import { randomBytes } from "node:crypto";
-import { IsletError, durationMs, storeLabel, type Policy, type Snapshot } from "@islet/protocol";
-import { parseSize, sha256 } from "@islet/core";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { AgentSnapshotBegin, AgentSnapshotRecord, AgentSnapshotRestore, AgentSnapshotRestored, IsletError, durationMs, storeLabel, type AgentSnapshotBegun, type AgentSnapshotRestoring, type Policy, type Snapshot } from "@islet/protocol";
+import { parseOrThrow, parseSize, sha256 } from "@islet/core";
 import { addPersonal, scrubPersonal, type Logger } from "@islet/telemetry";
 import { StoreGone, type EnvRow, type SnapshotRow, type Store } from "./store.ts";
 import { Readable } from "node:stream";
 import type { ArchiveStream, SnapshotStore } from "./snapshot-store.ts";
-import { HOSTED, type SnapshotStores, type Target } from "./stores.ts";
+import { HOSTED, agentRef, type SnapshotStores, type Target } from "./stores.ts";
+import type { AgentRow } from "./agents.ts";
+
+type EnvPlace = Pick<EnvRow, "owner" | "providerScope" | "providerOwner" | "provider">;
 import type { RetentionRule } from "./retention.ts";
+
+/** How long a :begin's ticket is good for: an archive spooled and stored at the slowest store still makes it. */
+const BEGUN_TTL_MS = 6 * 3600_000;
+const safeEqual = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 /** gzip of incompressible data is slightly larger than its input. */
 const GZIP_SLACK = 1024 * 1024;
@@ -71,8 +78,73 @@ export class Snapshots {
     this.#o = options;
   }
 
+  /** Whether the policy allows light snapshots at all; where each environment's go is enabledFor's. */
   get enabled(): boolean {
     return this.#o.policy.snapshots.enabled;
+  }
+
+  /** What a refused light snapshot says when the policy is why. */
+  get offReason(): string {
+    return "snapshots are not enabled by policy (snapshots.enabled)";
+  }
+
+  /**
+   * Why this environment takes no light snapshots, if it takes none: the policy, or no store for it (agent-only
+   * custody, and its provider on no agent with a store), saying what to configure.
+   */
+  async whyOff(env: EnvPlace): Promise<string | undefined> {
+    if (!this.enabled) return this.offReason;
+    return this.#o.stores.why(env);
+  }
+
+  async enabledFor(env: EnvPlace): Promise<boolean> {
+    return (await this.whyOff(env)) === undefined;
+  }
+
+  /** Refuses up front (policy_denied, saying what to configure) when this environment takes no light snapshots. */
+  async mustBeEnabledFor(env: EnvPlace): Promise<void> {
+    const why = await this.whyOff(env);
+    if (why) throw new IsletError("policy_denied", why, { retryable: false });
+  }
+
+  /**
+   * Why an environment on `env`'s provider cannot restore `row`, if it cannot. On an agent with a store, it restores
+   * what is in that store (one at the same location), and, unless custody is agent-only, what the control plane
+   * reads (its own store, the hosted one, a bucket), which the agent fetches from it. On no such agent it restores
+   * what the control plane reads, which includes an agent's store configured as a bucket of the owner's.
+   */
+  async whyNotRestorable(row: SnapshotRow, env: EnvPlace): Promise<string | undefined> {
+    if (row.kind === "disk") return undefined;
+    const stores = this.#o.stores;
+    const agent = await stores.agentOf(env);
+    if (stores.agentOnly && !agent?.store) return stores.why(env);
+    const at = await stores.locationOf(row.store);
+    if (agent?.store && at === agent.store.location) return undefined;
+    // Not an agent's store: whether it is set up here is the store's to say when it is read (#storeOf).
+    if (!row.store?.startsWith("agent:") && !stores.agentOnly) return undefined;
+    const readable = await stores.readable(row.store, row.owner);
+    if (readable && !(agent?.store && stores.agentOnly)) return undefined;
+    const where = await this.#label(row);
+    const on = agent?.store ? `provider ${env.provider} keeps its snapshots in agent ${agent.name}'s store ${agent.store.name}` : `provider ${env.provider} runs on no agent with that store`;
+    if (row.store?.startsWith("agent:"))
+      return `snapshot ${row.id} is in ${where.toLowerCase().startsWith("agent") ? where.replace(/^Agent/, "agent") : where}, and ${on}: use a provider on an agent whose agent.yaml has the same store, or add that bucket to Islet as a store of yours so the control plane reads it (docs/agent.md, "Snapshots")`;
+    return `snapshot ${row.id} is in ${where}, and ${on}, which only restores from its own store on this control plane (agents.custody: agent-only)`;
+  }
+
+  /**
+   * Before a fork or a move from `from` onto `to`, refused up front: `from` must take light snapshots, and `to` must
+   * restore `snapshot` (or, when that is yet to be taken, one in the store `from` keeps them in).
+   */
+  async mustCarry(from: EnvPlace, to: EnvPlace, snapshot?: SnapshotRow): Promise<void> {
+    if (!snapshot) await this.mustBeEnabledFor(from);
+    const row = snapshot ?? ({ id: "the snapshot it takes", envId: "", owner: from.owner, key: "", size: 0, reason: "manual", createdAt: "", store: (await this.#o.stores.choose(from)).ref } satisfies SnapshotRow);
+    await this.mustRestoreOn(row, to);
+  }
+
+  /** Refuses up front (conflict, saying what to configure) when an environment on `env`'s provider cannot restore `row`. */
+  async mustRestoreOn(row: SnapshotRow, env: EnvPlace): Promise<void> {
+    const why = await this.whyNotRestorable(row, env);
+    if (why) throw new IsletError("conflict", why, { retryable: false });
   }
 
   /** The broker's own store's kind. */
@@ -107,11 +179,11 @@ export class Snapshots {
 
   /** Whether `row`'s archive can be reached from here (a disk snapshot's is the provider's). */
   async #here(row: SnapshotRow): Promise<boolean> {
-    return row.kind === "disk" || (await this.#o.stores.open(row.store)) !== undefined;
+    return row.kind === "disk" || (await this.#o.stores.open(row.store, row.owner)) !== undefined;
   }
 
   async #storeOf(row: SnapshotRow, verb: "read" | "delete"): Promise<SnapshotStore> {
-    const store = await this.#o.stores.open(row.store);
+    const store = await this.#o.stores.open(row.store, row.owner);
     if (store) return store;
     // A broker kind of its own (filesystem, s3) from before a change of broker.yaml.
     if (storeLabel(row.store) === "This Islet's store") throw new IsletError("conflict", `snapshot ${row.id} is in the ${row.store} store, but this broker now uses the ${this.kind} store; configure the ${row.store} store again to ${verb} it`);
@@ -141,15 +213,14 @@ export class Snapshots {
     return parseSize(this.#o.policy.snapshots.maxSize) + GZIP_SLACK;
   }
 
-  mustBeEnabled(): void {
-    this.#mustBeEnabled();
-  }
-
   #mustBeEnabled(): void {
-    if (!this.enabled) throw new IsletError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)");
+    if (!this.enabled) throw new IsletError("policy_denied", this.offReason);
   }
 
-  /** PUT /v1/environment/snapshot: an environment stores a snapshot of itself. */
+  /**
+   * PUT /v1/environment/snapshot: an environment stores a snapshot of itself. One on an agent with a store puts it
+   * at its agent instead (agentBegin); here it is refused unless a bucket of its owner's is that same store.
+   */
   async upload(authorization: string | undefined, reason: string, body: Buffer): Promise<Snapshot> {
     this.#mustBeEnabled();
     const env = await this.#o.envFromToken(authorization, { includeDeleted: true });
@@ -165,7 +236,8 @@ export class Snapshots {
     }
   }
 
-  async #upload(env: EnvRow, reason: string, body: Buffer): Promise<Snapshot> {
+  /** What every light snapshot an environment stores is checked for first; the reason, as recorded. */
+  #mayStore(env: EnvRow, reason: string, size: number | undefined): string {
     // While it moves onto another provider, only the target holds the credential, and the move may yet be rolled
     // back: what the target wrote then must never become the environment's snapshot (a pause's, or the newest). So
     // too while it is rolled back, before its credential is revoked.
@@ -176,14 +248,31 @@ export class Snapshots {
     // Bundles older than the broker still say `stop` for the snapshot taken as an environment pauses.
     if (reason === "stop") reason = "pause";
     if (!SNAPSHOT_REASONS.has(reason)) throw new IsletError("invalid_spec", "the snapshot reason must be pause, periodic or manual");
-    if (body.length === 0) throw new IsletError("invalid_spec", "the snapshot is empty");
-    if (body.length > this.maxBytes) throw new IsletError("quota_exceeded", `the snapshot is larger than ${this.#o.policy.snapshots.maxSize} (policy snapshots.maxSize)`);
+    if (size === 0) throw new IsletError("invalid_spec", "the snapshot is empty");
+    if (size !== undefined && size > this.maxBytes) throw new IsletError("quota_exceeded", `the snapshot is larger than ${this.#o.policy.snapshots.maxSize} (policy snapshots.maxSize)`);
+    return reason;
+  }
+
+  #key(owner: string, envId: string, id: string): string {
+    return `${sha256(owner).slice(0, 16)}/${envId}/${id}.tar.gz`;
+  }
+
+  async #upload(env: EnvRow, reason: string, body: Buffer): Promise<Snapshot> {
+    reason = this.#mayStore(env, reason, body.length);
     const id = newSnapshotId();
-    const key = `${sha256(env.owner).slice(0, 16)}/${env.envId}/${id}.tar.gz`;
+    const key = this.#key(env.owner, env.envId, id);
     const target = await this.#o.stores.choose(env);
     await target.store.put(key, body);
-    const row: SnapshotRow = { id, envId: env.envId, owner: env.owner, key, size: body.length, reason, createdAt: new Date(this.#o.now()).toISOString(), store: target.ref };
+    // Its digest too: an agent that later restores it from a store it shares with this one checks it.
+    const digest = `sha256:${createHash("sha256").update(body).digest("hex")}`;
+    const row: SnapshotRow = { id, envId: env.envId, owner: env.owner, key, size: body.length, reason, createdAt: new Date(this.#o.now()).toISOString(), store: target.ref, digest };
     await this.#record(row, target);
+    return this.#stored(env, row, target);
+  }
+
+  /** After a light snapshot is recorded: audited, and what it replaces pruned. */
+  async #stored(env: EnvRow, row: SnapshotRow, target: Target): Promise<Snapshot> {
+    const { id, reason } = row;
     this.#o.audit(`env:${env.envId}`, `snapshots.upload:${id}`, env.envId, "ok");
     // Keep each environment to its newest `keep` automatic ones at once (named ones are kept until deleted);
     // age-based expiry is the reaper's. One just taken for a name the broker is about to give it is kept too.
@@ -209,11 +298,11 @@ export class Snapshots {
    * Records an archive just put in `store`. Its bucket deleted meanwhile (which counts what it holds under a lock on
    * its row), it is refused and the archive goes again, rather than a row pointing at a bucket no longer set up.
    */
-  async #record(row: SnapshotRow, target: Target, namedMax?: number): Promise<void> {
+  async #record(row: SnapshotRow, target: Target, namedMax?: number, cleanup = true): Promise<void> {
     try {
       await this.#o.store.insertSnapshot(row, namedMax, target.settings);
     } catch (error) {
-      await target.store.delete(row.key).catch((cleanup: unknown) => {
+      if (cleanup) await target.store.delete(row.key).catch((cleanup: unknown) => {
         // Its record failed and its archive could not be taken back: it stays in the store with no row (review 6a r3).
         this.#o.logger?.warn("A snapshot's archive could not be deleted after its record failed; it remains in its store", { snapshot_ids: [row.id], env_id: row.envId, error_code: IsletError.wrap(cleanup).code });
       });
@@ -265,15 +354,28 @@ export class Snapshots {
 
   async #copy(source: SnapshotRow, envId: string, owner: string, reason: "manual" | "fork", name: string | undefined, namedMax?: number): Promise<SnapshotRow> {
     // It goes where the environment it is for keeps its snapshots (a fork's may be another owner's).
-    const env = await this.#o.store.getEnv(envId);
-    const target = await this.#o.stores.choose(env ?? { owner, providerScope: "shared", providerOwner: "", provider: "" });
+    const env = (await this.#o.store.getEnv(envId)) ?? { owner, providerScope: "shared" as const, providerOwner: "", provider: "" };
+    await this.mustRestoreOn(source, env);
+    const stores = this.#o.stores;
+    let target = await stores.choose(env);
+    const from = await stores.locationOf(source.store);
+    // Within one place (an agent's store, or a bucket and an agent's store that are the same), the store copies it.
+    const within = from !== undefined && from === (await stores.locationOf(target.ref)) && target.store.copy !== undefined;
+    // Into an agent's store from elsewhere: the control plane cannot write there, so the copy stays where the
+    // control plane keeps archives, and the environment's agent fetches it from there to restore it.
+    if (!within && target.ref.startsWith("agent:") && !(await stores.readable(target.ref, owner))) target = await stores.choose(env, { notAgent: true });
     // Its size is known before it is copied: refused at once when it would not fit.
-    if (name) await this.#o.stores.mustFit(target, owner, `saving snapshot ${name}`, source.size);
-    const body = await this.#archive(source);
+    if (name) await stores.mustFit(target, owner, `saving snapshot ${name}`, source.size);
     const id = newSnapshotId();
-    const key = `${sha256(owner).slice(0, 16)}/${envId}/${id}.tar.gz`;
-    await target.store.put(key, body);
-    const row: SnapshotRow = { id, envId, owner, key, size: body.length, reason, createdAt: new Date(this.#o.now()).toISOString(), ...(name ? { name } : {}), store: target.ref };
+    const key = this.#key(owner, envId, id);
+    let size = source.size;
+    if (within) await target.store.copy!(source.key, key);
+    else {
+      const body = await this.#archive(source);
+      await target.store.put(key, body);
+      size = body.length;
+    }
+    const row: SnapshotRow = { id, envId, owner, key, size, reason, createdAt: new Date(this.#o.now()).toISOString(), ...(name ? { name } : {}), store: target.ref, ...(source.digest ? { digest: source.digest } : {}) };
     try {
       await this.#record(row, target, namedMax);
     } catch (error) {
@@ -319,6 +421,105 @@ export class Snapshots {
     return { ...archive, served };
   }
 
+  // Light snapshots in an agent's store (docs/agent.md, "Snapshots"). The environment puts and gets its archive at
+  // its agent with its own credential; the agent asks here, with that credential and its own, and keeps the bytes.
+  // The control plane records only the snapshot's id, size, digest and store.
+
+  /**
+   * The environment a credential the agent passed on belongs to, which must run on one of this agent's providers
+   * and keep its snapshots in this agent's store (its location): another agent's environment is refused.
+   */
+  async #agentEnv(agent: AgentRow, token: string, includeDeleted: boolean): Promise<{ env: EnvRow; target: Target }> {
+    const env = await this.#envOn(agent, token, includeDeleted);
+    if (!agent.snapshots) throw new IsletError("conflict", "this agent registered no snapshot store; restart it with a snapshots section in its agent.yaml");
+    const target = await this.#o.stores.choose(env);
+    if (target.ref !== agentRef(agent.snapshots.store)) throw new IsletError("conflict", "this environment keeps its snapshots elsewhere");
+    return { env, target };
+  }
+
+  /**
+   * The environment whose credential the agent passed on, run by this agent. A credential refused is `forbidden` with
+   * path `token` (the agent's own was accepted), which the agent answers the environment with 401, as the control
+   * plane would: a restore step waiting for its credential keeps asking.
+   */
+  async #envOn(agent: AgentRow, token: string, includeDeleted: boolean): Promise<EnvRow> {
+    const env = await this.#o.envFromToken(`Bearer ${token}`, { includeDeleted }).catch((error: unknown) => {
+      throw error instanceof IsletError && error.code === "unauthorized" ? new IsletError("forbidden", error.message, { path: "token" }) : error;
+    });
+    addPersonal([env.owner, env.name]);
+    const mine = await this.#o.stores.agentOf(env);
+    if (!mine || mine.id !== agent.id) throw new IsletError("forbidden", "that environment does not run on this agent");
+    return env;
+  }
+
+  /** POST /v1/agent/snapshots:begin: the id and key an archive the environment is about to put goes under. */
+  async agentBegin(agent: AgentRow, body: unknown): Promise<AgentSnapshotBegun> {
+    const request = parseOrThrow(AgentSnapshotBegin, body, "snapshot");
+    this.#mustBeEnabled();
+    const { env } = await this.#agentEnv(agent, request.token, true);
+    this.#mayStore(env, request.reason, request.size);
+    const snapshotId = newSnapshotId();
+    const expires = this.#o.now() + BEGUN_TTL_MS;
+    return { snapshotId, key: this.#key(env.owner, env.envId, snapshotId), maxBytes: this.maxBytes, ticket: `${expires}.${this.#ticket(agent.id, env.envId, snapshotId, expires)}` };
+  }
+
+  /** What ties a record to the :begin that gave its id: this agent, this environment, this id, until `expires`. */
+  #ticket(agentId: string, envId: string, snapshotId: string, expires: number): string {
+    return this.#o.store.mac(`agent-snapshot\0${agentId}\0${envId}\0${snapshotId}\0${expires}`);
+  }
+
+  /** POST /v1/agent/snapshots: the archive is in the agent's store under the key agentBegin gave; recorded, then pruned as any upload. */
+  async agentRecord(agent: AgentRow, body: unknown): Promise<Snapshot> {
+    const request = parseOrThrow(AgentSnapshotRecord, body, "snapshot");
+    this.#mustBeEnabled();
+    if (!/^snap-[A-Za-z0-9]{12}$/.test(request.snapshotId)) throw new IsletError("invalid_spec", "not a snapshot id", { path: "snapshotId" });
+    const { env, target } = await this.#agentEnv(agent, request.token, true);
+    // Only an id a :begin gave this agent for this environment, not long ago: never one it made up or took elsewhere.
+    const [expires, mac] = request.ticket.split(".");
+    const until = Number(expires);
+    if (!Number.isSafeInteger(until) || !mac || !safeEqual(mac, this.#ticket(agent.id, env.envId, request.snapshotId, until))) throw new IsletError("forbidden", "that snapshot id is not one :begin gave this agent for this environment", { path: "snapshotId" });
+    if (until < this.#o.now()) throw new IsletError("conflict", "the :begin for that snapshot id was too long ago; begin again", { path: "snapshotId" });
+    const reason = this.#mayStore(env, request.reason, request.size);
+    const row: SnapshotRow = {
+      id: request.snapshotId,
+      envId: env.envId,
+      owner: env.owner,
+      key: this.#key(env.owner, env.envId, request.snapshotId),
+      size: request.size,
+      reason,
+      createdAt: new Date(this.#o.now()).toISOString(),
+      store: target.ref,
+      digest: request.digest,
+    };
+    // A record that fails leaves the archive to the agent, which deletes it itself.
+    await this.#record(row, target, undefined, false);
+    return this.#stored(env, row, target);
+  }
+
+  /** POST /v1/agent/snapshots:restore: what the environment restores, and where. */
+  async agentRestore(agent: AgentRow, body: unknown): Promise<AgentSnapshotRestoring> {
+    const request = parseOrThrow(AgentSnapshotRestore, body, "snapshot");
+    const env = await this.#envOn(agent, request.token, false);
+    if (!env.restoreFrom) return { none: true };
+    const row = await this.#o.store.getSnapshot(env.restoreFrom);
+    if (!row) throw new RestoreGone(`the snapshot to restore (${env.restoreFrom}) was deleted`);
+    // One with no digest (taken before digests were recorded) is hashed as it is first read, and checked from then on.
+    if (agent.snapshots && (await this.#o.stores.locationOf(row.store)) === agent.snapshots.store.location) return { snapshotId: row.id, key: row.key, size: row.size, ...(row.digest ? { digest: row.digest } : {}) };
+    const why = await this.whyNotRestorable(row, env);
+    if (why) throw new RestoreGone(why);
+    return { controlPlane: true };
+  }
+
+  /** POST /v1/agent/snapshots:restored: the whole archive went out to the environment. */
+  async agentRestored(agent: AgentRow, body: unknown): Promise<void> {
+    const request = parseOrThrow(AgentSnapshotRestored, body, "snapshot");
+    const env = await this.#envOn(agent, request.token, false);
+    if (env.restoreFrom !== request.snapshotId) return;
+    if (request.digest) await this.#o.store.setSnapshotDigest(request.snapshotId, request.digest);
+    if (env.restoredFrom !== request.snapshotId) await this.#o.store.setRestoredFrom(env.envId, request.snapshotId);
+    this.#o.audit(`env:${env.envId}`, `snapshots.restore:${request.snapshotId}`, env.envId, "ok");
+  }
+
   list(envId: string): Promise<SnapshotRow[]> {
     return this.#o.store.listSnapshots(envId);
   }
@@ -359,9 +560,9 @@ export class Snapshots {
   async #unforgettable(row: SnapshotRow): Promise<string | undefined> {
     const remove = "delete it instead";
     if (row.kind === "disk") return row.unreachable ? undefined : `snapshot ${row.id} can be reached on its provider: ${remove}`;
-    if (!row.store?.startsWith("bucket:")) return `snapshot ${row.id} is in ${await this.#label(row)}, which Islet deletes from itself: ${remove}`;
+    if (!row.store?.startsWith("bucket:") && !row.store?.startsWith("agent:")) return `snapshot ${row.id} is in ${await this.#label(row)}, which Islet deletes from itself: ${remove}`;
     if (row.unreachable || !(await this.#here(row))) return undefined;
-    return `snapshot ${row.id}'s bucket has not failed to delete it: ${remove}, and forget it only if that fails`;
+    return `snapshot ${row.id}'s store has not failed to delete it: ${remove}, and forget it only if that fails`;
   }
 
   /**

@@ -84,6 +84,7 @@ export async function setup(options: Setup = {}) {
   ]);
   const config = testConfig(dataDir, {
     mode: "cloud",
+    agents: { custody: "broker" },
     ...(options.links ? { gatewayHostSuffix: "envs.test" } : {}),
     auth: { tokens: { [TOKENS.alice]: { user: "alice" }, [TOKENS.bob]: { user: "bob" }, [CAROL]: { user: "carol" }, [DAVE]: { user: "dave" }, [TOKENS.root]: { user: "root", admin: true } } },
     billing: {

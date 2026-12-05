@@ -1351,7 +1351,7 @@ given back); and the username is keyed as a directory compares it (NFKC, trimmed
 case folded), so `ALICE`, ` alice` and full-width `ａｌｉｃｅ` share alice's counters.
 
 **Token prefixes.** Every secret Islet mints starts with `isl`, one letter for its kind and `_`, so a
-secret scanner can match the whole family with `\bisl[vscriwlo]_[A-Za-z0-9_-]{6,}` and a log line still says
+secret scanner can match the whole family with `\bisl[vscriwloea]_[A-Za-z0-9_-]{6,}` and a log line still says
 which kind of token was redacted (the telemetry keeps the prefix: `islr_[redacted]`). The list is
 `ISLET_TOKEN_KINDS` in packages/telemetry/src/redact.ts; a test fails if the broker mints a prefix it lacks.
 
@@ -1365,6 +1365,8 @@ which kind of token was redacted (the telemetry keeps the prefix: `islr_[redacte
 | `islw_` | A registered gateway's token | Stored as SHA-256 |
 | `isll_` | A preview's share link (`?islet_link=`) | Stored as a hash |
 | `islo_` | A local server's admin token (`islet server start --local`) | In the data directory's `local.json` |
+| `isle_` | An agent enrollment token (`islet agent enroll`) | Once, 15 minutes by default (at most 60); stored as SHA-256 |
+| `isla_` | An agent's credential | Until rotated or revoked; stored as SHA-256, kept by the agent in its state directory (0600) |
 
 **Sessions.** A session is an `isls_` token stored as SHA-256 with its user and expiry
 (`auth.sessionTtlHours`, default 12, not extended by use). The CLI gets the token in the body of
@@ -1605,6 +1607,113 @@ same mechanism makes a TLS-intercepting proxy work.
 **Images.** Environment and bundle images can come from Artifactory's docker registry like any private
 registry: Docker hosts log in themselves; Kubernetes providers list `imagePullSecrets`, and the console's
 connection test warns when one is missing from the namespace.
+
+## Agents
+
+An agent (`islet agent start`, docs/agent.md) runs providers outside the broker: it holds their credentials,
+runs the gateway for their environments, and reaches the broker only through HTTPS requests it starts. The
+broker side is apps/broker/src/broker/agents.ts; the agent is apps/broker/src/agent/ (agent.ts, config.ts,
+policy.ts, state.ts), started by apps/cli/src/commands/agent.ts.
+
+**Tables.** `agent_enrollments` (an `isle_` token's SHA-256, its owner and expiry, when it was used),
+`agents` (id `ag-…`, owner, name, the `isla_` credential's SHA-256, version, last poll, its registered gateway,
+revocation) and `agent_calls` (one row per call: agent, provider, verb, a dedupe key, whether background work
+asked, the request and the result sealed with the encryption key, the error, state `queued`, `leased`, `done`
+or `expired`, lease and expiry times, attempts). A provider an agent registers is a `providers` row of kind
+`agent` whose settings name the agent and keep the capabilities it reported, so listings, policy checks and
+`capabilities` work while it is offline. `Agents.client(row)` is that row's `ProviderClient`: every verb but
+`capabilities` is a queued call.
+
+**Endpoints.** The person's, with their own token: `GET /v1/agents`, `POST /v1/agents/enrollments`,
+`DELETE /v1/agents/{id}`. The agent's, with its `isla_` credential (or, for the first, the `isle_` token in
+the body): `POST /v1/agent/enroll`, `POST /v1/agent/register` (its providers, capabilities and gateway URL;
+answers with a new `islw_` gateway token when the gateway is new or the agent asks), `POST /v1/agent/poll`
+(held up to `agents.pollWaitSeconds`; `working` renews the leases of calls still running),
+`POST /v1/agent/calls/{id}/result` and `POST /v1/agent/credential:rotate`.
+
+**A call.** `Agents.call` inserts the row (or, with a dedupe key, finds the queued or recently finished one:
+a retried create and a job's next pass are the same call) and then reads it every `pollIntervalMs` until it is
+done. A poll first looks for queued rows of that agent (the one indexed query an empty poll costs), then claims
+them with an update that requires `state = 'queued'`, so two pollers never take one call. The answer is written
+once (`where state in ('queued', 'leased')`): a repeat is `accepted: false` and changes nothing, and since the
+waiter reads the row, the answer may be posted to any broker instance. A user's call to an offline agent (no
+poll for `offlineAfterSeconds`) fails at once with `backend_unavailable`, and one nobody takes before its
+deadline is expired rather than run later. Background work's calls wait `backgroundWaitSeconds` (not at all
+when the agent is offline), then leave the call queued (up to `callTtlSeconds`) and fail retryably; the job's
+next pass finds the same call by its dedupe key and takes its answer. A `status` is never queued for an offline
+agent, and a repeat takes one at most 10 s old, so an agent that comes back finds no backlog of them.
+
+An answer belongs to one operation. Each row records the environment it acts on (`env_id`); a lifecycle verb
+(create, delete, pause, resume, snapshotRestore) voids the answers of the environment's other operations
+that nobody took, so a pause after a resume runs again instead of taking the pause before it. A finished
+call's answer is attachable for `attachWindowSeconds` (600). The `agent-calls` job requeues calls whose lease
+lapsed (attempts + 1), expires calls past their TTL that are queued or whose lease lapsed (a call the agent
+keeps in `working` is never expired, so a job's next pass never runs it twice), and deletes finished ones after
+`keepCallsHours`. An answer to a call that expired anyway is recorded. The job also settles creates: an answered
+create whose environment the control plane does not know (the broker waiting for it died, or a function hit its
+maximum duration) is deleted on the agent, a minute after its caller took the answer, or after the attach
+window when nobody did. A user's request on an environment whose lease someone else holds fails at once when
+the environment's agent is offline, instead of waiting for the lease.
+
+**Control calls.** What the broker does by dialing an environment's control runtime becomes a typed call for
+an agent's environments, since the broker cannot reach them: `control.run` (POST `:run` without an upgrade,
+and the light snapshot's pack) and `control.context` (a rename). The
+request carries a gateway token for that environment's control runtime, scoped to the one action; the agent
+dials its own gateway with it and posts the exit and at most 1 MiB of each stream (`AGENT_RUN_OUTPUT_LIMIT`).
+The WebSocket form of `:run` is refused for agent environments: clients connect to the agent's gateway, whose
+URL `:connect` gives them.
+
+**Its gateway.** The `gateways` row an agent registers is trusted because the agent's credential registered it:
+`GET /v1/gateways` shows it with the agent, `:check` never dials it (it is often on 127.0.0.1 or behind NAT)
+and reports it verified, and connect never refuses it over a check.
+
+**The agent.** It enrolls once (state dir 0700, files 0600, written atomically), registers at every start,
+then polls. Each call is checked against `agent.yaml`'s policy, run, written to the JSONL audit log (ids,
+verb, outcome, code, duration; never the request) and answered. The answer is saved under `pending/` until
+the broker takes it, so an agent restarted between running a call and posting its answer posts that answer
+instead of running the call again. A refused credential is read again from the state directory (a rotation);
+refused again, the agent stops. `islet agent start --enroll <token>` with a kept credential the control plane
+refuses (the agent was revoked) enrolls again with the token; `islet agent status` and `rotate` find the state
+directory as `start` does, `stateDir` in agent.yaml included. A call runs with its secrets in the telemetry scope, and its error is redacted
+before it is posted; the broker redacts it again against the call's own request before it stores it.
+
+**Custody.** `agents.custody` (`agent-only` by default in cloud mode) decides whether provider credentials may
+be in broker.yaml, the API (`/v1/providers` with credentials, user provider kinds, bucket keys) and the
+database. Under `agent-only` all of those are refused (`AGENT_ONLY_CUSTODY` in providers.ts), and light snapshots
+go only to agents' own stores: an environment on no agent with a store is refused (`SnapshotStores.choose`).
+
+**Light snapshots on an agent.** An agent with a `snapshots` section registers its store's name, kind and
+location (`storeLocation`: a hash of the S3 endpoint, bucket and prefix, or the host and directory) and the URL
+environments reach it on. An environment on one of its providers gets that URL as `islet.snapshotUrl`, and the
+bundle puts and gets its archive there (packages/bundle/src/snapshot.ts). The agent passes the environment's
+credential with its own to `POST /v1/agent/snapshots:begin` (the id and key), writes the archive, and records
+it with `POST /v1/agent/snapshots` (id, size, SHA-256); a restore asks `:restore` and confirms `:restored`
+before the last byte. The row's store is `agent:<location>/<name>`. Where the broker needs the archive itself,
+it opens the owner's bucket with the same location if there is one (custody broker); otherwise it asks an agent
+of the owner's with that location by call (`snapshots.copy` for a fork or a named copy, `snapshots.delete`,
+queued without waiting). An agent's environment restores what is at its store's location, or, under custody
+broker, what the broker reads, which the agent fetches from `GET /v1/environment/snapshot`.
+`Snapshots.whyNotRestorable` decides this, and create, resume, restore, move and fork call it before anything
+changes, so what cannot restore is refused up front with what to configure.
+
+**Several agents.** Provider names are per owner across every source: an agent registering a name another
+live agent of the owner holds is refused with `conflict`, naming that agent; so is a name the owner defined on
+the broker, and the name of one of the broker's own providers (broker.yaml), which the agent's would hide. A revoked agent's names are free again; its environments stay, and their calls fail until a
+provider of that name is registered.
+
+**Tests.** apps/broker/src/broker/agents.test.ts (enrollment, rotation, revocation, file modes, the lifecycle
+on an agent, owners, duplicate names, offline and recovery, policy and audit, first answer wins, lease lapse,
+purge, two brokers on one database, custody); apps/broker/src/broker/agent-snapshots.test.ts (two agents sharing a
+store: move, fork, resume of a deleted environment and deletes across them; refusals up front; agent-only custody;
+a restore fetched from the broker); stores.test.ts (an agent's S3 store that is also the owner's bucket, both
+ways, on MinIO); apps/broker/src/broker/agent-calls.test.ts (a later operation
+never takes an earlier one's answer, a call being run never expires, orphaned creates are deleted, a broker
+killed with SIGKILL while it waits for a create, offline agents and status calls); apps/cli/src/commands/agent.test.ts (a real `islet agent start`
+process); test/agent.e2e.test.ts (two brokers behind test/load-balancer.ts with external ticks, the memory and
+Docker providers on an agent, the agent and a broker killed mid-call, a scan of `pg_dump`, logs and answers for
+provider credentials, and light snapshots in the agent's store: a move from the memory provider to Docker,
+archive and resume, a deleted environment resumed, a fork onto a second Docker provider); apps/broker/src/agent/kubernetes.e2e.test.ts (a real cluster); the leak test's agent
+round.
 
 ## Provider kinds
 
@@ -2321,8 +2430,12 @@ a function cannot, none of it built yet:
 - The gateway proxies WebSockets through `node:http`'s `upgrade` event, writing to the raw socket and piping
   it to the runtime. Whether a Vercel function exposes that socket is unverified; the gateway is stateless,
   so it can run as its own process anywhere (`islet gateway start`).
+  For an agent's environments the gateway runs inside the agent, so the hosted broker needs none of its own.
 - CLI providers are child processes (`docker`, `ssh`, a provider's own executable). A function can reach
-  HTTP providers and the in-process kubernetes provider only.
+  HTTP providers and the in-process kubernetes provider only. Providers on an agent (Agents) need neither:
+  the agent runs them, and the broker only reads and writes `agent_calls`. The agent's polls are requests of
+  at most `agents.pollWaitSeconds` (25 s), under a function's maximum duration, and a held poll looks at the
+  queue every `pollIntervalMs` (1 s), so an online agent keeps a scale-to-zero Postgres such as Neon awake.
 - It writes to `dataDir`: the encryption key file (unless `ISLET_ENCRYPTION_KEY` is set), the filesystem
   snapshot store, and the default audit file. A function has only an ephemeral `/tmp`, so it needs the key
   in the environment, the S3 snapshot store, and an audit sink that is not a file.

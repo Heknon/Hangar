@@ -172,7 +172,7 @@ describe("migrations", () => {
 describe("the rename to Islet", () => {
   it("moves stored specs, overrides and template sources from customizations.hangar to customizations.islet", async () => {
     const at = MIGRATIONS.findIndex((statements) => statements.some((s) => s.includes("customizations,islet")));
-    expect(at).toBe(MIGRATIONS.length - 1);
+    expect(at).toBe(44);
     const pg = new PGlite();
     const db = adaptPglite(pg);
     await db.query("create table schema_migrations (version integer primary key, applied_at timestamptz not null default now())");

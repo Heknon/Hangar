@@ -101,6 +101,9 @@ const ROUTES: Record<string, TokenScope | "any"> = {
   "GET /v1/currency": "envs:read",
   "GET /v1/orgs/{id}/retention": "envs:read",
   "GET /v1/gateways": "envs:read",
+  // Agents: seeing them is reading; enrolling and revoking one is the account's (admin, by being absent).
+  "GET /v1/agents": "envs:read",
+  "GET /v1/agents/{id}": "envs:read",
 
   // Webhooks: their URLs, secrets and delivery logs are all a webhooks:manage token's (reading too: a URL is a secret's
   // neighbour, often carrying the receiver's own token in its query).

@@ -21,6 +21,8 @@ export const LEAK_SECRETS = {
   invite: "isli_leak0invite0token0abcdef0123456",
   gatewayToken: "islw_leak0gateway0token0abcdef012345",
   localToken: "islo_leak0local0server0token0abcdef01",
+  agentEnrollment: "isle_leak0agent0enrollment0abcdef0123",
+  agentCredential: "isla_leak0agent0credential0abcdef0123",
   /** A preview's share link (`?islet_link=`), the secret part of its URL. */
   previewLink: "isll_leak0preview0link0abcdef0123456789",
   awsAccessKeyId: "AKIALEAKTESTKEY01234",

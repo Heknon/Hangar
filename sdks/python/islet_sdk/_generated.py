@@ -14,6 +14,146 @@ AddNetworkMemberRequest = TypedDict("AddNetworkMemberRequest", {
     "env": Required[str],
 }, total=False)
 
+AgentCall = TypedDict("AgentCall", {
+    "attempt": Required[int],
+    "id": Required[str],
+    "leaseUntil": Required[str],
+    "provider": Required[str],
+    "request": Required[dict[str, dict[str, Any]]],
+    "verb": Required[str],
+}, total=False)
+
+AgentCallResult = Union[dict[str, Any], dict[str, Any]]
+
+AgentCredentialRotated = TypedDict("AgentCredentialRotated", {
+    "credential": Required[str],
+}, total=False)
+
+AgentEnrollRequest = TypedDict("AgentEnrollRequest", {
+    "name": Required[str],
+    "token": Required[str],
+    "version": NotRequired[str],
+}, total=False)
+
+AgentEnrolled = TypedDict("AgentEnrolled", {
+    "agentId": Required[str],
+    "credential": Required[str],
+    "owner": Required[str],
+}, total=False)
+
+AgentEnrollment = TypedDict("AgentEnrollment", {
+    "command": Required[str],
+    "expiresAt": Required[str],
+    "owner": Required[str],
+    "token": Required[str],
+}, total=False)
+
+AgentEnrollmentRequest = TypedDict("AgentEnrollmentRequest", {
+    "minutes": NotRequired[int],
+}, total=False)
+
+AgentPollRequest = TypedDict("AgentPollRequest", {
+    "max": NotRequired[int],
+    "waitSeconds": NotRequired[float],
+    "working": NotRequired[list[str]],
+}, total=False)
+
+AgentPollResponse = TypedDict("AgentPollResponse", {
+    "calls": Required[list["AgentCall"]],
+}, total=False)
+
+AgentProviderName = str
+
+AgentProviderRegistration = TypedDict("AgentProviderRegistration", {
+    "capabilities": Required[dict[str, Any]],
+    "name": Required["AgentProviderName"],
+}, total=False)
+
+AgentProviderView = TypedDict("AgentProviderView", {
+    "kind": Required[str],
+    "name": Required[str],
+    "regions": Required[list[str]],
+}, total=False)
+
+AgentRegisterRequest = TypedDict("AgentRegisterRequest", {
+    "gateway": NotRequired[dict[str, Any]],
+    "newGatewayToken": NotRequired[bool],
+    "providers": Required[list["AgentProviderRegistration"]],
+    "snapshots": NotRequired[dict[str, Any]],
+    "version": Required[str],
+}, total=False)
+
+AgentRegistered = TypedDict("AgentRegistered", {
+    "agentId": Required[str],
+    "gatewayId": NotRequired[str],
+    "gatewayToken": NotRequired[str],
+    "owner": Required[str],
+    "pollWaitSeconds": Required[float],
+}, total=False)
+
+AgentResultResponse = TypedDict("AgentResultResponse", {
+    "accepted": Required[bool],
+}, total=False)
+
+AgentSnapshotBegin = TypedDict("AgentSnapshotBegin", {
+    "reason": Required[str],
+    "size": NotRequired[int],
+    "token": Required[str],
+}, total=False)
+
+AgentSnapshotBegun = TypedDict("AgentSnapshotBegun", {
+    "key": Required[str],
+    "maxBytes": Required[int],
+    "snapshotId": Required[str],
+    "ticket": Required[str],
+}, total=False)
+
+AgentSnapshotRecord = TypedDict("AgentSnapshotRecord", {
+    "digest": Required[str],
+    "reason": Required[str],
+    "size": Required[int],
+    "snapshotId": Required[str],
+    "ticket": Required[str],
+    "token": Required[str],
+}, total=False)
+
+AgentSnapshotRestore = TypedDict("AgentSnapshotRestore", {
+    "token": Required[str],
+}, total=False)
+
+AgentSnapshotRestored = TypedDict("AgentSnapshotRestored", {
+    "digest": NotRequired[str],
+    "snapshotId": Required[str],
+    "token": Required[str],
+}, total=False)
+
+AgentSnapshotRestoring = Union[dict[str, Any], dict[str, Any], dict[str, Any]]
+
+AgentSnapshotStore = TypedDict("AgentSnapshotStore", {
+    "kind": Required[Literal["filesystem", "s3"]],
+    "location": Required[str],
+    "name": Required["AgentProviderName"],
+}, total=False)
+
+AgentView = TypedDict("AgentView", {
+    "createdAt": Required[str],
+    "createdBy": Required[str],
+    "gatewayUrl": NotRequired[str],
+    "id": Required[str],
+    "lastSeenAt": NotRequired[str],
+    "name": Required[str],
+    "online": Required[bool],
+    "owner": Required[str],
+    "providers": Required[list["AgentProviderView"]],
+    "queued": Required[int],
+    "revokedAt": NotRequired[str],
+    "version": NotRequired[str],
+}, total=False)
+
+AgentViewList = TypedDict("AgentViewList", {
+    "items": Required[list["AgentView"]],
+}, total=False)
+
 ApiToken = TypedDict("ApiToken", {
     "createdAt": Required[str],
     "expiresAt": NotRequired[str],
@@ -336,6 +476,8 @@ Diagnostics = TypedDict("Diagnostics", {
     "pod": NotRequired["PodSummary"],
 }, total=False)
 
+DiskMethod = Literal["volume-clone", "volume-snapshot"]
+
 DisplayCurrencyRequest = TypedDict("DisplayCurrencyRequest", {
     "currency": Required[Union["Currency", None]],
 }, total=False)
@@ -352,8 +494,14 @@ EnvIdForms = TypedDict("EnvIdForms", {
     "maxLength": Required[int],
 }, total=False)
 
+EnvIdFormsInput = TypedDict("EnvIdFormsInput", {
+    "hosted": NotRequired[bool],
+    "maxLength": NotRequired[int],
+}, total=False)
+
 Environment = TypedDict("Environment", {
     "access": NotRequired[Literal["owner", "admin", "user", "viewer"]],
+    "agent": NotRequired[dict[str, Any]],
     "cost": NotRequired["EnvironmentCost"],
     "createdAt": Required[str],
     "deletedAt": NotRequired[str],
@@ -507,6 +655,10 @@ Estimate = TypedDict("Estimate", {
     "updatedAt": Required[str],
 }, total=False)
 
+EstimateCapabilities = TypedDict("EstimateCapabilities", {
+    "sources": Required[list["ProviderPricingSource"]],
+}, total=False)
+
 ExchangeRatesResponse = TypedDict("ExchangeRatesResponse", {
     "rates": NotRequired["ExchangeRatesView"],
 }, total=False)
@@ -559,6 +711,10 @@ ForgeViewList = TypedDict("ForgeViewList", {
     "items": Required[list["ForgeView"]],
 }, total=False)
 
+ForkCapabilities = TypedDict("ForkCapabilities", {
+    "methods": NotRequired[list["DiskMethod"]],
+}, total=False)
+
 ForkMethod = Literal["volume-clone", "volume-snapshot", "light"]
 
 ForkRequest = TypedDict("ForkRequest", {
@@ -571,6 +727,7 @@ ForkRequest = TypedDict("ForkRequest", {
 }, total=False)
 
 ForkResponse = TypedDict("ForkResponse", {
+    "carries": NotRequired[str],
     "envId": NotRequired[str],
     "environment": NotRequired["Environment"],
     "fidelity": Required["Fidelity"],
@@ -582,6 +739,7 @@ ForkResponse = TypedDict("ForkResponse", {
 }, total=False)
 
 GatewayCreated = TypedDict("GatewayCreated", {
+    "agent": NotRequired[dict[str, Any]],
     "command": Required[str],
     "createdAt": Required[str],
     "hostSuffix": NotRequired[str],
@@ -607,6 +765,7 @@ GatewaySelf = TypedDict("GatewaySelf", {
 }, total=False)
 
 GatewayView = TypedDict("GatewayView", {
+    "agent": NotRequired[dict[str, Any]],
     "createdAt": Required[str],
     "hostSuffix": NotRequired[str],
     "id": Required[str],
@@ -816,6 +975,7 @@ MoveRequest = TypedDict("MoveRequest", {
 }, total=False)
 
 MoveResult = TypedDict("MoveResult", {
+    "carries": NotRequired[str],
     "dryRun": NotRequired[bool],
     "envId": Required[str],
     "fidelity": Required[Literal["workspace"]],
@@ -987,6 +1147,17 @@ PauseDescriptor = TypedDict("PauseDescriptor", {
     "survives": Required["PauseSurvives"],
 }, total=False)
 
+PauseDescriptorInput = TypedDict("PauseDescriptorInput", {
+    "billing": Required["PauseBilling"],
+    "costHourly": NotRequired[float],
+    "default": NotRequired[bool],
+    "label": Required[str],
+    "level": Required["PauseLevel"],
+    "notes": NotRequired[list["Note"]],
+    "resumeSeconds": Required[dict[str, Any]],
+    "survives": Required["PauseSurvives"],
+}, total=False)
+
 PauseLevel = Literal["suspend", "stop", "park", "archive"]
 
 PauseRequest = TypedDict("PauseRequest", {
@@ -1043,6 +1214,12 @@ PlacementCapabilities = TypedDict("PlacementCapabilities", {
     "arch": Required[list["Arch"]],
     "capacity": Required[list["Capacity"]],
     "regions": Required[list["Region"]],
+}, total=False)
+
+PlacementCapabilitiesInput = TypedDict("PlacementCapabilitiesInput", {
+    "arch": NotRequired[list["Arch"]],
+    "capacity": NotRequired[list["Capacity"]],
+    "regions": NotRequired[list["Region"]],
 }, total=False)
 
 PlanName = Literal["personal", "team", "enterprise"]
@@ -1172,6 +1349,8 @@ ProviderPermission = TypedDict("ProviderPermission", {
     "verbs": NotRequired[list[str]],
     "why": Required[str],
 }, total=False)
+
+ProviderPricingSource = Literal["live", "bundled"]
 
 ProviderSetupStep = TypedDict("ProviderSetupStep", {
     "code": NotRequired[str],
@@ -1391,6 +1570,10 @@ Snapshot = TypedDict("Snapshot", {
     "size": Required[int],
     "store": NotRequired[str],
     "unreachable": NotRequired[str],
+}, total=False)
+
+SnapshotCapabilities = TypedDict("SnapshotCapabilities", {
+    "disk": NotRequired[bool],
 }, total=False)
 
 SnapshotKind = Literal["light", "disk"]
@@ -1810,6 +1993,14 @@ ZoneKindInfo = TypedDict("ZoneKindInfo", {
     "units": Required[list[str]],
 }, total=False)
 
+ZoneKindInfoInput = TypedDict("ZoneKindInfoInput", {
+    "apps": NotRequired[bool],
+    "description": NotRequired[str],
+    "format": NotRequired[str],
+    "options": NotRequired[dict[str, str]],
+    "units": NotRequired[list[str]],
+}, total=False)
+
 ZoneKindInfoList = TypedDict("ZoneKindInfoList", {
     "items": Required[list["ZoneKindInfo"]],
 }, total=False)
@@ -1853,6 +2044,15 @@ ZoneUnits = dict[str, float]
 OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str, str | None]] = {
     "acceptInvite": ("POST", "/v1/auth/invites:accept", (), (), 200, "json", None),
     "addNetworkMember": ("POST", "/v1/networks/{network}/members", ("network",), (), 200, "json", "admin"),
+    "agentEnroll": ("POST", "/v1/agent/enroll", (), (), 201, "json", None),
+    "agentPoll": ("POST", "/v1/agent/poll", (), (), 200, "json", None),
+    "agentRegister": ("POST", "/v1/agent/register", (), (), 200, "json", None),
+    "agentResult": ("POST", "/v1/agent/calls/{call}/result", ("call",), (), 200, "json", None),
+    "agentRotate": ("POST", "/v1/agent/credential:rotate", (), (), 200, "json", None),
+    "agentSnapshotBegin": ("POST", "/v1/agent/snapshots:begin", (), (), 200, "json", None),
+    "agentSnapshotRecord": ("POST", "/v1/agent/snapshots", (), (), 201, "json", None),
+    "agentSnapshotRestore": ("POST", "/v1/agent/snapshots:restore", (), (), 200, "json", None),
+    "agentSnapshotRestored": ("POST", "/v1/agent/snapshots:restored", (), (), 200, "json", None),
     "approveZoneRequest": ("POST", "/v1/zone-requests/{request}:approve", ("request",), (), 200, "json", "admin"),
     "artifactory": ("GET", "/v1/artifactory", (), (), 200, "json", "envs:read"),
     "artifactoryRepositories": ("GET", "/v1/artifactory/repositories", (), ("type",), 200, "json", "envs:read"),
@@ -1867,6 +2067,7 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "consoleSession": ("GET", "/v1/auth/session", (), (), 200, "json", "any"),
     "copyPublishedTemplate": ("POST", "/v1/catalog/templates/{author}/{name}:copy", ("author", "name"), (), 201, "json", "admin"),
     "costReport": ("GET", "/v1/costs", (), ("owner", "org", "month"), 200, "json", "envs:read"),
+    "createAgentEnrollment": ("POST", "/v1/agents/enrollments", (), (), 201, "json", "admin"),
     "createConsoleSession": ("POST", "/v1/auth/session", (), (), 200, "json", None),
     "createEnvironment": ("POST", "/v1/environments", (), (), 202, "json", "envs:create"),
     "createGateway": ("POST", "/v1/gateways", (), (), 201, "json", "admin"),
@@ -1928,6 +2129,7 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "forgeOAuthCallback": ("GET", "/v1/oauth/callback", (), (), 302, "redirect", None),
     "forkEnvironment": ("POST", "/v1/environments/{env}:fork", ("env",), (), 202, "json", "envs:create"),
     "gatewaySelf": ("GET", "/v1/gateway/self", (), (), 200, "json", None),
+    "getAgent": ("GET", "/v1/agents/{agent}", ("agent",), (), 200, "json", "envs:read"),
     "getEnvironment": ("GET", "/v1/environments/{env}", ("env",), (), 200, "json", "envs:read"),
     "getNetwork": ("GET", "/v1/networks/{network}", ("network",), (), 200, "json", "envs:read"),
     "getOrg": ("GET", "/v1/orgs/{org}", ("org",), (), 200, "json", "envs:read"),
@@ -1940,6 +2142,7 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "identityDiscovery": ("GET", "/.well-known/openid-configuration", (), (), 200, "json", None),
     "identityJwks": ("GET", "/.well-known/identity-jwks.json", (), (), 200, "json", None),
     "jwks": ("GET", "/.well-known/jwks.json", (), (), 200, "json", None),
+    "listAgents": ("GET", "/v1/agents", (), (), 200, "json", "envs:read"),
     "listBudgets": ("GET", "/v1/budgets", (), (), 200, "json", "envs:read"),
     "listCredentials": ("GET", "/v1/me/credentials", (), (), 200, "json", "envs:read"),
     "listEnvironments": ("GET", "/v1/environments", (), ("limit", "cursor", "state", "template", "provider", "label", "q", "all", "scope", "deleted"), 200, "json", "envs:read"),
@@ -2004,6 +2207,7 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "resolveBillingConflict": ("POST", "/v1/billing/conflicts/{conflict}:resolve", ("conflict",), (), 200, "json", "admin"),
     "restoreSnapshot": ("POST", "/v1/environments/{env}:restore", ("env",), (), 202, "json", "snapshots:write"),
     "resumeEnvironment": ("POST", "/v1/environments/{env}:resume", ("env",), (), 202, "json", "envs:pause"),
+    "revokeAgent": ("DELETE", "/v1/agents/{agent}", ("agent",), (), 200, "json", "admin"),
     "revokePreviewLinks": ("DELETE", "/v1/environments/{env}/ports/{port}/links", ("env", "port"), (), 200, "json", "admin"),
     "rotateWebhookSecret": ("POST", "/v1/webhooks/{webhook}:rotate", ("webhook",), (), 200, "json", "webhooks:manage"),
     "runCommand": ("POST", "/v1/environments/{env}:run", ("env",), (), 200, "ndjson", "envs:run"),

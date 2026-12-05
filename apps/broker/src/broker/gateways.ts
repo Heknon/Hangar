@@ -79,7 +79,16 @@ export class Gateways {
   /** The caller's gateways and those of the orgs they are in. */
   async list(user: Principal): Promise<GatewayView[]> {
     const orgs = [...(await this.#o.orgs.memberships(user.id)).keys()].map(orgOwner);
-    return (await this.#o.store.gatewaysOf([user.id, ...orgs])).map(view);
+    const rows = await this.#o.store.gatewaysOf([user.id, ...orgs]);
+    const agents = await this.#agents(rows.map((row) => row.id));
+    return rows.map((row) => view(row, agents.get(row.id)));
+  }
+
+  /** The live agents that registered these gateways, by gateway id. */
+  async #agents(ids: string[]): Promise<Map<string, { id: string; name: string }>> {
+    if (!ids.length) return new Map();
+    const { rows } = await this.#o.store.db.query<{ id: string; name: string; gateway_id: string }>("select id, name, gateway_id from agents where gateway_id = any($1) and revoked_at is null", [ids]);
+    return new Map(rows.map((row) => [row.gateway_id, { id: row.id, name: row.name }]));
   }
 
   async delete(user: Principal, id: string): Promise<void> {
@@ -104,6 +113,10 @@ export class Gateways {
     return this.#o.audited(user.id, `gateways.check:${id}`, async () => {
       const row = await this.#manage(user, id);
       owner = row.owner;
+      // An agent's gateway was verified by the agent's registration; the control plane never dials it (it may be
+      // behind NAT or on 127.0.0.1), so a check could only fail it for no reason.
+      const agent = (await this.#agents([row.id])).get(row.id);
+      if (agent) return view(row, agent);
       const nonce = randomBytes(16).toString("base64url");
       const token = await this.#o.signer.sign({ envId: CHECK_AUDIENCE, user: user.id, upstream: "http://check.invalid", runtime: "check", gw: row.id, nonce }, new Date(this.#o.now() + 60_000));
       // Why it failed, for the broker's log only (`reason` is one of a few fixed words, never the address).
@@ -169,6 +182,7 @@ export class Gateways {
     const row = await this.#o.store.getGateway(id);
     if (!row) throw new IsletError("backend_unavailable", `provider ${provider} names gateway ${id}, which is gone; attach another or none`);
     if (!(await this.#mayUse(owner, row))) throw new IsletError("backend_unavailable", `provider ${provider} names gateway ${id}, which you may no longer use; attach another or none`);
+    if ((await this.#agents([row.id])).has(row.id)) return row;
     if (!row.verifiedAt) throw new IsletError("backend_unavailable", `gateway ${id} has not passed a check yet; start it, then check it (POST /v1/gateways/${id}:check)`);
     if (row.lastError) throw new IsletError("backend_unavailable", `gateway ${id} failed its last check (${row.lastError}); fix it, then check it again`);
     return row;
@@ -197,7 +211,11 @@ function safeEqual(a: string, b: string): boolean {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
-function view(row: GatewayRow): GatewayView {
+function view(row: GatewayRow, agent?: { id: string; name: string }): GatewayView {
+  if (agent) {
+    const { lastError: _, ...rest } = view({ ...row, lastError: undefined });
+    return { ...rest, verifiedAt: row.verifiedAt ?? row.createdAt, agent };
+  }
   return {
     id: row.id,
     url: row.url,

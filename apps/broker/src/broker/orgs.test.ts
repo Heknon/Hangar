@@ -19,7 +19,7 @@ async function setup(options: { policy?: Record<string, unknown>; mode?: "cloud"
   const clock = { now: Date.now() };
   const policy = Policy.parse({ ...testPolicy({ running: 10, total: 20 }), ...options.policy });
   const config = testConfig(dataDir, {
-    ...(options.mode ? { mode: options.mode } : {}),
+    ...(options.mode ? { mode: options.mode, agents: { custody: "broker" } } : {}),
     auth: { tokens: { [TOKENS.alice]: { user: "alice" }, [TOKENS.bob]: { user: "bob" }, [CAROL]: { user: "carol" }, [DAVE]: { user: "dave" }, [TOKENS.root]: { user: "root", admin: true } } },
   });
   const broker = await startBroker(config, { db: testDb(), providers: { local: options.provider ?? inProcessClient(memoryProvider({ readyAfterMs: 0 })) }, policy, templates: testTemplates(), eventPollMs: 20, reaper: false, now: () => clock.now });

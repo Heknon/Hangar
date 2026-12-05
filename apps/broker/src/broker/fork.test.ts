@@ -607,7 +607,7 @@ describe("fork", () => {
     const forked = await t.alice<ForkResponse>("POST", "/v1/environments/app:fork", { name: "app-copy" });
     expect(forked.status).toBe(202);
     expect(forked.body).toMatchObject({ name: "app-copy", method: "light", fidelity: "workspace", environment: { name: "app-copy" } });
-    expect(forked.body.notes[0]).toContain("uncommitted work included");
+    expect(forked.body.carries).toBe("what its runtimes keep");
     expect(forked.body.envId).not.toBe(source.envId);
     // Its own credential, and the source's state on its fresh disk.
     expect(t.tokens.get(forked.body.envId!)).not.toBe(t.tokens.get(source.envId));

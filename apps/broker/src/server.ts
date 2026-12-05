@@ -196,7 +196,7 @@ export interface RunningGateway {
  * for it, and reports activity with the token. It never has the deployment's telemetry key: its pseudonyms
  * are its own.
  */
-export async function startRegisteredGateway(options: { brokerUrl: string; token: string; listen: { host: string; port: number }; hostSuffix?: string; fetch?: typeof fetch; logger?: Logger }): Promise<RunningGateway> {
+export async function startRegisteredGateway(options: { brokerUrl: string; token: string; listen: { host: string; port: number }; hostSuffix?: string; fetch?: typeof fetch; logger?: Logger; agent?: boolean }): Promise<RunningGateway> {
   const logger = options.logger ?? createLogger({ service: "islet-gateway" });
   registerSecret(options.token);
   const brokerUrl = options.brokerUrl.replace(/\/$/, "");
@@ -218,7 +218,9 @@ export async function startRegisteredGateway(options: { brokerUrl: string; token
     await gateway.close().catch(() => undefined);
     throw error;
   }
-  logger.info("Registered gateway listening; check it from the broker before connect uses it", { gateway_id: self.id });
+  // An agent's gateway is trusted because the agent's credential registered it: the control plane never dials it.
+  if (options.agent) logger.info("The agent's gateway is listening", { gateway_id: self.id });
+  else logger.info("Registered gateway listening; check it from the broker before connect uses it", { gateway_id: self.id });
   return { gateway, url: urlOf(gateway.server, options.listen.host), close: () => gateway.close() };
 }
 
