@@ -213,6 +213,16 @@
             "minimum": 1,
             "type": "integer"
           },
+          "revocations": {
+            "additionalProperties": false,
+            "properties": {
+              "after": {
+                "maxLength": 40,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "waitSeconds": {
             "maximum": 60,
             "minimum": 0,
@@ -236,6 +246,9 @@
               "$ref": "#/components/schemas/AgentCall"
             },
             "type": "array"
+          },
+          "revocations": {
+            "$ref": "#/components/schemas/AgentRevocations"
           }
         },
         "required": [
@@ -502,6 +515,9 @@
           "owner": {
             "type": "string"
           },
+          "pollRevocations": {
+            "type": "boolean"
+          },
           "pollWaitSeconds": {
             "type": "number"
           }
@@ -521,6 +537,48 @@
         },
         "required": [
           "accepted"
+        ],
+        "type": "object"
+      },
+      "AgentRevocations": {
+        "properties": {
+          "cursor": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "properties": {
+                "at": {
+                  "type": "string"
+                },
+                "envId": {
+                  "type": "string"
+                },
+                "scope": {
+                  "enum": [
+                    "connect",
+                    "all"
+                  ],
+                  "type": "string"
+                },
+                "user": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "envId",
+                "user",
+                "scope",
+                "at"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items",
+          "cursor"
         ],
         "type": "object"
       },

@@ -57,7 +57,7 @@ async function capabilities(client: ProviderClient) {
 }
 
 /** A real agent (the code `islet agent start` runs) with the memory provider as `name`. */
-async function running(t: T, who: "alice" | "bob" = "alice", options: { name?: string; policy?: Record<string, unknown>; provider?: ProviderClient; gateway?: boolean } = {}) {
+async function running(t: T, who: "alice" | "bob" = "alice", options: { name?: string; policy?: Record<string, unknown>; provider?: ProviderClient; gateway?: boolean; fetch?: typeof fetch } = {}) {
   const dir = tempDir();
   const state = new AgentState(join(dir, "state"));
   const created = await t[who]<AgentEnrollment>("POST", "/v1/agents/enrollments", {});
@@ -69,6 +69,7 @@ async function running(t: T, who: "alice" | "bob" = "alice", options: { name?: s
     credential,
     providers: { [options.name ?? "mem"]: options.provider ?? inProcessClient(memoryProvider({ readyAfterMs: 0 })) },
     ...(options.gateway ? { gateway: { listen: { host: "127.0.0.1", port: 0 } } } : {}),
+    ...(options.fetch ? { fetch: options.fetch } : {}),
     policy: AgentPolicy.parse(options.policy ?? {}),
     auditPath: join(dir, "audit.jsonl"),
     version: "test",
@@ -358,4 +359,37 @@ describe("agent-only custody", () => {
     const views = await alice<AgentView>("GET", `/v1/agents/${agent.agentId}`);
     expect(views.body.providers).toEqual([{ name: "mem", kind: "memory", regions: [] }]);
   });
+});
+
+describe("the agent's gateway learns revocations from its polls (review S7b)", () => {
+  it("asks the control plane itself once at start, then only through the poll, and acts on what the poll brings", async () => {
+    const t = await setup();
+    const seen: { path: string; body?: string }[] = [];
+    const counting = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      seen.push({ path: url.pathname, ...(typeof init?.body === "string" ? { body: init.body } : {}) });
+      return fetch(input, init);
+    }) as typeof fetch;
+    const { agent } = await running(t, "alice", { gateway: true, fetch: counting });
+    expect((await t.alice("POST", "/v1/environments", { name: "rv", provider: "mem" })).status).toBe(202);
+    await reach(t, "rv", "ready");
+    const env = (await t.alice<Environment>("GET", "/v1/environments/rv")).body;
+    const before = seen.length;
+    // Past the gateway's own 10 s check, which a gateway fed by polls skips.
+    await Bun.sleep(10_500);
+    const window = seen.slice(before);
+    const polls = window.filter((r) => r.path === "/v1/agent/poll");
+    // Before: a revocation check every 10 s beside two polls a minute (6 of the 8 requests an idle agent made).
+    expect(window.filter((r) => r.path === "/v1/internal/revocations")).toHaveLength(0);
+    expect(seen.filter((r) => r.path === "/v1/internal/revocations")).toHaveLength(1);
+    expect(polls.length).toBeGreaterThanOrEqual(2);
+    expect(polls.every((r) => JSON.parse(r.body!).revocations !== undefined)).toBe(true);
+    // A revocation made now reaches the gateway with the next poll's answer: its cursor moves past it.
+    const cursor = agent.revocationCursor();
+    await t.broker.store.addRevocations([{ envId: env.envId, user: "bob", scope: "all" }]);
+    for (let i = 0; i < 60 && agent.revocationCursor() === cursor; i++) await Bun.sleep(100);
+    expect(agent.revocationCursor()).not.toBe(cursor);
+    const last = seen.filter((r) => r.path === "/v1/agent/poll").at(-1)!;
+    expect(JSON.parse(last.body!).revocations.after).toBe(agent.revocationCursor());
+  }, 30_000);
 });

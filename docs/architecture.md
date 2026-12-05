@@ -1479,7 +1479,10 @@ table lock, so ids commit in order and no smaller one can appear behind the curs
 only for environments on its providers), cuts their open tunnels and responses opened with a token issued
 before the revocation, and refuses such tokens for the next 16 minutes. A gateway that starts asks for the
 last 16 minutes. Like a share link's re-check, this fails open: while the broker does not answer, open
-tunnels stay, and are cut on the first check that works.
+tunnels stay, and are cut on the first check that works. An agent's gateway asks once at start and then gets the same pages with the
+agent's polls (`revocations` in `POST /v1/agent/poll`, offered by the registration's `pollRevocations`): it
+learns of a revocation when the next poll answers, at most `pollWaitSeconds` (25 s) later, and asks itself again
+only when no poll came back for that long and 35 s more.
 
 **Orgs** are optional. An org has a slug (from the same namespace as user ids, so `slug/name` addresses
 are unambiguous: an org cannot take a user's id, and a new identity, an invite or an LDAP user never gets an

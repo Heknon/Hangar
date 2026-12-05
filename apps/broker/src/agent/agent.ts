@@ -51,6 +51,8 @@ export interface RunningAgent {
   snapshotUrl: string | undefined;
   /** Resolves when the agent stops: closed, or refused by the control plane (revoked). */
   done: Promise<void>;
+  /** Its gateway's revocation cursor: where the next revocations it learns of start (tests, status). */
+  revocationCursor(): string | undefined;
   close(): Promise<void>;
 }
 
@@ -177,16 +179,19 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
     state.saveGatewayToken(gatewayToken);
   }
   let gateway: RunningGateway | undefined;
+  // A control plane that answers revocations with the poll: the gateway asks itself only when no poll came back
+  // for a poll's wait and more (so a hosted control plane gets one request a poll, not one every 10 s as well).
+  const fed = (r: AgentRegistered) => (r.pollRevocations ? { revocationsFedMs: (r.pollWaitSeconds + 35) * 1000 } : {});
   if (gatewayListen && gatewayToken) {
     try {
-      gateway = await startRegisteredGateway({ brokerUrl: controlPlane, token: gatewayToken, listen: gatewayListen, ...(options.gateway?.hostSuffix ? { hostSuffix: options.gateway.hostSuffix } : {}), ...(options.fetch ? { fetch: options.fetch } : {}), logger, agent: true });
+      gateway = await startRegisteredGateway({ brokerUrl: controlPlane, token: gatewayToken, listen: gatewayListen, ...(options.gateway?.hostSuffix ? { hostSuffix: options.gateway.hostSuffix } : {}), ...(options.fetch ? { fetch: options.fetch } : {}), logger, agent: true, ...fed(registered) });
     } catch (error) {
       // The token kept here no longer names this agent's gateway (it was revoked and enrolled again): ask for a new one.
       if (!(error instanceof Error && /does not know this gateway token/.test(error.message))) throw error;
       registered = await register(true);
       gatewayToken = registered.gatewayToken!;
       state.saveGatewayToken(gatewayToken);
-      gateway = await startRegisteredGateway({ brokerUrl: controlPlane, token: gatewayToken, listen: gatewayListen, ...(options.gateway?.hostSuffix ? { hostSuffix: options.gateway.hostSuffix } : {}), ...(options.fetch ? { fetch: options.fetch } : {}), logger, agent: true });
+      gateway = await startRegisteredGateway({ brokerUrl: controlPlane, token: gatewayToken, listen: gatewayListen, ...(options.gateway?.hostSuffix ? { hostSuffix: options.gateway.hostSuffix } : {}), ...(options.fetch ? { fetch: options.fetch } : {}), logger, agent: true, ...fed(registered) });
     }
   }
   /** Where the agent dials its own gateway: the address it listens on, never its public name. */
@@ -334,7 +339,9 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
         await Promise.race([...inFlight.values(), sleep(30_000, stop.signal)]);
       }
       try {
-        const polled = AgentPollResponse.parse(await post("/v1/agent/poll", { waitSeconds: inFlight.size >= concurrency ? 0 : waitSeconds, working: [...inFlight.keys()], max: Math.max(1, concurrency - inFlight.size) }, (waitSeconds + 30) * 1000));
+        const revocations = registered.pollRevocations && gateway ? { revocations: { ...(gateway.gateway.revocations.cursor() ? { after: gateway.gateway.revocations.cursor() } : {}) } } : {};
+        const polled = AgentPollResponse.parse(await post("/v1/agent/poll", { waitSeconds: inFlight.size >= concurrency ? 0 : waitSeconds, working: [...inFlight.keys()], max: Math.max(1, concurrency - inFlight.size), ...revocations }, (waitSeconds + 30) * 1000));
+        if (polled.revocations && gateway) gateway.gateway.revocations.apply(polled.revocations);
         failures = 0;
         status.lastPollAt = new Date().toISOString();
         delete status.lastError;
@@ -386,6 +393,7 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
     gatewayUrl,
     snapshotUrl: snapshotServer?.url,
     done,
+    revocationCursor: () => gateway?.gateway.revocations.cursor(),
     close: async () => {
       stop.abort();
       await done.catch(() => undefined);

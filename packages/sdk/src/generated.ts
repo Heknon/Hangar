@@ -62,12 +62,16 @@ export type AgentEnrollmentRequest = {
 
 export type AgentPollRequest = {
   max?: number;
+  revocations?: {
+    after?: string;
+  };
   waitSeconds?: number;
   working?: string[];
 };
 
 export type AgentPollResponse = {
   calls: AgentCall[];
+  revocations?: AgentRevocations;
 };
 
 export type AgentProviderName = string;
@@ -133,11 +137,22 @@ export type AgentRegistered = {
   gatewayId?: string;
   gatewayToken?: string;
   owner: string;
+  pollRevocations?: boolean;
   pollWaitSeconds: number;
 };
 
 export type AgentResultResponse = {
   accepted: boolean;
+};
+
+export type AgentRevocations = {
+  cursor: string;
+  items: {
+    at: string;
+    envId: string;
+    scope: "connect" | "all";
+    user: string;
+  }[];
 };
 
 export type AgentSnapshotBegin = {

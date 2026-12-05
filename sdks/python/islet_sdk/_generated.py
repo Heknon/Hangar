@@ -54,12 +54,14 @@ AgentEnrollmentRequest = TypedDict("AgentEnrollmentRequest", {
 
 AgentPollRequest = TypedDict("AgentPollRequest", {
     "max": NotRequired[int],
+    "revocations": NotRequired[dict[str, Any]],
     "waitSeconds": NotRequired[float],
     "working": NotRequired[list[str]],
 }, total=False)
 
 AgentPollResponse = TypedDict("AgentPollResponse", {
     "calls": Required[list["AgentCall"]],
+    "revocations": NotRequired["AgentRevocations"],
 }, total=False)
 
 AgentProviderName = str
@@ -88,11 +90,17 @@ AgentRegistered = TypedDict("AgentRegistered", {
     "gatewayId": NotRequired[str],
     "gatewayToken": NotRequired[str],
     "owner": Required[str],
+    "pollRevocations": NotRequired[bool],
     "pollWaitSeconds": Required[float],
 }, total=False)
 
 AgentResultResponse = TypedDict("AgentResultResponse", {
     "accepted": Required[bool],
+}, total=False)
+
+AgentRevocations = TypedDict("AgentRevocations", {
+    "cursor": Required[str],
+    "items": Required[list[dict[str, Any]]],
 }, total=False)
 
 AgentSnapshotBegin = TypedDict("AgentSnapshotBegin", {

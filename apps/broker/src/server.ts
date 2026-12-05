@@ -196,7 +196,7 @@ export interface RunningGateway {
  * for it, and reports activity with the token. It never has the deployment's telemetry key: its pseudonyms
  * are its own.
  */
-export async function startRegisteredGateway(options: { brokerUrl: string; token: string; listen: { host: string; port: number }; hostSuffix?: string; fetch?: typeof fetch; logger?: Logger; agent?: boolean }): Promise<RunningGateway> {
+export async function startRegisteredGateway(options: { brokerUrl: string; token: string; listen: { host: string; port: number }; hostSuffix?: string; fetch?: typeof fetch; logger?: Logger; agent?: boolean; revocationsFedMs?: number }): Promise<RunningGateway> {
   const logger = options.logger ?? createLogger({ service: "islet-gateway" });
   registerSecret(options.token);
   const brokerUrl = options.brokerUrl.replace(/\/$/, "");
@@ -210,6 +210,7 @@ export async function startRegisteredGateway(options: { brokerUrl: string; token
     registered: { id: self.id, token: options.token },
     hostSuffix: options.hostSuffix ?? self.hostSuffix,
     ...(options.fetch ? { fetch: options.fetch } : {}),
+    ...(options.revocationsFedMs !== undefined ? { revocationsFedMs: options.revocationsFedMs } : {}),
     logger,
   });
   try {

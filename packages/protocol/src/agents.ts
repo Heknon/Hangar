@@ -128,6 +128,8 @@ export const AgentRegistered = z.object({
   gatewayToken: z.string().optional(),
   /** The longest a poll may wait, in seconds. */
   pollWaitSeconds: z.number(),
+  /** A poll can carry the gateway's revocations (AgentPollRequest.revocations): the gateway need not ask itself. */
+  pollRevocations: z.boolean().optional(),
 });
 export type AgentRegistered = z.infer<typeof AgentRegistered>;
 
@@ -137,6 +139,11 @@ export const AgentPollRequest = z.strictObject({
   working: z.array(z.string()).max(256).default([]),
   /** At most this many calls in the answer. */
   max: z.number().int().min(1).max(32).default(8),
+  /**
+   * The agent's gateway's revocations, after its cursor (none: the last minutes'), answered with the calls as
+   * GET /v1/internal/revocations would answer them. Only to a control plane whose registration says pollRevocations.
+   */
+  revocations: z.strictObject({ after: z.string().max(40).optional() }).optional(),
 });
 export type AgentPollRequest = z.input<typeof AgentPollRequest>;
 
@@ -152,7 +159,14 @@ export const AgentCall = z.object({
 });
 export type AgentCall = z.infer<typeof AgentCall>;
 
-export const AgentPollResponse = z.object({ calls: z.array(AgentCall) });
+/** Someone's access to an environment taken away, for the gateway to cut their tunnels (GET /v1/internal/revocations). */
+export const AgentRevocations = z.object({
+  items: z.array(z.object({ envId: z.string(), user: z.string(), scope: z.enum(["connect", "all"]), at: z.string() })),
+  cursor: z.string(),
+});
+export type AgentRevocations = z.infer<typeof AgentRevocations>;
+
+export const AgentPollResponse = z.object({ calls: z.array(AgentCall), revocations: AgentRevocations.optional() });
 export type AgentPollResponse = z.infer<typeof AgentPollResponse>;
 
 /** POST /v1/agent/calls/{id}/result: the provider's answer, or its error. */

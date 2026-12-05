@@ -717,7 +717,11 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         // A poll the agent gave up on (its connection closed) stops waiting.
         const gone = new AbortController();
         res.once("close", () => gone.abort());
-        return sendJson(res, 200, await broker.agents.poll(agent, body, gone.signal), { "cache-control": "no-store" });
+        const polled = await broker.agents.poll(agent, body, gone.signal);
+        // The agent's gateway's revocations ride on the poll, so the gateway does not ask every few seconds itself.
+        const wanted = (body as { revocations?: { after?: string } } | null)?.revocations;
+        const revocations = wanted && agent.gatewayId ? await broker.revocations(wanted.after, agent.gatewayId) : undefined;
+        return sendJson(res, 200, revocations ? { ...polled, revocations } : polled, { "cache-control": "no-store" });
       }
       return sendJson(res, 200, await broker.agents.result(agent, decodeSegment(AGENT_RESULT_ROUTE.exec(path)![1]!), await readJson(req, AGENT_RESULT_LIMIT)));
     }

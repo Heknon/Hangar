@@ -306,6 +306,7 @@ export class Agents {
       ...(gatewayId ? { gatewayId } : {}),
       ...(gatewayToken ? { gatewayToken } : {}),
       pollWaitSeconds: this.#o.config.pollWaitSeconds,
+      pollRevocations: true,
     }), () => agent.owner);
   }
 
