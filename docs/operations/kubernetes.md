@@ -1,0 +1,221 @@
+# Kubernetes
+
+The Helm chart in `deploy/helm/islet` runs the Islet control plane on Kubernetes: one Deployment of the `islet` image, two or more replicas, pointed at your Postgres and your object store. Each replica serves the API, the console, these docs and the gateway, and runs the background jobs. Replicas share nothing but the database and one Secret with the keys, so any of them can take any request.
+
+There is one workload, and no migration Job. The broker migrates the database itself when it starts, under a Postgres advisory lock (see [Upgrades](#upgrades)).
+
+## What you need
+
+- Kubernetes 1.30 or later, and Helm 3.8 or later (for charts from an OCI registry).
+- Postgres 14 or later, reachable from the pods. The chart can run a single Postgres pod for an evaluation, but not for anything you keep.
+- An ingress controller or a Gateway API implementation that keeps WebSockets open, and two host names: one for the console and API (`publicUrl`), one for environments (`gatewayUrl`).
+- For snapshots: an S3 bucket (AWS, MinIO, Ceph), or a ReadWriteMany volume.
+
+## Secrets
+
+The chart never generates a key. A key made by `helm install` would change on the next `helm template`, a GitOps sync or a reinstall, and every replica must have the same one. You create the Secrets once, and the chart refers to them by name.
+
+```sh
+kubectl create namespace islet
+kubectl -n islet create secret generic islet-keys \
+  --from-literal=encryption-key="$(openssl rand -base64 32)" \
+  --from-literal=gateway-secret="$(openssl rand -hex 32)"
+kubectl -n islet create secret generic islet-database \
+  --from-literal=url='postgres://islet:PASSWORD@db.acme.example:5432/islet'
+kubectl -n islet create secret generic islet-oidc --from-literal=client-secret='…'
+```
+
+| Secret | Keys | Read as |
+| --- | --- | --- |
+| `keys.existingSecret` | `encryption-key`, `gateway-secret`, and `postgres-password` for the bundled Postgres | `ISLET_ENCRYPTION_KEY`, `ISLET_GATEWAY_SECRET` |
+| `database.existingSecret` | `url` (`database.existingSecretKey`) | `ISLET_DATABASE_URL` |
+| `secretEnv` entries | any | the variable each entry names, e.g. an OIDC `clientSecretEnv` |
+| `snapshots.s3.existingSecret` | `access-key-id`, `secret-access-key` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` |
+
+Back up `encryption-key` apart from the database: without it, the secrets in a restored database cannot be read ([Backups](backups.md)). With external-secrets, an `ExternalSecret` that writes the same keys into `islet-keys` works the same way:
+
+```yaml
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata: { name: islet-keys, namespace: islet }
+spec:
+  secretStoreRef: { kind: ClusterSecretStore, name: vault }
+  target: { name: islet-keys }
+  data:
+    - { secretKey: encryption-key, remoteRef: { key: islet/keys, property: encryption-key } }
+    - { secretKey: gateway-secret, remoteRef: { key: islet/keys, property: gateway-secret } }
+```
+
+`database.url` in the values also works: the chart then puts the URL in a Secret of its own. Nothing secret ever goes into the ConfigMap that holds `broker.yaml`; the schema refuses `encryptionKey` and `gatewaySecret` under `config`.
+
+## Install
+
+From a checkout:
+
+```sh
+helm dependency build deploy/helm/islet
+helm install islet deploy/helm/islet -n islet -f values.yaml
+```
+
+From a registry, once a release has published the chart (the release manifest names it, as `islet/charts/islet`):
+
+```sh
+helm install islet oci://ghcr.io/heknon/charts/islet --version 0.1.0 -n islet -f values.yaml
+```
+
+`deploy/helm/islet/examples/production.yaml` is a complete values file: an external Postgres, S3 snapshots, OpenID Connect sign-in, an ingress-nginx Ingress with TLS, metrics. The smallest one:
+
+```yaml
+publicUrl: https://islet.acme.example
+gatewayUrl: wss://gw.acme.example
+keys: { existingSecret: islet-keys }
+database: { existingSecret: islet-database }
+auth:
+  providers:
+    - { kind: oidc, id: company, issuer: https://login.acme.example, clientId: islet, clientSecretEnv: ISLET_OIDC_SECRET }
+secretEnv:
+  - { name: ISLET_OIDC_SECRET, secretName: islet-oidc, key: client-secret }
+```
+
+`helm install` refuses values that would not start: no `publicUrl` or `gatewayUrl`, no sign-in provider, zero or two database sources, a ReadWriteOnce snapshot volume with more than one replica, an unknown key anywhere (`values.schema.json`).
+
+## Values
+
+| Value | Default | What it sets |
+| --- | --- | --- |
+| `replicaCount` | `2` | Replicas. Two or more for updates with no gap. |
+| `image.repository`, `image.tag`, `image.digest` | `ghcr.io/heknon/islet`, the chart's version | The image. A digest wins over the tag. |
+| `publicUrl`, `gatewayUrl`, `gatewayHostSuffix` | | [Addresses](configuration.md#addresses) |
+| `auth.admins`, `auth.providers` | | [Sign-in](configuration.md#sign-in), as in `broker.yaml` |
+| `agents.custody` | `agent-only` | Who runs providers: [agents](../agent.md), or the control plane too (`broker`, set for you by `kubernetesProvider.enabled`) |
+| `agents.pollWaitSeconds` | `25` | How long an agent's poll is held open. Long polling only: the hosted profile's adaptive polling is off. |
+| `snapshots.store` | `none` | `s3`, or `pvc` (a ReadWriteMany volume mounted by every replica) |
+| `exchangeRates` | `{ source: ecb }` | Currency rates; `fixed` or `none` makes no request to the internet |
+| `metrics.enabled`, `metrics.serviceMonitor.enabled` | off | `/metrics` on port 9464, and a Prometheus Operator ServiceMonitor |
+| `policy`, `templates` | built-in | `policy.yaml` and the template files, inline |
+| `config` | `{}` | Any other `broker.yaml` key, merged over what the chart renders |
+| `shutdownGraceSeconds` | `20` | How long a replica finishes requests after SIGTERM |
+| `preStopSleepSeconds` | `5` | How long a replica waits before SIGTERM, while endpoints update |
+| `autoscaling.enabled` | off | A HorizontalPodAutoscaler on CPU |
+| `podDisruptionBudget.maxUnavailable` | `1` | |
+| `networkPolicy.enabled` | on | Ingress to the API and gateway ports only; `egress.restrict` limits egress too |
+| `postgres.bundled.enabled` | off | A single Postgres pod, for evaluation only |
+| `kubernetesProvider.enabled` | off | The in-cluster Kubernetes provider ([below](#agents-or-the-in-cluster-provider)) |
+
+`values.yaml` documents every value. The control plane's own background work (reaping, recovery, the agent-call queue) runs in each replica, and each job is claimed by a row in Postgres, so a job runs once whatever the replica count.
+
+## Exposing it
+
+Shells, `islet run`, previews and event streams are long-lived connections: WebSockets on the gateway's host, server-sent events on the console's. A proxy that closes an idle connection after 60 seconds drops a quiet shell; the CLI then reconnects to the same shell, but set the timeouts higher.
+
+- **Ingress** (`ingress.enabled`): one rule for `publicUrl`'s host to port 8080, one for `gatewayUrl`'s host (and `*.gatewayHostSuffix`) to port 8081. For ingress-nginx, set `nginx.ingress.kubernetes.io/proxy-read-timeout` and `proxy-send-timeout` to `"3600"`, as `examples/production.yaml` does.
+- **Gateway API** (`httpRoute.enabled`): two HTTPRoutes on the same hosts. Leave `httpRoute.timeouts.request` unset or longer than a shell session, since some implementations apply it to WebSockets. Envoy Gateway, Istio and Cilium keep an upgraded connection open; check your implementation's idle timeout.
+- **TLS** ends at the ingress. `trustedProxyHops: 1` (the default) trusts the one `X-Forwarded-For` hop the controller adds.
+
+The broker refuses a `gatewayUrl` on the same host name as `publicUrl`: cookies ignore ports, so an app in an environment could be sent the console's session cookie.
+
+## Agents or the in-cluster provider
+
+With the defaults, the control plane holds no cloud credential and runs no provider: an [agent](../agent.md) runs them, where the credentials are, and connects out to the control plane. Its environments' shells go through the agent's gateway.
+
+`kubernetesProvider.enabled: true` also runs the [Kubernetes provider](../providers/kubernetes.md) inside the control plane (`agents.custody: broker`), creating environments in the release's namespace (or `kubernetes.namespace.name`). The chart then:
+
+- installs the `islet-kubernetes` chart as a dependency, for its Role (and the ClusterRole for storage reads), and binds it to the release's service account;
+- mounts the service account's token, which it does not otherwise;
+- renders `kubernetes.yaml` with `bundleImage` and a gateway selector that lets the release's pods, and only them, reach environments;
+- points environments at the control plane's Service for the broker and the gateway.
+
+Set `kubernetesProvider.brokerEgress` to your pod CIDR with ports 8080 and 8081, since NetworkPolicy matches IPs only. `kubernetesProvider.networkProfiles` sets each network profile's egress; the default `open` profile, which templates and the default policy ask for, allows any address, so narrow it to what your environments need. Shells to these environments go through the control plane's gateway, so any replica can carry one; the CLI reconnects through another if one goes.
+
+## Upgrades
+
+```sh
+helm upgrade islet deploy/helm/islet -n islet -f values.yaml --set image.tag=0.2.0
+```
+
+The Deployment replaces one replica at a time and starts the new one first (`maxSurge: 1`, `maxUnavailable: 0`). The first new replica applies the release's migrations at startup, each once, in its own transaction, under a Postgres advisory lock; another replica starting at the same moment waits on the lock and finds them applied. The old replicas keep serving on the migrated schema, because migrations only add: a test (`apps/broker/src/broker/migrations.test.ts`) refuses a migration that drops, renames or retypes a column, deletes rows, or adds a NOT NULL column without a default. So a pre-upgrade Job is not needed, and an upgrade never waits for one.
+
+When Kubernetes stops a replica, it first sleeps `preStopSleepSeconds` (endpoints stop sending it new connections meanwhile), then sends SIGTERM. On SIGTERM the replica:
+
+1. fails `/readyz` with `draining: true` and stops accepting connections;
+2. answers held agent polls at once with no calls, so agents poll again through another replica;
+3. ends event streams with `retry: 1000`, so browsers and the CLI reconnect at once;
+4. closes gateway tunnels, so shells reconnect through another replica;
+5. lets requests in flight finish, for up to `shutdownGraceSeconds`, then closes what is left.
+
+`terminationGracePeriodSeconds` is the sum of the two settings plus 10 seconds. Measured on k3s with two replicas and four clients sending requests in a loop (half of them reading from Postgres): see [What is verified](#what-is-verified).
+
+Read the release notes first, back up the database, then upgrade. [Upgrades](upgrades.md) covers the bundle environments mount.
+
+## Backups
+
+The database and the `islet-keys` Secret are all the state; the pods keep nothing. [Backups](backups.md) says how to back up Postgres and why the encryption key is kept apart. The bundled Postgres has no backups. On a first install the control-plane pods restart once or twice until it accepts connections; the broker exits when it cannot reach Postgres at startup, and Kubernetes starts it again.
+
+## Sizing and availability
+
+- Two replicas survive one node or one pod going; three with `topologySpread` (on by default, across nodes and zones, `ScheduleAnyway`) survive a zone.
+- Requests per replica are `cpu: 100m, memory: 256Mi`, and the memory limit is `1Gi`. One replica holds one Postgres pool of `database.maxConnections` (10), plus a few connections for jobs and migrations: size Postgres's `max_connections` for the replica count, or put PgBouncer in session mode in front.
+- With the provider in the cluster, each replica also runs `islet provider serve kubernetes` as a child process.
+
+## Air-gapped install
+
+Each release carries a manifest, `islet-release.yaml`, listing every artifact by sha256: the control-plane image (multi-platform), this chart as an OCI artifact, the CLI and agent binaries, and the third-party files environments use. On the connected side:
+
+```sh
+islet airgap mirror islet-release.yaml --out islet-0.1.0.tar
+```
+
+Carry the tar and a separate copy of the manifest across. Inside, push the image and the chart to your registry through the registry API (no Docker needed), and copy the binaries out:
+
+```sh
+ISLET_REGISTRY_USERNAME=islet ISLET_REGISTRY_PASSWORD=… \
+  islet airgap import islet-0.1.0.tar --registry registry.internal/islet \
+  --manifest islet-release.yaml --out ./islet-files
+```
+
+Then install the chart from your registry, with the image from there pinned by its digest (the `islet/islet` artifact's `digest` in the manifest):
+
+```sh
+helm install islet oci://registry.internal/islet/islet/charts/islet --version 0.1.0 -n islet \
+  -f deploy/helm/islet/examples/air-gap.yaml --set image.digest=sha256:…
+```
+
+`examples/air-gap.yaml` turns the one request the broker makes to the internet on its own, the daily exchange-rate fetch, into fixed rates. [Air-gapped installs](../air-gap.md) covers the rest: the bundle image, npm packages, and verifying a bundle.
+
+## Terraform
+
+`deploy/terraform/islet` installs the chart with the `hashicorp/helm` provider and creates its Secrets with `hashicorp/kubernetes`, from the same inputs as the values (`public_url`, `gateway_url`, `auth_providers`, `snapshots`, `kubernetes_provider`, and `values` for anything else):
+
+```hcl
+module "islet" {
+  source         = "./deploy/terraform/islet"
+  public_url     = "https://islet.acme.example"
+  gateway_url    = "wss://gw.acme.example"
+  keys_secret    = "islet-keys"
+  database_url   = var.database_url
+  auth_providers = [{ kind = "oidc", id = "company", issuer = "https://login.acme.example", clientId = "islet", clientSecretEnv = "ISLET_OIDC_SECRET" }]
+  secret_env     = [{ name = "ISLET_OIDC_SECRET", secretName = "islet-oidc", key = "client-secret" }]
+}
+```
+
+Given `encryption_key` and `gateway_secret`, the module creates the keys Secret, and the keys are then in the Terraform state; with `keys_secret`, it uses one you made. It makes no cloud resources: create the database, the bucket, DNS and certificates with your own modules and pass their outputs in.
+
+## The image
+
+`bun run build:image` builds the control-plane image without Docker: the `islet` binary compiled for linux-x64 and linux-arm64 on the distroless `cc-debian12:nonroot` base (pinned by digest), running as uid 65532 with no shell. The same sources, base and `SOURCE_DATE_EPOCH` give the same digest. It writes an OCI layout and tar to `deploy/image/dist`, which `k3s ctr images import` and `docker load` take; `--push <repository>` uploads it through the registry API. `bun run release:manifest` then writes the release manifest with the image, the chart and the binaries.
+
+In CI, after the checks:
+
+```yaml
+- run: bun run build:image --push ghcr.io/heknon/islet:${{ github.ref_name }}
+  env:
+    ISLET_REGISTRY_USERNAME: ${{ github.actor }}
+    ISLET_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+- run: bun run release:manifest --push
+```
+
+The pod runs with a read-only root file system, all capabilities dropped and the RuntimeDefault seccomp profile; `/tmp` and the data directory are emptyDirs.
+
+## What is verified
+
+`test/kubernetes.e2e.test.ts` runs the chart on k3s: with the bundled Postgres and with an external one, two replicas each, sign-in through an OpenID Connect provider, a real `islet agent` creating, shelling into, pausing and deleting an environment, the in-cluster provider, a replica killed under an open shell, rolling updates under load, and an air-gapped install from a registry filled by `islet airgap import`. `deploy/helm/islet/chart.test.ts` renders the chart and checks it against the Kubernetes schemas; `deploy/terraform/islet/module.test.ts` plans the module against a cluster.

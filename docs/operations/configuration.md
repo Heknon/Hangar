@@ -6,7 +6,7 @@ A team instance reads its settings from one YAML file, `broker.yaml`, and its ru
 islet server start --config /etc/islet/broker.yaml
 ```
 
-Paths in the file are relative to the file. The broker refuses a file with an unknown key, so a typo fails at startup instead of being ignored.
+On Kubernetes, the Helm chart writes this file from its values and keeps the secrets in Secrets: [Kubernetes](kubernetes.md). Paths in the file are relative to the file. The broker refuses a file with an unknown key, so a typo fails at startup instead of being ignored.
 
 ## Addresses
 
@@ -44,6 +44,7 @@ openssl rand -base64 32
 | --- | --- |
 | `ISLET_ENCRYPTION_KEY` | `encryptionKey` |
 | `ISLET_DATABASE_URL` | `database.url` |
+| `ISLET_GATEWAY_SECRET` | `gatewaySecret` |
 | `ISLET_AUTH_PROVIDERS` | `auth.providers`, as a JSON list |
 | `ISLET_MODE` | `mode`: `self-hosted` (the default) or `cloud` |
 | `ISLET_LOG_LEVEL` | The log level, `info` by default |
@@ -128,7 +129,7 @@ gateway:
   listen: { host: 0.0.0.0, port: 8081 }
 ```
 
-With a `gateway` section, `islet server start` runs the gateway in the same process. To run it apart, leave the section out, start the broker with `--no-gateway`, and run `islet gateway start --config gateway.yaml` elsewhere with the same `gatewaySecret`.
+With a `gateway` section, `islet server start` runs the gateway in the same process. `ISLET_GATEWAY_SECRET` in the environment overrides `gatewaySecret`, so the file can leave it out. To run it apart, leave the section out, start the broker with `--no-gateway`, and run `islet gateway start --config gateway.yaml` elsewhere with the same `gatewaySecret`.
 
 ## Snapshots
 
@@ -152,6 +153,15 @@ forges:
 ```
 
 People connect their GitLab and GitHub accounts once, and environments clone as them with fresh tokens on tmpfs. OAuth apps redirect to `<publicUrl>/v1/oauth/callback`; without `oauth`, people paste a personal access token.
+
+## Shutdown
+
+```yaml
+# broker.yaml
+shutdownGraceSeconds: 20
+```
+
+On SIGTERM the broker fails `/readyz`, stops taking connections, answers agents' held polls, ends event streams with a retry hint and closes gateway tunnels, so clients go to another replica at once. Requests in flight get up to `shutdownGraceSeconds` to finish; then the rest are closed. Give your process manager a stop timeout longer than this.
 
 ## Cost, audit and telemetry
 

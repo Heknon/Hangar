@@ -6,18 +6,32 @@ Getting Islet in is a two-step transfer: on a connected machine you fetch and ve
 
 ## The release manifest
 
-A release manifest lists every artifact a release needs, each pinned by SHA-256 digest: images, OCI artifacts, npm packages and plain files. The repository's `examples/release/islet-release.yaml` is one:
+A release manifest lists every artifact a release needs, each pinned by SHA-256 digest: images, OCI artifacts, npm packages and plain files. Each release's manifest starts with Islet's own artifacts: the control-plane image (amd64 and arm64), the Helm chart as an OCI artifact, and the `islet` CLI and agent binaries. The third-party files environments use follow, as listed in `examples/release/islet-release.yaml`:
 
 ```yaml
 apiVersion: islet/1
 kind: Release
 version: 0.1.0
 artifacts:
+  - name: islet/islet
+    kind: image
+    ref: ghcr.io/heknon/islet:0.1.0@sha256:82cd6ab12b7384704e8d8635c639a535e6db13f1b43390447cdae00387858d97
+    digest: sha256:82cd6ab12b7384704e8d8635c639a535e6db13f1b43390447cdae00387858d97
+  - name: islet/charts/islet
+    kind: oci-artifact
+    ref: ghcr.io/heknon/charts/islet:0.1.0@sha256:e3a547200a1137a27a93564c52b8a4c98e7b613fcf8823deaa504eeff185018a
+    digest: sha256:e3a547200a1137a27a93564c52b8a4c98e7b613fcf8823deaa504eeff185018a
+  - name: islet-linux-x64
+    kind: file
+    ref: https://github.com/heknon/islet/releases/download/v0.1.0/islet-linux-x64
+    digest: sha256:e60a013c764f6d74936ca05142d15b6c6d1e8baf574a0117d04e7a75e2504577
   - name: gh_2.105.0_linux_amd64.tar.gz
     kind: file
     ref: https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_amd64.tar.gz
     digest: sha256:79e7ab5db738c48777b696e374f8b428f0647debfb424f44d2f426370407fe2f
 ```
+
+`bun run release:manifest` writes it from a build (`deploy/release/manifest.ts`): the image from `bun run build:image`, the chart packed so the same sources give the same digest, and the binaries' digests. The digests above are from one such build; take them from the manifest of the release you install.
 
 Carry a copy of the manifest across separately, by a channel you trust, so the inside can check the bundle against it and not only against the manifest inside the bundle.
 
@@ -27,7 +41,7 @@ Carry a copy of the manifest across separately, by a channel you trust, so the i
 islet airgap mirror islet-release.yaml --out islet-0.1.0.tar
 ```
 
-`islet airgap mirror` fetches each artifact by its digest and checks it: images with `docker pull` and `docker save` (which needs Docker's containerd image store), OCI artifacts from the registry API with every manifest and blob checked, npm packages with `npm pack`, and files by download. It writes one tar with the manifest, an index of digests and the artifacts. Any mismatch stops it.
+`islet airgap mirror` fetches each artifact by its digest and checks it: images and OCI artifacts from the registry API, with every platform, manifest and blob checked; npm packages with `npm pack`; files by download. Neither side needs Docker. It writes one tar with the manifest, an index of digests and the artifacts. Any mismatch stops it. A registry that asks for credentials gets them from Docker's `config.json` (its `auths` entries; credential helpers are not run).
 
 ## Inside the air gap
 
@@ -43,9 +57,19 @@ Then publish to your internal registries:
 islet airgap import islet-0.1.0.tar --manifest trusted/islet-release.yaml --registry registry.internal/islet --npm-registry https://npm.internal/ --out /srv/islet-files
 ```
 
-Images and OCI artifacts go to `--registry`, npm packages to `--npm-registry`, and files to `--out`. Every digest is checked before anything is pushed; one mismatch exits 1 with nothing imported.
+Images and OCI artifacts go to `--registry` through the registry API, with the digests they had outside (an image keeps its multi-platform index), npm packages to `--npm-registry`, and files to `--out`. Every digest is checked before anything is pushed; one mismatch exits 1 with nothing imported. A bundle made by an older `islet airgap mirror`, with images saved by Docker, imports the same way.
+
+When the registry asks for credentials, set them for that one host:
+
+```sh
+ISLET_REGISTRY_USERNAME=islet ISLET_REGISTRY_PASSWORD=… islet airgap import islet-0.1.0.tar --registry registry.internal/islet --manifest trusted/islet-release.yaml
+```
+
+They go to `--registry`'s host and nowhere else, and are never printed or logged; without them, a `config.json` entry for that host is used.
 
 ## Run Islet inside
+
+On Kubernetes, install the chart from your registry with the image pinned by its digest: [Kubernetes](operations/kubernetes.md#air-gapped-install) has the commands, and `deploy/helm/islet/examples/air-gap.yaml` the values. Elsewhere, run the `islet` binary from `--out`.
 
 Point the broker and its providers at the internal copies:
 
