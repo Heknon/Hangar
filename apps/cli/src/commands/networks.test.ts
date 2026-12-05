@@ -86,7 +86,9 @@ describe("islet move", () => {
     const dry = await cli(["move", "api", "--provider", "far", "--dry-run"], alice());
     expect(dry.err).toBe("");
     expect(dry.code).toBe(0);
-    expect(dry.out).toStartWith("would move api from local to far: it carries the repository's files, uncommitted work included, and agent history\n");
+    // What it carries is what this one has: no repository, so a warning that the rest of /workspace stays behind.
+    expect(dry.out).toStartWith("would move api from local to far: it carries what its runtimes keep\n");
+    expect(dry.out).toContain("It has no repository, so nothing else in /workspace is carried: files written there stay behind, and are deleted with the old copy once the move is done. Copy out what you need first.");
     expect(dry.out).toEndWith("next: islet move api --provider far\n");
     expect(JSON.parse((await cli(["move", "api", "--provider", "far", "--dry-run", "--json"], alice())).out)).toMatchObject({ envId: before.body.envId, from: "local", to: "far", dryRun: true });
     // Without a terminal it asks for --yes.
@@ -103,7 +105,9 @@ describe("islet fork --provider", () => {
     const forked = await cli(["fork", "db", "db-far", "--provider", "far"], alice());
     expect(forked.code).toBe(0);
     expect(forked.err).toContain("A fork onto another provider (far) is light: a disk cannot cross providers.");
-    expect(forked.out).toStartWith("db-far is ready, forked from db with its files and agent history\n");
+    expect(forked.err).toContain("fork copies what its runtimes keep (fork from a light snapshot)");
+    expect(forked.err).toContain("It has no repository, so nothing else in /workspace is carried: files written there stay behind, in db.");
+    expect(forked.out).toStartWith("db-far is ready, forked from db with what its runtimes keep\n");
     expect((await t.as(TOKENS.alice)<Environment>("GET", "/v1/environments/db-far")).body.provider).toBe("far");
   }, 30_000);
 });

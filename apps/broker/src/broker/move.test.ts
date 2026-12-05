@@ -480,3 +480,31 @@ describe("a move whose target refuses its create (r2 walk2)", () => {
     expect(AgentFileConfig.safeParse({ providers: { adock: docker(), remote: docker({ DOCKER_HOST: "ssh://build" }) } }).success).toBe(true);
   });
 });
+
+describe("what a light move or fork says it carries (r2 nit)", () => {
+  it("names what the snapshot holds, and warns about /workspace when there is no repository", async () => {
+    const a = memory();
+    const c = memory();
+    const t = await testBroker({ providers: { a, c }, policy: policy() });
+    try {
+      const alice = t.as(TOKENS.alice);
+      await alice("POST", "/v1/environments", { name: "bare", provider: "a" });
+      await alice("POST", "/v1/environments", { name: "repo", provider: "a", repo: { url: "https://git.example.com/app.git" }, useRepoConfig: false });
+      for (const [i, name] of ["bare", "repo"].entries()) {
+        await upload(t.url, tokenOf(a, i));
+        await alice("POST", `/v1/environments/${name}:pause`, {});
+      }
+      const bare = (await alice<MoveResult>("POST", "/v1/environments/bare:move", { provider: "c", dryRun: true })).body;
+      expect(bare.carries).toBe("what its runtimes keep");
+      expect(bare.notes).toContain("It has no repository, so nothing else in /workspace is carried: files written there stay behind, and are deleted with the old copy once the move is done. Copy out what you need first.");
+      const repo = (await alice<MoveResult>("POST", "/v1/environments/repo:move", { provider: "c", dryRun: true })).body;
+      expect(repo.carries).toStartWith("the repository's files, uncommitted work included");
+      expect(repo.notes.join("\n")).not.toContain("/workspace");
+      const fork = (await alice<{ carries?: string; notes: string[] }>("POST", "/v1/environments/bare:fork", { name: "bare2", provider: "c", dryRun: true })).body;
+      expect(fork.carries).toBe(bare.carries);
+      expect(fork.notes).toContain("It has no repository, so nothing else in /workspace is carried: files written there stay behind, in bare.");
+    } finally {
+      await t.close();
+    }
+  });
+});

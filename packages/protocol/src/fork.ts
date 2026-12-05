@@ -164,6 +164,8 @@ export const MoveResult = z.object({
   fidelity: z.literal("workspace"),
   /** What was not carried over and similar, in words. */
   notes: z.array(z.string()).default([]),
+  /** What its light snapshot carries, in words (`the repository's files, uncommitted work included, and claude-code's history`). */
+  carries: z.string().optional(),
   dryRun: z.boolean().optional(),
 });
 export type MoveResult = z.infer<typeof MoveResult>;
@@ -179,6 +181,8 @@ export const ForkPlan = z.object({
   /** The better methods it could not use, and why, in the provider's words. */
   skipped: z.array(SkippedMethod).default([]),
   notes: z.array(z.string()).default([]),
+  /** A light fork's: what its snapshot carries, in words. */
+  carries: z.string().optional(),
   /** The org the fork lands in (its slug); absent, the caller's own. */
   org: z.string().optional(),
 });

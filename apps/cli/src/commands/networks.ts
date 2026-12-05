@@ -227,7 +227,7 @@ async function moveCommand(argv: string[], ctx: Ctx): Promise<number> {
 }
 
 function planText(plan: MoveResult): string {
-  return `${plan.dryRun ? "would move" : "moving"} ${plan.name} from ${plan.from} to ${plan.to}: it carries the repository's files, uncommitted work included, and agent history\n${plan.notes.map((note) => `  ${note}\n`).join("")}`;
+  return `${plan.dryRun ? "would move" : "moving"} ${plan.name} from ${plan.from} to ${plan.to}: it carries ${plan.carries ?? "the repository's files, uncommitted work included, and agent history"}\n${plan.notes.map((note) => `  ${note}\n`).join("")}`;
 }
 
 export const moveCommandEntry: Command = { path: ["move"], args: "<env> --provider <name>", section: "Environments", summary: "move to another provider, keeping its envId", usage: moveUsage, run: moveCommand };

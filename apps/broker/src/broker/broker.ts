@@ -164,7 +164,24 @@ import { costExplorer, type BilledSource } from "./billed.ts";
 import { allowList } from "./outbound.ts";
 
 /** What a light fork brings over, and what it does not: said with every light fork. */
-const LIGHT_FORK_NOTE = "A light fork has the repository's files, uncommitted work included, and the paths the runtimes and agents keep; anything else on the disk (build output, installed packages) is rebuilt by the template's commands.";
+/**
+ * What a light snapshot of an environment carries (packages/bundle, snapshot.ts): its repository's files with
+ * uncommitted work, its agents' history, the paths it declares and those its runtimes keep. In words, with what it
+ * leaves behind when there is no repository: anything else in /workspace.
+ */
+function carried(spec: ResolvedSpec, runtimes: readonly { name: string }[]): { carries: string; leaves?: string } {
+  const islet = spec.customizations?.islet ?? {};
+  const parts = [
+    ...(islet.repo ? ["the repository's files, uncommitted work included"] : []),
+    ...(islet.agents?.length ? [`the history of ${listText(islet.agents)}`] : []),
+    ...(islet.state?.length ? [`the paths it declares (${islet.state.join(", ")})`] : []),
+    ...(runtimes.some((runtime) => runtime.name !== "control") ? ["what its runtimes keep"] : []),
+  ];
+  const carries = parts.length ? listText(parts) : "no files: it has no repository, no agents and no declared state paths";
+  return islet.repo ? { carries } : { carries, leaves: "It has no repository, so nothing else in /workspace is carried: files written there stay behind" };
+}
+const listText = (items: readonly string[]) => (items.length < 2 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
+const LIGHT_REBUILT = "Anything else on the disk (build output, installed packages) is rebuilt by the template's commands.";
 const probeKey = (row: Pick<EnvRow, "providerScope" | "providerOwner" | "provider">): ProbeKey => ({ providerScope: row.providerScope, providerOwner: row.providerOwner, provider: row.provider });
 const formatBytes = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.ceil(n / 1e3)} KB`);
 const TOKEN_TTL_MS = 15 * 60_000;
@@ -3750,12 +3767,14 @@ export class Broker {
         ? { methods: ["light"] as ForkMethod[], skipped: [], notes: [cross ? `A fork onto another provider (${target!.name}) is light: a disk cannot cross providers.` : "A fork into another region is light: a disk stays in its region."] }
         : await this.#forkPlan(row, client, from);
       const skipped: { method: ForkMethod; reason: string }[] = [...plan.skipped];
+      const light = carried(row.spec, this.#rowRuntimes(row));
       const describe = (method: ForkMethod) => ({
         name,
         method,
         fidelity: method === "light" ? ("workspace" as const) : ("disk" as const),
         skipped,
-        notes: method === "light" ? [...plan.notes, LIGHT_FORK_NOTE] : plan.notes,
+        notes: method === "light" ? [...plan.notes, LIGHT_REBUILT, ...(light.leaves ? [`${light.leaves}, in ${row.name}.`] : [])] : plan.notes,
+        ...(method === "light" ? { carries: light.carries } : {}),
         ...(org ? { org } : {}),
       });
       if (request.dryRun) return describe(plan.methods[0]!);
@@ -3883,8 +3902,11 @@ export class Broker {
       const newest = running ? undefined : archived ? await this.#archivedSnapshot(row, archived) : await this.#newestLight(row, "move");
       // The target must restore it: refused here, before anything pauses (an agent's store another provider cannot read).
       await this.snapshots.mustCarry(row, { owner: row.owner, providerScope: target.scope as EnvRow["providerScope"], providerOwner: target.owner, provider: target.name }, newest);
+      const light = carried(row.spec, this.#rowRuntimes(row));
       const notes = [
-        "A move carries the repository's files, uncommitted work included, and the paths the runtimes and agents keep; anything else on the disk (build output, installed packages) is rebuilt by the template's commands.",
+        LIGHT_REBUILT,
+        // Said before anything happens: the old copy is deleted once the move is done, and what was only there with it.
+        ...(light.leaves ? [`${light.leaves}, and are deleted with the old copy once the move is done. Copy out what you need first.`] : []),
         running
           ? "It is paused first, and moves from the snapshot it takes as it pauses."
           : archived
@@ -3894,7 +3916,7 @@ export class Broker {
         "Its envId, name, shares, ports, networks and identity token subject stay the same.",
         ...(pending ? [pending] : []),
       ];
-      const result: MoveResult = { envId: row.envId, name: row.name, from: row.provider, to: target.name, fidelity: "workspace", notes, ...(request.dryRun ? { dryRun: true } : {}) };
+      const result: MoveResult = { envId: row.envId, name: row.name, from: row.provider, to: target.name, fidelity: "workspace", notes, carries: light.carries, ...(request.dryRun ? { dryRun: true } : {}) };
       if (request.dryRun) return result;
 
       const sourceClient = await this.providers.forEnv(row);
