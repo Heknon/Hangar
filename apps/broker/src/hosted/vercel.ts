@@ -1,10 +1,10 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { createLogger, initTracing, registerSecret, type Logger, type Tracing } from "@islet/telemetry";
+import { createLogger, initTracing, type Logger, type Tracing } from "@islet/telemetry";
 import { createBroker, type Broker } from "../broker/broker.ts";
 import { createBrokerHandler } from "../broker/http.ts";
-import { hostedS3Credentials, OidcTokenSource, type HostedCredentialOptions } from "./credentials.ts";
+import { hostedS3Credentials, OidcTokenSource, registerHostedSecrets, type HostedCredentialOptions } from "./credentials.ts";
 import { IdleGate, s3MarkerStore } from "./idle.ts";
 import { hostedProfile, type Env, type HostedProfile } from "./profile.ts";
 
@@ -20,7 +20,10 @@ import { hostedProfile, type Env, type HostedProfile } from "./profile.ts";
  *   the response's stream ends only once the spans it made are exported (Tracing.flush);
  * - anything held in memory (credentials, caches, the bridge itself) is safe to lose: an instance may be
  *   stopped between requests, or in the middle of one at maxDuration, and the next starts afresh;
- * - a bridge that cannot start, or stops answering, is a 503 at once, never a request left to hang;
+ * - a bridge that cannot start, or stops answering, is a 503 at once, never a request left to hang; a broken one
+ *   is closed (its server and its Postgres pools) before the next is built, and a 503 never says why (the log does);
+ * - every secret of the contract is registered for redaction before anything is logged: the variables, the
+ *   connection strings' passwords, each request's OIDC token and the role credentials STS gives for it;
  * - a tick with nothing to do answers from the idle marker (idle.ts) without building the broker or touching
  *   Postgres, so Neon can scale to zero while no agent is online.
  */
@@ -75,6 +78,7 @@ interface Instance {
 }
 
 export function createHostedHandler(env: Env = process.env, options: HostedHandlerOptions = {}): HostedHandler {
+  registerHostedSecrets(env);
   const logger = options.logger ?? createLogger({ service: "islet-broker" });
   const tokens = new OidcTokenSource(env);
   const requestTimeoutMs = options.requestTimeoutMs ?? (MAX_DURATION_SECONDS - 5) * 1000;
@@ -112,10 +116,6 @@ export function createHostedHandler(env: Env = process.env, options: HostedHandl
     if (options.broker) broker = await options.broker(env, tokens);
     else {
       const profile = profileOnce().profile ?? hostedProfile(env);
-      for (const name of ["AUTH_SECRET", "AUTH_GOOGLE_SECRET", "CRON_SECRET", "ISLET_ENCRYPTION_SECRET", "ISLET_GATEWAY_SECRET", "S3_SECRET_ACCESS_KEY"]) {
-        const value = env[name];
-        if (value) registerSecret(value);
-      }
       const gate = profileOnce().gate;
       broker = await createBroker({
         config: profile.config,
@@ -129,17 +129,37 @@ export function createHostedHandler(env: Env = process.env, options: HostedHandl
     const handler = createBrokerHandler(broker, { logger, streamMaxMs: options.streamMaxMs ?? (MAX_DURATION_SECONDS - 10) * 1000 });
     const server = createServer((req, res) => void handler(req, res));
     // Nothing reaches it but this instance's own requests: loopback, on a port the system picks.
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => (server.off("error", reject), resolve()));
-    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => (server.off("error", reject), resolve()));
+      });
+    } catch (error) {
+      await broker.close().catch(() => undefined);
+      throw error;
+    }
     server.unref();
     const { port } = server.address() as AddressInfo;
     return { broker, server, url: `http://127.0.0.1:${port}`, tracing };
   };
 
+  /** Closes an instance that is being replaced, its Postgres pools first, without holding up the request. */
+  const retire = (old: Instance): void => {
+    void (async () => {
+      old.server.closeAllConnections();
+      old.server.close();
+      await old.broker.close();
+      await old.tracing.shutdown(2000);
+    })().catch((error: unknown) => logger.warn("A broken instance of the control plane did not close cleanly", { error }));
+  };
+
   const instance = async (): Promise<Instance> => {
     if (current?.server.listening) return current;
+    if (current) {
+      retire(current);
+      current = undefined;
+      starting = undefined;
+    }
     starting ??= build().then(
       (built) => (current = built),
       (error: unknown) => {
@@ -177,6 +197,7 @@ export function createHostedHandler(env: Env = process.env, options: HostedHandl
       // The bridge is gone (a broken instance): the next request builds it again.
       if (current === target) current = undefined;
       starting = undefined;
+      retire(target);
       logger.warn("The control plane's loopback bridge did not answer; this instance starts it again on its next request", { error });
       return unavailable("the control plane is restarting; try again in a moment", 1);
     }
@@ -245,7 +266,8 @@ export function createHostedHandler(env: Env = process.env, options: HostedHandl
         target = await instance();
       } catch (error) {
         logger.error("The control plane could not start in this function instance", { error });
-        return unavailable(`the control plane could not start: ${error instanceof Error ? error.message : String(error)}`, 30);
+        // The cause stays in the log: it may name the database's host or a variable's value.
+        return unavailable("the control plane could not start; try again later", 30);
       }
       if (!gate) return forward(request, target);
       if (decision) {

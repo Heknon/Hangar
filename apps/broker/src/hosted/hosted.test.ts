@@ -2,11 +2,11 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
-import { silentLogger } from "@islet/telemetry";
+import { createLogger, silentLogger } from "@islet/telemetry";
 import { testDb, testPolicy, testTemplates } from "../testkit.ts";
 import { createBroker } from "../broker/broker.ts";
 import { requireSchema } from "../broker/migrations.ts";
-import { hostedS3Credentials, OidcTokenSource } from "./credentials.ts";
+import { hostedS3Credentials, OidcTokenSource, registerHostedSecrets } from "./credentials.ts";
 import { migrateDeploy } from "./migrate.ts";
 import { encryptionKeyFrom, HOSTED_VARIABLES, hostedProfile, hostedProfileActive, publicOrigin, s3Prefix, type Env } from "./profile.ts";
 import { createHostedHandler, type HostedHandler } from "./vercel.ts";
@@ -211,6 +211,11 @@ describe("S3 credentials", () => {
       clock += 3600_000;
       expect(await credentials()).toMatchObject({ accessKeyId: "ASIAEXAMPLE000000002" });
       expect(seen).toEqual([`AssumeRoleWithWebIdentity ${PRODUCTION.S3_ROLE_ARN} oidc-token-one-${"a".repeat(20)}`, `AssumeRoleWithWebIdentity ${PRODUCTION.S3_ROLE_ARN} oidc-token-two-${"b".repeat(20)}`]);
+      // Each token and each set of role credentials is redacted from the moment it is known.
+      const lines: string[] = [];
+      createLogger({ service: "test", write: (line) => lines.push(line) }).warn("leaked", { error: new Error(`token oidc-token-two-${"b".repeat(20)} key secret-2 session session-2`) });
+      expect(lines.join("\n")).not.toContain(`oidc-token-two-${"b".repeat(20)}`);
+      expect(lines.join("\n")).not.toMatch(/secret-2|session-2/);
     } finally {
       await sts.stop(true);
     }
@@ -222,6 +227,20 @@ describe("S3 credentials", () => {
     const chain = hostedProfile({ ...PRODUCTION, S3_ROLE_ARN: undefined }).s3;
     await expect(hostedS3Credentials(chain, {}, new OidcTokenSource({}))()).rejects.toThrow("no S3 credentials");
     expect(await hostedS3Credentials(chain, { AWS_ACCESS_KEY_ID: "AKIAEXAMPLE", AWS_SECRET_ACCESS_KEY: "s", AWS_SESSION_TOKEN: "t" }, new OidcTokenSource({}))()).toEqual({ accessKeyId: "AKIAEXAMPLE", secretAccessKey: "s", sessionToken: "t" });
+  });
+});
+
+describe("redaction of the contract's secrets", () => {
+  it("registers the variables, and a connection string's password on its own", () => {
+    const password = "neon-password-Zq8xV2";
+    registerHostedSecrets({ DATABASE_URL: `postgres://app:${password}@pooler.db.example.test/islet`, DATABASE_URL_UNPOOLED: "postgres://app:direct%2Fpassword-9@direct.db.example.test/islet", AWS_SESSION_TOKEN: "aws-session-token-0123456789", VERCEL_OIDC_TOKEN: "build-oidc-token-0123456789" });
+    const lines: string[] = [];
+    const logger = createLogger({ service: "test", write: (line) => lines.push(line) });
+    logger.error("could not connect", { error: new Error(`password authentication failed: ${password}`) });
+    logger.error("could not connect", { error: new Error("direct/password-9 direct%2Fpassword-9 aws-session-token-0123456789 build-oidc-token-0123456789") });
+    expect(lines).toHaveLength(2);
+    const out = lines.join("\n");
+    for (const secret of [password, "direct/password-9", "direct%2Fpassword-9", "aws-session-token-0123456789", "build-oidc-token-0123456789"]) expect(out).not.toContain(secret);
   });
 });
 
@@ -280,16 +299,28 @@ describe("the function's loopback bridge", () => {
     handlers.push(preview);
     const ready = (await (await preview.fetch(new Request("http://localhost:3000/readyz"))).json()) as { ticks?: { state: string } };
     expect(ready.ticks).toEqual({ state: "off" });
-    const production = createHostedHandler({ ...LOCAL, CRON_SECRET: undefined }, { logger: silentLogger, broker: hostedBroker });
+    const lines: string[] = [];
+    const production = createHostedHandler({ ...LOCAL, CRON_SECRET: undefined }, { logger: createLogger({ service: "test", write: (line) => lines.push(line) }), broker: hostedBroker });
     handlers.push(production);
     const refused = await production.fetch(new Request("http://localhost:3000/readyz"));
     expect(refused.status).toBe(503);
-    expect(((await refused.json()) as { error: { message: string } }).error.message).toContain("CRON_SECRET is not set");
+    expect(lines.join("\n")).toContain("CRON_SECRET is not set");
   });
 
-  it("answers 503 at once when the bridge breaks, and starts it again on the next request", async () => {
+  it("answers 503 at once when the bridge breaks, closes the broken broker, and starts it again on the next request", async () => {
     let built = 0;
-    const handler = createHostedHandler(LOCAL, { logger: silentLogger, broker: (env) => (built++, hostedBroker(env)) });
+    const closed: boolean[] = [];
+    const handler = createHostedHandler(LOCAL, {
+      logger: silentLogger,
+      broker: async (env) => {
+        const at = built++;
+        closed[at] = false;
+        const broker = await hostedBroker(env);
+        const close = broker.close.bind(broker);
+        broker.close = async () => ((closed[at] = true), close());
+        return broker;
+      },
+    });
     handlers.push(handler);
     expect((await handler.fetch(new Request("http://localhost:3000/healthz"))).status).toBe(200);
     const server = handler.bridgeServer!;
@@ -304,6 +335,30 @@ describe("the function's loopback bridge", () => {
     server.close();
     expect((await handler.fetch(new Request("http://localhost:3000/healthz"))).status).toBe(200);
     expect(built).toBe(2);
+    // The broken instance's broker, and its Postgres pools, are closed; the one serving now is not.
+    for (let i = 0; i < 50 && !closed[0]; i++) await Bun.sleep(20);
+    expect(closed).toEqual([true, false]);
+  });
+
+  it("closes a broker whose bridge stopped listening before it builds the next", async () => {
+    const closed: boolean[] = [];
+    const handler = createHostedHandler(LOCAL, {
+      logger: silentLogger,
+      broker: async (env) => {
+        const at = closed.push(false) - 1;
+        const broker = await hostedBroker(env);
+        const close = broker.close.bind(broker);
+        broker.close = async () => ((closed[at] = true), close());
+        return broker;
+      },
+    });
+    handlers.push(handler);
+    expect((await handler.fetch(new Request("http://localhost:3000/healthz"))).status).toBe(200);
+    handler.bridgeServer!.closeAllConnections();
+    await new Promise<void>((done) => handler.bridgeServer!.close(() => done()));
+    expect((await handler.fetch(new Request("http://localhost:3000/healthz"))).status).toBe(200);
+    for (let i = 0; i < 50 && !closed[0]; i++) await Bun.sleep(20);
+    expect(closed).toEqual([true, false]);
   });
 
   it("answers 503, not a hang, when the bridge does not answer within the request's bound", async () => {
@@ -319,24 +374,32 @@ describe("the function's loopback bridge", () => {
     expect(((await hung.json()) as { error: { message: string } }).error.message).toContain("did not answer in time");
   });
 
-  it("answers 503 naming the cause when the control plane cannot start, and tries again next time", async () => {
+  it("answers 503 without the cause when the control plane cannot start, logs the cause, and tries again next time", async () => {
     let calls = 0;
-    const handler = createHostedHandler({}, { logger: silentLogger, broker: async () => (calls++, Promise.reject(new Error("the hosted profile needs DATABASE_URL"))) });
+    const lines: string[] = [];
+    const cause = "connect ECONNREFUSED pooler.db.example.test:5432 for postgres://app:start-password-77@pooler.db.example.test/islet";
+    const handler = createHostedHandler({ DATABASE_URL: "postgres://app:start-password-77@pooler.db.example.test/islet" }, { logger: createLogger({ service: "test", write: (line) => lines.push(line) }), broker: async () => (calls++, Promise.reject(new Error(cause))) });
     handlers.push(handler);
     const first = await handler.fetch(new Request("http://localhost:3000/healthz"));
     expect(first.status).toBe(503);
     expect(first.headers.get("retry-after")).toBe("30");
-    expect(((await first.json()) as { error: { message: string } }).error.message).toContain("DATABASE_URL");
+    const text = await first.text();
+    expect(JSON.parse(text)).toEqual({ error: { code: "backend_unavailable", message: "the control plane could not start; try again later", retryable: true } });
+    expect(text).not.toMatch(/pooler|ECONNREFUSED|start-password/);
+    // The log has the cause, with the connection string's password redacted.
+    expect(lines.join("\n")).toContain("ECONNREFUSED pooler.db.example.test");
+    expect(lines.join("\n")).not.toContain("start-password-77");
     await handler.fetch(new Request("http://localhost:3000/healthz"));
     expect(calls).toBe(2);
   });
 
-  it("builds from the environment alone, naming what is missing", async () => {
-    const handler = createHostedHandler({ VERCEL: "1" }, { logger: silentLogger });
+  it("builds from the environment alone, naming what is missing in the log", async () => {
+    const lines: string[] = [];
+    const handler = createHostedHandler({ VERCEL: "1" }, { logger: createLogger({ service: "test", write: (line) => lines.push(line) }) });
     handlers.push(handler);
     const response = await handler.fetch(new Request("https://islet.example.test/healthz"));
     expect(response.status).toBe(503);
-    expect(((await response.json()) as { error: { message: string } }).error.message).toContain("APP_URL");
+    expect(lines.join("\n")).toContain("APP_URL");
   });
 });
 
@@ -371,7 +434,9 @@ describe("the function entry and the deploy scripts", () => {
     const ran = Bun.spawnSync([process.execPath, join(dir, "run.js")], { cwd: dir, env: { PATH: process.env.PATH ?? "", HOME: dir, VERCEL: "1" } });
     const out = JSON.parse(ran.stdout.toString().trim().split("\n").at(-1)!) as { status: number; body: { error: { message: string } } };
     expect(out.status).toBe(503);
-    expect(out.body.error.message).toContain("APP_URL");
+    expect(out.body.error.message).toBe("the control plane could not start; try again later");
+    // The cause is in the function's log, where Vercel keeps it.
+    expect(ran.stdout.toString() + ran.stderr.toString()).toContain("APP_URL");
   }, 60_000);
 
   it("lays out the static output: console.html for the console, the docs' 404 at the root", () => {
