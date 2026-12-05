@@ -258,6 +258,7 @@ snapshots:
 Or an S3 bucket, with its keys in the agent's environment:
 
 ```yaml
+# agent.yaml
 snapshots:
   url: https://snapshots.example.com
   store:

@@ -116,6 +116,8 @@ export class Snapshots {
     if (stores.agentOnly && !agent?.store) return stores.why(env);
     const at = await stores.locationOf(row.store);
     if (agent?.store && at === agent.store.location) return undefined;
+    // Not an agent's store: whether it is set up here is the store's to say when it is read (#storeOf).
+    if (!row.store?.startsWith("agent:") && !stores.agentOnly) return undefined;
     const readable = await stores.readable(row.store, row.owner);
     if (readable && !(agent?.store && stores.agentOnly)) return undefined;
     const where = await this.#label(row);
