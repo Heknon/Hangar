@@ -109,7 +109,7 @@ describe("mirror and import of files", () => {
 
     await expectRefused(repack(bundle, (d) => writeFileSync(join(d, "evil.sh"), "x")), /^error invalid_spec: tampered\.tar contains an unexpected file evil\.sh\n$/);
     await expectRefused(
-      repack(bundle, (d) => writeFileSync(join(d, "islet-release.yaml"), manifestYaml(`  - { name: x, kind: file, ref: "https://e.com/x" }\n`))),
+      repack(bundle, (d) => writeFileSync(join(d, "islet-release.yaml"), manifestYaml(`  - { name: x, kind: file, ref: "https://e.example.com/x" }\n`))),
       /error invalid_spec: \S*tampered\.tar:islet-release\.yaml: artifacts\.0\.digest: Invalid input/,
     );
   });

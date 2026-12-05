@@ -148,7 +148,7 @@ limits:
   it("denies by default with the matching path", () => {
     const deny = (repo: string, user = "bob") => code(() => checkPolicy(resolveSpec({ defaults, repo: parseSpecText(repo) }).spec, policy, { ...ctx, user }));
     expect(deny(`{ "image": "docker.io/evil" }`)).toBe("policy_denied:image");
-    expect(deny(`{ "customizations": { "islet": { "mcp": { "x": { "type": "http", "url": "https://evil.com/mcp" } } } } }`)).toBe(
+    expect(deny(`{ "customizations": { "islet": { "mcp": { "x": { "type": "http", "url": "https://evil.example.com/mcp" } } } } }`)).toBe(
       "policy_denied:customizations.islet.mcp.x",
     );
     expect(deny(`{ "customizations": { "islet": { "mcp": { "pg": { "type": "stdio", "command": "uvx", "args": ["mcp-postgres==0.3.1"] } } } } }`)).toBeUndefined();

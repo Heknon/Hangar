@@ -13,11 +13,16 @@ import { describe, expect, it } from "bun:test";
  *   not made-up examples;
  * - AWS ARNs and account numbers other than AWS's documentation examples and the public image owners;
  * - S3 bucket names: in bucket URLs (virtual-hosted and path-style), `s3://` URIs, S3 ARNs and `S3_BUCKET` values;
- * - Neon endpoint hosts (`ep-…`) and project ids, Google OAuth client ids (`….apps.googleusercontent.com`);
+ * - Neon endpoint hosts (`ep-…`) and project ids (two words and eight digits, "neon" on the line or not), Google
+ *   OAuth client ids (`….apps.googleusercontent.com`);
+ * - AWS access key ids (`AKIA…`, `ASIA…`) and GitHub tokens (`ghp_…`, `gho_…`, `github_pat_…`), other than examples;
+ * - a hostname in a URL, or quoted as a domain, host or origin value, on the public internet (a real top-level
+ *   domain) and not a public service's or a made-up one (`DOMAINS`): your own domains are named nowhere;
+ * - outside tests and fakes, a quoted bucket name (`bucket: "…"`, `const bucket = "…"`);
  * and in docs, config and workflows (Markdown, YAML, JSON, TOML, env files, everything under docs/ and .github/):
- * - a hostname, in a URL or as a domain, host or origin value, that is not a public service's or a made-up one
- *   (`DOMAINS`): your own domains are named nowhere;
- * - in YAML and env files, a long random-looking value: a secret.
+ * - a hostname in prose (`acme.dev/console`), outside inline code, and any domain, host or origin value;
+ * - in YAML and env files, a bucket key's value (`bucket: …`);
+ * - in YAML, env and Markdown files, a long random-looking assigned value: a secret.
  * And, when ISLET_ACCOUNT_DENYLIST is set (comma-separated, on the owner's machine or as a CI secret), each of
  * those strings anywhere, as a whole word, however short.
  */
@@ -27,7 +32,7 @@ const ROOT = resolve(import.meta.dir, "..");
 const FAKE_ACCOUNTS = new Set(["123456789012", "111122223333", "444455556666", "000000000000", "000000000001", "000000000002", "099720109477"]);
 /** Bucket names the tests and docs use as examples (and any with "example" in it). */
 const FAKE_BUCKETS = new Set(["bucket", "examplebucket", "snaps", "islet", "doc"]);
-const fakeBucket = (name: string) => FAKE_BUCKETS.has(name) || name.includes("example") || /[…*$<{]|\.\.\./.test(name) || name.endsWith("-");
+const fakeBucket = (name: string) => FAKE_BUCKETS.has(name) || name.includes("example") || name.startsWith("my-") || /[…*$<{]|\.\.\./.test(name) || name.endsWith("-");
 
 /**
  * Domains a hostname in docs or config may be under: public services the docs link to or configure, and the
@@ -42,7 +47,7 @@ const DOMAINS = [
   "shields.io", "paddle.com", "europa.eu", "astral.sh", "bun.com", "bun.sh", "apple.com", "ceph.com", "boat.dev", "w3.org", "json-schema.org",
   "npmjs.org", "npmjs.com", "pypi.org", "nodejs.org", "golang.org", "go.dev", "terraform.io", "hashicorp.com", "opentelemetry.io",
   "hetzner.cloud", "hetzner.com", "your-objectstorage.com", "microsoft.com", "microsoftonline.com", "openshift.io", "nvidia.com", "nvcr.io",
-  "rancher.io", "pytorch.org", "openssh.com", "opencode.ai", "anthropic.com", "claude.ai", "cloudflare.com", "letsencrypt.org", "sigstore.dev",
+  "rancher.io", "pytorch.org", "fly.io", "apache.org", "duke.edu", "openssh.com", "opencode.ai", "anthropic.com", "claude.ai", "cloudflare.com", "letsencrypt.org", "sigstore.dev",
   "schemastore.org", "containers.dev", "mozilla.org", "ietf.org", "jsdelivr.net", "unpkg.com", "fonts.googleapis.com", "debian.org", "ubuntu.com",
 ];
 const publicHost = (host: string) => DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`));
@@ -52,7 +57,16 @@ const VERCEL_PAGES = new Set(["docs", "new", "dashboard", "account", "guides", "
 
 /** Docs, config and workflows: where a hostname or a secret value would be someone's own. */
 const configFile = (file: string) => /\.(md|mdx|ya?ml|json|toml)$|(^|\/)\.env|^\.github\/|^docs\//.test(file) && !/(^|\/)(bun\.lock|package-lock\.json)$|^docs\/api\/openapi\.json$/.test(file);
-const secretsFile = (file: string) => /\.ya?ml$|(^|\/)\.env[^/]*$/.test(file);
+const secretsFile = (file: string) => /\.ya?ml$|\.mdx?$|(^|\/)\.env[^/]*$/.test(file);
+/** A hostname under one of these is on the public internet; any other ending (`.lab`, `.lan`, `.svc`, `.islet`) is a made-up or internal name. */
+const REAL_TLDS = new Set(["com", "net", "org", "io", "dev", "app", "co", "ai", "cloud", "tech", "xyz", "me", "eu", "de", "uk", "us", "info", "biz", "site", "online", "so", "gg", "ly", "fm", "tv", "to", "ca", "au", "ch", "nl", "fr", "es", "it", "se", "no", "fi", "dk", "pl", "at", "be", "jp", "page", "systems", "software", "digital", "studio", "services", "work", "team", "host", "space", "codes", "engineering", "edu", "gov", "mil", "int", "run", "tools", "sh"]);
+/** Test doubles: tests, fake or mock services, fixtures. Bucket names in code are looked for outside these. */
+const testDouble = (file: string) => /\.test\.tsx?$|(^|\/)(test-fixtures\/|testing\.ts$|fake-|mock-)/.test(file);
+/** Inside an inline code span on its line: a dotted name there is a key, label or verb (`islet.dev/disk`, `control.run`). */
+const inCode = (match: RegExpExecArray, line: string) => (line.slice(0, match.index).split("`").length - 1) % 2 === 1;
+const yamlOrEnv = (file: string) => /\.ya?ml$|(^|\/)\.env[^/]*$/.test(file);
+/** Top-level domains a bare hostname in prose ends with (file extensions such as .md, .ts, .sh, .js are not here). */
+const TLDS = "com|net|org|io|dev|app|co|ai|cloud|tech|xyz|me|eu|de|uk|us|info|biz|site|online|so|gg|ly|fm|tv|to|ca|au|ch|nl|fr|es|it|se|no|fi|dk|pl|at|be|jp|page|systems|software|digital|studio|services|work|team|host|space|codes|engineering";
 
 /** A value that looks generated: long, of a key's alphabet, mixing cases and digits, not a placeholder. */
 function randomLooking(value: string): boolean {
@@ -90,7 +104,10 @@ interface Rule {
 }
 
 const HOST = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+";
-const hostAllowed = (host: string) => !host.includes(".") || /^[0-9.]+$/.test(host) || publicHost(host.toLowerCase().replace(/\.$/, ""));
+const hostAllowed = (host: string) => {
+  const name = host.toLowerCase().replace(/\.$/, "");
+  return !name.includes(".") || /^[0-9.]+$/.test(name) || publicHost(name) || !REAL_TLDS.has(name.split(".").at(-1)!);
+};
 
 const RULES: Rule[] = [
   { what: "a Vercel project or team id", pattern: /\b(?:prj|team)_[A-Za-z0-9]{16,}\b/g },
@@ -104,9 +121,18 @@ const RULES: Rule[] = [
   { what: "an S3_BUCKET value", pattern: /\bS3_BUCKET["']?\s*[:=]\s*["']?([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])\b/g, group: 1, allowed: fakeBucket },
   { what: "a Neon endpoint host", pattern: /\bep-[a-z0-9]+-[a-z0-9-]+\.[a-z0-9.-]*neon\.tech\b/g },
   { what: "a Neon project id", pattern: /(?:console\.neon\.tech\/app\/projects\/|\bNEON_PROJECT_ID["']?\s*[:=]\s*["']?|\bneon[ _-]?project(?:[ _-]?id)?["']?\s*[:=]\s*["']?)([a-z]+-[a-z]+-\d{5,})\b/gi, group: 1 },
-  { what: "a Neon project id", pattern: /(?<!\b(?:ep|br)-)\b[a-z]+-[a-z]+-\d{6,}\b/g, allowed: (_v, _m, line) => !/neon/i.test(line) },
+  { what: "a Neon project id", pattern: /(?<!\b(?:ep|br)-)\b[a-z]+-[a-z]+-\d{6,7}\b/g, allowed: (_v, _m, line) => !/neon/i.test(line) },
+  // Neon's project ids are two words and eight digits: one is someone's project wherever it is, "neon" on the line or not.
+  { what: "a Neon project id", pattern: /(?<!\b(?:ep|br)-)\b[a-z]{3,}-[a-z]{3,}-\d{8}\b/g, allowed: (v) => /^(?:static|token|test|example|fake)-|-(?:token|test|example|fake)-/.test(v) },
+  // AWS's documented example key, and test keys spelled as such (zeros, FAKE, TEST, WRONG...).
+  { what: "an AWS access key id", pattern: /\b(?:AKIA|ASIA)[A-Z0-9]{15,17}\b/g, allowed: (v) => /EXAMPLE|0000|FAKE|TEST|WRONG|KEY|ROLE|IRSA/.test(v.slice(4)) },
+  { what: "a GitHub token", pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})\b/g, allowed: (v) => /x{8,}|X{8,}|0{8,}/.test(v) },
+  { what: "an S3 bucket name", pattern: /\b[A-Za-z_]*bucket(?:_?name)?["']?\s*[:=]\s*["'`]([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])["'`]/gi, group: 1, allowed: fakeBucket, only: (file) => !testDouble(file) },
+  { what: "an S3 bucket name", pattern: /^\s*-?\s*[A-Za-z_]*bucket[A-Za-z_]*\s*[:=]\s*([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])\s*(?:#.*)?$/gi, group: 1, allowed: fakeBucket, only: yamlOrEnv },
   { what: "a Google OAuth client id", pattern: /\b\d{6,}-[a-z0-9]{20,}\.apps\.googleusercontent\.com\b/g },
-  { what: "a hostname of your own", pattern: new RegExp(`[a-z][a-z0-9+.-]*:\\/\\/(?:[^@/\\s]*@)?(${HOST})`, "gi"), group: 1, allowed: hostAllowed, only: configFile },
+  { what: "a hostname of your own", pattern: new RegExp(`[a-z][a-z0-9+.-]*:\\/\\/(?:[^@/\\s]*@)?(${HOST})`, "gi"), group: 1, allowed: hostAllowed },
+  { what: "a hostname of your own", pattern: new RegExp(`\\b(?:domains?|hostname|host|origin|APP_URL|AUTH_URL|ISLET_PREVIEW_ORIGINS)["']?\\s*[:=]\\s*["'\`](?:https?:\\/\\/)?(${HOST})["'\`/]`, "gi"), group: 1, allowed: hostAllowed },
+  { what: "a hostname of your own", pattern: new RegExp(`(?<![\\w@./:-])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:${TLDS}))(?=[/:\\s,;)\\]'"\`]|\\.(?:\\s|$)|$)`, "gi"), group: 1, allowed: (v, m, line) => hostAllowed(v) || inCode(m, line), only: configFile },
   { what: "a hostname of your own", pattern: new RegExp(`\\b(?:domains?|hostname|host|origin|APP_URL|AUTH_URL|ISLET_PREVIEW_ORIGINS)["']?\\s*[:=][\\s"'\\[]*(?:https?:\\/\\/)?(${HOST})`, "gi"), group: 1, allowed: hostAllowed, only: configFile },
   { what: "a secret-looking value", pattern: /^\s*(?:export\s+)?[A-Za-z0-9_.-]+\s*[:=]\s*["']?([A-Za-z0-9+/=_-]{24,})["']?\s*(?:#.*)?$/g, group: 1, allowed: (v) => !randomLooking(v), only: secretsFile },
 ];
@@ -195,6 +221,18 @@ describe("the leak guard's mutation run (review S6)", () => {
     ["docs/plant.md", `team_${"Q".repeat(24)}`, "a Vercel project or team id"],
     [".github/workflows/deploy.yml", "      AUTH_SECRET: kQ3vZ8pLx2NwR7tYb5Hc9JmD4sFgA1eU", "a secret-looking value"],
     [".env.production", "CRON_SECRET=Zt7Qp2Lm9Xw4Rk8Vb3Nc6Hy1Jd5Fs0Ga", "a secret-looking value"],
+    // The second review's plants: every one was missed.
+    ["test/vercel.e2e.test.ts", `const APP_URL = "https://islet.acme-corp.dev";`, "a hostname of your own"],
+    ["deploy/vercel/post-deploy.ts", `await fetch("https://console.acme-corp.dev/healthz");`, "a hostname of your own"],
+    ["apps/broker/src/hosted/x.ts", `const key = "AKIAQXYZ7WJ3EXAMPLF";`, "an AWS access key id"],
+    ["docs/operations/hosted.md", "AUTH_SECRET=q8Zr2LkP0vXy7TbN4mWc9sHd3fGj6aQe", "a secret-looking value"],
+    ["docs/operations/hosted.md", "Use the access key AKIAQXYZ7WJ3K5M2N8PR for the role.", "an AWS access key id"],
+    ["deploy/neon.ts", `const projectId = "cool-wind-12345678";`, "a Neon project id"],
+    ["infra/kit.yaml", "bucket: acme-islet-prod-snapshots", "an S3 bucket name"],
+    ["apps/broker/src/hosted/y.ts", `const bucket = "acme-islet-prod-snapshots";`, "an S3 bucket name"],
+    ["apps/broker/src/hosted/z.ts", `const token = "ghp_4fZ8kQ2mN7vR1xT9bW3cY6dH0jL5sP8aE2uG";`, "a GitHub token"],
+    ["docs/x.md", "Sign in at acme-corp.dev/console.", "a hostname of your own"],
+    ["apps/broker/src/hosted/w.ts", `const pat = "github_pat_11ABCDEFG0abcdefghijkl_mnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012345";`, "a GitHub token"],
   ];
   for (const [file, line, what] of planted) {
     it(`finds ${what} in ${file}: ${line.trim().slice(0, 60)}`, () => {
