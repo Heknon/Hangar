@@ -365,7 +365,7 @@ describe("the agent's gateway learns revocations from its polls (review S7b)", (
   it("asks the control plane itself once at start, then only through the poll, and acts on what the poll brings", async () => {
     const t = await setup();
     const seen: { path: string; body?: string }[] = [];
-    const counting = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const counting = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
       seen.push({ path: url.pathname, ...(typeof init?.body === "string" ? { body: init.body } : {}) });
       return fetch(input, init);

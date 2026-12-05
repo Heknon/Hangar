@@ -286,7 +286,12 @@ describe.skipIf(!dockerOk)("the hosted control plane, simulated as Vercel runs i
     const tick = async () => (await (await fetch(`${quiet.url}/internal/tick/reap`, { headers: { authorization: `Bearer ${CRON_SECRET}` } })).json()) as { ran: boolean; reason?: string };
     // The first ticks run and write the marker (MinIO takes the conditional writes); then they skip.
     await until("the quiet deployment's ticks to skip Postgres", async () => ((await tick()).reason === "idle" ? true : undefined), 60_000);
-    const ready = (await (await fetch(`${quiet.url}/readyz`)).json()) as { ready: boolean; ticks: { state: string } };
+    // Readiness says idle once the skipped jobs are past twice their interval (a simulated minute is 2 s): until
+    // then the ticks that ran before the marker was written keep them "ok".
+    const ready = await until("readiness to say the ticks are idle", async () => {
+      const answer = (await (await fetch(`${quiet.url}/readyz`)).json()) as { ready: boolean; ticks: { state: string } };
+      return answer.ticks.state === "ok" ? undefined : answer;
+    }, 30_000);
     expect(ready).toMatchObject({ ready: true, ticks: { state: "idle" } });
     // Postgres counts an idle connection's transactions up to 10 s late: readiness's own are in before the baseline.
     await Bun.sleep(12_000);
