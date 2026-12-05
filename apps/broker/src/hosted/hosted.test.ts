@@ -373,14 +373,20 @@ describe("the function entry and the deploy scripts", () => {
   });
 
   it("post-deploy: passes a ready deployment, fails one that is not, and skips a protected preview", async () => {
-    let mode: "ready" | "unready" | "protected" = "ready";
+    let mode: "ready" | "unready" | "protected" | "refused" | "plain401" = "ready";
     const sent: (string | null)[] = [];
+    const hosts: string[] = [];
     const server = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       fetch(request) {
         sent.push(request.headers.get("x-vercel-protection-bypass"));
-        if (mode === "protected") return new Response("Authentication Required", { status: 401 });
+        hosts.push(new URL(request.url).host);
+        if (mode === "plain401") return new Response("Authentication Required", { status: 401 });
+        // Vercel's Deployment Protection: its own 401, an HTML page, served by Vercel.
+        if (mode === "protected") return new Response("<!doctype html><title>Authentication Required</title>", { status: 401, headers: { server: "Vercel", "x-vercel-id": "fra1::abcd", "content-type": "text/html; charset=utf-8" } });
+        // The control plane's own 401 (a JSON error), also from behind Vercel.
+        if (mode === "refused") return Response.json({ error: { code: "unauthorized", message: "no" } }, { status: 401, headers: { server: "Vercel", "x-vercel-id": "fra1::abcd" } });
         const path = new URL(request.url).pathname;
         if (path === "/healthz") return Response.json({ ok: true });
         return Response.json({ ready: mode === "ready", checks: { postgres: mode === "ready" ? "ok" : "failed" }, ticks: { state: "ok" } }, { status: mode === "ready" ? 200 : 503 });
@@ -396,7 +402,19 @@ describe("the function entry and the deploy scripts", () => {
       mode = "protected";
       expect(await smoke(base, (l) => lines.push(l), { attempts: 1, waitMs: 0 })).toBe(true);
       expect(lines.at(-1)).toContain("Deployment Protection");
+      // Production's generated URL under Standard Protection: skipped with a notice, not a failed deploy.
+      expect(await smoke({ ...base, APP_ENV: "production" }, (l) => lines.push(l), { attempts: 1, waitMs: 0 })).toBe(true);
+      expect(lines.at(-1)).toContain("set APP_URL to the production domain");
+      // A 401 that is not Vercel's (the control plane's own, or an unknown server's) fails.
+      mode = "refused";
       await expect(smoke({ ...base, APP_ENV: "production" }, () => undefined, { attempts: 1, waitMs: 0 })).rejects.toThrow("did not answer /healthz");
+      mode = "plain401";
+      await expect(smoke(base, () => undefined, { attempts: 1, waitMs: 0 })).rejects.toThrow("healthz answered 401");
+      // Production with APP_URL known is checked at its domain, not the generated URL.
+      mode = "ready";
+      hosts.length = 0;
+      expect(await smoke({ DEPLOY_URL: "http://192.0.2.1:9", APP_ENV: "production", APP_URL: `http://localhost:${server.port}` }, () => undefined, { attempts: 1, waitMs: 0 })).toBe(true);
+      expect(hosts).toEqual([`localhost:${server.port}`, `localhost:${server.port}`]);
       mode = "ready";
       await smoke({ ...base, ISLET_CONTROL_PLANE_HEADERS: JSON.stringify({ "x-vercel-protection-bypass": "bypass-value" }) }, () => undefined, { attempts: 1, waitMs: 0 });
       expect(sent.at(-1)).toBe("bypass-value");

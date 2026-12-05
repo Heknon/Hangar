@@ -129,7 +129,7 @@ Dev and previews get no `CRON_SECRET`, so no job runs there. `/readyz` says whic
 | `idle` | Jobs have not run because nothing needs them: no agent is online and no job has work due (see [Costs](#costs)) |
 | `off` | No `CRON_SECRET`: ticks are refused and no job runs |
 
-`kit:post-deploy` prints this after each deploy.
+`kit:post-deploy` prints this after each deploy. It checks production at `APP_URL`, since Standard Protection covers a production deployment's generated URL but not its domain. Where Vercel's Deployment Protection answers instead of the control plane, it prints a notice and skips the check; set `ISLET_CONTROL_PLANE_HEADERS` in the deploy job to check those deployments too. A 401 from the control plane itself fails the deploy.
 
 ## Agents and Deployment Protection
 
