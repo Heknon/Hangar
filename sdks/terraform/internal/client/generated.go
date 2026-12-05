@@ -308,6 +308,7 @@ type EnvironmentAgent struct {
 	LastSeenAt *string `json:"lastSeenAt,omitempty"`
 	Name       string  `json:"name"`
 	Online     bool    `json:"online"`
+	Revoked    *bool   `json:"revoked,omitempty"`
 }
 
 type EnvironmentCost struct {
@@ -349,15 +350,21 @@ type ErrorResponse struct {
 }
 
 type GatewayCreated struct {
-	Command    string  `json:"command"`
-	CreatedAt  string  `json:"createdAt"`
-	HostSuffix *string `json:"hostSuffix,omitempty"`
-	ID         string  `json:"id"`
-	LastError  *string `json:"lastError,omitempty"`
-	Owner      string  `json:"owner"`
-	Token      string  `json:"token"`
-	URL        string  `json:"url"`
-	VerifiedAt *string `json:"verifiedAt,omitempty"`
+	Agent      *GatewayCreatedAgent `json:"agent,omitempty"`
+	Command    string               `json:"command"`
+	CreatedAt  string               `json:"createdAt"`
+	HostSuffix *string              `json:"hostSuffix,omitempty"`
+	ID         string               `json:"id"`
+	LastError  *string              `json:"lastError,omitempty"`
+	Owner      string               `json:"owner"`
+	Token      string               `json:"token"`
+	URL        string               `json:"url"`
+	VerifiedAt *string              `json:"verifiedAt,omitempty"`
+}
+
+type GatewayCreatedAgent struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 type GatewayRequest struct {
@@ -367,13 +374,19 @@ type GatewayRequest struct {
 }
 
 type GatewayView struct {
-	CreatedAt  string  `json:"createdAt"`
-	HostSuffix *string `json:"hostSuffix,omitempty"`
-	ID         string  `json:"id"`
-	LastError  *string `json:"lastError,omitempty"`
-	Owner      string  `json:"owner"`
-	URL        string  `json:"url"`
-	VerifiedAt *string `json:"verifiedAt,omitempty"`
+	Agent      *GatewayViewAgent `json:"agent,omitempty"`
+	CreatedAt  string            `json:"createdAt"`
+	HostSuffix *string           `json:"hostSuffix,omitempty"`
+	ID         string            `json:"id"`
+	LastError  *string           `json:"lastError,omitempty"`
+	Owner      string            `json:"owner"`
+	URL        string            `json:"url"`
+	VerifiedAt *string           `json:"verifiedAt,omitempty"`
+}
+
+type GatewayViewAgent struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 type Labels = map[string]string

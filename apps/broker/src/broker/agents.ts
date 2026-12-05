@@ -134,6 +134,8 @@ export interface AgentsOptions {
   onCall?: (verb: string, seconds: number, outcome: string) => void;
   /** Lets a test wait less than the real interval. */
   sleep?: (ms: number) => Promise<void>;
+  /** The names of the control plane's own providers (broker.yaml): an agent's provider may not take one. */
+  sharedProviders?: () => string[];
 }
 
 const sleepFor = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -246,6 +248,8 @@ export class Agents {
     for (const provider of request.providers) {
       if (names.has(provider.name)) throw new IsletError("invalid_spec", `provider ${provider.name} is listed twice`, { path: "providers" });
       names.add(provider.name);
+      // The control plane's own provider of that name would be hidden behind it for its owner: refused.
+      if (this.#o.sharedProviders?.().includes(provider.name)) throw new IsletError("conflict", `provider ${provider.name} is the name of one of this control plane's own providers: give this agent's provider another name in its agent.yaml`, { path: `providers.${provider.name}` });
       const existing = await store.getProvider(agent.owner, provider.name);
       if (existing && existing.kind !== AGENT_KIND) throw new IsletError("conflict", `you already have a provider named ${provider.name}, defined in Islet (${existing.kind}): rename this agent's provider in its agent.yaml, or delete that one first`, { path: `providers.${provider.name}` });
       const other = existing?.settings.agent;
@@ -605,7 +609,7 @@ export class Agents {
     if (row.kind !== AGENT_KIND || typeof row.settings.agent !== "string") return undefined;
     const agent = await this.#get(row.settings.agent);
     if (!agent) return undefined;
-    return { id: agent.id, name: agent.name, online: this.#online(agent), ...(agent.lastSeenAt ? { lastSeenAt: agent.lastSeenAt } : {}) };
+    return { id: agent.id, name: agent.name, online: this.#online(agent), ...(agent.lastSeenAt ? { lastSeenAt: agent.lastSeenAt } : {}), ...(agent.revokedAt ? { revoked: true } : {}) };
   }
 
   /** Throws what a call to it would, at once, when `row` is an agent's provider and that agent is away. */

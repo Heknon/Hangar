@@ -210,7 +210,7 @@ async function listEnvironments(argv: string[], ctx: Ctx): Promise<number> {
     ctx.out(
       table(
         ["name", "state", "provider", "template", "age", "id", ...(stored ? ["snapshots"] : [])],
-        items.map((e) => [showOwner && e.owner !== me ? `${e.owner}/${e.name}` : e.name, e.phase ? `${e.state} (${e.phase})` : e.state, e.agent && !e.agent.online ? `${e.provider} (agent offline)` : e.provider, e.template ?? "-", age(e.createdAt), e.envId, ...(stored ? [bytesText(stored.get(e.envId) ?? 0)] : [])]),
+        items.map((e) => [showOwner && e.owner !== me ? `${e.owner}/${e.name}` : e.name, e.phase ? `${e.state} (${e.phase})` : e.state, e.agent && !e.agent.online ? `${e.provider} (agent ${e.agent.revoked ? "revoked" : "offline"})` : e.provider, e.template ?? "-", age(e.createdAt), e.envId, ...(stored ? [bytesText(stored.get(e.envId) ?? 0)] : [])]),
       ),
     );
   }

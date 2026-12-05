@@ -2296,6 +2296,9 @@
               },
               "online": {
                 "type": "boolean"
+              },
+              "revoked": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -3280,6 +3283,21 @@
       },
       "GatewayCreated": {
         "properties": {
+          "agent": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
           "command": {
             "type": "string"
           },
@@ -3361,6 +3379,21 @@
       },
       "GatewayView": {
         "properties": {
+          "agent": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
           "createdAt": {
             "type": "string"
           },

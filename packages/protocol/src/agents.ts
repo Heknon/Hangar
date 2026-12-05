@@ -63,8 +63,8 @@ export type AgentView = z.infer<typeof AgentView>;
 export const AgentList = z.object({ items: z.array(AgentView) });
 export type AgentList = z.infer<typeof AgentList>;
 
-/** An environment's agent, when its provider runs on one: whether it is reachable now. */
-export const EnvironmentAgent = z.object({ id: z.string(), name: z.string(), online: z.boolean(), lastSeenAt: z.string().optional() });
+/** An environment's agent, when its provider runs on one: whether it is reachable now, and whether it was revoked. */
+export const EnvironmentAgent = z.object({ id: z.string(), name: z.string(), online: z.boolean(), lastSeenAt: z.string().optional(), revoked: z.boolean().optional() });
 export type EnvironmentAgent = z.infer<typeof EnvironmentAgent>;
 
 /** POST /v1/agent/enroll: the token is the only credential. */

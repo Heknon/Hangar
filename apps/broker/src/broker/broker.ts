@@ -635,6 +635,7 @@ export class Broker {
       now: this.#now,
       logger: this.logger,
       onCall: (verb, seconds, outcome) => this.metrics.agentCallDuration.record(seconds, { verb: AGENT_VERB_LABELS.has(verb) ? verb : "other", outcome }),
+      sharedProviders: () => Object.keys(this.providers.shared),
     });
     this.providers = new Providers({
       agentClient: (row) => this.agents.client(row),

@@ -697,6 +697,7 @@ ForkResponse = TypedDict("ForkResponse", {
 }, total=False)
 
 GatewayCreated = TypedDict("GatewayCreated", {
+    "agent": NotRequired[dict[str, Any]],
     "command": Required[str],
     "createdAt": Required[str],
     "hostSuffix": NotRequired[str],
@@ -722,6 +723,7 @@ GatewaySelf = TypedDict("GatewaySelf", {
 }, total=False)
 
 GatewayView = TypedDict("GatewayView", {
+    "agent": NotRequired[dict[str, Any]],
     "createdAt": Required[str],
     "hostSuffix": NotRequired[str],
     "id": Required[str],

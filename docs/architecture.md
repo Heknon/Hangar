@@ -1663,12 +1663,18 @@ dials its own gateway with it and posts the exit and at most 1 MiB of each strea
 The WebSocket form of `:run` is refused for agent environments: clients connect to the agent's gateway, whose
 URL `:connect` gives them.
 
+**Its gateway.** The `gateways` row an agent registers is trusted because the agent's credential registered it:
+`GET /v1/gateways` shows it with the agent, `:check` never dials it (it is often on 127.0.0.1 or behind NAT)
+and reports it verified, and connect never refuses it over a check.
+
 **The agent.** It enrolls once (state dir 0700, files 0600, written atomically), registers at every start,
 then polls. Each call is checked against `agent.yaml`'s policy, run, written to the JSONL audit log (ids,
 verb, outcome, code, duration; never the request) and answered. The answer is saved under `pending/` until
 the broker takes it, so an agent restarted between running a call and posting its answer posts that answer
 instead of running the call again. A refused credential is read again from the state directory (a rotation);
-refused again, the agent stops. A call runs with its secrets in the telemetry scope, and its error is redacted
+refused again, the agent stops. `islet agent start --enroll <token>` with a kept credential the control plane
+refuses (the agent was revoked) enrolls again with the token; `islet agent status` and `rotate` find the state
+directory as `start` does, `stateDir` in agent.yaml included. A call runs with its secrets in the telemetry scope, and its error is redacted
 before it is posted; the broker redacts it again against the call's own request before it stores it.
 
 **Custody.** `agents.custody` (`agent-only` by default in cloud mode) decides whether provider credentials may
@@ -1678,7 +1684,7 @@ are off (`Snapshots.off`): their archive is the environment's files, which would
 
 **Several agents.** Provider names are per owner across every source: an agent registering a name another
 live agent of the owner holds is refused with `conflict`, naming that agent; so is a name the owner defined on
-the broker. A revoked agent's names are free again; its environments stay, and their calls fail until a
+the broker, and the name of one of the broker's own providers (broker.yaml), which the agent's would hide. A revoked agent's names are free again; its environments stay, and their calls fail until a
 provider of that name is registered.
 
 **Tests.** apps/broker/src/broker/agents.test.ts (enrollment, rotation, revocation, file modes, the lifecycle

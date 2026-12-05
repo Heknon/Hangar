@@ -47,6 +47,8 @@ providers:
     env:
       ISLET_DOCKER_BUNDLE_DIR: /opt/islet-bundle
       ISLET_DOCKER_NETWORKS: '{"open": "bridge"}'
+  # Optional: a Kubernetes cluster. Needs /etc/islet/kubernetes.yaml (the kubernetes provider's config, with a
+  # kubeconfig the agent can read) and the cluster set up as the Kubernetes provider guide says. Leave it out otherwise.
   cluster:
     cli: ["islet", "provider", "serve", "kubernetes", "--config", "/etc/islet/kubernetes.yaml"]
 gateway:
@@ -67,7 +69,7 @@ The agent trades the token for its own credential (`isla_…`, stored by the con
 islet agent start --config agent.yaml
 ```
 
-Your providers now show in `islet provider list` and on the console's **Providers** page as "On an agent", and you create environments on them by name, as on any provider:
+Your providers now show in `islet provider list` (kind `agent`) and on the console's **Providers** page as "On an agent", and you create environments on them by name, as on any provider:
 
 ```sh
 islet new api --provider docker
@@ -89,7 +91,20 @@ Anyone who can read `credential.json` can act as the agent. Back the directory u
 
 ## Run it as a service
 
-On Linux, with systemd (`/etc/systemd/system/islet-agent.service`):
+On Linux, with systemd, keep everything the agent needs in `/etc/islet/agent.yaml`, its state directory included:
+
+```yaml
+# agent.yaml
+controlPlane: https://islet.example.com
+stateDir: /var/lib/islet-agent
+providers:
+  docker:
+    cli: ["islet", "provider", "serve", "docker"]
+gateway:
+  listen: { host: 127.0.0.1, port: 7480 }
+```
+
+The unit (`/etc/systemd/system/islet-agent.service`) names only that file:
 
 ```ini
 [Unit]
@@ -99,7 +114,9 @@ Wants=network-online.target
 
 [Service]
 User=islet
-ExecStart=/usr/local/bin/islet agent start --config /etc/islet/agent.yaml --state-dir /var/lib/islet-agent
+StateDirectory=islet-agent
+StateDirectoryMode=0700
+ExecStart=/usr/local/bin/islet agent start --config /etc/islet/agent.yaml
 Restart=always
 RestartSec=5
 
@@ -107,12 +124,16 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-Enroll once as that user, then enable the unit:
+Enroll once as that user. The command enrolls the agent and then runs it; stop it with Ctrl-C once it logs `Agent running`, then start the service:
 
 ```sh
-sudo -u islet islet agent start --control-plane https://islet.example.com --enroll isle_7Qm… --config /etc/islet/agent.yaml --state-dir /var/lib/islet-agent
+sudo install -d -o islet -m 0700 /var/lib/islet-agent
+sudo -u islet islet agent start --config /etc/islet/agent.yaml --enroll isle_7Qm…
 sudo systemctl enable --now islet-agent
+sudo -u islet islet agent status --config /etc/islet/agent.yaml
 ```
+
+`islet agent status` and `islet agent rotate` find the state directory as `start` does: `--state-dir`, then `ISLET_AGENT_STATE_DIR`, then `stateDir` in the `agent.yaml` that `--config` or `ISLET_AGENT_CONFIG` names, then the default.
 
 On macOS, with launchd (`~/Library/LaunchAgents/com.example.islet-agent.plist`):
 
@@ -141,7 +162,7 @@ In a container, mount the state directory and `agent.yaml`, and pass the token o
 
 ## Check on it
 
-On the agent's machine, from its state directory alone:
+On the agent's machine, from its state directory alone (add `--config agent.yaml` when that file sets `stateDir`):
 
 ```sh
 islet agent status
@@ -173,7 +194,7 @@ An agent that has not polled for 90 seconds (`agents.offlineAfterSeconds`) is of
 
 - Anything you ask of its environments fails at once with the agent's name and what to do: `agent laptop (ag-4f2c9a01b3d7) is offline (last seen 2026-12-05T08:31:02.000Z); start it (islet agent start on the machine it runs on) and try again`. Nothing waits.
 - `islet list` shows `docker (agent offline)` for its environments, and the console marks them.
-- Background work (reaping idle environments, recovery) leaves its calls queued for up to an hour (`agents.callTtlSeconds`); the agent runs them when it returns, and an expired call is tried again on the job's next pass.
+- Background work (reaping idle environments, recovery) never waits for it. A change it makes (a pause, a delete) stays queued for up to an hour (`agents.callTtlSeconds`), and the agent runs it when it returns; an expired call is tried again on the job's next pass. A status check is not queued at all: the job asks again once the agent is back, so the agent finds no pile of them.
 - Environments keep running on your side. Only the control plane's view of them stops changing.
 
 When the agent polls again, everything works again; there is nothing to reset.
@@ -202,7 +223,7 @@ What was asked (a spec, a command line, a command's output) stays out of the lin
 
 ## The gateway
 
-With a `gateway` section, the agent runs the gateway and registers its URL. Shells (`islet shell`), `islet run`, `islet open`, ports and SSH connect to it directly: the control plane hands out its URL and a token for the one environment and runtime, and never carries the traffic. Without a `gateway` section the agent's environments take no shells, runs or ports.
+With a `gateway` section, the agent runs the gateway and registers its URL. Shells (`islet shell`), `islet run`, `islet open`, ports and SSH connect to it directly: the control plane hands out its URL and a token for the one environment and runtime, and never carries the traffic. Without a `gateway` section the agent's environments take no shells, runs or ports. `GET /v1/gateways` lists the agent's gateway with the agent that registered it: the registration, made with the agent's credential, is what verifies it, so the control plane never dials it, and a check (`POST /v1/gateways/<id>:check`) reports it verified rather than trying.
 
 By default it listens on `127.0.0.1:7480`, which is enough on the machine itself. For anyone else to reach it, put it behind something you control and set the URL clients should use:
 
@@ -228,7 +249,7 @@ What does pass through the control plane: each call's request (an environment's 
 
 ## Several agents
 
-You may run as many agents as you like, each with its own enrollment. Provider names are yours across all of them: an agent that registers a provider name another of your live agents already registered is refused, with that agent's id (`provider docker is already registered by your agent laptop (ag-4f2c9a01b3d7)`). Rename the provider in one `agent.yaml`, or revoke the other agent. A provider name you already defined on the control plane is refused the same way. An agent that restarts registers its own names again without conflict.
+You may run as many agents as you like, each with its own enrollment. Provider names are yours across all of them: an agent that registers a provider name another of your live agents already registered is refused, with that agent's id (`provider docker is already registered by your agent laptop (ag-4f2c9a01b3d7)`). Rename the provider in one `agent.yaml`, or revoke the other agent. A provider name you already defined on the control plane is refused the same way, and so is the name of one of the control plane's own providers (its `broker.yaml`), which yours would hide. An agent that restarts registers its own names again without conflict.
 
 ## Rotate and revoke
 
@@ -242,7 +263,11 @@ islet agent rotate
 islet agent revoke ag-4f2c9a01b3d7
 ```
 
-`revoke` stops the credential at once, fails the calls waiting for that agent, and unregisters its gateway. The agent exits with "the control plane refused this agent's credential". Its environments stay listed; calls to them fail until an agent registers their provider again.
+`revoke` stops the credential at once, fails the calls waiting for that agent, and unregisters its gateway. The agent exits with "the control plane refused this agent's credential". Its environments stay listed, and `islet status <env>` says the agent was revoked; calls to them fail until an agent registers their provider again. To bring the same machine back, make a new token with `islet agent enroll` and start the agent with it and the same state directory: the agent sees its old credential refused and enrolls again.
+
+```sh
+islet agent start --config agent.yaml --enroll isle_9Xb…
+```
 
 ## Cost of an online agent
 

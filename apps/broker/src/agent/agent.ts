@@ -154,7 +154,10 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
       ...(gatewayUrl ? { gateway: { url: gatewayUrl, ...(options.gateway?.hostSuffix ? { hostSuffix: options.gateway.hostSuffix } : {}) } } : {}),
       ...(newGatewayToken ? { newGatewayToken: true } : {}),
     } satisfies AgentRegisterRequest);
-  let registered = await register(!!gatewayUrl && !gatewayToken);
+  // Refused at the start (revoked, or rotated elsewhere): an unauthorized error its caller can act on (enroll again).
+  let registered = await register(!!gatewayUrl && !gatewayToken).catch((error: unknown) => {
+    throw error instanceof Refused ? new IsletError("unauthorized", error.message) : error;
+  });
   if (registered.gatewayToken) {
     gatewayToken = registered.gatewayToken;
     state.saveGatewayToken(gatewayToken);
@@ -162,14 +165,14 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
   let gateway: RunningGateway | undefined;
   if (gatewayListen && gatewayToken) {
     try {
-      gateway = await startRegisteredGateway({ brokerUrl: controlPlane, token: gatewayToken, listen: gatewayListen, ...(options.gateway?.hostSuffix ? { hostSuffix: options.gateway.hostSuffix } : {}), ...(options.fetch ? { fetch: options.fetch } : {}), logger });
+      gateway = await startRegisteredGateway({ brokerUrl: controlPlane, token: gatewayToken, listen: gatewayListen, ...(options.gateway?.hostSuffix ? { hostSuffix: options.gateway.hostSuffix } : {}), ...(options.fetch ? { fetch: options.fetch } : {}), logger, agent: true });
     } catch (error) {
       // The token kept here no longer names this agent's gateway (it was revoked and enrolled again): ask for a new one.
       if (!(error instanceof Error && /does not know this gateway token/.test(error.message))) throw error;
       registered = await register(true);
       gatewayToken = registered.gatewayToken!;
       state.saveGatewayToken(gatewayToken);
-      gateway = await startRegisteredGateway({ brokerUrl: controlPlane, token: gatewayToken, listen: gatewayListen, ...(options.gateway?.hostSuffix ? { hostSuffix: options.gateway.hostSuffix } : {}), ...(options.fetch ? { fetch: options.fetch } : {}), logger });
+      gateway = await startRegisteredGateway({ brokerUrl: controlPlane, token: gatewayToken, listen: gatewayListen, ...(options.gateway?.hostSuffix ? { hostSuffix: options.gateway.hostSuffix } : {}), ...(options.fetch ? { fetch: options.fetch } : {}), logger, agent: true });
     }
   }
   /** Where the agent dials its own gateway: the address it listens on, never its public name. */

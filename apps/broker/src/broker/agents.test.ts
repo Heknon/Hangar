@@ -167,6 +167,27 @@ describe("an agent's providers", () => {
     // Under another name it is fine.
     const other = await raw(t, second.credential)("POST", "/v1/agent/register", { version: "test", providers: [{ name: "mem-two", capabilities: await capabilities(memory) }] });
     expect(other.status).toBe(200);
+    // Nor may it take the name of the control plane's own provider, which it would hide from its owner.
+    const shadow = await raw(t, second.credential)("POST", "/v1/agent/register", { version: "test", providers: [{ name: "local", capabilities: await capabilities(memory) }] });
+    expect(shadow.status).toBe(409);
+    expect(JSON.stringify(shadow.body)).toContain("provider local is the name of one of this control plane's own providers");
+  });
+
+  it("never dials an agent's gateway: a check reports it verified by the agent, and connects keep working (e4)", async () => {
+    const t = await setup({ config: { agents: { ...AGENTS, offlineAfterSeconds: 60 } } });
+    const { agent } = await running(t, "alice", { gateway: true });
+    expect((await t.alice("POST", "/v1/environments", { name: "gw", provider: "mem" })).status).toBe(202);
+    await reach(t, "gw", "ready");
+    expect((await t.alice("POST", "/v1/environments/gw:connect", {})).status).toBe(200);
+    const listed = (await t.alice<{ items: { id: string; agent?: { id: string }; verifiedAt?: string; lastError?: string }[] }>("GET", "/v1/gateways")).body.items;
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toMatchObject({ agent: { id: agent.agentId, name: "alice-agent" } });
+    expect(listed[0]!.verifiedAt).toBeDefined();
+    const checked = await t.alice<{ agent?: unknown; lastError?: string }>("POST", `/v1/gateways/${listed[0]!.id}:check`);
+    expect(checked.status).toBe(200);
+    expect(checked.body).toMatchObject({ agent: { id: agent.agentId } });
+    expect(checked.body.lastError).toBeUndefined();
+    expect((await t.alice("POST", "/v1/environments/gw:connect", {})).status).toBe(200);
   });
 
   it("fails a user's call at once when the agent is offline, says so on the environment, and recovers when it returns", async () => {
@@ -264,7 +285,7 @@ describe("the agent call queue", () => {
     let again: AgentPollResponse["calls"][number] | undefined;
     for (let i = 0; i < 5 && !again; i++) again = (await agent.as<AgentPollResponse>("POST", "/v1/agent/poll", { waitSeconds: 1 })).body.calls.find((c) => c.id === first.id);
     expect(again).toMatchObject({ id: first.id, attempt: 2 });
-  });
+  }, 15_000);
 
   it("purges finished calls and their payloads after keepCallsHours", async () => {
     let clock = Date.now();

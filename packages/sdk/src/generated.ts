@@ -612,6 +612,7 @@ export type Environment = {
     lastSeenAt?: string;
     name: string;
     online: boolean;
+    revoked?: boolean;
   };
   cost?: EnvironmentCost;
   createdAt: string;
@@ -870,6 +871,10 @@ export type ForkResponse = {
 };
 
 export type GatewayCreated = {
+  agent?: {
+    id: string;
+    name: string;
+  };
   command: string;
   createdAt: string;
   hostSuffix?: string;
@@ -895,6 +900,10 @@ export type GatewaySelf = {
 };
 
 export type GatewayView = {
+  agent?: {
+    id: string;
+    name: string;
+  };
   createdAt: string;
   hostSuffix?: string;
   id: string;

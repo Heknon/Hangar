@@ -171,6 +171,11 @@ export const GatewayView = z.object({
   /** The last signed round trip that worked, and the last one's error, if it failed. */
   verifiedAt: z.string().optional(),
   lastError: z.string().optional(),
+  /**
+   * The agent that registered it (docs/agent.md): verified by that registration, since the agent's credential
+   * registered it. The control plane never dials it (it may be behind NAT or on 127.0.0.1), so it has no check.
+   */
+  agent: z.object({ id: z.string(), name: z.string() }).optional(),
 });
 export type GatewayView = z.infer<typeof GatewayView>;
 /** The answer to POST /v1/gateways: `token` (shown once) is what the gateway reports activity with. */

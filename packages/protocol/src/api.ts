@@ -142,7 +142,7 @@ export const Environment = Status.extend({
   /** Why nothing prices it, when nothing does: `its provider does not price environments`, `priced in USD; policy is EUR`. */
   unpriced: z.string().optional(),
   /** The agent its provider runs on, when it runs on one (docs/agent.md): offline means calls to it wait or fail. */
-  agent: z.object({ id: z.string(), name: z.string(), online: z.boolean(), lastSeenAt: z.string().optional() }).optional(),
+  agent: z.object({ id: z.string(), name: z.string(), online: z.boolean(), lastSeenAt: z.string().optional(), revoked: z.boolean().optional() }).optional(),
 });
 export type Environment = z.infer<typeof Environment>;
 

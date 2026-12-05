@@ -1233,12 +1233,13 @@ shells, through its gateway. It runs until stopped (Ctrl-C, SIGTERM).
 The agent on this machine, from its state. Part of `islet agent`: the agent that runs your providers (docs/agent.md).
 
 ```text
-usage: islet agent status [--state-dir <dir>] [--json]
+usage: islet agent status [--config <agent.yaml>] [--state-dir <dir>] [--json]
 
 What the agent on this machine last said about itself: whether it runs,
 when it last heard from the control plane, its providers and gateway, and
-the calls it ran, refused and failed. Read from its state directory; it
-asks nothing of the control plane.
+the calls it ran, refused and failed. Read from its state directory (found
+as islet agent start finds it: --state-dir, ISLET_AGENT_STATE_DIR, then
+agent.yaml's stateDir); it asks nothing of the control plane.
 ```
 
 ### islet agent list
@@ -1271,11 +1272,12 @@ calls to them fail until an agent registers their provider again.
 A new credential for the agent here. Part of `islet agent`: the agent that runs your providers (docs/agent.md).
 
 ```text
-usage: islet agent rotate [--state-dir <dir>]
+usage: islet agent rotate [--config <agent.yaml>] [--state-dir <dir>]
 
 Give the agent on this machine a new credential and keep it in its state
-directory; the old one stops working. A running agent takes the new one
-from there the next time the old one is refused.
+directory (found as islet agent start finds it); the old one stops working.
+A running agent takes the new one from there the next time the old one is
+refused.
 ```
 
 ### islet server start

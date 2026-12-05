@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentEnrollment, AgentView } from "@islet/protocol";
+import { AgentEnrollment, AgentView, IsletError } from "@islet/protocol";
 import { clientFor } from "../api.ts";
 import { parse, positionals } from "../args.ts";
 import { age, fields, interactive, json, next, table, UsageError, type Ctx } from "../io.ts";
@@ -72,32 +72,53 @@ async function start(argv: string[], ctx: Ctx): Promise<number> {
   const token = values.enroll ?? ctx.env.ISLET_AGENT_ENROLL;
   let credential = state.credential();
   const controlPlane = values["control-plane"] ?? ctx.env.ISLET_AGENT_CONTROL_PLANE ?? config.controlPlane ?? credential?.controlPlane;
+  const enrollWith = async (url: string, enrollment: string) => {
+    const enrolled = await enroll({ controlPlane: url, token: enrollment, name: values.name ?? ctx.env.ISLET_AGENT_NAME ?? config.name, version: VERSION });
+    state.saveCredential(enrolled);
+    ctx.err(`enrolled as agent ${enrolled.agentId} (${enrolled.name}) of ${enrolled.owner}; its credential is in ${state.dir}\n`);
+    return enrolled;
+  };
+  let enrolledNow = false;
   if (token) {
     if (!controlPlane) throw new UsageError("enrolling needs --control-plane <url>", startUsage);
-    // Enrolled already, with this same token: start with the credential kept (a service restarting with --enroll in its unit).
+    // Enrolled already: start with the credential kept (a service restarting with --enroll in its unit). If the
+    // control plane refuses it (the agent was revoked), the token enrolls it again below.
     if (!credential || credential.controlPlane !== controlPlane.replace(/\/$/, "")) {
-      credential = await enroll({ controlPlane, token, name: values.name ?? ctx.env.ISLET_AGENT_NAME ?? config.name, version: VERSION });
-      state.saveCredential(credential);
-      ctx.err(`enrolled as agent ${credential.agentId} (${credential.name}) of ${credential.owner}; its credential is in ${state.dir}\n`);
+      credential = await enrollWith(controlPlane, token);
+      enrolledNow = true;
     }
   }
   if (!credential) throw new UsageError(`no agent credential in ${state.dir}: enroll first with a token from islet agent enroll (--enroll <token>)`, startUsage);
   if (controlPlane && controlPlane.replace(/\/$/, "") !== credential.controlPlane) throw new UsageError(`this agent is enrolled with ${credential.controlPlane}, not ${controlPlane}; use another --state-dir to enroll it with another control plane`, startUsage);
   if (!Object.keys(config.providers).length) logger.warn("agent.yaml declares no providers: the agent registers none, so no environment runs on it", {});
   const tracing = await initTracing({ service: "islet-agent" });
-  const agent = await startAgent({
-    controlPlane: credential.controlPlane,
-    state,
-    credential,
-    providers: providerClients(config.providers),
-    gateway: config.gateway,
-    policy: config.policy,
-    auditPath: config.audit ?? resolve(state.dir, "audit.jsonl"),
-    version: VERSION,
-    pollWaitSeconds: config.pollWaitSeconds,
-    concurrency: config.concurrency,
-    logger,
-  });
+  const providers = providerClients(config.providers);
+  const run = (with_: NonNullable<typeof credential>) =>
+    startAgent({
+      controlPlane: with_.controlPlane,
+      state,
+      credential: with_,
+      providers,
+      gateway: config.gateway,
+      policy: config.policy,
+      auditPath: config.audit ?? resolve(state.dir, "audit.jsonl"),
+      version: VERSION,
+      pollWaitSeconds: config.pollWaitSeconds,
+      concurrency: config.concurrency,
+      logger,
+    });
+  let agent: Awaited<ReturnType<typeof run>>;
+  try {
+    agent = await run(credential);
+  } catch (error) {
+    // The kept credential was refused (the agent was revoked): a new --enroll token enrolls it again.
+    if (!(error instanceof IsletError && error.code === "unauthorized") || !token || enrolledNow) throw error;
+    ctx.err(`the credential kept in ${state.dir} was refused (${error.message}); enrolling again with the token given\n`);
+    credential = await enrollWith(credential.controlPlane, token).catch((cause: unknown) => {
+      throw new IsletError("unauthorized", `${IsletError.wrap(cause).message}. This agent's credential was refused too: make a new token with islet agent enroll and start it with --enroll <token>`);
+    });
+    agent = await run(credential);
+  }
   logger.info("Agent running", { agent_id: agent.agentId, ...(agent.gatewayUrl ? { gateway: agent.gatewayUrl } : {}) });
   const stopped = new Promise<number>((done) => {
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void agent.close().then(() => done(0)));
@@ -116,20 +137,31 @@ async function start(argv: string[], ctx: Ctx): Promise<number> {
   return result;
 }
 
-const statusUsage = `usage: islet agent status [--state-dir <dir>] [--json]
+/**
+ * The agent's state directory as `islet agent start` finds it: --state-dir, ISLET_AGENT_STATE_DIR, agent.yaml's
+ * `stateDir` (--config, ISLET_AGENT_CONFIG), then the default.
+ */
+async function stateFor(values: { "state-dir"?: string | undefined; config?: string | undefined }, ctx: Ctx) {
+  const { AgentState, defaultStateDir, loadAgentConfig } = await import("@islet/broker");
+  const { resolve } = await import("node:path");
+  const configPath = values.config ?? ctx.env.ISLET_AGENT_CONFIG;
+  const configured = values["state-dir"] ?? ctx.env.ISLET_AGENT_STATE_DIR ? undefined : configPath ? loadAgentConfig(resolve(ctx.cwd, configPath)).stateDir : undefined;
+  return new AgentState(resolve(ctx.cwd, values["state-dir"] ?? ctx.env.ISLET_AGENT_STATE_DIR ?? configured ?? defaultStateDir(ctx.env)));
+}
+
+const statusUsage = `usage: islet agent status [--config <agent.yaml>] [--state-dir <dir>] [--json]
 
 What the agent on this machine last said about itself: whether it runs,
 when it last heard from the control plane, its providers and gateway, and
-the calls it ran, refused and failed. Read from its state directory; it
-asks nothing of the control plane.
+the calls it ran, refused and failed. Read from its state directory (found
+as islet agent start finds it: --state-dir, ISLET_AGENT_STATE_DIR, then
+agent.yaml's stateDir); it asks nothing of the control plane.
 `;
 
 async function status(argv: string[], ctx: Ctx): Promise<number> {
-  const { values, positionals: rest } = parse(argv, { "state-dir": { type: "string" }, json: { type: "boolean" } }, statusUsage);
+  const { values, positionals: rest } = parse(argv, { "state-dir": { type: "string" }, config: { type: "string" }, json: { type: "boolean" } }, statusUsage);
   positionals(rest, [], statusUsage);
-  const { AgentState, defaultStateDir } = await import("@islet/broker");
-  const { resolve } = await import("node:path");
-  const state = new AgentState(resolve(ctx.cwd, values["state-dir"] ?? ctx.env.ISLET_AGENT_STATE_DIR ?? defaultStateDir(ctx.env)));
+  const state = await stateFor(values, ctx);
   const credential = state.credential();
   if (!credential) {
     ctx.err(`no agent is enrolled here (${state.dir})\n${next("islet agent enroll, then the command it prints")}`);
@@ -234,19 +266,19 @@ async function revoke(argv: string[], ctx: Ctx): Promise<number> {
   return 0;
 }
 
-const rotateUsage = `usage: islet agent rotate [--state-dir <dir>]
+const rotateUsage = `usage: islet agent rotate [--config <agent.yaml>] [--state-dir <dir>]
 
 Give the agent on this machine a new credential and keep it in its state
-directory; the old one stops working. A running agent takes the new one
-from there the next time the old one is refused.
+directory (found as islet agent start finds it); the old one stops working.
+A running agent takes the new one from there the next time the old one is
+refused.
 `;
 
 async function rotateCommand(argv: string[], ctx: Ctx): Promise<number> {
-  const { values, positionals: rest } = parse(argv, { "state-dir": { type: "string" } }, rotateUsage);
+  const { values, positionals: rest } = parse(argv, { "state-dir": { type: "string" }, config: { type: "string" } }, rotateUsage);
   positionals(rest, [], rotateUsage);
-  const { AgentState, defaultStateDir, rotate } = await import("@islet/broker");
-  const { resolve } = await import("node:path");
-  const state = new AgentState(resolve(ctx.cwd, values["state-dir"] ?? ctx.env.ISLET_AGENT_STATE_DIR ?? defaultStateDir(ctx.env)));
+  const { rotate } = await import("@islet/broker");
+  const state = await stateFor(values, ctx);
   const rotated = await rotate(state);
   ctx.out(`agent ${rotated.agentId} has a new credential in ${state.dir}\n`);
   return 0;

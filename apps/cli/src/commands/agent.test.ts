@@ -97,10 +97,56 @@ describe("islet agent", () => {
     expect(after.code).toBe(1);
     expect(JSON.parse(after.out)).toMatchObject({ running: false });
     expect(JSON.parse((await cli(["agent", "list", "--json"], as(TOKENS.alice))).out).items).toEqual([]);
-    // Its environments say so.
+    // Its environments say so, and how to enroll again.
     const shown = await cli(["status", "via-cli-agent"], as(TOKENS.alice));
-    expect(shown.out).toMatch(/\nagent +cli-test, offline \(last seen \d+s ago\): calls to it fail until it polls again; start it with islet agent start\n/);
-    expect((await cli(["list"], as(TOKENS.alice))).out).toMatch(/via-cli-agent +\S+ +mem \(agent offline\)/);
+    expect(shown.out).toMatch(new RegExp(`\\nagent +cli-test \\(${agent.id}\\), revoked: calls to it fail; enroll an agent again \\(islet agent enroll\\) and start it with provider mem in its agent\\.yaml\\n`));
+    expect((await cli(["list"], as(TOKENS.alice))).out).toMatch(/via-cli-agent +\S+ +mem \(agent revoked\)/);
+
+    // Started again as the docs say, with a new token and the same state directory: it enrolls again (e6).
+    const again = JSON.parse((await cli(["agent", "enroll", "--json"], as(TOKENS.alice))).out) as { token: string };
+    let output2 = "";
+    const second = spawn(process.execPath, [BIN, "agent", "start", "--control-plane", t.url, "--enroll", again.token, "--config", join(dir, "agent.yaml"), "--state-dir", stateDir, "--name", "cli-test"], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ISLET_LOG_LEVEL: "warn" } });
+    children.push(second);
+    second.stdout!.on("data", (data) => (output2 += data));
+    second.stderr!.on("data", (data) => (output2 += data));
+    const back = await until("the agent to enroll again", async () => {
+      const { items } = JSON.parse((await cli(["agent", "list", "--json"], as(TOKENS.alice))).out) as { items: AgentView[] };
+      return items.find((each) => each.online && each.providers.length);
+    });
+    expect(back.id).not.toBe(agent.id);
+    expect(output2).toContain("was refused");
+    expect(output2).toContain(`enrolled as agent ${back.id}`);
+    expect((await cli(["status", "via-cli-agent"], as(TOKENS.alice))).out).toMatch(/\nagent +cli-test, online\n/);
+    second.kill("SIGTERM");
+    expect(await new Promise((done) => second.on("exit", done))).toBe(0);
+
+    // A used token with a refused credential: an unauthorized error that says what to do, not an internal one.
+    expect((await cli(["agent", "revoke", back.id, "-y"], as(TOKENS.alice))).code).toBe(0);
+    const refused = await cli(["agent", "start", "--control-plane", t.url, "--enroll", again.token, "--config", join(dir, "agent.yaml"), "--state-dir", stateDir]);
+    expect(refused.code).not.toBe(0);
+    expect(refused.err).toContain("error unauthorized:");
+    expect(refused.err).toContain("make a new token with islet agent enroll");
+    expect(refused.err).not.toContain("error internal");
+  }, 90_000);
+
+  it("finds the state directory agent.yaml names, for status and rotate as for start (S7)", async () => {
+    const dir = tempDir();
+    const stateDir = join(dir, "var", "lib", "islet-agent");
+    writeFileSync(join(dir, "agent.yaml"), `stateDir: ${JSON.stringify(stateDir)}\nproviders:\n  mem2:\n    cli: [${JSON.stringify(process.execPath)}, ${JSON.stringify(BIN)}, provider, serve, memory]\n    env: { ISLET_MEMORY_STATE: ${JSON.stringify(join(dir, "memory.json"))} }\n`);
+    const token = (JSON.parse((await cli(["agent", "enroll", "--json"], as(TOKENS.bob))).out) as { token: string }).token;
+    const child = spawn(process.execPath, [BIN, "agent", "start", "--control-plane", t.url, "--enroll", token, "--config", join(dir, "agent.yaml")], { stdio: "ignore", env: { ...process.env, ISLET_LOG_LEVEL: "warn" } });
+    children.push(child);
+    await until("bob's agent to register", async () => (JSON.parse((await cli(["agent", "list", "--json"], as(TOKENS.bob))).out) as { items: AgentView[] }).items.find((each) => each.online) ?? undefined);
+    const env = { env: { HOME: join(dir, "home"), XDG_STATE_HOME: join(dir, "elsewhere") } };
+    const status = await cli(["agent", "status", "--config", join(dir, "agent.yaml"), "--json"], env);
+    expect(status.code, status.err).toBe(0);
+    expect(JSON.parse(status.out)).toMatchObject({ running: true, status: { providers: ["mem2"] } });
+    const viaEnv = await cli(["agent", "status", "--json"], { env: { ...env.env, ISLET_AGENT_CONFIG: join(dir, "agent.yaml") } });
+    expect(viaEnv.code, viaEnv.err).toBe(0);
+    const before = readFileSync(join(stateDir, "credential.json"), "utf8");
+    expect((await cli(["agent", "rotate", "--config", join(dir, "agent.yaml")], env)).code).toBe(0);
+    expect(readFileSync(join(stateDir, "credential.json"), "utf8")).not.toBe(before);
+    child.kill("SIGTERM");
   }, 60_000);
 
   it("says what to do without an enrolled agent", async () => {

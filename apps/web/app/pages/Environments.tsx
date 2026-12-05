@@ -292,7 +292,7 @@ function LiveEnvironments({ envId }: { envId: string | undefined }) {
                       {env.template ? <span className="mono small">{env.template}</span> : <span className="muted">no template</span>}
                       <div className="cell-sub">
                         {env.provider}
-                        {env.agent && !env.agent.online && <span className="text-warn"> · agent offline</span>}
+                        {env.agent && !env.agent.online && <span className="text-warn"> · agent {env.agent.revoked ? "revoked" : "offline"}</span>}
                         <span className="only-xl"> · active {relativeTime(env.lastActiveAt, now)}</span>
                       </div>
                     </td>
@@ -864,7 +864,14 @@ function EnvironmentDrawer({
                   <Link href="/agents" className="mono">
                     {env.agent.name}
                   </Link>{" "}
-                  {env.agent.online ? (
+                  {env.agent.revoked ? (
+                    <>
+                      <Badge tone="warn">Agent revoked</Badge>
+                      <div className="small muted">
+                        Changes to this environment fail. Enroll an agent again on the <Link href="/agents">Agents</Link> page and start it with provider <code>{env.provider}</code> in its agent.yaml.
+                      </div>
+                    </>
+                  ) : env.agent.online ? (
                     <Badge tone="ok">Online</Badge>
                   ) : (
                     <>
