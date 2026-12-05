@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { hostname } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { AgentSnapshotBegun, AgentSnapshotRestoring, AgentStoreRequest, IsletError, type AgentSnapshotStore, type ErrorBody } from "@islet/protocol";
 import { addSecrets, redactSecrets, type Logger } from "@islet/telemetry";
@@ -12,7 +12,7 @@ import type { AgentSnapshotsConfig, AgentSnapshotStoreConfig } from "./config.ts
 export function agentSnapshotStore(config: AgentSnapshotStoreConfig, env: NodeJS.ProcessEnv = process.env, fetchImpl?: typeof fetch): { store: SnapshotStore; info: AgentSnapshotStore } {
   if ("filesystem" in config) {
     const dir = resolve(config.filesystem.dir);
-    return { store: filesystemStore(dir), info: { name: config.name, kind: "filesystem", location: storeLocation({ kind: "filesystem", host: hostname(), dir }) } };
+    return { store: filesystemStore(dir), info: { name: config.name, kind: "filesystem", location: storeLocation({ kind: "filesystem", id: storeIdOf(dir) }) } };
   }
   const s3 = config.s3;
   const credential = (name: string) => {
@@ -30,6 +30,35 @@ export function agentSnapshotStore(config: AgentSnapshotStoreConfig, env: NodeJS
     ...(fetchImpl ? { fetch: fetchImpl } : {}),
   });
   return { store, info: { name: config.name, kind: "s3", location: storeLocation({ kind: "s3", endpoint: s3.endpoint, bucket: s3.bucket, prefix: s3.prefix }) } };
+}
+
+/** The file in a store's directory that names it. */
+export const STORE_ID_FILE = ".islet-store-id";
+
+/**
+ * The random id a directory store holds, written on first use: two agents are at one place only when they read the
+ * same id, so only when they share the directory itself (one host, or a mount both have). A host name and a path
+ * would not do: cloned machines share both and are still two places.
+ */
+export function storeIdOf(dir: string): string {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = join(dir, STORE_ID_FILE);
+  if (!existsSync(file)) {
+    // Written whole and then linked into place, so an agent starting at the same moment reads one id or the other
+    // whole, never half of one; the link fails for whoever comes second, who reads the first's.
+    const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
+    writeFileSync(tmp, `${randomBytes(16).toString("hex")}\n`, { mode: 0o600 });
+    try {
+      linkSync(tmp, file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+  }
+  const id = readFileSync(file, "utf8").trim();
+  if (!/^[0-9a-f]{32}$/.test(id)) throw new IsletError("invalid_spec", `${file} does not hold a store id (32 hex digits); remove it and the agent writes a new one, unless another agent shares this directory`);
+  return id;
 }
 
 /** Calls on the store the control plane queues (`snapshots.delete`, `snapshots.copy`): it never reads the archives. */

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Policy, type AgentEnrollment, type Environment, type Snapshot } from "@islet/protocol";
 import { inProcessClient } from "@islet/provider-kit";
@@ -8,6 +8,7 @@ import { memoryProvider } from "@islet/provider-memory";
 import { silentLogger } from "@islet/telemetry";
 import { enroll, startAgent } from "../agent/agent.ts";
 import { AgentPolicy, type AgentSnapshotsConfig } from "../agent/config.ts";
+import { agentSnapshotStore, STORE_ID_FILE } from "../agent/snapshots.ts";
 import { AgentState } from "../agent/state.ts";
 import { spyClient, tempDir, testBroker, testPolicy, TOKENS } from "../testkit.ts";
 
@@ -227,6 +228,37 @@ describe("light snapshots in an agent's store", () => {
     await until("the expired archives to go", async () => (files() === 0 ? true : undefined));
   });
 
+  it("a directory store is one place only where its directory is: the same path on a cloned machine is another (r2)", async () => {
+    const dir = tempDir();
+    const place = () => agentSnapshotStore({ name: "disk", filesystem: { dir } }).info.location;
+    const first = place();
+    // Read again (another agent on this host, or a restart): the id the directory holds.
+    expect(place()).toBe(first);
+    expect(readFileSync(join(dir, STORE_ID_FILE), "utf8").trim()).toMatch(/^[0-9a-f]{32}$/);
+    // Another machine with the same host name and the same path has its own directory there: another place.
+    rmSync(dir, { recursive: true });
+    expect(place()).not.toBe(first);
+    // A copy of the directory, id and all, is that place's archives: still one place.
+    const copy = tempDir();
+    cpSync(dir, copy, { recursive: true });
+    expect(agentSnapshotStore({ name: "disk", filesystem: { dir: copy } }).info.location).toBe(place());
+    // Garbage where the id goes is refused, never taken as a place.
+    writeFileSync(join(dir, STORE_ID_FILE), "not an id");
+    expect(place).toThrow(/does not hold a store id/);
+
+    // Two places are refused up front for a move, rather than restored from a store that does not hold the archive
+    // (with the location of host name and path, cloned machines counted as one, and the restore answered 410).
+    const t = await setup();
+    const a = await agentWith(t, "ma", { name: "disk", filesystem: { dir: tempDir() } });
+    await agentWith(t, "mb", { name: "disk", filesystem: { dir: tempDir() } });
+    const env = (await t.alice<Environment>("POST", "/v1/environments", { name: "app", provider: "ma" })).body;
+    expect((await put(t.accessOf(a.spy), "state")).status).toBe(201);
+    await t.alice("POST", `/v1/environments/${env.envId}:pause`, {});
+    const refused = await t.alice<{ error: { message: string } }>("POST", `/v1/environments/${env.envId}:move`, { provider: "mb" });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.message).toContain("use a provider on an agent whose agent.yaml has the same store");
+  });
+
   it("a restore of a snapshot the agent's store does not hold is fetched from the control plane (custody broker)", async () => {
     const t = await setup();
     // A snapshot of an environment on the control plane's own provider, in its own store.
@@ -243,6 +275,6 @@ describe("light snapshots in an agent's store", () => {
     expect((await t.broker.store.listSnapshots(fork.body.environment.envId))[0]!.store).toBe("filesystem");
     expect(await get(t.accessOf(a.spy))).toBe("made here");
     // Nothing was put in the agent's store.
-    expect(readdirSync(laptop)).toEqual([]);
+    expect(readdirSync(laptop)).toEqual([STORE_ID_FILE]);
   });
 });

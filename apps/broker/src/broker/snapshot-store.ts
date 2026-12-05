@@ -33,12 +33,12 @@ export interface SnapshotStore {
 }
 
 /**
- * Where a store keeps its archives, as a hash: an S3 endpoint, bucket and prefix, or a host and directory. Two
- * stores at one location are one place (agents.ts, AgentSnapshotStore): an agent's store and a bucket of its
- * owner's configured on the control plane with the same endpoint, bucket and prefix included.
+ * Where a store keeps its archives, as a hash: an S3 endpoint, bucket and prefix, or the random id a directory
+ * holds (storeIdOf). Two stores at one location are one place (agents.ts, AgentSnapshotStore): an agent's store and
+ * a bucket of its owner's configured on the control plane with the same endpoint, bucket and prefix included.
  */
-export function storeLocation(place: { kind: "s3"; endpoint: string; bucket: string; prefix: string } | { kind: "filesystem"; host: string; dir: string }): string {
-  const parts = place.kind === "s3" ? ["s3", place.endpoint.replace(/\/+$/, ""), place.bucket, place.prefix] : ["filesystem", place.host, place.dir.replace(/\/+$/, "")];
+export function storeLocation(place: { kind: "s3"; endpoint: string; bucket: string; prefix: string } | { kind: "filesystem"; id: string }): string {
+  const parts = place.kind === "s3" ? ["s3", place.endpoint.replace(/\/+$/, ""), place.bucket, place.prefix] : ["filesystem-id", place.id];
   return sha256Hex(parts.join("\n")).slice(0, 32);
 }
 

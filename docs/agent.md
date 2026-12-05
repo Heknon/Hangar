@@ -272,11 +272,11 @@ snapshots:
       secretAccessKeyEnv: AWS_SECRET_ACCESS_KEY
 ```
 
-An environment on one of the agent's providers is told the agent's `url` and puts its archive there with its own credential. The agent asks the control plane whether to take it and under which key, writes it to the store, and records its id, size and SHA-256. A restore goes the same way back. The control plane keeps no bytes, keys, bucket names or paths: it knows the store by its name and a hash of where it is (the endpoint, bucket and prefix, or the host and directory).
+An environment on one of the agent's providers is told the agent's `url` and puts its archive there with its own credential. The agent asks the control plane whether to take it and under which key, writes it to the store, and records its id, size and SHA-256. A restore goes the same way back. The control plane keeps no bytes, keys, bucket names or paths: it knows the store by its name and a hash of where it is (the endpoint, bucket and prefix, or the random id the directory holds). Two machines with the same host name and path are two places: each directory gets its own id.
 
 Two stores with the same location are one place. So:
 
-- Agents that share a store (the same bucket and prefix, or the same directory on one host) move, fork and resume each other's environments: `islet move api --provider other-agent-docker` restores on the other agent from the shared store. A copy for a fork or a named snapshot is made in the store by an agent (`snapshots.copy`), and a deleted snapshot's archive is deleted there (`snapshots.delete`); both are calls in the queue like any other.
+- Agents that share a store (the same bucket and prefix, or the same directory, which holds the store's id in `.islet-store-id`, written on first use) move, fork and resume each other's environments: `islet move api --provider other-agent-docker` restores on the other agent from the shared store. A copy for a fork or a named snapshot is made in the store by an agent (`snapshots.copy`), and a deleted snapshot's archive is deleted there (`snapshots.delete`); both are calls in the queue like any other.
 - With `custody: broker`, add the same bucket as your store (the **Storage** page, or `POST /v1/stores`) and the control plane reads and writes it too: environments move and fork between the agent's providers and the control plane's.
 - With `custody: broker`, an agent's environment also restores a snapshot the control plane keeps (its own store, a bucket of yours): the agent fetches it from the control plane for the environment.
 
