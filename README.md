@@ -1,6 +1,11 @@
 <div align="center">
 
-# Islet
+<h1>
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="packages/brand/assets/lockup-dark.svg">
+<img src="packages/brand/assets/lockup-light.svg" alt="Islet" height="48">
+</picture>
+</h1>
 
 **Self-hosted cloud environments and deployment zones for coding agents.**
 

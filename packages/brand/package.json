@@ -1,0 +1,12 @@
+{
+  "name": "@islet/brand",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "bun src/build.ts"
+  }
+}
