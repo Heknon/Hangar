@@ -64,7 +64,7 @@ server.on("upgrade", (req, socket, head) => {
 server.listen(Number(port), host, () => console.log(`load balancer on ${host}:${port} -> ${ports.join(", ")}${secret ? ", ticking" : ""}`));
 
 if (secret) {
-  const jobs = ["reap", "recover", "forge-refresh", "offboarding", "retention"];
+  const jobs = ["reap", "recover", "forge-refresh", "offboarding", "retention", "agent-calls"];
   let job = 0;
   setInterval(() => {
     const name = jobs[job++ % jobs.length]!;
