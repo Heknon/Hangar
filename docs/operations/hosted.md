@@ -162,7 +162,28 @@ The agent and the CLI send these headers to the control plane's origin only, and
 
 ## Costs
 
-Prices change: the Neon figures below are the Launch plan's at the time of writing ($0.106 per compute-unit hour, compute suspended after 5 minutes without a query). Check them against your plans' current rates.
+The prices below are the published ones on 5 December 2026: [Vercel Fluid compute](https://vercel.com/docs/functions/usage-and-pricing) (Pro, on demand) and [Neon's Launch plan](https://neon.com/pricing). Check them against your plans' current rates. Each figure says whether it was measured, and where, or estimated, and from what. Your plans' own fees and storage are not included.
+
+### What a month costs
+
+| Per 30 days | fra1 (Frankfurt) | iad1 (Washington, D.C.) |
+|---|---|---|
+| Vercel, while any agent is online: one 2 GB instance up all month (1,440 GB-hours at $0.0152 or $0.0106) | $21.89 | $15.26 |
+| Vercel Cron: 272,880 ticks ($0.60 per million invocations; 1.66 ms of CPU each, measured) | $0.19 | $0.18 |
+| Each online agent: 129,600 requests (3 a minute, measured) and their CPU (estimated at 2 ms each) | $0.09 | $0.09 |
+| 10 agents | $0.91 | $0.87 |
+| 100 agents | $9.10 | $8.70 |
+| Neon, while any agent is online: 0.25 CU × 720 hours = 180 CU-hours at $0.106 | $19.08 | $19.08 |
+| **One agent online all month** | **$41.25** | **$34.61** |
+| **No agent online all month** (estimated below) | $1.78 | $1.77 |
+
+How the rows are worked out:
+
+- **Memory is the floor.** Vercel bills provisioned memory for as long as an instance has a request in flight. An agent always has a poll open (each is held up to 25 s and the next follows at once), so while any agent is online one instance is up all month. The function runs at Vercel's Standard size, 2 GB with 1 vCPU: the default, and the smallest Fluid compute offers (it is set in the project's settings, not in `vercel.json`). The simulation runs each instance in 2 GB with no swap and 1 CPU, and measures its peak resident memory: 94 MB in the full run (`test/vercel.e2e.test.ts`, which fails above 1 GB).
+- **Agents share that instance.** Fluid compute serves many requests at once on one instance, and a held poll waits on I/O, which costs no CPU time. So 10 or 100 agents add their requests and CPU, not memory (estimated: if Vercel runs a second instance for them, add the floor once more while it runs).
+- **CPU is small.** Measured for one instance: 1.66 ms of CPU per tick, 0.96 ms per `/healthz`. A poll was not measured on its own; it is counted at 2 ms. At $0.184 (fra1) or $0.128 (iad1) per CPU-hour, 100 agents' polls come to about 7.2 CPU-hours, $1.32 or $0.92 a month.
+- **Hobby.** Hobby includes 360 GB-hours of memory a month: one agent online all month needs 1,440. Use Pro for an agent that stays online.
+- **No agent online.** Ticks answer from the S3 marker in milliseconds, so the Vercel cost is Cron's row. Neon wakes for about 5 minutes at least once an hour: 60 hours a month at 0.25 CU, 15 CU-hours, $1.59 (estimated). Each job that falls due in between adds about 5 minutes more.
 
 ### Neon sleeps while no agent is online
 
@@ -183,21 +204,21 @@ In Neon's console, set the production branch's compute to autoscale between its 
 | | Neon compute |
 |---|---|
 | No agent online, nothing due | Suspended: no compute hours, except about 5 minutes each time a job falls due and at least once an hour |
-| One or more agents online | Awake all the time: 0.25 CU × 730 hours a month is about 182 CU-hours, about $19 a month at $0.106, whatever the number of agents |
+| One or more agents online | Awake all the time: 0.25 CU × 720 hours is 180 CU-hours, $19.08 at $0.106, whatever the number of agents |
 
-### Vercel
+### Vercel requests
 
 **Cron.** The schedules in `vercel.json` make 272,880 tick requests per 30 days, whatever the number of agents: six jobs every minute (259,200), `budgets` (8,640), `retention` (4,320) and `cost-refresh` (720). Ticks answered from the marker take one S3 read and milliseconds of function time.
 
-**Agents.** An online agent sends two kinds of request: a poll, held for up to `pollWaitSeconds` (25 s) while there is nothing to do, and its gateway's check for revoked access every 10 seconds. One idle agent, measured in the simulation (`test/vercel.e2e.test.ts`) over 2 minutes with Cron paused:
+**Agents.** An online agent sends one kind of request while it is idle: a poll, held for up to `pollWaitSeconds` (25 s) while there is nothing to do. The poll also carries its gateway's revoked-access updates, so the gateway skips its own check every 10 seconds while polls keep it up to date. One idle agent, measured in the simulation (`test/vercel.e2e.test.ts`) over 2 minutes with Cron paused:
 
 | | Per agent | 10 agents | 100 agents |
 |---|---|---|---|
-| Function requests (measured: 8 a minute, 2 polls and 6 revocation checks) | 345,600 per 30 days | 3,456,000 | 34,560,000 |
+| Function requests (measured: 3 a minute, 2 polls and 1 revocation check) | 129,600 per 30 days | 1,296,000 | 12,960,000 |
 | Function wall time held by polls (estimated: one poll always open) | 720 hours per 30 days | 7,200 hours | 72,000 hours |
-| Postgres transactions (measured: 95 to 120 a minute over four runs; counted here at 110) | 4,752,000 per 30 days | 47,520,000 | 475,200,000 |
+| Postgres transactions (measured: 88 a minute in the latest run, 95 to 120 in four earlier runs; counted here at 110) | 4,752,000 per 30 days | 47,520,000 | 475,200,000 |
 
-With Vercel's Fluid compute, polls from many agents share an instance and an idle poll uses little CPU, so active CPU grows far slower than wall time; provisioned memory is billed for as long as an instance is up, which is all the time while any agent is online.
+Before polls carried revocations, the same measurement was 8 requests a minute (2 polls and 6 revocation checks). A revoked token or session now reaches a gateway within one poll, at most 25 s, instead of 10 s.
 
 **S3.** Each tick reads the marker once while no agent is online: at most 272,880 GET requests per 30 days. While an agent is online, an API request writes nothing: each function instance reads the marker at most every 30 seconds to see that, and the instance serving an agent's polls writes once every 5 minutes. While no agent is online, each API request reads and writes the marker once. Measured in `apps/broker/src/hosted/idle.test.ts` for 100 requests: with an agent online, at most 5 reads and no writes; with none, 101 reads and 100 writes.
 

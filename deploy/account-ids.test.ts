@@ -37,7 +37,7 @@ const DOMAINS = [
   // Reserved and made-up.
   "example.com", "example.org", "example.net", "example", "test", "invalid", "localhost", "local", "internal", "corp",
   // Public services.
-  "github.com", "githubusercontent.com", "gitlab.com", "vercel.com", "vercel.app", "vercel.sh", "neon.tech", "amazonaws.com", "amazon.com",
+  "github.com", "githubusercontent.com", "gitlab.com", "vercel.com", "vercel.app", "vercel.sh", "neon.tech", "neon.com", "amazonaws.com", "amazon.com",
   "google.com", "googleapis.com", "googleusercontent.com", "gcr.io", "ghcr.io", "docker.io", "docker.com", "quay.io", "k8s.io", "kubernetes.io",
   "shields.io", "paddle.com", "europa.eu", "astral.sh", "bun.com", "bun.sh", "apple.com", "ceph.com", "boat.dev", "w3.org", "json-schema.org",
   "npmjs.org", "npmjs.com", "pypi.org", "nodejs.org", "golang.org", "go.dev", "terraform.io", "hashicorp.com", "opentelemetry.io",
