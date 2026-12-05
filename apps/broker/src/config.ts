@@ -210,6 +210,33 @@ export const ProviderConfig = z.union([
 ]);
 
 /**
+ * Refuses two docker providers on one daemon with one name prefix (ISLET_DOCKER_NAME_PREFIX, default islet): each
+ * would take the other's containers for its own, and a move between them would find its environment "still
+ * existing" on the target. Providers differ by the prefix, DOCKER_HOST or ISLET_DOCKER_BIN they are given.
+ */
+export function distinctDockerPrefixes(providers: Record<string, z.infer<typeof ProviderConfig>>, ctx: z.RefinementCtx, env: NodeJS.ProcessEnv = process.env): void {
+  const seen = new Map<string, string>();
+  for (const [name, provider] of Object.entries(providers)) {
+    if (!("cli" in provider)) continue;
+    const serve = provider.cli.indexOf("serve");
+    if (serve < 0 || provider.cli[serve + 1] !== "docker") continue;
+    const flag = (option: string) => {
+      const at = provider.cli.findIndex((arg) => arg === `--${option}` || arg.startsWith(`--${option}=`));
+      if (at < 0) return undefined;
+      return provider.cli[at]!.includes("=") ? provider.cli[at]!.split("=").slice(1).join("=") : provider.cli[at + 1];
+    };
+    const own = (key: string) => provider.env[key] ?? (provider.inheritEnv ? env[key] : undefined);
+    const prefix = flag("name-prefix") ?? own("ISLET_DOCKER_NAME_PREFIX") ?? "islet";
+    const key = [prefix, own("DOCKER_HOST") ?? "", flag("bin") ?? own("ISLET_DOCKER_BIN") ?? "docker"].join("\0");
+    const other = seen.get(key);
+    if (other) {
+      ctx.addIssue({ code: "custom", path: [name], message: `providers ${other} and ${name} are docker providers on one daemon with one name prefix (${prefix}), so each would take the other's containers for its own; give one another ISLET_DOCKER_NAME_PREFIX in its env` });
+    }
+    seen.set(key, name);
+  }
+}
+
+/**
  * One runtime the broker offers. A list written by hand that leaves out `root`, `always` or `hidden` gets the
  * built-in runtimes' own values by name (sshd needs root; control is always on; control and echo are hidden), so
  * the refusal before create is not lost.
@@ -398,7 +425,7 @@ export const BrokerConfig = z.strictObject({
    * The operator's providers. May be empty when agents bring the providers (`agents`); with
    * `agents.custody: agent-only` it must be, since the control plane then holds no provider credentials.
    */
-  providers: z.record(z.string(), ProviderConfig).default({}),
+  providers: z.record(z.string(), ProviderConfig).default({}).superRefine((providers, ctx) => distinctDockerPrefixes(providers, ctx)),
   defaultProvider: z.string().optional(),
   /**
    * Zone providers: plugins that build zones (VMs, devices, clusters) for any environment, whatever runs it.

@@ -98,6 +98,12 @@ export interface MoveRecord {
   running: boolean;
   /** The light snapshot the target restores. */
   snapshot?: string | undefined;
+  /**
+   * The target's create refused (another environment there has that envId, an invalid spec): it made nothing of
+   * this move's, so a rollback deletes nothing there. Deleting would remove what the refusal was about, which can
+   * be the source itself (two providers that share one docker daemon and name prefix).
+   */
+  targetRefused?: boolean | undefined;
   /** A rollback could not delete the target's copy: it is deleted (`target_delete`) once the rollback is done. */
   targetLeft?: boolean | undefined;
   /** Since when the provider of a copy left behind has not been configured (it is given up after a while). */

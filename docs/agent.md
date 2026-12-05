@@ -65,7 +65,7 @@ policy:
 islet agent start --control-plane https://islet.example.com --enroll isle_7Qm… --config agent.yaml
 ```
 
-A provider in `agent.yaml` is declared exactly as in `broker.yaml` ([Configuration](operations/configuration.md)): a `cli` command with its `env`, or an `http` provider with its `token`. Its credentials stay in that file and in the agent's environment. The control plane sees each provider's name and capabilities (regions, pause levels, what it can fork), which the agent registers at every start.
+A provider in `agent.yaml` is declared exactly as in `broker.yaml` ([Configuration](operations/configuration.md)): a `cli` command with its `env`, or an `http` provider with its `token`. Its credentials stay in that file and in the agent's environment. Two docker providers on one Docker daemon need different `ISLET_DOCKER_NAME_PREFIX` values in their `env` (the default is `islet`): with one prefix each takes the other's containers for its own, so the agent refuses to start with them. The control plane sees each provider's name and capabilities (regions, pause levels, what it can fork), which the agent registers at every start.
 
 The agent trades the token for its own credential (`isla_…`, stored by the control plane as SHA-256) and keeps it in its state directory. Later starts need no token:
 

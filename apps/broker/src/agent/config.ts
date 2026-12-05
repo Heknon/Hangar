@@ -3,7 +3,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import { AGENT_CONTROL_VERBS, AGENT_STORE_VERBS, AgentProviderName, Verbs } from "@islet/protocol";
 import { parseOrThrow } from "@islet/core";
-import { ProviderConfig, readYaml } from "../config.ts";
+import { distinctDockerPrefixes, ProviderConfig, readYaml } from "../config.ts";
 
 /** The verbs an agent's policy may name: every provider verb, the two control calls and the two on its snapshot store. */
 export const AGENT_VERBS = [...Object.keys(Verbs), ...AGENT_CONTROL_VERBS, ...AGENT_STORE_VERBS] as readonly string[];
@@ -72,7 +72,7 @@ export const AgentFileConfig = z.strictObject({
   name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/).optional(),
   /** Where its credential, gateway token, audit log and status live (default $XDG_STATE_HOME/islet/agent). */
   stateDir: z.string().optional(),
-  providers: z.record(AgentProviderName, ProviderConfig).default({}),
+  providers: z.record(AgentProviderName, ProviderConfig).default({}).superRefine((providers, ctx) => distinctDockerPrefixes(providers, ctx)),
   /** Its gateway; absent: none, and its environments take no shells, ports or runs. */
   gateway: AgentGatewayConfig.optional(),
   /** Its snapshot store; absent: its environments' light snapshots go to the control plane, or none under agent-only custody. */

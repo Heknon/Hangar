@@ -219,6 +219,12 @@ function forProvider<S extends object>(spec: S): S {
 export const withControl = (runtimes: RuntimeRequest[]): RuntimeRequest[] =>
   runtimes.some((runtime) => runtime.name === CONTROL_RUNTIME) ? runtimes : [{ name: CONTROL_RUNTIME }, ...runtimes];
 /** When recovery attempts happen, from the moment the environment was first seen down. */
+/**
+ * A provider's answer to a create that says it made nothing (it refused the request as such), as opposed to one
+ * that leaves open whether it made something (unreachable, a timeout, an internal error).
+ */
+const REFUSALS: ReadonlySet<string> = new Set(["conflict", "invalid_spec", "unsupported", "forbidden", "policy_denied", "quota_exceeded", "not_found"]);
+const createRefused = (error: unknown) => error instanceof IsletError && REFUSALS.has(error.code);
 const RECOVERY_DELAYS_MS = [0, 30_000, 2 * 60_000, 10 * 60_000];
 const RECOVERY_RESET_MS = 15 * 60_000;
 const DEGRADED_GRACE_MS = 90_000;
@@ -3943,6 +3949,12 @@ export class Broker {
           ...(access ? { islet: { ...access.islet, restore: true } } : {}),
           ...this.#telemetry(),
           context: this.#context(row.name),
+        }).catch(async (error: unknown) => {
+          if (createRefused(error)) {
+            record.targetRefused = true;
+            await this.store.setMove(row.envId, record);
+          }
+          throw error;
         });
         if (created.envId !== row.envId) {
           await target.client.call("delete", { envId: created.envId }).catch(() => undefined);
@@ -4040,7 +4052,8 @@ export class Broker {
       // The target's copy holds the environment credential its create was given: revoked at once, whatever
       // happens to the copy, so it can no longer upload a snapshot or mint an identity token.
       await this.store.setEnvToken(row.envId, undefined);
-      const failure = targetClient ? await this.#boundedDelete(targetClient, row.envId) : new IsletError("backend_unavailable", "the move's target is not reachable");
+      // Unless its create refused: then nothing there is this move's (and what is there may be the source's).
+      const failure = record.targetRefused ? undefined : targetClient ? await this.#boundedDelete(targetClient, row.envId) : new IsletError("backend_unavailable", "the move's target is not reachable");
       left = failure ? this.#failedDelete(left, failure, true) : { ...left, targetLeft: undefined, error: undefined };
       await this.store.setMove(row.envId, left);
       await this.store.setProvider(row.envId, record.source, record.spec, record.specHash);
