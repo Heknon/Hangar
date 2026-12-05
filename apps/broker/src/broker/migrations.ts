@@ -914,6 +914,22 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     // plane never reads; it records their digest with their size.
     `alter table snapshots add column digest text`,
   ],
+  [
+    // Operations a request answered as pending (pending.ts): the agent-calls job finishes each from its call's
+    // answer once the agent gives it, if the caller has not come back for it first. Principal and request sealed.
+    `create table pending_ops (
+      id text primary key,
+      call_id text,
+      operation text not null,
+      env_id text,
+      principal text not null,
+      request text not null,
+      created_at timestamptz not null,
+      attempts integer not null default 0,
+      next_at timestamptz not null
+    )`,
+    `create index pending_ops_call on pending_ops (call_id)`,
+  ],
 ];
 
 const LOCK = 0x49534c54; // "ISLT"
@@ -937,4 +953,17 @@ export async function migrate(db: Db): Promise<number[]> {
     });
   }
   return applied;
+}
+
+/** Refuses a database whose schema is older than this code's, without changing it (`Store.open` with `migrate: false`). */
+export async function requireSchema(db: Db): Promise<void> {
+  const wanted = MIGRATIONS.length;
+  let have = 0;
+  try {
+    const { rows } = await db.query<{ version: number | null }>("select max(version)::int as version from schema_migrations");
+    have = Number(rows[0]?.version ?? 0);
+  } catch (error) {
+    if ((error as { code?: string }).code !== "42P01") throw error;
+  }
+  if (have < wanted) throw new Error(`the database's schema is at version ${have} and this Islet needs ${wanted}: run the migrations first (bun run db:migrate:deploy, with DATABASE_URL_UNPOOLED set)`);
 }

@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { parseDuration } from "@islet/core";
 import { probe, type Db, type Queryable } from "./db.ts";
 import { heldLease, leaseLost } from "./lease.ts";
-import { migrate } from "./migrations.ts";
+import { migrate, requireSchema } from "./migrations.ts";
 import type { SecretBox } from "./secretbox.ts";
 import { addSecrets } from "@islet/telemetry";
 import type { RetentionKind, RetentionRule } from "./retention.ts";
@@ -98,6 +98,10 @@ export interface MoveRecord {
   running: boolean;
   /** The light snapshot the target restores. */
   snapshot?: string | undefined;
+  /** The source's snapshots before its pause, by id: the pause's own is the one not among them. */
+  before?: string[] | undefined;
+  /** A bounded request (pending.ts) ran out of time on the way: the move is carried on, not rolled back, in its time. */
+  pending?: boolean | undefined;
   /**
    * The target's create refused (another environment there has that envId, an invalid spec): it made nothing of
    * this move's, so a rollback deletes nothing there. Deleting would remove what the refusal was about, which can
@@ -780,8 +784,14 @@ export class Store {
   }
 
   /** Migrates the schema and checks the encryption key matches the one the database was written with. */
-  static async open(db: Db, box: SecretBox): Promise<Store> {
-    await migrate(db);
+  /**
+   * `migrate: false` (a serverless function, whose migrations run before each deploy) applies none: a database whose
+   * schema is behind this code is refused, saying to migrate it; one ahead of it is served, since migrations stay
+   * compatible with the version still serving.
+   */
+  static async open(db: Db, box: SecretBox, options: { migrate?: boolean } = {}): Promise<Store> {
+    if (options.migrate === false) await requireSchema(db);
+    else await migrate(db);
     const store = new Store(db, box);
     await db.query("insert into meta (key, value) values ('key_check', $1) on conflict do nothing", [box.encrypt(KEY_CHECK)]);
     const { rows } = await db.query<{ value: string }>("select value from meta where key = 'key_check'");

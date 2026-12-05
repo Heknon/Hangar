@@ -52,7 +52,7 @@ describe("GET /readyz", () => {
     try {
       const { status, body } = await readyz(t.url);
       expect(status).toBe(200);
-      expect(body).toEqual({ ready: true, checks: { postgres: "ok", encryptionKey: "ok", snapshotStore: "skipped" } });
+      expect(body).toEqual({ ready: true, checks: { postgres: "ok", encryptionKey: "ok", snapshotStore: "skipped" }, ticks: { state: "in-process" } });
     } finally {
       await t.close();
     }
@@ -104,7 +104,7 @@ describe("GET /readyz", () => {
       try {
         const anonymous = await readyz(t.url);
         expect(anonymous.status).toBe(mode === "report" ? 200 : 503);
-        expect(anonymous.body).toEqual({ ready: mode === "report", checks: { postgres: "ok", encryptionKey: "ok", snapshotStore: "failed" } });
+        expect(anonymous.body).toEqual({ ready: mode === "report", checks: { postgres: "ok", encryptionKey: "ok", snapshotStore: "failed" }, ticks: { state: "in-process" } });
         const detailed = await readyz(t.url, METRICS_TOKEN);
         expect(detailed.body.details?.snapshotStore?.error).toContain("403 SignatureDoesNotMatch");
         expect(detailed.text).not.toContain(LEAK_SECRETS.awsSecretAccessKey);

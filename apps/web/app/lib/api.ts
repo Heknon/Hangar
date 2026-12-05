@@ -79,6 +79,7 @@ import {
   WebhookDelivery,
   type WebhookRequest,
   type WebhookUpdate,
+  PendingAnswer,
 } from "@islet/protocol";
 import { csrfToken } from "./session.ts";
 
@@ -132,6 +133,9 @@ export interface ClientOptions {
   /** The CSRF token the session cookie needs on every change; default: the signed-in session's. */
   csrf?: () => string | undefined;
 }
+
+/** How long a pending operation is asked after before the console gives up on it (the control plane carries on). */
+const PENDING_LIMIT_MS = 60 * 60_000;
 
 export interface RequestOptions<S extends z.ZodType | undefined> {
   body?: unknown;
@@ -194,11 +198,34 @@ export function createClient(options: ClientOptions = {}) {
     return out;
   }
 
+  /**
+   * One request. An operation the control plane answers as pending (202 with `pending`: a control plane with
+   * bounded requests, the hosted one) is asked again until it is done: the same request, a create with the
+   * requestId the answer names.
+   */
   async function call<S extends z.ZodType | undefined = undefined>(
     method: string,
     path: string,
     opts: RequestOptions<S> = {},
   ): Promise<S extends z.ZodType ? z.output<S> : unknown> {
+    for (const until = Date.now() + PENDING_LIMIT_MS; ; ) {
+      const response = await once(method, path, opts);
+      if (response.status !== 202) return read(method, path, opts, response);
+      const json: unknown = await response.clone().json().catch(() => undefined);
+      const pending = PendingAnswer.safeParse(json);
+      if (!pending.success) return read(method, path, opts, response);
+      if (Date.now() >= until) throw new ApiError("backend_unavailable", pending.data.pending.message, { status: 202 });
+      const { requestId, retryAfterSeconds: wait } = pending.data.pending;
+      if (requestId && opts.body && typeof opts.body === "object") opts = { ...opts, body: { ...(opts.body as object), requestId } };
+      await new Promise<void>((resolve, reject) => {
+        if (opts.signal?.aborted) return reject(opts.signal.reason);
+        const timer = setTimeout(resolve, wait * 1000);
+        opts.signal?.addEventListener("abort", () => (clearTimeout(timer), reject(opts.signal?.reason)), { once: true });
+      });
+    }
+  }
+
+  async function once<S extends z.ZodType | undefined>(method: string, path: string, opts: RequestOptions<S>): Promise<Response> {
     let response: Response;
     try {
       response = await fetchImpl(path, {
@@ -217,6 +244,10 @@ export function createClient(options: ClientOptions = {}) {
       if (error.status === 401 && !opts.anonymous) options.onUnauthorized?.();
       throw error;
     }
+    return response;
+  }
+
+  async function read<S extends z.ZodType | undefined>(method: string, path: string, opts: RequestOptions<S>, response: Response): Promise<S extends z.ZodType ? z.output<S> : unknown> {
     if (!opts.schema) return (await response.json().catch(() => ({}))) as never;
     let json: unknown;
     try {

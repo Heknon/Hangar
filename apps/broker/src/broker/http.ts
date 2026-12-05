@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { EnvRow } from "./store.ts";
-import { IsletError, type Environment } from "@islet/protocol";
+import { IsletError, type Environment, type PendingAnswer } from "@islet/protocol";
 import { addContext, addEnvironmentNames, addImageReferences, addPersonal, addSecrets, context, contextFromCarrier, HTTP_METHODS, redactSecrets, SpanKind, telemetryKey, withContext, withoutTracing, withSpan, type Logger } from "@islet/telemetry";
 import type { Principal } from "./auth.ts";
 import type { Broker } from "./broker.ts";
@@ -18,6 +18,7 @@ import { pipeline, Transform, type Duplex } from "node:stream";
 import { openApiDocument } from "../openapi/spec.ts";
 import { routeAuth } from "./route-auth.ts";
 import { AGENT_ONLY_CUSTODY } from "./providers.ts";
+import { AUTHJS_CALLBACK_PREFIX, AUTHJS_CALLBACK_ROUTE } from "./authjs.ts";
 
 export interface HttpOptions {
   /** How often the events stream polls the provider. */
@@ -26,6 +27,29 @@ export interface HttpOptions {
   ui?: StaticHandler | undefined;
   /** The access log and failed requests; defaults to the broker's. */
   logger?: Logger;
+  /**
+   * The longest an event stream stays open, in ms: under a function's maximum duration (the hosted profile), so
+   * the stream ends on its own and the client reconnects (EventSource does, and so do the console and CLI)
+   * instead of the platform cutting it. Unset: as long as the client watches.
+   */
+  streamMaxMs?: number;
+}
+
+/** Ends an event stream at `maxMs` (HttpOptions.streamMaxMs), telling the client to reconnect at once. */
+function streamDeadline(abort: AbortController, res: ServerResponse, maxMs: number | undefined): void {
+  if (!maxMs) return;
+  const timer = setTimeout(() => {
+    if (!res.writableEnded) res.write("retry: 1000\n\n");
+    abort.abort();
+  }, maxMs);
+  timer.unref?.();
+  abort.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+}
+
+/** A bounded lifecycle request's answer (Broker.bounded): its result, or 202 with the operation pending and when to ask again. */
+function answerBounded(res: ServerResponse, status: number, out: { done: unknown } | { pending: PendingAnswer }): void {
+  if ("done" in out) return sendJson(res, status, out.done);
+  sendJson(res, 202, out.pending, { "retry-after": String(out.pending.pending.retryAfterSeconds) });
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
@@ -223,12 +247,13 @@ function cookies(req: IncomingMessage, name: string): string[] {
  */
 function flowCookie(broker: Broker, flow: "oidc" | "oauth", value: string | undefined): string {
   const https = broker.config.publicUrl.startsWith("https:");
-  const [name, callback] = flow === "oidc" ? [oidcCookieName(broker.config.publicUrl), OIDC_CALLBACK_PATH] : [oauthCookieName(broker.config.publicUrl), OAUTH_CALLBACK_PATH];
+  const oidcCallback = broker.config.auth.authjs ? AUTHJS_CALLBACK_PREFIX.replace(/\/$/, "") : OIDC_CALLBACK_PATH;
+  const [name, callback] = flow === "oidc" ? [oidcCookieName(broker.config.publicUrl), oidcCallback] : [oauthCookieName(broker.config.publicUrl), OAUTH_CALLBACK_PATH];
   const attributes = `${https ? "Path=/" : `Path=${callback}`}; ${value === undefined ? "Max-Age=0" : "Max-Age=600"}; HttpOnly; SameSite=Lax${https ? "; Secure" : ""}`;
   return `${name}=${value ?? ""}; ${attributes}`;
 }
 
-const isApiPath = (path: string) => path === "/v1" || path.startsWith("/v1/") || path.startsWith("/.well-known/") || path.startsWith("/internal/") || path === "/healthz" || path === "/readyz";
+const isApiPath = (path: string) => path.startsWith(AUTHJS_CALLBACK_PREFIX) || path === "/v1" || path.startsWith("/v1/") || path.startsWith("/.well-known/") || path.startsWith("/internal/") || path === "/healthz" || path === "/readyz";
 
 /** An agent's light snapshot calls, each with its credential and the environment's (docs/agent.md, "Snapshots"). */
 const AGENT_SNAPSHOT_PATHS = ["/v1/agent/snapshots:begin", "/v1/agent/snapshots", "/v1/agent/snapshots:restore", "/v1/agent/snapshots:restored"];
@@ -277,6 +302,7 @@ const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
   [BUDGET_ROUTE, () => "/v1/budgets/{id}/{id}"],
   [ORG_ROUTE, (m) => `/v1/orgs/{id}${m[2] ? `/${m[2]}` : ""}${m[3] ? "/{id}" : ""}`],
   [OIDC_START_ROUTE, () => "/v1/auth/oidc/{id}/start"],
+  [AUTHJS_CALLBACK_ROUTE, () => "/api/auth/callback/{id}"],
   [WEBHOOK_ROUTE, (m) => `/v1/webhooks/{id}${m[2] ? `:${m[2]}` : m[3] ? `/deliveries${m[4] ? "/{id}:redeliver" : ""}` : ""}`],
   [BILLING_ROUTE, (m) => `/v1/orgs/{id}/billing${m[2] ? `:${m[2]}` : m[3] ? `/invoices${m[4] ? "/{id}" : ""}` : ""}`],
   [BILLING_ADMIN_ROUTE, (m) => (m[1] !== undefined ? "/v1/billing/conflicts/{id}:resolve" : "/v1/billing/subscriptions/{id}:bind")],
@@ -359,6 +385,8 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "POST /v1/auth/invites:accept",
   "GET /v1/auth/oidc/{id}/start",
   `GET ${OIDC_CALLBACK_PATH}`,
+  // The same callback where the project-kit contract puts it (auth.authjs), which also forwards a preview's sign-in.
+  "GET /api/auth/callback/{id}",
   // Billing (cloud mode, with a payment provider): the provider's signature is its only credential.
   `POST ${BILLING_WEBHOOK_PATH}`,
   // The checkout page a payer's browser lands on (Paddle's default payment link): public, it holds no account data.
@@ -523,7 +551,7 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
 ]);
 
 /** Words that are part of routes, never something a user named. */
-const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "currency", "gateways", "gateway", "self", "telemetry-key", "check", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links", "networks", "network-ports", "network", "paths", "identity-token", "openid-configuration", "identity-jwks.json", "cost", "costs", "budgets", "user", "org", "template", "billing", "invoices", "subscriptions", "webhooks", "deliveries"]));
+const ROUTE_WORDS = new Set([...STATIC_PATHS].flatMap((path) => path.split("/")).concat(["api", "callback", "internal", "tick", "oidc", "start", "shares", "orgs", "members", "retention", "currency", "gateways", "gateway", "self", "telemetry-key", "check", "zones", "apps", "logs", "snapshots", "credentials", "tokens", "templates", "catalog", "images", "providers", "forges", "zone-requests", "environment", "environments", "events", "oauth:start", "token", "ports", "links", "networks", "network-ports", "network", "paths", "identity-token", "openid-configuration", "identity-jwks.json", "cost", "costs", "budgets", "user", "org", "template", "billing", "invoices", "subscriptions", "webhooks", "deliveries"]));
 
 /** Ids Islet gave (environments, snapshots, zones, networks, webhooks and their deliveries): never something a user chose, and what errors name. */
 const ISLET_ID = /^(env|snap|z|net|wh|whd)-[a-z0-9-]+$/;
@@ -639,7 +667,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       const token = broker.metricsToken;
       const detailed = !!token && secretMatches(req.headers.authorization, token);
       const readiness = await broker.readiness();
-      return sendJson(res, readiness.ready ? 200 : 503, detailed ? readiness : { ready: readiness.ready, checks: readiness.checks });
+      return sendJson(res, readiness.ready ? 200 : 503, detailed ? readiness : { ready: readiness.ready, checks: readiness.checks, ...(readiness.ticks ? { ticks: readiness.ticks } : {}) });
     }
     const tick = TICK_ROUTE.exec(path);
     // GET too: Vercel Cron calls with GET and `Authorization: Bearer $CRON_SECRET`.
@@ -827,15 +855,24 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       res.writeHead(302, { location, "cache-control": "no-store", "set-cookie": flowCookie(broker, "oidc", browserNonce) });
       return void res.end();
     }
-    if (method === "GET" && path === OIDC_CALLBACK_PATH) {
+    const authjsCallback = AUTHJS_CALLBACK_ROUTE.exec(path);
+    if (method === "GET" && (path === OIDC_CALLBACK_PATH || authjsCallback)) {
+      if (authjsCallback ? !broker.config.auth.authjs : broker.config.auth.authjs) throw new IsletError("not_found", `no route ${method} ${path}`);
       // A top-level redirect from the identity provider: the state and this browser's flow cookie identify it.
       const clearFlow = flowCookie(broker, "oidc", undefined);
       try {
+        const provider = authjsCallback ? decodeSegment(authjsCallback[1]!) : undefined;
+        // The redirect proxy: a sign-in another deployment started goes back there, its query as it came.
+        const forward = provider ? broker.accounts.authjsForward(provider, url.searchParams, url.search) : undefined;
+        if (forward) {
+          res.writeHead(302, { location: forward, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+          return void res.end();
+        }
         // Two flow cookies: one was set by someone else (another path, or a sibling host on plain http), and which
         // is this browser's own cannot be told, so neither is taken.
         const flows = cookies(req, oidcCookieName(broker.config.publicUrl));
         if (flows.length > 1) throw new IsletError("unauthorized", "the sign-in did not complete: this browser sent more than one sign-in cookie, so which flow is its own cannot be told; sign in again");
-        const signedIn = await broker.accounts.oidcCallback(url.searchParams, flows[0]);
+        const signedIn = await broker.accounts.oidcCallback(url.searchParams, flows[0], provider);
         addSecrets([signedIn.token]);
         res.writeHead(302, { location: signedIn.returnTo, "cache-control": "no-store", "set-cookie": [clearFlow, sessionCookie(broker, signedIn)] });
       } catch (cause) {
@@ -984,8 +1021,8 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (method === "GET" && path === "/v1/secrets") return sendJson(res, 200, { items: broker.secrets(user) });
       if (method === "GET" && path === "/v1/network-profiles") return sendJson(res, 200, { items: broker.networkProfiles() });
       if (method === "GET" && path === "/v1/storage-volumes") return sendJson(res, 200, { items: broker.storageVolumes(user) });
-      if (method === "GET" && path === "/v1/environments/events") return streamAll(broker, user, req, res, options.eventPollMs);
-      if (method === "GET" && path === "/v1/zone-requests/events") return streamApprovals(broker, user, req, res, options.eventPollMs);
+      if (method === "GET" && path === "/v1/environments/events") return streamAll(broker, user, req, res, options.eventPollMs, options.streamMaxMs);
+      if (method === "GET" && path === "/v1/zone-requests/events") return streamApprovals(broker, user, req, res, options.eventPollMs, options.streamMaxMs);
       if (method === "POST" && path === "/v1/hello") return sendJson(res, 200, await broker.hello(user, await readJson(req)));
       if (method === "POST" && path === "/v1/specs:preview") return sendJson(res, 200, await broker.previewSpec(user, await readJson(req)));
       if (method === "POST" && path === "/v1/specs:check") return sendJson(res, 200, await broker.checkSpec(user, await readJson(req)));
@@ -1051,7 +1088,11 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
 
       if (method === "GET" && path === "/v1/environments:resumable") return sendJson(res, 200, { items: await broker.resumable(user) });
       if (path === "/v1/environments") {
-        if (method === "POST") return sendJson(res, 202, (await broker.withCost([await broker.create(user, await readJson(req))]))[0]);
+        if (method === "POST") {
+          const body = await readJson(req);
+          const out = await broker.bounded(user, { operation: "create", body: (body ?? {}) as Record<string, unknown> }, async (op) => (await broker.withCost([await broker.create(user, op.operation === "create" ? op.body : body)]))[0]);
+          return answerBounded(res, 202, out);
+        }
         if (method === "GET") {
           // `label` and `state` may each be repeated; `state` also takes commas.
           const states = url.searchParams.getAll("state").join(",");
@@ -1102,20 +1143,26 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
           return sendJson(res, dryRun ? 200 : 202, forked.environment ? { ...forked, environment: (await broker.withCost([forked.environment]))[0] } : forked);
         }
         if (method === "POST" && action === "restore") return sendJson(res, 202, await broker.restoreSnapshot(user, envId, await readJson(req)));
-        if (method === "POST" && action === "resume") return sendJson(res, 202, (await broker.withCost([await broker.resume(user, envId, await readJson(req))]))[0]);
-        if (method === "POST" && action === "pause") return sendJson(res, 202, (await broker.withCost([await broker.pause(user, envId, await readJson(req))]))[0]);
+        if (method === "POST" && (action === "resume" || action === "pause")) {
+          const body = await readJson(req);
+          const verb = action === "pause" ? broker.pause.bind(broker) : broker.resume.bind(broker);
+          return answerBounded(res, 202, await broker.bounded(user, { operation: action, ref: envId, body }, async () => (await broker.withCost([await verb(user, envId, body)]))[0]));
+        }
         if (method === "POST" && action === "connect") return sendJson(res, 200, await broker.connect(user, envId, await readJson(req)));
         if (method === "POST" && action === "run") return streamRun(broker, user, envId, await readJson(req), req, res);
         if (method === "POST" && action === "recreate") return sendJson(res, 202, await broker.recreate(user, envId));
-        if (method === "POST" && action === "move") return sendJson(res, 200, await broker.move(user, envId, await readJson(req)));
+        if (method === "POST" && action === "move") {
+          const body = await readJson(req);
+          return answerBounded(res, 200, await broker.bounded(user, { operation: "move", ref: envId, body }, () => broker.move(user, envId, body)));
+        }
       if (method === "POST" && action === "takeover") return sendJson(res, 200, await broker.takeover(user, envId));
-        if (method === "GET" && events) return streamEvents(broker, user, envId, req, res, options.eventPollMs);
+        if (method === "GET" && events) return streamEvents(broker, user, envId, req, res, options.eventPollMs, options.streamMaxMs);
         if (method === "GET" && !action) return sendJson(res, 200, (await broker.withCost([await broker.get(user, envId)]))[0]);
         if (method === "PATCH" && !action && !sub) return sendJson(res, 200, await broker.rename(user, envId, await readJson(req)));
         if (method === "DELETE" && !action) {
           const keepDisk = ["1", "true"].includes(url.searchParams.get("keepDisk") ?? "");
           const keepSnapshots = ["1", "true"].includes(url.searchParams.get("keepSnapshots") ?? "");
-          return sendJson(res, 200, await broker.delete(user, envId, keepDisk, keepSnapshots));
+          return answerBounded(res, 200, await broker.bounded(user, { operation: "delete", ref: envId, keepDisk, keepSnapshots }, () => broker.delete(user, envId, keepDisk, keepSnapshots)));
         }
       }
       const share = SHARE_ROUTE.exec(path);
@@ -1299,13 +1346,14 @@ function costed(broker: Broker, write: (environment: Environment) => void): (env
   };
 }
 
-async function streamEvents(broker: Broker, user: Principal, ref: string, req: IncomingMessage, res: ServerResponse, pollMs?: number) {
+async function streamEvents(broker: Broker, user: Principal, ref: string, req: IncomingMessage, res: ServerResponse, pollMs?: number, maxMs?: number) {
   // A name resolves once: the stream follows that environment through a rename.
   const { envId } = await broker.get(user, ref);
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
   const abort = new AbortController();
   req.on("close", () => abort.abort());
   res.on("close", () => abort.abort());
+  streamDeadline(abort, res, maxMs);
   // Clients that do not know `zones` events skip them: SSE consumers read only the events they name.
   await broker.watch(
     user,
@@ -1318,20 +1366,22 @@ async function streamEvents(broker: Broker, user: Principal, ref: string, req: I
   res.end();
 }
 
-async function streamApprovals(broker: Broker, user: Principal, req: IncomingMessage, res: ServerResponse, pollMs?: number) {
+async function streamApprovals(broker: Broker, user: Principal, req: IncomingMessage, res: ServerResponse, pollMs?: number, maxMs?: number) {
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
   const abort = new AbortController();
   req.on("close", () => abort.abort());
   res.on("close", () => abort.abort());
+  streamDeadline(abort, res, maxMs);
   await broker.watchApprovals(user, (approvals) => res.write(`event: approvals\ndata: ${JSON.stringify(approvals)}\n\n`), abort.signal, pollMs);
   res.end();
 }
 
-async function streamAll(broker: Broker, user: Principal, req: IncomingMessage, res: ServerResponse, pollMs?: number) {
+async function streamAll(broker: Broker, user: Principal, req: IncomingMessage, res: ServerResponse, pollMs?: number, maxMs?: number) {
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
   const abort = new AbortController();
   req.on("close", () => abort.abort());
   res.on("close", () => abort.abort());
+  streamDeadline(abort, res, maxMs);
   await broker.watchAll(user, costed(broker, (environment) => res.write(`event: status\ndata: ${JSON.stringify(environment)}\n\n`)), abort.signal, pollMs);
   res.end();
 }

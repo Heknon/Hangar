@@ -59,6 +59,7 @@ import {
   type EnvironmentForgeToken,
   type IsletAccess,
   type Environment,
+  type PendingAnswer,
   type EnvironmentCostDetail,
   type EnvironmentPage,
   type HelloResponse,
@@ -129,6 +130,7 @@ import type { PasswordBackend } from "./ldap.ts";
 import { Providers } from "./providers.ts";
 import type { ProviderKindDefinition } from "./provider-kinds.ts";
 import { holding, type HeldLease } from "./lease.ts";
+import { Pending, stopWaitingIfDue, whileAdopting, withInlineWait } from "./pending.ts";
 import { gitRepoReader, refuseRepoCredentials, repoHost, withoutUserinfo, type RepoReader } from "./repo.ts";
 import { loadEncryptionKey, secretBox, sha256Hex } from "./secretbox.ts";
 import { unstamp } from "./recreate.ts";
@@ -142,7 +144,7 @@ import { Retention } from "./retention.ts";
 import { GATEWAY_UNREACHABLE, Gateways } from "./gateways.ts";
 import { OutboundRefused, pinnedLookup, resolveAllowed } from "./outbound.ts";
 import type { GatewayRow } from "./store.ts";
-import { filesystemStore, s3Store, type SnapshotStore } from "./snapshot-store.ts";
+import { filesystemStore, s3Store, type S3Credentials, type SnapshotStore } from "./snapshot-store.ts";
 import { newSnapshotId, SNAPSHOT_REASONS, snapshotView, Snapshots } from "./snapshots.ts";
 import { SnapshotStores } from "./stores.ts";
 import { Zones } from "./zones.ts";
@@ -323,10 +325,15 @@ export interface BrokerOptions {
   billed?: BilledSource[];
   /** Overrides broker.yaml's `cost.exchangeRates` (tests). */
   exchangeRates?: () => Promise<ExchangeRates | undefined>;
+  /**
+   * Credentials for the operator's S3 snapshot stores (`snapshots.store` and `snapshots.hosted`) instead of the
+   * variables they name: a function's temporary ones from its web identity (hosted/aws.ts).
+   */
+  snapshotCredentials?: () => Promise<S3Credentials>;
 }
 
 /** The hosted store (cloud mode, `snapshots.hosted`), its keys from the broker's environment. */
-function hostedStoreFor(config: BrokerConfig, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch | undefined): SnapshotStore | undefined {
+function hostedStoreFor(config: BrokerConfig, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch | undefined, given?: () => Promise<S3Credentials>): SnapshotStore | undefined {
   const hosted = config.snapshots.hosted;
   if (!hosted || config.mode !== "cloud") return undefined;
   const credential = (name: string) => {
@@ -340,7 +347,7 @@ function hostedStoreFor(config: BrokerConfig, env: NodeJS.ProcessEnv, fetchImpl:
     bucket: hosted.bucket,
     prefix: hosted.prefix,
     forcePathStyle: hosted.forcePathStyle,
-    credentials: () => ({ accessKeyId: credential(hosted.accessKeyIdEnv), secretAccessKey: credential(hosted.secretAccessKeyEnv), sessionToken: env[hosted.sessionTokenEnv] }),
+    credentials: given ?? (() => ({ accessKeyId: credential(hosted.accessKeyIdEnv), secretAccessKey: credential(hosted.secretAccessKeyEnv), sessionToken: env[hosted.sessionTokenEnv] })),
     ...(fetchImpl ? { fetch: fetchImpl } : {}),
   });
   return { ...store, kind: "hosted" };
@@ -364,7 +371,7 @@ function billedSources(config: BrokerConfig, env: NodeJS.ProcessEnv): BilledSour
   });
 }
 
-function snapshotStoreFor(config: BrokerConfig, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch | undefined): SnapshotStore {
+function snapshotStoreFor(config: BrokerConfig, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch | undefined, given?: () => Promise<S3Credentials>): SnapshotStore {
   const store = config.snapshots.store;
   if (store.kind === "filesystem") return filesystemStore(store.dir ?? join(config.dataDir, "snapshots"));
   const credential = (name: string) => {
@@ -378,7 +385,7 @@ function snapshotStoreFor(config: BrokerConfig, env: NodeJS.ProcessEnv, fetchImp
     bucket: store.bucket,
     prefix: store.prefix,
     forcePathStyle: store.forcePathStyle,
-    credentials: () => ({ accessKeyId: credential(store.accessKeyIdEnv), secretAccessKey: credential(store.secretAccessKeyEnv), sessionToken: env[store.sessionTokenEnv] }),
+    credentials: given ?? (() => ({ accessKeyId: credential(store.accessKeyIdEnv), secretAccessKey: credential(store.secretAccessKeyEnv), sessionToken: env[store.sessionTokenEnv] })),
     ...(fetchImpl ? { fetch: fetchImpl } : {}),
   });
 }
@@ -406,10 +413,12 @@ export async function createBroker(options: BrokerOptions): Promise<Broker> {
   let db = options.db;
   if (!db) {
     if (!config.database.url) throw new Error("the broker needs a Postgres database: set database.url or ISLET_DATABASE_URL");
-    db = postgresDb(config.database.url);
+    const { pooler, maxConnections } = config.database;
+    // Behind a pooler (a function's instance among many): a few connections each, the lock and probe pools smallest.
+    db = postgresDb(config.database.url, pooler === "transaction" ? { pooler, max: maxConnections ?? 3, probeConnections: 1, lockConnections: 2 } : { ...(maxConnections ? { max: maxConnections } : {}) });
   }
   try {
-    const store = await Store.open(tracedDb(db), box);
+    const store = await Store.open(tracedDb(db), box, { migrate: config.database.migrate !== false });
     // Kinds' own keys (an AWS user's ExternalId) come from a secret of their own, kept in the database: every
     // replica agrees, and they do not change with the encryption key.
     const kindKey = await store.stableSecret("provider_kinds_key");
@@ -746,13 +755,13 @@ export class Broker {
     this.artifactory = new Artifactory({ store, policy: this.policy, audited: this.#audited, now: this.#now, ...(options.fetch ? { fetch: options.fetch } : {}) });
     this.#envLimiter = new EnvRateLimiter(ENV_TOKEN_FETCHES_PER_MINUTE, 60_000, this.#now);
     const traced = (store: SnapshotStore) => traceMethods(store, "snapshot-store", store.open ? ["put", "get", "open", "delete"] : ["put", "get", "delete"]);
-    const hosted = options.hostedStore ?? hostedStoreFor(config, this.#env, options.fetch);
+    const hosted = options.hostedStore ?? hostedStoreFor(config, this.#env, options.fetch, options.snapshotCredentials);
     this.stores = new SnapshotStores({
       store,
       config,
       audited: this.#audited,
       now: this.#now,
-      own: traced(options.snapshotStore ?? snapshotStoreFor(config, this.#env, options.fetch)),
+      own: traced(options.snapshotStore ?? snapshotStoreFor(config, this.#env, options.fetch, options.snapshotCredentials)),
       hosted: hosted && traced(hosted),
       providerBucket: (owner, name) => this.providers.snapshotBucket(owner, name),
       memberships: (user) => this.orgs.memberships(user),
@@ -865,7 +874,8 @@ export class Broker {
         return { counts: { priced }, next };
       },
     });
-    this.jobs.register({ name: "agent-calls", everyMs: background.agentCallsSeconds * 1000, run: async () => ({ counts: await this.agents.tick() }) });
+    // Pending operations first: one whose answer is in is finished (adopted) before the orphan pass looks at it.
+    this.jobs.register({ name: "agent-calls", everyMs: background.agentCallsSeconds * 1000, run: async () => ({ counts: { ...prefixed("pending", await this.adoptPending()), ...(await this.agents.tick()) } }) });
     if (this.costs.billedSources.length) this.jobs.register({ name: "cost-sync", everyMs: config.cost.syncSeconds * 1000, run: async () => ({ counts: await this.costs.sync(this.#now()) }) });
     traceMethods(this as Broker, "broker", ["reap", "recover", "prune", "budgetTick"]);
     traceMethods(this.costs, "cost", ["estimate", "report", "tick", "sync"]);
@@ -1007,7 +1017,17 @@ export class Broker {
     const details = Object.fromEntries(Object.entries({ postgres, encryptionKey, snapshotStore }).filter(([, check]) => check).map(([name, check]) => [name, { ms: check!.ms, ...(check!.error ? { error: check!.error } : {}) }]));
     const failed = Object.entries(checks).filter(([, value]) => value === "failed");
     if (failed.length) this.logger.warn("A readiness check failed", { failed_checks: failed.map(([name]) => name), error: failed.map(([name]) => `${name}: ${details[name]?.error}`).join("; ") });
-    return { ready, checks, details };
+    return { ready, checks, ticks: await this.#ticks(), details };
+  }
+
+  /** Readiness's report on background jobs (Readiness.ticks): whether a scheduler calls them as often as they need. */
+  async #ticks(): Promise<NonNullable<Readiness["ticks"]>> {
+    if (this.config.background.mode === "in-process") return { state: "in-process" };
+    if (!this.cronSecret) return { state: "off" };
+    const stale = await this.jobs.stale().catch(() => undefined);
+    if (stale === undefined) return { state: "ok" };
+    if (stale.length) this.logger.warn("Background jobs have not run for longer than twice their interval; is the scheduler calling /internal/tick?", { jobs: stale });
+    return stale.length ? { state: "stale", stale } : { state: "ok" };
   }
 
   /** `auth.password` (beyond the contract's fields) tells clients that POST /v1/auth/login works. */
@@ -1280,7 +1300,9 @@ export class Broker {
       const from = await this.store.getSnapshot(input.restoreFrom);
       if (from) await this.snapshots.mustRestoreOn(from, place);
     }
-    const access = await this.#envAccess(place);
+    // Derived from the request: a retry, or the job finishing it, that attaches to the agent's create records the
+    // credential that create was given.
+    const access = await this.#envAccess(place, `create\0${owner}\0${requestId}`);
     // Starting from a snapshot: its restore step waits for the credential and the snapshot recorded below, which
     // can only be once the provider has said its envId, rather than start empty if it asks first.
     if (access && (input.restore || input.restoreFrom)) access.islet = { ...access.islet, restore: true };
@@ -1694,7 +1716,7 @@ export class Broker {
         // A running environment keeps its inputs (start is a no-op there), so its credential must keep working.
         const live = await provider.call("status", { envId }).then((s) => s.state, () => row.state);
         const since = new Date(this.#now()).toISOString();
-        const resumed = await provider.call("resume", await this.#startRequest(row, !ACTIVE.has(live))).catch((error: unknown) => {
+        const resumed = await provider.call("resume", await this.#startRequest(row, !ACTIVE.has(live), `resume\0${envId}\0${row.pause?.since ?? row.lastActiveAt}`)).catch((error: unknown) => {
           // Gone from its provider, with a snapshot an archive took before it kept the disk after all: restore that.
           if (error instanceof IsletError && error.code === "not_found" && row.pause?.snapshot) return undefined;
           throw error;
@@ -3341,6 +3363,140 @@ export class Broker {
     });
   }
 
+  // ---- Pending operations (pending.ts) ----
+
+  /** How long a user's lifecycle request waits on an agent before it is answered as pending; unset: as long as it takes. */
+  get inlineWaitMs(): number | undefined {
+    const seconds = this.config.agents.inlineWaitSeconds;
+    return seconds === undefined ? undefined : seconds * 1000;
+  }
+
+  /**
+   * Runs a user's create, pause, resume, delete or move, bounded by the inline wait when one is set. Still under
+   * way then, it is recorded for the agent-calls job and answered as pending, with the environment as it is now.
+   * A create gets a requestId here when it has none: the caller's retry and the job's both need it.
+   */
+  async bounded<T>(user: Principal, op: PendingRequest, run: (op: PendingRequest) => Promise<T>): Promise<{ done: T } | { pending: PendingAnswer }> {
+    const ms = this.inlineWaitMs;
+    if (ms === undefined) return { done: await run(op) };
+    const fixed: PendingRequest = op.operation === "create" ? { ...op, body: { ...op.body, requestId: typeof op.body.requestId === "string" ? op.body.requestId : randomUUID() } } : op;
+    try {
+      return { done: await withInlineWait(ms, () => run(fixed)) };
+    } catch (error) {
+      if (!(error instanceof Pending)) throw error;
+      return { pending: await this.#recordPending(user, fixed, error) };
+    }
+  }
+
+  async #recordPending(user: Principal, op: PendingRequest, pending: Pending): Promise<PendingAnswer> {
+    const at = new Date(this.#now()).toISOString();
+    const next = new Date(this.#now() + PENDING_RETRY_SECONDS * 1000).toISOString();
+    await this.store.db.query(
+      "insert into pending_ops (id, call_id, operation, env_id, principal, request, created_at, next_at) values ($1, $2, $3, $4, $5, $6, $7, $8)",
+      [`op-${randomBytes(9).toString("base64url")}`, pending.callId ?? null, op.operation, op.operation === "create" ? null : op.ref, this.store.seal(JSON.stringify(user)), this.store.seal(JSON.stringify(op)), at, next],
+    );
+    this.logger.info("A lifecycle request was answered as pending; the agent-calls job finishes it if the caller does not come back", { operation: op.operation, call_id: pending.callId });
+    const doing = { create: "creating", pause: "pausing", resume: "resuming", delete: "deleting", move: "moving" }[op.operation];
+    const message = `${pending.message}; send the same request again in a few seconds to take its answer, or watch the environment: Islet finishes ${doing} it either way`;
+    const answer: PendingAnswer = {
+      pending: { operation: op.operation, retryAfterSeconds: PENDING_RETRY_SECONDS, message, ...(op.operation === "create" ? { requestId: String(op.body.requestId) } : {}) },
+    };
+    if (op.operation !== "create") {
+      const env = await this.get(user, op.ref).catch(() => undefined);
+      if (env) answer.environment = { ...env, ...(op.operation === "pause" ? { state: "pausing" as const } : op.operation === "resume" ? { state: "provisioning" as const } : {}), phase: doing, message };
+    }
+    return answer;
+  }
+
+  /**
+   * The agent-calls job's part: finishes each pending operation whose call the agent answered and nobody took, as
+   * the user who asked, by running the same request again; its call to the agent attaches to the answer
+   * (whileAdopting), never runs anything again. A create its caller took and never recorded (a function stopped at
+   * its maximum duration) is taken back after a minute and recorded here: adopted, not deleted as an orphan.
+   * One whose call expired or was superseded is dropped; nothing more is owed on it.
+   */
+  async adoptPending(batch = 20): Promise<{ finished: number; dropped: number; waiting: number }> {
+    const counts = { finished: 0, dropped: 0, waiting: 0 };
+    const at = new Date(this.#now()).toISOString();
+    const { rows } = await this.store.db.query("select * from pending_ops where next_at <= $1 order by created_at limit $2", [at, batch]);
+    const maxAgeMs = (this.config.agents.callTtlSeconds + 600) * 1000;
+    for (const row of rows) {
+      const id = String(row.id);
+      const drop = async (why: string) => {
+        await this.store.db.query("delete from pending_ops where id = $1", [id]);
+        this.logger.info("A pending operation needs nothing more", { op_id: id, operation: String(row.operation), why });
+        counts.dropped++;
+      };
+      const later = async (failed = false) => {
+        await this.store.db.query("update pending_ops set next_at = $2, attempts = attempts + $3 where id = $1", [id, new Date(this.#now() + PENDING_RETRY_SECONDS * 1000).toISOString(), failed ? 1 : 0]);
+        counts.waiting++;
+      };
+      const plainUser = this.store.unseal(String(row.principal));
+      const plainOp = this.store.unseal(String(row.request));
+      if (plainUser === undefined || plainOp === undefined) {
+        await drop("it could not be decrypted with this control plane's key");
+        continue;
+      }
+      const user = JSON.parse(plainUser) as Principal;
+      const op = JSON.parse(plainOp) as PendingRequest;
+      const callId = row.call_id === null || row.call_id === undefined ? undefined : String(row.call_id);
+      const age = this.#now() - Date.parse(new Date(row.created_at as string).toISOString());
+      // A move carries on from its record whatever became of the call it last waited for.
+      if (callId && op.operation !== "move") {
+        const call = await this.agents.callState(callId);
+        if (!call || call.state === "expired") {
+          await drop("its call to the agent expired before the agent ran it");
+          continue;
+        }
+        if (call.state !== "done") {
+          if (age > maxAgeMs) await drop("its call to the agent was still not answered");
+          else await later();
+          continue;
+        }
+        if (call.consumedAt) {
+          if (op.operation !== "create") {
+            await drop("its caller took the answer");
+            continue;
+          }
+          // Taken by a request that may still be recording it: give it a minute before taking it back.
+          if (!(await this.agents.untake(callId, ADOPT_GRACE_SECONDS)) && this.#now() - Date.parse(call.consumedAt) < ADOPT_GRACE_SECONDS * 1000) {
+            await later();
+            continue;
+          }
+        }
+      }
+      try {
+        await (callId && op.operation !== "move" ? whileAdopting(callId, PENDING_VERBS[op.operation as Exclude<PendingRequest["operation"], "move">], () => this.#replayPending(user, op)) : this.#replayPending(user, op));
+        await this.store.db.query("delete from pending_ops where id = $1", [id]);
+        counts.finished++;
+      } catch (error) {
+        const wrapped = IsletError.wrap(error);
+        if (error instanceof Pending || (wrapped.retryable && Number(row.attempts) < PENDING_ATTEMPTS && age <= maxAgeMs)) {
+          await later(!(error instanceof Pending));
+          continue;
+        }
+        this.logger.warn("A pending operation could not be finished", { op_id: id, operation: op.operation, error_code: wrapped.code, error: wrapped.message });
+        await drop(`finishing it failed: ${wrapped.code}`);
+      }
+    }
+    return counts;
+  }
+
+  async #replayPending(user: Principal, op: PendingRequest): Promise<unknown> {
+    switch (op.operation) {
+      case "create":
+        return this.create(user, op.body);
+      case "pause":
+        return this.pause(user, op.ref, op.body);
+      case "resume":
+        return this.resume(user, op.ref, op.body);
+      case "delete":
+        return this.delete(user, op.ref, op.keepDisk, op.keepSnapshots);
+      case "move":
+        return this.continueMove(user, op.ref);
+    }
+  }
+
   // ---- Named snapshots, fork and probes (next.md section 6) ----
 
   /** Probe results, per provider and scope. */
@@ -3864,6 +4020,8 @@ export class Broker {
    */
   async move(user: Principal, ref: string, body: unknown): Promise<MoveResult> {
     const request = parseOrThrow(MoveRequest, body ?? {}, "move");
+    // A move answered as pending: the same request again carries it on.
+    if (!request.dryRun && (await this.#find(user, ref, {}).catch(() => undefined))?.move?.pending) return this.continueMove(user, ref);
     return this.#verb(user, "move", ref, (found) => this.#leased(found.envId, async (held) => {
       if (held.state === "deleted") throw new IsletError("not_found", `environment ${ref} not found`);
       const target = await this.providers.resolve(user, request.provider);
@@ -3919,7 +4077,6 @@ export class Broker {
       const result: MoveResult = { envId: row.envId, name: row.name, from: row.provider, to: target.name, fidelity: "workspace", notes, carries: light.carries, ...(request.dryRun ? { dryRun: true } : {}) };
       if (request.dryRun) return result;
 
-      const sourceClient = await this.providers.forEnv(row);
       const record: MoveRecord = {
         phase: "pausing",
         since: new Date(this.#now()).toISOString(),
@@ -3929,17 +4086,42 @@ export class Broker {
         specHash: row.specHash,
         state: row.state,
         running,
+        // The snapshots there before its pause: the pause's own is the one that was not (by id, no clock).
+        ...(newest ? {} : { before: (await this.snapshots.list(row.envId)).map((s) => s.id) }),
       };
       await this.store.setMove(row.envId, record);
-      const started = performance.now();
-      const failed = async (error: unknown) => {
-        await this.#rollBackMove(row, record, sourceClient, target.client);
-        this.metrics.moves.add(1, { result: IsletError.wrap(error).code });
+      await this.#moveOn(row, record, target, spec, newest);
+      return result;
+    }));
+  }
+
+  /**
+   * A move's steps from its record on: the source's pause (unless it moves from a snapshot it has), the row pointed
+   * at the target, the target's create under the same envId, its readiness, then forward. A failure rolls back to
+   * the source. A request bounded below its platform's limit (pending.ts) that runs out of time on the way leaves
+   * the record marked pending: the same request again, or the agent-calls job, carries it on from there
+   * (continueMove), and a move still unfinished after moveTimeoutMs is settled as any interrupted one is.
+   */
+  async #moveOn(row: EnvRow, record: MoveRecord, target: Pick<Awaited<ReturnType<Providers["resolve"]>>, "scope" | "owner" | "name" | "client">, spec: ResolvedSpec, newest?: SnapshotRow): Promise<void> {
+    const source = this.#onSource(row, record);
+    const sourceClient = await this.providers.forEnv(source);
+    const started = performance.now();
+    const failed = async (error: unknown) => {
+      if (error instanceof Pending) {
+        if (!record.pending) {
+          record.pending = true;
+          await this.store.setMove(row.envId, record);
+        }
         return error;
-      };
+      }
+      await this.#rollBackMove(row, record, sourceClient, target.client);
+      this.metrics.moves.add(1, { result: IsletError.wrap(error).code });
+      return error;
+    };
+    if (record.phase === "pausing") {
       let snapshot: SnapshotRow;
       try {
-        snapshot = newest ?? (await this.#pauseForMove(row, sourceClient));
+        snapshot = newest ?? (await this.#pauseForMove(source, sourceClient, record));
       } catch (error) {
         throw await failed(error);
       }
@@ -3948,50 +4130,68 @@ export class Broker {
       record.phase = "creating";
       record.snapshot = snapshot.id;
       await this.store.setMove(row.envId, record);
-      const hash = specHash(spec);
-      await this.store.setProvider(row.envId, target, spec, hash);
+      await this.store.setProvider(row.envId, target, spec, specHash(spec));
       await this.networks.leave(row.envId);
-      const moved = (await this.store.getEnv(row.envId))!;
-      try {
-        const { secrets, git } = await this.#secrets(row.owner, spec);
-        const access = await this.#envAccess(moved);
-        await this.store.setRestoreFrom(row.envId, snapshot.id);
-        if (access) await this.store.setEnvToken(row.envId, access.hash);
-        const created = await target.client.call("create", {
-          requestId: sha256(`${row.owner}\0move:${row.envId}:${record.since}`).slice(0, 32),
-          envId: row.envId,
-          owner: row.owner,
-          spec: forProvider(spec),
-          specHash: hash,
-          labels: row.labels,
-          runtimes: withControl(this.#rowRuntimes(row)),
-          secrets,
-          assertion: this.#assertion(),
-          ...(git ? { git } : {}),
-          ...(access ? { islet: { ...access.islet, restore: true } } : {}),
-          ...this.#telemetry(),
-          context: this.#context(row.name),
-        }).catch(async (error: unknown) => {
-          if (createRefused(error)) {
-            record.targetRefused = true;
-            await this.store.setMove(row.envId, record);
-          }
-          throw error;
-        });
-        if (created.envId !== row.envId) {
-          await target.client.call("delete", { envId: created.envId }).catch(() => undefined);
-          throw new IsletError("unsupported", `provider ${target.name} did not keep envId ${row.envId}, so it cannot take a moved environment`, { retryable: false });
+    }
+    const moved = (await this.store.getEnv(row.envId))!;
+    try {
+      const { secrets, git } = await this.#secrets(moved.owner, moved.spec);
+      const access = await this.#envAccess(moved, `move\0${row.envId}\0${record.since}`);
+      await this.store.setRestoreFrom(row.envId, record.snapshot!);
+      if (access) await this.store.setEnvToken(row.envId, access.hash);
+      const created = await target.client.call("create", {
+        requestId: sha256(`${moved.owner}\0move:${row.envId}:${record.since}`).slice(0, 32),
+        envId: row.envId,
+        owner: moved.owner,
+        spec: forProvider(moved.spec),
+        specHash: moved.specHash,
+        labels: moved.labels,
+        runtimes: withControl(this.#rowRuntimes(moved)),
+        secrets,
+        assertion: this.#assertion(),
+        ...(git ? { git } : {}),
+        ...(access ? { islet: { ...access.islet, restore: true } } : {}),
+        ...this.#telemetry(),
+        context: this.#context(moved.name),
+      }).catch(async (error: unknown) => {
+        if (createRefused(error)) {
+          record.targetRefused = true;
+          await this.store.setMove(row.envId, record);
         }
-        await this.store.setState(row.envId, created.state);
-        await this.#moveReady(moved, target.client);
-      } catch (error) {
-        throw await failed(error);
+        throw error;
+      });
+      if (created.envId !== row.envId) {
+        await target.client.call("delete", { envId: created.envId }).catch(() => undefined);
+        throw new IsletError("unsupported", `provider ${target.name} did not keep envId ${row.envId}, so it cannot take a moved environment`, { retryable: false });
       }
-      await this.#moveForward(moved, record);
-      this.metrics.moves.add(1, { result: "ok" });
-      this.logger.info("Moved an environment to another provider", { env_id: row.envId, duration_ms: Math.round(performance.now() - started) });
-      return result;
-    }));
+      await this.store.setState(row.envId, created.state);
+      await this.#moveReady(moved, target.client);
+    } catch (error) {
+      throw await failed(error);
+    }
+    await this.#moveForward(moved, { ...record, pending: undefined });
+    this.metrics.moves.add(1, { result: "ok" });
+    this.logger.info("Moved an environment to another provider", { env_id: row.envId, duration_ms: Math.round(performance.now() - started) });
+  }
+
+  /**
+   * Carries on a move answered as pending (#moveOn), for the same request sent again or the agent-calls job; one
+   * that is done (or was settled) by now answers where the environment is.
+   */
+  async continueMove(user: Principal, ref: string): Promise<MoveResult> {
+    return this.#verb(user, "move", ref, (found) =>
+      this.#withLease(found.envId, async (row) => {
+        const record = row.move;
+        if (record?.pending && (record.phase === "pausing" || record.phase === "creating")) {
+          const target = await this.#moveTarget(row, record);
+          if (!target) throw new IsletError("backend_unavailable", `provider ${record.target.name} is not configured now; the move is rolled back once its time is up`, { retryable: true });
+          await this.#moveOn(row, record, { scope: record.target.scope, owner: record.target.owner, name: record.target.name, client: target }, row.spec);
+        }
+        const now = (await this.store.getEnv(row.envId)) ?? row;
+        const from = record?.source.name ?? now.provider;
+        return { envId: now.envId, name: now.name, from, to: now.provider, fidelity: "workspace" as const, notes: [] };
+      }, { carryOnMove: true }) as Promise<MoveResult>,
+    );
   }
 
   /** `networks.crossProvider: false`: every network `row` is in stays on one provider, `target`. */
@@ -4026,14 +4226,15 @@ export class Broker {
    * Pauses a running source for a move and returns the light snapshot that pause took (an environment uploads one
    * as it stops): what it wrote until then moves too. None in time: the move fails, and is rolled back.
    */
-  async #pauseForMove(row: EnvRow, client: ProviderClient): Promise<SnapshotRow> {
+  async #pauseForMove(row: EnvRow, client: ProviderClient, record: MoveRecord): Promise<SnapshotRow> {
     // The pause's own snapshot is one that was not there before it (by id: no clock to trust across machines).
-    const before = new Set((await this.snapshots.list(row.envId)).map((s) => s.id));
+    const before = new Set(record.before ?? (await this.snapshots.list(row.envId)).map((s) => s.id));
     await client.call("pause", { envId: row.envId });
-    const deadline = Date.now() + Math.min(this.#moveTimeoutMs, 60_000);
+    const deadline = Date.parse(record.since) + Math.min(this.#moveTimeoutMs, 60_000) + (record.pending ? this.#moveTimeoutMs : 0);
     for (;;) {
       const taken = (await this.snapshots.list(row.envId)).find((s) => (s.kind ?? "light") === "light" && s.reason === "pause" && !before.has(s.id) && !s.failed);
       if (taken) return taken;
+      stopWaitingIfDue(`the pause ${row.name} takes its snapshot with`);
       if (Date.now() >= deadline) {
         throw new IsletError("conflict", `${row.name} took no snapshot as it paused, so moving it would lose what it wrote last; it stays on ${row.provider} and runs again. Its logs may say why (islet logs ${row.name})`, { retryable: false });
       }
@@ -4218,10 +4419,15 @@ export class Broker {
    * `source_delete`) the old copy is still to delete. Forward if the target is ready, else back to the source.
    * The row as it is after.
    */
-  async #settleMove(row: EnvRow): Promise<EnvRow> {
+  async #settleMove(row: EnvRow, carryOn = false): Promise<EnvRow> {
     const record = row.move!;
     // A copy given up on a user's own provider: nothing to settle, it only tells the owner.
     if (record.phase === "abandoned") return row;
+    // A move answered as pending, within its time: carried on by continueMove (`carryOn`), waited for by the rest.
+    if (record.pending && (record.phase === "pausing" || record.phase === "creating") && this.#now() < Date.parse(record.since) + this.#moveTimeoutMs + MOVE_PENDING_GRACE_MS) {
+      if (carryOn) return row;
+      throw new IsletError("conflict", `${row.name} is moving to ${record.target.name}; try again once it is there`, { retryable: true });
+    }
     if (record.phase === "source_delete" || record.phase === "target_delete") {
       if (!record.retryAt || Date.parse(record.retryAt) <= this.#now()) await this.#deleteOldCopy(row, record, true);
     } else {
@@ -4248,6 +4454,7 @@ export class Broker {
       if (status?.state === "ready") return;
       if (status?.state === "failed" || status?.state === "deleted") throw new IsletError("backend_unavailable", `${row.name} did not start on ${row.provider}${status.message ? `: ${redactSecrets(status.message)}` : ""}; it stays where it was`);
       if (Date.now() >= deadline) throw new IsletError("backend_unavailable", `${row.name} was not ready on ${row.provider} in time; it stays where it was`, { retryable: true });
+      stopWaitingIfDue(`${row.name} starting on ${row.provider}`);
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
   }
@@ -4655,9 +4862,11 @@ export class Broker {
   }
 
   /** A fresh environment credential, when there is anything for it to fetch (tokens, snapshots, zones, networks, identity). Only its hash is stored. */
-  async #envAccess(place: Pick<EnvRow, "owner" | "providerScope" | "providerOwner" | "provider">): Promise<{ islet: IsletAccess; hash: string } | undefined> {
+  async #envAccess(place: Pick<EnvRow, "owner" | "providerScope" | "providerOwner" | "provider">, seed?: string): Promise<{ islet: IsletAccess; hash: string } | undefined> {
     if (!this.config.forges.length && !this.policy.artifactory && !this.snapshots.enabled && !this.zones.possible && !this.policy.networks.enabled && !this.policy.identity.enabled) return undefined;
-    const token = `${ENV_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
+    // Random, or for an operation that may be sent again (`seed`), derived from it with this control plane's key:
+    // the same each time, so an answer attached to later is one whose credential is recorded.
+    const token = `${ENV_TOKEN_PREFIX}${seed === undefined ? randomBytes(32).toString("base64url") : this.store.mac(`islet env token\0${seed}`)}`;
     addSecrets([token]);
     // On an agent with a snapshot store, its light snapshots go to that agent, never through the control plane.
     const agent = this.snapshots.enabled ? await this.stores.agentOf(place) : undefined;
@@ -4666,9 +4875,9 @@ export class Broker {
   }
 
   /** Secrets re-resolved and, unless it is still running, the environment credential rotated: the previous one stops working. */
-  async #startRequest(row: EnvRow, rotate = true) {
+  async #startRequest(row: EnvRow, rotate = true, seed?: string) {
     const { secrets, git } = await this.#secrets(row.owner, row.spec);
-    const access = rotate ? await this.#envAccess(row) : undefined;
+    const access = rotate ? await this.#envAccess(row, seed) : undefined;
     if (access) await this.store.setEnvToken(row.envId, access.hash);
     return {
       envId: row.envId,
@@ -5062,7 +5271,7 @@ export class Broker {
    * Not to be had: a user's request is a retryable conflict; background work gets undefined, and the next
    * pass tries again.
    */
-  async #withLease<T>(envId: string, fn: (row: EnvRow) => Promise<T>, options: { background?: boolean } = {}): Promise<T | undefined> {
+  async #withLease<T>(envId: string, fn: (row: EnvRow) => Promise<T>, options: { background?: boolean; carryOnMove?: boolean } = {}): Promise<T | undefined> {
     const token = randomUUID();
     let row = await this.store.acquireLease(envId, token, this.#leaseMs, this.#leaseAt?.());
     // Held by someone else, on an agent that is away: whatever this request would do fails on it, so it says so at
@@ -5096,7 +5305,7 @@ export class Broker {
     }, this.#leaseMs / 3);
     heartbeat.unref?.();
     try {
-      return await holding(lease, async () => fn(row.move ? await this.#settleMove(row) : row));
+      return await holding(lease, async () => fn(row.move ? await this.#settleMove(row, options.carryOnMove) : row));
     } finally {
       clearInterval(heartbeat);
       await this.store.releaseLease(envId, token).catch((error: unknown) => this.logger.warn("Releasing a lifecycle lease failed; it runs out on its own", { env_id: envId, error }));
@@ -5147,11 +5356,31 @@ export class Broker {
       entry("ok", out.envId);
       return out.result;
     } catch (error) {
-      entry(IsletError.wrap(error).code, resolved());
+      // Answered as pending (pending.ts): the job, or the caller's retry, records how it ends.
+      entry(error instanceof Pending ? "pending" : IsletError.wrap(error).code, resolved());
       throw error;
     }
   }
 }
+
+/** A request answered as pending (Broker.bounded): enough to run it again as its user. */
+export type PendingRequest =
+  | { operation: "create"; body: Record<string, unknown> }
+  | { operation: "pause" | "resume" | "move"; ref: string; body: unknown }
+  | { operation: "delete"; ref: string; keepDisk: boolean; keepSnapshots: boolean };
+
+/** The agent call each pending operation waits for (a move carries on from its record instead). */
+const PENDING_VERBS: Record<Exclude<PendingRequest["operation"], "move">, string> = { create: "create", pause: "pause", resume: "resume", delete: "delete" };
+/** How long past moveTimeoutMs a pending move may still be carried on before it is settled as interrupted. */
+const MOVE_PENDING_GRACE_MS = 60_000;
+/** How soon a caller may ask again, and the job looks again. */
+const PENDING_RETRY_SECONDS = 5;
+/** How often finishing one may fail with a retryable error before it is given up. */
+const PENDING_ATTEMPTS = 10;
+/** How long a create's taker has to record it before the job takes it back. */
+const ADOPT_GRACE_SECONDS = 60;
+
+const prefixed = (prefix: string, counts: Record<string, number>): Record<string, number> => Object.fromEntries(Object.entries(counts).map(([key, value]) => [`${prefix}_${key}`, value]));
 
 const SHARE_RANK = { viewer: 1, user: 2, admin: 3 } as const;
 const atMost = (role: ShareRole, max: ShareRole) => SHARE_RANK[role] <= SHARE_RANK[max];

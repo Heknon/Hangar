@@ -31,6 +31,9 @@ const CLAIM_MS = 10 * 60_000;
 /** How often a broker running a job renews its claim: well within its length, so a long pass keeps it. */
 const HEARTBEAT_MS = CLAIM_MS / 5;
 
+/** How much later than twice its interval a job's pass may start before readiness calls it stale. */
+const STALE_SLACK_MS = 2 * 60_000;
+
 export const JOB_NAME = /^[a-z][a-z-]{0,31}$/;
 
 export class Jobs {
@@ -131,6 +134,26 @@ export class Jobs {
     const row = state[0];
     if (row?.busy) return { reason: "busy" };
     return { reason: "too-soon", ...(row?.next ? { nextInSeconds: Math.max(1, Math.ceil(Number(row.next))) } : {}) };
+  }
+
+  /**
+   * The jobs whose last pass started longer ago than twice their interval (at least the minute a scheduler calls
+   * at) plus `slackMs`, or that never ran: in external mode, a scheduler that stopped calling (a cron missing, or a
+   * plan that runs crons once a day). The database's clock, as the claim uses.
+   */
+  async stale(slackMs = STALE_SLACK_MS): Promise<string[]> {
+    const names = this.names;
+    if (!names.length) return [];
+    const now = this.#at ? "$2::timestamptz" : "now()";
+    const { rows } = await this.#db.query<{ name: string; age: number | null }>(
+      `select name, extract(epoch from (${now} - last_started_at))::float8 as age from jobs where name = any($1::text[])`,
+      [names, ...(this.#at ? [this.#at()] : [])],
+    );
+    const ages = new Map(rows.map((row) => [row.name, row.age === null ? undefined : Number(row.age)]));
+    return names.filter((name) => {
+      const age = ages.get(name);
+      return age === undefined || age * 1000 > 2 * Math.max(this.#specs.get(name)!.everyMs, 60_000) + slackMs;
+    });
   }
 
   /** In-process mode: a timer per job, each calling `tick`, so several brokers still run each job once per interval. */

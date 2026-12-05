@@ -24,6 +24,7 @@ const PUBLIC_ROUTES: ReadonlySet<string> = new Set([
   "POST /v1/auth/invites:accept",
   "GET /v1/auth/oidc/{id}/start",
   "GET /v1/auth/oidc/callback",
+  "GET /api/auth/callback/{id}",
   "GET /v1/oauth/callback",
   // Paddle's default payment link: a page of its own that the payer's browser opens (cloud mode with payments).
   "GET /v1/billing/paddle/pay",

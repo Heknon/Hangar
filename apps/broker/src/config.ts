@@ -48,6 +48,8 @@ export const OidcProviderConfig = z
     allowedDomains: z.array(z.string()).default([]),
     /** Seconds of clock difference allowed when checking `exp`, `iat` and `nbf`. */
     clockSkewSeconds: z.number().int().min(0).max(300).default(60),
+    /** Refuse a sign-in whose ID token does not say `email_verified: true`. */
+    requireVerifiedEmail: z.boolean().default(false),
   })
   .refine((o) => [o.clientSecret, o.clientSecretEnv, o.clientSecretFile].filter((v) => v !== undefined).length === 1, "oidc needs exactly one of clientSecret, clientSecretEnv or clientSecretFile");
 export type OidcProviderConfig = z.infer<typeof OidcProviderConfig>;
@@ -115,6 +117,21 @@ const Auth = z
      */
     admins: z.array(z.string()).default([]),
     sessionTtlHours: z.number().positive().default(12),
+    /**
+     * Browser sign-in redirects as Auth.js makes them (the project-kit contract): the callback is
+     * `/api/auth/callback/<provider id>`, and `state` carries this deployment's origin, signed with the secret in
+     * `secretEnv`. With `redirectProxyUrl` (previews), the identity provider is sent to
+     * `<redirectProxyUrl>/callback/<provider id>` instead; the deployment whose own origin is that URL's sends the
+     * browser back to the origin the state names, if it is in `returnOrigins` (exact origins, `http://localhost:*`,
+     * or one `*` standing for a DNS label's letters, digits and dashes).
+     */
+    authjs: z
+      .strictObject({
+        secretEnv: z.string().default("AUTH_SECRET"),
+        redirectProxyUrl: z.url({ protocol: /^https?$/ }).optional(),
+        returnOrigins: z.array(z.string()).default([]),
+      })
+      .optional(),
   })
   .refine((a) => a.tokens || a.providers.length, "auth needs static tokens or at least one sign-in provider")
   .refine((a) => new Set(a.providers.map((p) => p.id)).size === a.providers.length, "sign-in provider ids must be unique")
@@ -416,8 +433,20 @@ export const BrokerConfig = z.strictObject({
   alsoListen: z.array(z.strictObject({ host: z.string(), port: z.number().int().min(0).optional() })).default([]),
   /** Audit log and, without encryptionKey, the generated encryption key. */
   dataDir: z.string(),
-  /** Postgres. ISLET_DATABASE_URL takes precedence. */
-  database: z.strictObject({ url: z.string().optional() }).default({}),
+  /**
+   * Postgres. ISLET_DATABASE_URL takes precedence. `pooler: transaction` when the URL goes through a pooler in
+   * transaction mode (PgBouncer, Neon's pooled URL): no startup parameters and no session locks (db.ts).
+   * `maxConnections` bounds the API's pool (default 10). `migrate: false` applies no migrations at start and refuses
+   * a schema older than this code (functions, whose migrations run before each deploy).
+   */
+  database: z
+    .strictObject({
+      url: z.string().optional(),
+      pooler: z.enum(["direct", "transaction"]).optional(),
+      maxConnections: z.number().int().min(1).max(100).optional(),
+      migrate: z.boolean().optional(),
+    })
+    .default({}),
   /** AES-256-GCM key for secrets at rest. ISLET_ENCRYPTION_KEY takes precedence; without either, `dataDir/credentials.key`. */
   encryptionKey: Base64Key.optional(),
   auth: Auth,
@@ -586,6 +615,13 @@ export const BrokerConfig = z.strictObject({
        * agent-calls job deletes it.
        */
       attachWindowSeconds: z.number().positive().default(600),
+      /**
+       * The longest a person's request waits inline for an agent's lifecycle call (create, pause, resume, delete,
+       * move) before it answers 202 with the operation pending; the agent-calls job finishes it from the agent's
+       * answer. Unset: the request waits for the answer (self-hosted brokers have no request limit). Keep it well
+       * under a function's maximum duration.
+       */
+      inlineWaitSeconds: z.number().min(1).max(600).optional(),
     })
     .default({ pollWaitSeconds: 25, pollIntervalMs: 1000, offlineAfterSeconds: 90, callTtlSeconds: 3600, leaseSeconds: 120, keepCallsHours: 24, enrollMinutes: 15, backgroundWaitSeconds: 5, attachWindowSeconds: 600 }),
   userProviders: UserProviders.default({
@@ -761,7 +797,7 @@ export function loadBrokerConfig(path: string, env: NodeJS.ProcessEnv = process.
     templates: rel(config.templates),
     ...(config.bundleManifest ? { bundleManifest: rel(config.bundleManifest) } : {}),
     policy: rel(config.policy),
-    database: { url: env.ISLET_DATABASE_URL || config.database.url },
+    database: { ...config.database, url: env.ISLET_DATABASE_URL || config.database.url },
     audit: { sinks: config.audit.sinks.map((sink) => (sink.kind === "file" && sink.path ? { ...sink, path: resolve(base, sink.path) } : sink)) },
     ...(encryptionKey ? { encryptionKey } : {}),
     // A client secret file is read relative to broker.yaml, like every other path in it.

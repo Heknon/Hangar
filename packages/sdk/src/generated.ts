@@ -2662,6 +2662,8 @@ export const OPERATIONS = {
   artifactory: { method: "GET", path: "/v1/artifactory", params: [], query: [], status: 200, content: "json", scope: "envs:read" },
   /** Artifactory repositories you can reach */
   artifactoryRepositories: { method: "GET", path: "/v1/artifactory/repositories", params: [], query: ["type"], status: 200, content: "json", scope: "envs:read" },
+  /** Where the identity provider sends the browser back with auth.authjs (the project-kit contract); a redirect proxy forwards previews' sign-ins */
+  authjsCallback: { method: "GET", path: "/api/auth/callback/{callback}", params: ["callback"], query: [], status: 302, content: "redirect" },
   /** The ways to sign in */
   authProviders: { method: "GET", path: "/v1/auth/providers", params: [], query: [], status: 200, content: "json" },
   /** Subscriptions Islet's records refused (operator admins) */
@@ -3048,6 +3050,7 @@ export interface Operations {
   approveZoneRequest: { params: { request: string }; query: {}; body: ZoneDecision; bodyRequired: false; response: ZoneApproval };
   artifactory: { params: {}; query: {}; body: never; bodyRequired: false; response: ArtifactoryView };
   artifactoryRepositories: { params: {}; query: { type?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: ArtifactoryRepositoryList };
+  authjsCallback: { params: { callback: string }; query: {}; body: never; bodyRequired: false; response: void };
   authProviders: { params: {}; query: {}; body: never; bodyRequired: false; response: AuthProviderInfoList };
   billingConflicts: { params: {}; query: { all?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: BillingConflictList };
   bindSubscription: { params: { subscription: string }; query: {}; body: BindSubscriptionRequest; bodyRequired: true; response: BoundSubscription };

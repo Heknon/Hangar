@@ -10159,6 +10159,48 @@
         ]
       }
     },
+    "/api/auth/callback/{callback}": {
+      "get": {
+        "operationId": "authjsCallback",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "callback",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "A redirect.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [],
+        "summary": "Where the identity provider sends the browser back with auth.authjs (the project-kit contract); a redirect proxy forwards previews' sign-ins",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
     "/healthz": {
       "get": {
         "operationId": "health",

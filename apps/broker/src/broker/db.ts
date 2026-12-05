@@ -50,17 +50,34 @@ export const LOCK_CONNECTIONS = 16;
 /** How long a lock, or a connection to hold one on, is waited for. */
 export const LOCK_WAIT_MS = 120_000;
 
-export function postgresDb(url: string, options: { max?: number } = {}): Db {
-  const pool = new pg.Pool({ connectionString: url, max: options.max ?? 10 });
+/**
+ * How the pool reaches Postgres. `direct` (default): its own connections, so session settings and session locks
+ * hold. `transaction`: through a pooler in transaction mode (PgBouncer, Neon's pooled URL), where consecutive
+ * statements outside a transaction may run on different server connections and startup parameters are refused:
+ * the probe's timeouts become `set local` in a transaction, and a lock is a transaction-level advisory lock held
+ * by an open transaction, never a session lock.
+ */
+export interface PostgresOptions {
+  max?: number;
+  pooler?: "direct" | "transaction";
+  /** Connections the probe and lock pools may hold (defaults PROBE_CONNECTIONS and LOCK_CONNECTIONS). */
+  probeConnections?: number;
+  lockConnections?: number;
+}
+
+export function postgresDb(url: string, options: PostgresOptions = {}): Db {
+  const pooled = options.pooler === "transaction";
+  const probeConnections = options.probeConnections ?? PROBE_CONNECTIONS;
+  const pool = new pg.Pool({ connectionString: url, max: options.max ?? 10, ...(pooled ? { idleTimeoutMillis: 10_000 } : {}) });
   const probePool = new pg.Pool({
     connectionString: url,
-    max: PROBE_CONNECTIONS,
+    max: probeConnections,
     connectionTimeoutMillis: PROBE_STATEMENT_TIMEOUT_MS,
-    statement_timeout: PROBE_STATEMENT_TIMEOUT_MS,
-    lock_timeout: PROBE_LOCK_TIMEOUT_MS,
+    // A pooler in transaction mode refuses these as startup parameters: probe() sets them per transaction instead.
+    ...(pooled ? {} : { statement_timeout: PROBE_STATEMENT_TIMEOUT_MS, lock_timeout: PROBE_LOCK_TIMEOUT_MS }),
     idleTimeoutMillis: 30_000,
   });
-  const lockPool = new pg.Pool({ connectionString: url, max: LOCK_CONNECTIONS, connectionTimeoutMillis: LOCK_WAIT_MS, lock_timeout: LOCK_WAIT_MS, idleTimeoutMillis: 30_000 });
+  const lockPool = new pg.Pool({ connectionString: url, max: options.lockConnections ?? LOCK_CONNECTIONS, connectionTimeoutMillis: LOCK_WAIT_MS, ...(pooled ? {} : { lock_timeout: LOCK_WAIT_MS }), idleTimeoutMillis: 30_000 });
   // An idle client losing its connection must not crash the broker; the next query reconnects.
   pool.on("error", () => undefined);
   probePool.on("error", () => undefined);
@@ -87,12 +104,33 @@ export function postgresDb(url: string, options: { max?: number } = {}): Db {
       const client = await lockPool.connect().catch(() => {
         throw busy();
       });
+      // 55P03: lock_timeout, another broker's work on the key went on too long.
+      const refused = (error: unknown) => ((error as { code?: string }).code === "55P03" ? busy() : error);
+      if (pooled) {
+        // A transaction keeps one server connection behind the pooler: the lock lives as long as it does.
+        try {
+          await client.query("begin");
+          await client.query(`set local lock_timeout = ${LOCK_WAIT_MS}`);
+          await client.query("select pg_advisory_xact_lock(hashtext($1))", [key]);
+        } catch (error) {
+          await client.query("rollback").catch(() => undefined);
+          client.release(error as Error);
+          throw refused(error);
+        }
+        try {
+          return await fn();
+        } finally {
+          await client.query("commit").then(
+            () => client.release(),
+            (error: unknown) => client.release(error as Error),
+          );
+        }
+      }
       try {
         await client.query("select pg_advisory_lock(hashtext($1))", [key]);
       } catch (error) {
         client.release(error as Error);
-        // 55P03: lock_timeout, another broker's work on the key went on too long.
-        throw (error as { code?: string }).code === "55P03" ? busy() : error;
+        throw refused(error);
       }
       try {
         return await fn();
@@ -110,9 +148,9 @@ export function postgresDb(url: string, options: { max?: number } = {}): Db {
     probe<R extends Row>(text: string, timeoutMs: number) {
       // Two probes run and two more may wait for them (readyz and a gauge refresh at once); past that, while
       // every probe connection is busy (a locked table), a new probe fails at once instead of queueing.
-      if (probesRunning >= 2 * PROBE_CONNECTIONS) return Promise.reject(new Error("no answer: earlier checks are still waiting on Postgres"));
+      if (probesRunning >= 2 * probeConnections) return Promise.reject(new Error("no answer: earlier checks are still waiting on Postgres"));
       probesRunning++;
-      const query = probePool.query<R>(`/* islet probe */ ${text}`).finally(() => probesRunning--);
+      const query = (pooled ? pooledProbe<R>(probePool, text) : probePool.query<R>(`/* islet probe */ ${text}`)).finally(() => probesRunning--);
       return new Promise<{ rows: R[] }>((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error(`no answer within ${timeoutMs} ms`)), timeoutMs);
         // The caller stops waiting at its timeout; the server ends the query by its own statement_timeout,
@@ -130,6 +168,24 @@ export function postgresDb(url: string, options: { max?: number } = {}): Db {
       });
     },
   };
+}
+
+/** A probe behind a pooler in transaction mode: its timeouts set for its own transaction. */
+async function pooledProbe<R extends Row>(pool: pg.Pool, text: string): Promise<{ rows: R[] }> {
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    await client.query(`set local statement_timeout = ${PROBE_STATEMENT_TIMEOUT_MS}`);
+    await client.query(`set local lock_timeout = ${PROBE_LOCK_TIMEOUT_MS}`);
+    const result = await client.query<R>(`/* islet probe */ ${text}`);
+    await client.query("commit");
+    client.release();
+    return result;
+  } catch (error) {
+    await client.query("rollback").catch(() => undefined);
+    client.release(error as Error);
+    throw error;
+  }
 }
 
 /**

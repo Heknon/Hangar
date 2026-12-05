@@ -223,6 +223,7 @@ export const ROUTE_DOCS: Record<string, RouteDoc> = {
   "POST /v1/auth/invites:accept": { operationId: "acceptInvite", summary: "Accept an invite and set a password; sets the session cookie", tag: auth, body: P.AcceptInviteRequest, response: P.ConsoleSession },
   "GET /v1/auth/oidc/{id}/start": { operationId: "oidcStart", summary: "Start signing in with an identity provider", tag: auth, content: "redirect", query: OidcStartQuery },
   "GET /v1/auth/oidc/callback": { operationId: "oidcCallback", summary: "Where the identity provider sends the browser back", tag: auth, content: "redirect" },
+  "GET /api/auth/callback/{id}": { operationId: "authjsCallback", summary: "Where the identity provider sends the browser back with auth.authjs (the project-kit contract); a redirect proxy forwards previews' sign-ins", tag: auth, content: "redirect" },
   "POST /v1/auth/logout": { operationId: "logout", summary: "End this session", tag: auth, response: Empty },
   "GET /v1/auth/session": { operationId: "consoleSession", summary: "The console session and its CSRF token", tag: auth, response: P.ConsoleSession },
   "DELETE /v1/auth/session": { operationId: "deleteConsoleSession", summary: "Sign out of the console", tag: auth, response: Empty },

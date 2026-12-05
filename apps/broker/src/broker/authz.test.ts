@@ -258,6 +258,7 @@ const ELSEWHERE: Record<string, Who> = {
   "POST /v1/auth/invites:accept": "public",
   "GET /v1/auth/oidc/{id}/start": "public",
   "GET /v1/auth/oidc/callback": "public",
+  "GET /api/auth/callback/{id}": "public",
   "GET /v1/oauth/callback": "public",
   "GET /internal/tick/{id}": "cron",
   "POST /internal/tick/{id}": "cron",

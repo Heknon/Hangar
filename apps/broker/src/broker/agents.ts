@@ -33,6 +33,7 @@ import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import type { Db } from "./db.ts";
 import { GATEWAY_TOKEN_PREFIX } from "./gateways.ts";
+import { adoptingCall, inlineRemaining, Pending } from "./pending.ts";
 import { sha256Hex } from "./secretbox.ts";
 import type { SnapshotStore } from "./snapshot-store.ts";
 import type { ProviderRow, Store } from "./store.ts";
@@ -436,6 +437,11 @@ export class Agents {
       );
       id = (await this.#db.query<{ id: string }>("select id from agent_calls where agent_id = $1 and dedupe = $2 and consumed_at is null and state <> 'expired'", [agentId, dedupe])).rows[0]?.id;
     }
+    // Finishing a pending operation (Broker.adoptPending): its own call's answer or nothing, never a new call.
+    const adopting = adoptingCall();
+    if (adopting && adopting.verb === verb && id !== adopting.callId) {
+      throw new IsletError("conflict", `the ${verb} this finished was superseded by another operation on the environment`, { retryable: false });
+    }
     if (!id) {
       if (!online && !background) throw this.#offline(agent);
       id = `call-${randomBytes(9).toString("base64url")}`;
@@ -452,9 +458,14 @@ export class Agents {
     }
     // Background work never waits on an agent that is away: the call stays queued (its TTL) for the next pass, and
     // nothing the job holds meanwhile (an environment's lifecycle lease) keeps a user's request waiting.
-    if (background && !online) throw this.#offline(agent);
+    // (The job finishing a pending operation takes an answer already given, from an agent that may be away by now.)
+    if (background && !online && !(adopting && adopting.callId === id)) throw this.#offline(agent);
     const limit = background ? this.#o.config.backgroundWaitSeconds * 1000 : (options.timeoutMs ?? 10 * 60_000);
     const deadline = started + limit;
+    // A request bounded below its platform's limit (the hosted profile): a lifecycle call still running past the
+    // bound is answered as pending, the call left to run; the caller asks again, or the job finishes it.
+    const inline = !background && LIFECYCLE_VERBS.includes(verb) ? inlineRemaining() : undefined;
+    const pendingAt = inline === undefined ? undefined : this.#o.now() + inline;
     for (let checks = 0; ; checks++) {
       const raw = (await this.#db.query("select state, result, error, expires_at from agent_calls where id = $1", [id])).rows[0];
       if (!raw) throw new IsletError("backend_unavailable", `call ${id} to the agent was purged before it was answered`);
@@ -473,6 +484,9 @@ export class Agents {
         return JSON.parse(this.#unseal(raw.result)) as unknown;
       }
       if (raw.state === "expired") throw new IsletError("backend_unavailable", `agent ${agent.name} did not run the call in time, so it expired; ${this.#startHint(agent)}`);
+      if (pendingAt !== undefined && this.#o.now() >= pendingAt && this.#online((await this.#get(agentId)) ?? agent)) {
+        throw new Pending(id, `agent ${agent.name} is still running ${verb === "create" ? "the create" : verb}`);
+      }
       if (options.signal?.aborted || this.#o.now() >= deadline) {
         if (background) throw new IsletError("backend_unavailable", `queued for agent ${agent.name}; the next pass takes its answer`, { retryable: true });
         // A user's call nobody took is dropped rather than run later by surprise; one under way is left to finish.
@@ -487,7 +501,7 @@ export class Agents {
           throw this.#offline(fresh ?? agent);
         }
       }
-      await this.#sleep(Math.min(this.#o.config.pollIntervalMs, Math.max(0, deadline - this.#o.now())));
+      await this.#sleep(Math.min(this.#o.config.pollIntervalMs, Math.max(0, Math.min(deadline, pendingAt ?? deadline) - this.#o.now())));
     }
   }
 
@@ -562,6 +576,7 @@ export class Agents {
   async #settleCreates(at: string): Promise<number> {
     const { rows } = await this.#db.query(
       `select id, agent_id, provider, result, consumed_at from agent_calls where verb = 'create' and state = 'done' and settled_at is null and error is null
+       and not exists (select 1 from pending_ops p where p.call_id = agent_calls.id)
        and finished_at < $1::timestamptz - make_interval(secs => case when consumed_at is null then $2::double precision else 60 end) order by finished_at limit 50`,
       [at, this.#o.config.attachWindowSeconds],
     );
@@ -604,6 +619,31 @@ export class Agents {
       orphans++;
     }
     return orphans;
+  }
+
+  /** Where a call stands, for the job finishing a pending operation (Broker.adoptPending); undefined once purged. */
+  async callState(id: string): Promise<{ state: string; consumedAt: string | undefined } | undefined> {
+    const row = (await this.#db.query("select state, consumed_at from agent_calls where id = $1", [id])).rows[0];
+    return row ? { state: String(row.state), consumedAt: iso(row.consumed_at) } : undefined;
+  }
+
+  /**
+   * Makes a create's answer takeable again: its taker took it `graceSeconds` ago and never recorded the
+   * environment (a function stopped at its maximum duration), so the job finishing the operation takes it instead
+   * of the orphan pass deleting what it made. Not one the orphan pass claimed.
+   */
+  async untake(id: string, graceSeconds: number): Promise<boolean> {
+    const at = new Date(this.#o.now()).toISOString();
+    try {
+      const { rows } = await this.#db.query(
+        `update agent_calls set consumed_at = null where id = $1 and state = 'done' and settled_at is null and consumed_at < $2::timestamptz - make_interval(secs => $3::double precision) returning id`,
+        [id, at, graceSeconds],
+      );
+      return rows.length > 0;
+    } catch {
+      // A newer call with the same dedupe key holds the unique index: that one is the operation now.
+      return false;
+    }
   }
 
   /** Calls waiting, for the queue-depth gauge. */

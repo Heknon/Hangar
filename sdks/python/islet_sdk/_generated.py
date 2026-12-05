@@ -2056,6 +2056,7 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "approveZoneRequest": ("POST", "/v1/zone-requests/{request}:approve", ("request",), (), 200, "json", "admin"),
     "artifactory": ("GET", "/v1/artifactory", (), (), 200, "json", "envs:read"),
     "artifactoryRepositories": ("GET", "/v1/artifactory/repositories", (), ("type",), 200, "json", "envs:read"),
+    "authjsCallback": ("GET", "/api/auth/callback/{callback}", ("callback",), (), 302, "redirect", None),
     "authProviders": ("GET", "/v1/auth/providers", (), (), 200, "json", None),
     "billingConflicts": ("GET", "/v1/billing/conflicts", (), ("all",), 200, "json", "admin"),
     "bindSubscription": ("POST", "/v1/billing/subscriptions/{subscription}:bind", ("subscription",), (), 200, "json", "admin"),
