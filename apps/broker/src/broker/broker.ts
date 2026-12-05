@@ -172,7 +172,7 @@ import { allowList } from "./outbound.ts";
 function carried(spec: ResolvedSpec, runtimes: readonly { name: string }[]): { carries: string; leaves?: string } {
   const islet = spec.customizations?.islet ?? {};
   const parts = [
-    ...(islet.repo ? ["the repository's files, uncommitted work included"] : []),
+    ...(islet.repo ? ["the repository's files with their uncommitted work"] : []),
     ...(islet.agents?.length ? [`the history of ${listText(islet.agents)}`] : []),
     ...(islet.state?.length ? [`the paths it declares (${islet.state.join(", ")})`] : []),
     ...(runtimes.some((runtime) => runtime.name !== "control") ? ["what its runtimes keep"] : []),

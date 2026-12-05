@@ -105,6 +105,7 @@ AgentSnapshotBegun = TypedDict("AgentSnapshotBegun", {
     "key": Required[str],
     "maxBytes": Required[int],
     "snapshotId": Required[str],
+    "ticket": Required[str],
 }, total=False)
 
 AgentSnapshotRecord = TypedDict("AgentSnapshotRecord", {
@@ -112,6 +113,7 @@ AgentSnapshotRecord = TypedDict("AgentSnapshotRecord", {
     "reason": Required[str],
     "size": Required[int],
     "snapshotId": Required[str],
+    "ticket": Required[str],
     "token": Required[str],
 }, total=False)
 
@@ -120,6 +122,7 @@ AgentSnapshotRestore = TypedDict("AgentSnapshotRestore", {
 }, total=False)
 
 AgentSnapshotRestored = TypedDict("AgentSnapshotRestored", {
+    "digest": NotRequired[str],
     "snapshotId": Required[str],
     "token": Required[str],
 }, total=False)
@@ -724,6 +727,7 @@ ForkRequest = TypedDict("ForkRequest", {
 }, total=False)
 
 ForkResponse = TypedDict("ForkResponse", {
+    "carries": NotRequired[str],
     "envId": NotRequired[str],
     "environment": NotRequired["Environment"],
     "fidelity": Required["Fidelity"],
@@ -971,6 +975,7 @@ MoveRequest = TypedDict("MoveRequest", {
 }, total=False)
 
 MoveResult = TypedDict("MoveResult", {
+    "carries": NotRequired[str],
     "dryRun": NotRequired[bool],
     "envId": Required[str],
     "fidelity": Required[Literal["workspace"]],

@@ -498,7 +498,7 @@ describe("what a light move or fork says it carries (r2 nit)", () => {
       expect(bare.carries).toBe("what its runtimes keep");
       expect(bare.notes).toContain("It has no repository, so nothing else in /workspace is carried: files written there stay behind, and are deleted with the old copy once the move is done. Copy out what you need first.");
       const repo = (await alice<MoveResult>("POST", "/v1/environments/repo:move", { provider: "c", dryRun: true })).body;
-      expect(repo.carries).toStartWith("the repository's files, uncommitted work included");
+      expect(repo.carries).toStartWith("the repository's files with their uncommitted work");
       expect(repo.notes.join("\n")).not.toContain("/workspace");
       const fork = (await alice<{ carries?: string; notes: string[] }>("POST", "/v1/environments/bare:fork", { name: "bare2", provider: "c", dryRun: true })).body;
       expect(fork.carries).toBe(bare.carries);

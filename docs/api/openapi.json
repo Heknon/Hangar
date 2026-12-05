@@ -559,12 +559,16 @@
           },
           "snapshotId": {
             "type": "string"
+          },
+          "ticket": {
+            "type": "string"
           }
         },
         "required": [
           "snapshotId",
           "key",
-          "maxBytes"
+          "maxBytes",
+          "ticket"
         ],
         "type": "object"
       },
@@ -587,6 +591,10 @@
           "snapshotId": {
             "type": "string"
           },
+          "ticket": {
+            "maxLength": 200,
+            "type": "string"
+          },
           "token": {
             "minLength": 1,
             "type": "string"
@@ -595,6 +603,7 @@
         "required": [
           "token",
           "snapshotId",
+          "ticket",
           "reason",
           "size",
           "digest"
@@ -617,6 +626,10 @@
       "AgentSnapshotRestored": {
         "additionalProperties": false,
         "properties": {
+          "digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
           "snapshotId": {
             "type": "string"
           },
@@ -3438,6 +3451,9 @@
       },
       "ForkResponse": {
         "properties": {
+          "carries": {
+            "type": "string"
+          },
           "envId": {
             "type": "string"
           },
@@ -4702,6 +4718,9 @@
       },
       "MoveResult": {
         "properties": {
+          "carries": {
+            "type": "string"
+          },
           "dryRun": {
             "type": "boolean"
           },

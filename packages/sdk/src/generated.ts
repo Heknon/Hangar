@@ -150,6 +150,7 @@ export type AgentSnapshotBegun = {
   key: string;
   maxBytes: number;
   snapshotId: string;
+  ticket: string;
 };
 
 export type AgentSnapshotRecord = {
@@ -157,6 +158,7 @@ export type AgentSnapshotRecord = {
   reason: string;
   size: number;
   snapshotId: string;
+  ticket: string;
   token: string;
 };
 
@@ -165,6 +167,7 @@ export type AgentSnapshotRestore = {
 };
 
 export type AgentSnapshotRestored = {
+  digest?: string;
   snapshotId: string;
   token: string;
 };
@@ -910,6 +913,7 @@ export type ForkRequest = {
 };
 
 export type ForkResponse = {
+  carries?: string;
   envId?: string;
   environment?: Environment;
   fidelity: Fidelity;
@@ -1242,6 +1246,7 @@ export type MoveRequest = {
 };
 
 export type MoveResult = {
+  carries?: string;
   dryRun?: boolean;
   envId: string;
   fidelity: "workspace";
