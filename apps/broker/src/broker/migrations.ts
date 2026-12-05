@@ -851,6 +851,59 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
        where jsonb_typeof(spec->'customizations') = 'object' and spec->'customizations' ? 'hangar'`,
     `update templates set source = regexp_replace(source, '"hangar"(\\s*:)', '"islet"\\1', 'g') where source ~ '"hangar"\\s*:'`,
   ],
+  // 46: agents (docs/agent.md). An agent holds its owner's provider credentials and connects out: enrollment tokens
+  // (one use, minutes long), agents and their credentials (hashes), and the queue of provider calls they run. A
+  // call's request and result are encrypted like every other secret at rest; `dedupe` lets a repeat of the same
+  // operation (from any broker) attach to the call already made instead of making a second.
+  [
+    `create table agent_enrollments (
+      token_hash text primary key,
+      owner text not null,
+      created_by text not null,
+      created_at timestamptz not null default now(),
+      expires_at timestamptz not null,
+      used_at timestamptz,
+      agent_id text
+    )`,
+    `create table agents (
+      id text primary key,
+      owner text not null,
+      name text not null,
+      credential_hash text not null unique,
+      created_by text not null,
+      created_at timestamptz not null default now(),
+      last_seen_at timestamptz,
+      version text,
+      gateway_id text,
+      providers jsonb not null default '[]',
+      revoked_at timestamptz
+    )`,
+    `create index agents_owner on agents (owner)`,
+    `create table agent_calls (
+      id text primary key,
+      agent_id text not null,
+      owner text not null,
+      provider text not null,
+      verb text not null,
+      dedupe text,
+      background boolean not null default false,
+      request text not null,
+      state text not null check (state in ('queued', 'leased', 'done', 'expired')),
+      lease_until timestamptz,
+      attempts integer not null default 0,
+      created_at timestamptz not null default now(),
+      expires_at timestamptz not null,
+      result text,
+      error jsonb,
+      finished_at timestamptz,
+      consumed_at timestamptz
+    )`,
+    // The empty poll: one indexed lookup of an agent's waiting calls.
+    `create index agent_calls_waiting on agent_calls (agent_id, created_at) where state = 'queued'`,
+    `create index agent_calls_leased on agent_calls (lease_until) where state = 'leased'`,
+    `create index agent_calls_finished on agent_calls (finished_at) where state in ('done', 'expired')`,
+    `create unique index agent_calls_dedupe on agent_calls (agent_id, dedupe) where dedupe is not null and consumed_at is null and state <> 'expired'`,
+  ],
 ];
 
 const LOCK = 0x49534c54; // "ISLT"

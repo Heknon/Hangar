@@ -1,0 +1,68 @@
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
+import { z } from "zod";
+import { AGENT_CONTROL_VERBS, AgentProviderName, Verbs } from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
+import { ProviderConfig, readYaml } from "../config.ts";
+
+/** The verbs an agent's policy may name: every provider verb, and the two control calls. */
+export const AGENT_VERBS = [...Object.keys(Verbs), ...AGENT_CONTROL_VERBS] as readonly string[];
+
+const VerbName = z.string().refine((verb) => AGENT_VERBS.includes(verb), { message: `a provider verb (${Object.keys(Verbs).join(", ")}) or ${AGENT_CONTROL_VERBS.join(" or ")}` });
+
+/**
+ * What the agent lets the control plane ask of it, checked before every call. `providers` limits the providers
+ * calls may use (default: all of agent.yaml's); `allow` limits the verbs (default: all); `deny` refuses verbs
+ * whatever else says (`delete` keeps every environment it runs from being deleted through the control plane).
+ */
+export const AgentPolicy = z.strictObject({
+  providers: z.array(AgentProviderName).optional(),
+  allow: z.array(VerbName).optional(),
+  deny: z.array(VerbName).default([]),
+});
+export type AgentPolicy = z.infer<typeof AgentPolicy>;
+
+export const AgentGatewayConfig = z.strictObject({
+  /** Where the gateway listens (default 127.0.0.1:7480; port 0 takes a free one). */
+  listen: z.strictObject({ host: z.string().default("127.0.0.1"), port: z.number().int().min(0).max(65535).default(7480) }).default({ host: "127.0.0.1", port: 7480 }),
+  /** The URL clients connect to: your ingress or tunnel. Default: http://<listen host>:<port>. */
+  publicUrl: z.url({ protocol: /^https?$/ }).optional(),
+  /** Route `<envId>--<runtime>.<hostSuffix>` hosts (a wildcard DNS name pointing at the gateway). */
+  hostSuffix: z.string().regex(/^[a-z0-9.-]+(:\d+)?$/).optional(),
+});
+export type AgentGatewayConfig = z.infer<typeof AgentGatewayConfig>;
+
+/** agent.yaml: its providers as broker.yaml declares them, its gateway, and its local policy. */
+export const AgentFileConfig = z.strictObject({
+  /** The control plane's URL (or --control-plane, ISLET_AGENT_CONTROL_PLANE). */
+  controlPlane: z.url({ protocol: /^https?$/ }).optional(),
+  /** What the agent is called in agent lists (default: the host's name); used at enrollment only. */
+  name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/).optional(),
+  /** Where its credential, gateway token, audit log and status live (default $XDG_STATE_HOME/islet/agent). */
+  stateDir: z.string().optional(),
+  providers: z.record(AgentProviderName, ProviderConfig).default({}),
+  /** Its gateway; absent: none, and its environments take no shells, ports or runs. */
+  gateway: AgentGatewayConfig.optional(),
+  policy: AgentPolicy.default({ deny: [] }),
+  /** The longest one poll waits for work, in seconds (default: what the control plane says, 25). */
+  pollWaitSeconds: z.number().min(1).max(55).optional(),
+  /** Calls run at once. */
+  concurrency: z.number().int().min(1).max(32).default(4),
+  /** The audit log (JSONL, appended); default <stateDir>/audit.jsonl. */
+  audit: z.string().optional(),
+});
+export type AgentFileConfig = z.infer<typeof AgentFileConfig>;
+
+export function loadAgentConfig(path: string | undefined): AgentFileConfig {
+  if (!path) return AgentFileConfig.parse({});
+  const config = parseOrThrow(AgentFileConfig, readYaml(path), path);
+  const base = resolve(path, "..");
+  const at = (p: string | undefined) => (p && !isAbsolute(p) ? resolve(base, p) : p);
+  return { ...config, ...(config.stateDir ? { stateDir: at(config.stateDir) } : {}), ...(config.audit ? { audit: at(config.audit) } : {}) };
+}
+
+/** $XDG_STATE_HOME/islet/agent, or ~/.local/state/islet/agent. */
+export function defaultStateDir(env: Record<string, string | undefined> = process.env): string {
+  const base = env.XDG_STATE_HOME && isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : join(env.HOME ?? homedir(), ".local", "state");
+  return join(base, "islet", "agent");
+}

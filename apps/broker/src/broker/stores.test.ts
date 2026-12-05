@@ -61,7 +61,7 @@ async function setup(options: { cloud?: boolean; limit?: number; allowPrivate?: 
   });
   const policy = Policy.parse({ ...testPolicy({ running: 10, total: 20 }), snapshots: { enabled: true, retention: "7d", keep: 3, maxSize: "1mb" } });
   const config = testConfig(dataDir, {
-    ...(options.cloud ? { mode: "cloud" } : {}),
+    ...(options.cloud ? { mode: "cloud", agents: { custody: "broker" } } : {}),
     userProviders: { enabled: true },
     snapshots: { stores: { allowPrivate: options.allowPrivate ?? [] } },
     auth: { tokens: { [TOKENS.alice]: { user: "alice" }, [TOKENS.bob]: { user: "bob" }, [CAROL]: { user: "carol" }, [TOKENS.root]: { user: "root", admin: true } } },

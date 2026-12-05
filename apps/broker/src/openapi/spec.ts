@@ -194,6 +194,7 @@ const SECURITY_SCHEMES: JsonObject = {
   gatewaySecret: { type: "http", scheme: "bearer", description: "The deployment's gateway secret, or a registered gateway's own `islw_` token." },
   cronSecret: { type: "http", scheme: "bearer", description: "The deployment's cron secret (`background.cronSecretEnv`)." },
   environmentCredential: { type: "http", scheme: "bearer", description: "An environment's own `islv_` credential, given to it at start; never a user's." },
+  agentCredential: { type: "http", scheme: "bearer", description: "An agent's own `isla_` credential, from enrolling with a one-time `isle_` token (which POST /v1/agent/enroll takes in its body)." },
   paddleSignature: {
     type: "apiKey",
     in: "header",
@@ -214,6 +215,8 @@ function security(route: string, method: string): Json[] {
       return [{ gatewaySecret: [] }];
     case "environment":
       return [{ environmentCredential: [] }];
+    case "agent":
+      return route === "POST /v1/agent/enroll" ? [] : [{ agentCredential: [] }];
     case "payment-provider":
       return [{ paddleSignature: [] }];
     case "signed-in": {

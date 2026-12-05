@@ -1,0 +1,560 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomBytes } from "node:crypto";
+import {
+  AGENT_CREDENTIAL_PREFIX,
+  AGENT_ENROLLMENT_PREFIX,
+  AgentCallResult,
+  AgentControlRequest,
+  AgentControlResponse,
+  AgentEnrollmentRequest,
+  AgentEnrollRequest,
+  AgentPollRequest,
+  AgentRegisterRequest,
+  agentProviderView,
+  IsletError,
+  Verbs,
+  type AgentCall,
+  type AgentControlRequestInput,
+  type AgentControlVerb,
+  type AgentEnrolled,
+  type AgentEnrollment,
+  type AgentProviderView,
+  type AgentRegistered,
+  type AgentView,
+  type Capabilities,
+  type EnvironmentAgent,
+  type Verb,
+} from "@islet/protocol";
+import { parseOrThrow } from "@islet/core";
+import type { CallOptions, ProviderClient } from "@islet/provider-kit";
+import { addSecrets, type Logger } from "@islet/telemetry";
+import type { Audited } from "./audit.ts";
+import type { Principal } from "./auth.ts";
+import type { Db } from "./db.ts";
+import { GATEWAY_TOKEN_PREFIX } from "./gateways.ts";
+import { sha256Hex } from "./secretbox.ts";
+import type { ProviderRow, Store } from "./store.ts";
+
+/** The provider kind an agent's providers are stored as: rows the agent registers, never the API. */
+export const AGENT_KIND = "agent";
+
+
+/** Verbs that change something: a repeat of the same one attaches to the call already made (`dedupe`). */
+function dedupeOf(verb: string, request: Record<string, unknown>): string | undefined {
+  const s = (key: string) => (typeof request[key] === "string" ? (request[key] as string) : "");
+  switch (verb) {
+    case "create":
+      return s("requestId") ? `create:${s("requestId")}` : undefined;
+    case "delete":
+      return `delete:${s("envId")}:${request.keepDisk ? "keep" : ""}`;
+    case "pause":
+      return `pause:${s("envId")}:${s("level")}`;
+    case "resume":
+      return `resume:${s("envId")}`;
+    case "snapshotCreate":
+      return `snapshotCreate:${s("snapshotId")}`;
+    case "snapshotDelete":
+      return `snapshotDelete:${s("handle")}`;
+    case "snapshotRestore":
+      return `snapshotRestore:${s("envId")}:${s("handle")}`;
+    default:
+      return undefined;
+  }
+}
+
+/** A finished call another repeat may still take the answer of; older ones are left alone. */
+const ATTACH_WINDOW_SECONDS = 600;
+
+/**
+ * Background work (a job's pass) runs here: a call to an agent waits briefly, then stays queued for the next
+ * pass rather than holding the tick, and an offline agent's call is queued (with a TTL) rather than refused.
+ */
+const backgroundScope = new AsyncLocalStorage<boolean>();
+export const inBackground = <T>(fn: () => Promise<T>): Promise<T> => backgroundScope.run(true, fn);
+export const isBackground = (): boolean => backgroundScope.getStore() === true;
+
+export interface AgentRow {
+  id: string;
+  owner: string;
+  name: string;
+  createdBy: string;
+  createdAt: string;
+  lastSeenAt: string | undefined;
+  version: string | undefined;
+  gatewayId: string | undefined;
+  providers: AgentProviderView[];
+  revokedAt: string | undefined;
+}
+
+const iso = (value: unknown): string | undefined => (value === null || value === undefined ? undefined : value instanceof Date ? value.toISOString() : new Date(String(value)).toISOString());
+
+const agentFrom = (r: Record<string, unknown>): AgentRow => ({
+  id: String(r.id),
+  owner: String(r.owner),
+  name: String(r.name),
+  createdBy: String(r.created_by),
+  createdAt: iso(r.created_at)!,
+  lastSeenAt: iso(r.last_seen_at),
+  version: (r.version as string | null) ?? undefined,
+  gatewayId: (r.gateway_id as string | null) ?? undefined,
+  providers: (typeof r.providers === "string" ? JSON.parse(r.providers) : r.providers) as AgentProviderView[],
+  revokedAt: iso(r.revoked_at),
+});
+
+export interface AgentsOptions {
+  store: Store;
+  config: {
+    pollWaitSeconds: number;
+    pollIntervalMs: number;
+    offlineAfterSeconds: number;
+    callTtlSeconds: number;
+    leaseSeconds: number;
+    keepCallsHours: number;
+    enrollMinutes: number;
+    backgroundWaitSeconds: number;
+  };
+  publicUrl: string;
+  audited: Audited;
+  now: () => number;
+  logger: Logger;
+  /** Each call's verb, its outcome and how long it took, from queueing to answer (metrics). */
+  onCall?: (verb: string, seconds: number, outcome: string) => void;
+  /** Lets a test wait less than the real interval. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const sleepFor = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Agents (docs/agent.md): enrollment, credentials, the providers they register and the queue of calls they run.
+ * Every piece of state is a row, and nothing waits on anything in this process: a call is a row any broker can
+ * insert, an agent's poll to any broker can take it, its result posted to any broker finishes it, and whoever
+ * waits for it reads the row. So the control plane can be many short-lived instances (serverless functions).
+ */
+export class Agents {
+  readonly #o: AgentsOptions;
+  readonly #sleep: (ms: number) => Promise<void>;
+
+  constructor(options: AgentsOptions) {
+    this.#o = options;
+    this.#sleep = options.sleep ?? sleepFor;
+  }
+
+  get #db(): Db {
+    return this.#o.store.db;
+  }
+
+  #unseal(value: unknown): string {
+    const plain = this.#o.store.unseal(String(value));
+    if (plain === undefined) throw new IsletError("internal", "an agent call could not be decrypted with this broker's key");
+    return plain;
+  }
+
+  get settings(): AgentsOptions["config"] {
+    return this.#o.config;
+  }
+
+  #online(row: Pick<AgentRow, "lastSeenAt" | "revokedAt">): boolean {
+    return !row.revokedAt && !!row.lastSeenAt && this.#o.now() - Date.parse(row.lastSeenAt) <= this.#o.config.offlineAfterSeconds * 1000;
+  }
+
+  // Enrollment and credentials
+
+  async createEnrollment(user: Principal, body: unknown): Promise<AgentEnrollment> {
+    const request = parseOrThrow(AgentEnrollmentRequest, body ?? {}, "enrollment");
+    return this.#o.audited(user.id, "agents.enroll", async () => {
+      const token = `${AGENT_ENROLLMENT_PREFIX}${randomBytes(32).toString("base64url")}`;
+      addSecrets([token]);
+      const expiresAt = new Date(this.#o.now() + (request.minutes ?? this.#o.config.enrollMinutes) * 60_000).toISOString();
+      await this.#db.query("insert into agent_enrollments (token_hash, owner, created_by, expires_at) values ($1, $2, $3, $4)", [sha256Hex(token), user.id, user.id, expiresAt]);
+      const url = this.#o.publicUrl.replace(/\/$/, "");
+      return { token, expiresAt, owner: user.id, command: `islet agent start --control-plane ${url} --enroll ${token}` };
+    });
+  }
+
+  /** The enrollment token, once and before it expires, for a credential of an agent bound to its owner. */
+  async enroll(body: unknown): Promise<AgentEnrolled> {
+    const token = (body as { token?: unknown } | null)?.token;
+    if (typeof token !== "string" || !token.startsWith(AGENT_ENROLLMENT_PREFIX)) throw new IsletError("unauthorized", "an agent enrolls with the isle_ token islet agent enroll printed");
+    const request = parseOrThrow(AgentEnrollRequest, body, "enroll");
+    addSecrets([request.token]);
+    const id = `ag-${randomBytes(6).toString("hex")}`;
+    const credential = `${AGENT_CREDENTIAL_PREFIX}${randomBytes(32).toString("base64url")}`;
+    addSecrets([credential]);
+    const at = new Date(this.#o.now()).toISOString();
+    // One statement takes the token: two agents enrolling with the same one cannot both have it.
+    const { rows } = await this.#db.query<{ owner: string; created_by: string }>(
+      "update agent_enrollments set used_at = $2, agent_id = $3 where token_hash = $1 and used_at is null and expires_at > $2 returning owner, created_by",
+      [sha256Hex(request.token), at, id],
+    );
+    const taken = rows[0];
+    if (!taken) throw new IsletError("unauthorized", "this enrollment token is unknown, used or expired: make a new one with islet agent enroll (or the console's Agents page)");
+    await this.#db.query("insert into agents (id, owner, name, credential_hash, created_by, created_at, version) values ($1, $2, $3, $4, $5, $6, $7)", [
+      id,
+      taken.owner,
+      request.name,
+      sha256Hex(credential),
+      taken.created_by,
+      at,
+      request.version ?? null,
+    ]);
+    return this.#o.audited(taken.created_by, `agents.enrolled:${id}`, async () => ({ agentId: id, owner: taken.owner, credential }));
+  }
+
+  /** The agent an `isla_` bearer credential belongs to; a revoked one is refused. */
+  async authenticate(authorization: string | undefined): Promise<AgentRow> {
+    const credential = /^Bearer\s+(isla_\S+)$/i.exec(authorization ?? "")?.[1];
+    if (credential) addSecrets([credential]);
+    const raw = credential ? (await this.#db.query("select * from agents where credential_hash = $1", [sha256Hex(credential)])).rows[0] : undefined;
+    if (!raw) throw new IsletError("unauthorized", "invalid agent credential");
+    const row = agentFrom(raw);
+    if (row.revokedAt) throw new IsletError("unauthorized", `agent ${row.id} was revoked; enroll it again with a new token`);
+    return row;
+  }
+
+  async rotate(agent: AgentRow): Promise<{ credential: string }> {
+    const credential = `${AGENT_CREDENTIAL_PREFIX}${randomBytes(32).toString("base64url")}`;
+    addSecrets([credential]);
+    await this.#db.query("update agents set credential_hash = $2 where id = $1 and revoked_at is null", [agent.id, sha256Hex(credential)]);
+    return this.#o.audited(agent.createdBy, `agents.rotate:${agent.id}`, async () => ({ credential }), () => agent.owner);
+  }
+
+  // Registration
+
+  /**
+   * The agent's providers and gateway, at every start. Each provider becomes a provider row of kind `agent` under
+   * its owner, carrying only what the agent said about it (its capabilities); no credential is ever sent. A name
+   * one of the owner's other providers has (another agent's, or one defined in Islet) is refused, naming it.
+   */
+  async register(agent: AgentRow, body: unknown): Promise<AgentRegistered> {
+    const request = parseOrThrow(AgentRegisterRequest, body, "register");
+    const store = this.#o.store;
+    const names = new Set<string>();
+    for (const provider of request.providers) {
+      if (names.has(provider.name)) throw new IsletError("invalid_spec", `provider ${provider.name} is listed twice`, { path: "providers" });
+      names.add(provider.name);
+      const existing = await store.getProvider(agent.owner, provider.name);
+      if (existing && existing.kind !== AGENT_KIND) throw new IsletError("conflict", `you already have a provider named ${provider.name}, defined in Islet (${existing.kind}): rename this agent's provider in its agent.yaml, or delete that one first`, { path: `providers.${provider.name}` });
+      const other = existing?.settings.agent;
+      if (typeof other === "string" && other !== agent.id) {
+        const owning = await this.#get(other);
+        if (owning && !owning.revokedAt) throw new IsletError("conflict", `provider ${provider.name} is already registered by your agent ${owning.name} (${owning.id}): give this agent's provider another name in its agent.yaml, or revoke that agent (islet agent revoke ${owning.id})`, { path: `providers.${provider.name}` });
+      }
+    }
+
+    // The gateway: one per agent, owned by its owner, trusted because the agent's credential registered it (the
+    // control plane never dials an agent, so there is no round trip to check).
+    let gatewayId = agent.gatewayId;
+    let gatewayToken: string | undefined;
+    const at = new Date(this.#o.now()).toISOString();
+    if (request.gateway) {
+      const url = request.gateway.url.replace(/\/$/, "");
+      const existing = gatewayId ? await store.getGateway(gatewayId) : undefined;
+      if (!existing || request.newGatewayToken) {
+        gatewayToken = `${GATEWAY_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
+        addSecrets([gatewayToken]);
+      }
+      if (!existing) {
+        gatewayId = `gw-${randomBytes(6).toString("hex")}`;
+        await store.insertGateway({ id: gatewayId, owner: agent.owner, url, hostSuffix: request.gateway.hostSuffix, tokenHash: sha256Hex(gatewayToken!), createdBy: agent.createdBy });
+      } else {
+        await this.#db.query("update gateways set url = $2, host_suffix = $3, token_hash = coalesce($4, token_hash) where id = $1", [existing.id, url, request.gateway.hostSuffix ?? null, gatewayToken ? sha256Hex(gatewayToken) : null]);
+      }
+      await store.setGatewayCheck(gatewayId!, at, undefined);
+    } else if (gatewayId) {
+      await store.detachGateway(gatewayId);
+      await store.deleteGateway(gatewayId);
+      gatewayId = undefined;
+    }
+
+    for (const provider of request.providers) {
+      const settings = { agent: agent.id, capabilities: provider.capabilities, ...(gatewayId ? { gateway: gatewayId } : {}) };
+      const existing = await store.getProvider(agent.owner, provider.name);
+      const row = { owner: agent.owner, name: provider.name, kind: AGENT_KIND, description: `on agent ${agent.name}`, settings, auth: {} };
+      if (existing) await store.updateProvider(row);
+      else await store.insertProvider(row);
+    }
+    const views = request.providers.map((p) => agentProviderView(p.name, p.capabilities as Capabilities));
+    await this.#db.query("update agents set version = $2, providers = $3, gateway_id = $4, last_seen_at = $5 where id = $1", [agent.id, request.version, JSON.stringify(views), gatewayId ?? null, at]);
+    return this.#o.audited(agent.createdBy, `agents.register:${agent.id}`, async () => ({
+      agentId: agent.id,
+      owner: agent.owner,
+      ...(gatewayId ? { gatewayId } : {}),
+      ...(gatewayToken ? { gatewayToken } : {}),
+      pollWaitSeconds: this.#o.config.pollWaitSeconds,
+    }), () => agent.owner);
+  }
+
+  // The queue: the agent's side
+
+  /**
+   * Waits up to `waitSeconds` (at most `pollWaitSeconds`) for calls, looking again every `pollIntervalMs`: the empty
+   * look is one indexed lookup. Calls in `working` keep their leases. A lease that lapsed (the agent died holding it)
+   * goes back to the queue first.
+   */
+  async poll(agent: AgentRow, body: unknown, signal?: AbortSignal): Promise<{ calls: AgentCall[] }> {
+    const request = parseOrThrow(AgentPollRequest, body ?? {}, "poll");
+    const wait = Math.min(request.waitSeconds ?? this.#o.config.pollWaitSeconds, this.#o.config.pollWaitSeconds) * 1000;
+    const deadline = this.#o.now() + wait;
+    const lease = this.#o.config.leaseSeconds;
+    const at = () => new Date(this.#o.now()).toISOString();
+    await this.#db.query("update agents set last_seen_at = $2 where id = $1", [agent.id, at()]);
+    if (request.working.length) {
+      await this.#db.query(`update agent_calls set lease_until = $3::timestamptz + make_interval(secs => $4::double precision) where agent_id = $1 and id = any($2) and state = 'leased'`, [agent.id, request.working, at(), lease]);
+    }
+    await this.#db.query(`update agent_calls set state = 'queued', lease_until = null where agent_id = $1 and state = 'leased' and lease_until < $2`, [agent.id, at()]);
+    for (;;) {
+      const claimed = await this.#claim(agent.id, request.max, at(), lease);
+      if (claimed.length || this.#o.now() >= deadline || signal?.aborted) {
+        if (claimed.length) await this.#db.query("update agents set last_seen_at = $2 where id = $1", [agent.id, at()]);
+        return { calls: claimed };
+      }
+      await this.#sleep(Math.min(this.#o.config.pollIntervalMs, Math.max(0, deadline - this.#o.now())));
+    }
+  }
+
+  async #claim(agentId: string, max: number, at: string, leaseSeconds: number): Promise<AgentCall[]> {
+    // The common case, nothing waiting, is this one lookup on the partial index.
+    const waiting = await this.#db.query<{ id: string }>("select id from agent_calls where agent_id = $1 and state = 'queued' order by created_at limit $2", [agentId, max]);
+    if (!waiting.rows.length) return [];
+    const { rows } = await this.#db.query(
+      `update agent_calls set state = 'leased', attempts = attempts + 1, lease_until = $3::timestamptz + make_interval(secs => $4::double precision)
+       where agent_id = $1 and id = any($2) and state = 'queued' and expires_at > $3 returning id, provider, verb, request, lease_until, attempts`,
+      [agentId, waiting.rows.map((r) => r.id), at, leaseSeconds],
+    );
+    return rows.map((r) => ({
+      id: String(r.id),
+      provider: String(r.provider),
+      verb: String(r.verb),
+      request: JSON.parse(this.#unseal(r.request)) as Record<string, unknown>,
+      leaseUntil: iso(r.lease_until)!,
+      attempt: Number(r.attempts),
+    }));
+  }
+
+  /** The agent's answer to call `id`. The first answer wins; a repeat (a retry after a lost response) is accepted and changes nothing. */
+  async result(agent: AgentRow, id: string, body: unknown): Promise<{ accepted: boolean }> {
+    const result = parseOrThrow(AgentCallResult, body, "result");
+    const at = new Date(this.#o.now()).toISOString();
+    const sealed = "response" in result ? this.#o.store.seal(JSON.stringify(result.response ?? null)) : null;
+    const { rows } = await this.#db.query(
+      `update agent_calls set state = 'done', result = $3, error = $4, finished_at = $5, lease_until = null
+       where id = $1 and agent_id = $2 and state in ('queued', 'leased') returning verb, created_at`,
+      [id, agent.id, sealed, "error" in result ? JSON.stringify(result.error) : null, at],
+    );
+    await this.#db.query("update agents set last_seen_at = $2 where id = $1", [agent.id, at]);
+    if (!rows.length) {
+      const known = await this.#db.query("select 1 from agent_calls where id = $1 and agent_id = $2", [id, agent.id]);
+      if (!known.rows.length) throw new IsletError("not_found", `no call ${id} for this agent`);
+      return { accepted: false };
+    }
+    const row = rows[0]!;
+    this.#o.onCall?.(String(row.verb), (this.#o.now() - Date.parse(iso(row.created_at)!)) / 1000, "error" in result ? result.error.code : "ok");
+    return { accepted: true };
+  }
+
+  // The queue: the broker's side
+
+  /**
+   * Runs `verb` on `agentId`'s provider `provider` and returns its answer. A call that changes something has a
+   * dedupe key: a repeat (a retried create, the next pass of a job) takes the queued or recently finished call's
+   * answer instead of calling again. Offline agent: a user's call fails at once; background work's call stays
+   * queued (its TTL), and the job tries again on its next pass. Waiting is reading the row, so the answer may be
+   * posted to any broker.
+   */
+  async call(agentId: string, provider: string, verb: string, request: Record<string, unknown>, options: { signal?: AbortSignal | undefined; timeoutMs?: number; dedupe?: string | undefined } = {}): Promise<unknown> {
+    const agent = await this.#get(agentId);
+    if (!agent || agent.revokedAt) throw new IsletError("backend_unavailable", `the agent that ran provider ${provider} was revoked; enroll an agent again and start it with that provider`);
+    const background = isBackground();
+    const dedupe = options.dedupe ?? dedupeOf(verb, request);
+    const at = () => new Date(this.#o.now()).toISOString();
+    const started = this.#o.now();
+    let id: string | undefined;
+    if (dedupe) {
+      // A finished call too old to attach to is let go, so the unique index takes a new one.
+      await this.#db.query(
+        `update agent_calls set consumed_at = $3 where agent_id = $1 and dedupe = $2 and consumed_at is null and state = 'done' and finished_at < $3::timestamptz - make_interval(secs => $4::double precision)`,
+        [agentId, dedupe, at(), ATTACH_WINDOW_SECONDS],
+      );
+      id = (await this.#db.query<{ id: string }>("select id from agent_calls where agent_id = $1 and dedupe = $2 and consumed_at is null and state <> 'expired'", [agentId, dedupe])).rows[0]?.id;
+    }
+    if (!id) {
+      if (!this.#online(agent) && !background) throw this.#offline(agent);
+      id = `call-${randomBytes(9).toString("base64url")}`;
+      const ttl = background ? this.#o.config.callTtlSeconds : Math.max(60, Math.ceil((options.timeoutMs ?? 10 * 60_000) / 1000));
+      const inserted = await this.#db.query(
+        `insert into agent_calls (id, agent_id, owner, provider, verb, dedupe, background, request, state, created_at, expires_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, 'queued', $9, $9::timestamptz + make_interval(secs => $10::double precision))
+         on conflict do nothing returning id`,
+        [id, agentId, agent.owner, provider, verb, dedupe ?? null, background, this.#o.store.seal(JSON.stringify(request)), at(), ttl],
+      );
+      // Another broker queued the same operation meanwhile: wait for that one.
+      if (!inserted.rows.length) id = (await this.#db.query<{ id: string }>("select id from agent_calls where agent_id = $1 and dedupe = $2 and consumed_at is null and state <> 'expired'", [agentId, dedupe])).rows[0]?.id;
+      if (!id) throw new IsletError("conflict", "the same call was queued and finished meanwhile; try again", { retryable: true });
+    }
+    const limit = background ? this.#o.config.backgroundWaitSeconds * 1000 : (options.timeoutMs ?? 10 * 60_000);
+    const deadline = started + limit;
+    for (let checks = 0; ; checks++) {
+      const raw = (await this.#db.query("select state, result, error, expires_at from agent_calls where id = $1", [id])).rows[0];
+      if (!raw) throw new IsletError("backend_unavailable", `call ${id} to the agent was purged before it was answered`);
+      if (raw.state === "done") {
+        await this.#db.query("update agent_calls set consumed_at = $2 where id = $1 and consumed_at is null", [id, at()]);
+        if (raw.error) {
+          const error = (typeof raw.error === "string" ? JSON.parse(raw.error) : raw.error) as { code: string; message: string; retryable?: boolean };
+          throw IsletError.from({ code: error.code as never, message: error.message, retryable: error.retryable ?? false });
+        }
+        return JSON.parse(this.#unseal(raw.result)) as unknown;
+      }
+      if (raw.state === "expired") throw new IsletError("backend_unavailable", `agent ${agent.name} did not run the call in time, so it expired; ${this.#startHint(agent)}`);
+      if (options.signal?.aborted || this.#o.now() >= deadline) {
+        if (background) throw new IsletError("backend_unavailable", `queued for agent ${agent.name}; the next pass takes its answer`, { retryable: true });
+        // A user's call nobody took is dropped rather than run later by surprise; one under way is left to finish.
+        await this.#db.query("update agent_calls set state = 'expired', finished_at = $2 where id = $1 and state = 'queued'", [id, at()]);
+        throw new IsletError("backend_unavailable", `agent ${agent.name} did not answer within ${Math.round(limit / 1000)} s`);
+      }
+      // A user's call waits on an agent that is there: one that stopped polling fails the call rather than hang.
+      if (!background && raw.state === "queued" && checks % 5 === 4) {
+        const fresh = await this.#get(agentId);
+        if (!fresh || !this.#online(fresh)) {
+          await this.#db.query("update agent_calls set state = 'expired', finished_at = $2 where id = $1 and state = 'queued'", [id, at()]);
+          throw this.#offline(fresh ?? agent);
+        }
+      }
+      await this.#sleep(Math.min(this.#o.config.pollIntervalMs, Math.max(0, deadline - this.#o.now())));
+    }
+  }
+
+  /** A control call (`control.run`, `control.context`) the caller waits for: the agent's bounded answer. */
+  async control(agentId: string, provider: string, verb: AgentControlVerb, request: AgentControlRequestInput, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<AgentControlResponse> {
+    const answer = await this.call(agentId, provider, verb, AgentControlRequest.parse(request) as unknown as Record<string, unknown>, options);
+    const parsed = AgentControlResponse.safeParse(answer);
+    if (!parsed.success) throw new IsletError("internal", `the agent returned an invalid ${verb} answer: ${parsed.error.message}`);
+    return parsed.data;
+  }
+
+  /** Queues a call nobody waits for (a rename pushed to a running environment): the agent runs it when it next polls. */
+  async send(agentId: string, provider: string, verb: AgentControlVerb, input: AgentControlRequestInput): Promise<void> {
+    const request = AgentControlRequest.parse(input);
+    const agent = await this.#get(agentId);
+    if (!agent || agent.revokedAt) return;
+    const at = new Date(this.#o.now()).toISOString();
+    await this.#db.query(
+      `insert into agent_calls (id, agent_id, owner, provider, verb, background, request, state, created_at, expires_at, consumed_at)
+       values ($1, $2, $3, $4, $5, true, $6, 'queued', $7, $7::timestamptz + make_interval(secs => 300), $7)`,
+      [`call-${randomBytes(9).toString("base64url")}`, agentId, agent.owner, provider, verb, this.#o.store.seal(JSON.stringify(request)), at],
+    );
+  }
+
+  #startHint(agent: AgentRow): string {
+    return `start it (islet agent start on the machine it runs on) and try again`;
+  }
+
+  #offline(agent: AgentRow): IsletError {
+    const seen = agent.lastSeenAt ? `last seen ${agent.lastSeenAt}` : "never seen";
+    return new IsletError("backend_unavailable", `agent ${agent.name} (${agent.id}) is offline (${seen}); ${this.#startHint(agent)}`, { retryable: true });
+  }
+
+  // Background: the `agent-calls` job
+
+  /** Expires calls nobody took in time, returns lapsed leases and purges finished calls (and their payloads) past `keepCallsHours`. */
+  async tick(): Promise<{ expired: number; requeued: number; purged: number }> {
+    const at = new Date(this.#o.now()).toISOString();
+    const expired = await this.#db.query(`update agent_calls set state = 'expired', finished_at = $1, lease_until = null where state in ('queued', 'leased') and expires_at <= $1 returning id`, [at]);
+    const requeued = await this.#db.query(`update agent_calls set state = 'queued', lease_until = null where state = 'leased' and lease_until < $1 returning id`, [at]);
+    const purged = await this.#db.query(`delete from agent_calls where state in ('done', 'expired') and finished_at < $1::timestamptz - make_interval(secs => $2::double precision) returning id`, [at, this.#o.config.keepCallsHours * 3600]);
+    await this.#db.query("delete from agent_enrollments where expires_at < $1::timestamptz - interval '1 day'", [at]);
+    return { expired: expired.rows.length, requeued: requeued.rows.length, purged: purged.rows.length };
+  }
+
+  /** Calls waiting, for the queue-depth gauge. */
+  async depth(): Promise<number> {
+    const { rows } = await this.#db.query<{ n: number }>("select count(*)::int as n from agent_calls where state in ('queued', 'leased')");
+    return Number(rows[0]?.n ?? 0);
+  }
+
+  // The user's side
+
+  async list(user: Principal): Promise<AgentView[]> {
+    const { rows } = await this.#db.query("select * from agents where owner = $1 and revoked_at is null order by created_at", [user.id]);
+    return Promise.all(rows.map((r) => this.#view(agentFrom(r))));
+  }
+
+  async get(user: Principal, id: string): Promise<AgentView> {
+    return this.#view(await this.#mine(user, id));
+  }
+
+  /**
+   * Revoked: its credential stops working at once, calls waiting for it expire, and its gateway is unregistered.
+   * Its providers stay listed (their environments too), and calls to them say the agent was revoked.
+   */
+  async revoke(user: Principal, id: string): Promise<void> {
+    await this.#o.audited(user.id, `agents.revoke:${id}`, async () => {
+      const row = await this.#mine(user, id);
+      const at = new Date(this.#o.now()).toISOString();
+      await this.#db.query("update agents set revoked_at = $2 where id = $1", [row.id, at]);
+      await this.#db.query("update agent_calls set state = 'expired', finished_at = $2, lease_until = null where agent_id = $1 and state in ('queued', 'leased')", [row.id, at]);
+      if (row.gatewayId) {
+        await this.#o.store.detachGateway(row.gatewayId);
+        await this.#o.store.deleteGateway(row.gatewayId);
+      }
+    });
+  }
+
+  /** The agent a provider row runs on, for an environment's view: whether calls to it can be answered now. */
+  async forProvider(row: Pick<ProviderRow, "kind" | "settings">): Promise<EnvironmentAgent | undefined> {
+    if (row.kind !== AGENT_KIND || typeof row.settings.agent !== "string") return undefined;
+    const agent = await this.#get(row.settings.agent);
+    if (!agent) return undefined;
+    return { id: agent.id, name: agent.name, online: this.#online(agent), ...(agent.lastSeenAt ? { lastSeenAt: agent.lastSeenAt } : {}) };
+  }
+
+  async #get(id: string): Promise<AgentRow | undefined> {
+    const raw = (await this.#db.query("select * from agents where id = $1", [id])).rows[0];
+    return raw && agentFrom(raw);
+  }
+
+  async #mine(user: Principal, id: string): Promise<AgentRow> {
+    const row = await this.#get(id);
+    if (!row || row.owner !== user.id || row.revokedAt) throw new IsletError("not_found", `no agent ${id}`);
+    return row;
+  }
+
+  async #view(row: AgentRow): Promise<AgentView> {
+    const gateway = row.gatewayId ? await this.#o.store.getGateway(row.gatewayId) : undefined;
+    const { rows } = await this.#db.query<{ n: number }>("select count(*)::int as n from agent_calls where agent_id = $1 and state in ('queued', 'leased')", [row.id]);
+    return {
+      id: row.id,
+      name: row.name,
+      owner: row.owner,
+      createdAt: row.createdAt,
+      createdBy: row.createdBy,
+      ...(row.lastSeenAt ? { lastSeenAt: row.lastSeenAt } : {}),
+      online: this.#online(row),
+      ...(row.version ? { version: row.version } : {}),
+      providers: row.providers,
+      ...(gateway ? { gatewayUrl: gateway.url } : {}),
+      queued: Number(rows[0]?.n ?? 0),
+      ...(row.revokedAt ? { revokedAt: row.revokedAt } : {}),
+    };
+  }
+
+  /**
+   * The client for one of an agent's providers (a provider row of kind `agent`): `capabilities` from what the agent
+   * registered (so views work while it is offline), every other verb a queued call.
+   */
+  client(row: ProviderRow): ProviderClient {
+    const agentId = String(row.settings.agent);
+    const name = row.name;
+    const capabilities = row.settings.capabilities;
+    return {
+      description: `agent:${agentId}/${name}`,
+      call: (async <V extends Verb>(verb: V, request: Record<string, unknown>, options?: CallOptions) => {
+        if (verb === "capabilities") return Verbs.capabilities.response.parse(capabilities);
+        const answer = await this.call(agentId, name, verb, { protocol: "islet/1", ...request }, { signal: options?.signal });
+        const parsed = Verbs[verb].response.safeParse(answer);
+        if (!parsed.success) throw new IsletError("internal", `the agent's provider returned an invalid ${verb} response: ${parsed.error.message}`);
+        return parsed.data;
+      }) as ProviderClient["call"],
+    };
+  }
+}

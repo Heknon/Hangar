@@ -2110,6 +2110,7 @@ describe("leak test: billing (cloud mode, Paddle)", () => {
     await paddle.listen();
     const config = testConfig(join(dir, "billing-data"), {
       mode: "cloud",
+      agents: { custody: "broker" },
       auth: { tokens: { [TOKEN]: { user: username, name: displayName }, [TOKENS.bob]: { user: "bob" }, [TOKENS.root]: { user: "root", admin: true } } },
       telemetry: { metrics: { listen: { host: "127.0.0.1", port: 0 } } },
       billing: { payments: { provider: "paddle", paddle: { apiUrl: paddle.url, prices: { month: "pri_01leakmonth", year: "pri_01leakyear" }, allowPrivate: ["127.0.0.1/32"] } }, seatSyncDelaySeconds: 0, syncSeconds: 1 },

@@ -115,8 +115,9 @@ import { cliClient, httpClient, latest, type ProviderClient } from "@islet/provi
 import type { KubeAuth, KubeClient } from "@islet/provider-kubernetes";
 import { WebSocket as WsWebSocket } from "ws";
 import { addEnvironmentNames, addImageReferences, addPersonal, addSecrets, createLogger, currentCarrier, deriveTelemetryKey, redactSecrets, registerSecret, setTelemetryKey, traceMethods, withContext, withSpanSync, type Attributes, type Logger } from "@islet/telemetry";
-import { DEFAULT_RUNTIMES, runtimesFromBundle, type BrokerConfig, type RuntimeInfo } from "../config.ts";
+import { custodyOf, DEFAULT_RUNTIMES, runtimesFromBundle, type BrokerConfig, type RuntimeInfo } from "../config.ts";
 import { Accounts } from "./accounts.ts";
+import { AGENT_KIND, Agents } from "./agents.ts";
 import { Artifactory } from "./artifactory.ts";
 import { auditor, auditSinks, type Audited, type AuditEntry, type AuditLog } from "./audit.ts";
 import type { Principal } from "./auth.ts";
@@ -171,7 +172,11 @@ const TOKEN_TTL_MS = 15 * 60_000;
 const REVOCATION_PAGE = 1000;
 
 /** Where the broker dials an environment's control runtime: `pinned` for a registered gateway, the address checked. */
-export type ControlAccess = { url: string; token: string; pinned?: { address: string; family: 4 | 6 } };
+/** Where the control runtime is dialled, with what; `agent` when the environment's provider runs on an agent, which dials it itself. */
+/** Light snapshots carry an environment's data through the broker's stores: under agent-only custody there are none. */
+export const AGENT_ONLY_LIGHT_SNAPSHOTS = "light snapshots are off on this control plane (agents.custody: agent-only): their data would pass through it; use your provider's disk snapshots and forks, which run on your agent";
+
+export type ControlAccess = { url: string; token: string; pinned?: { address: string; family: 4 | 6 }; agent?: { id: string; provider: string } };
 /** A share link's visitors get a token this short-lived, so a revoked link stops working soon after (the gateway asks again). */
 const LINK_TOKEN_TTL_MS = 5 * 60_000;
 /** Asking the environments a list left out: how long a list waits for all of them, how many at once, and how long a failed one is not asked again. */
@@ -229,6 +234,9 @@ export const ENV_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export const PROVIDER_ENV_ID = /^env-[a-z0-9]+(-[a-z0-9]+)*$/;
 const CREDENTIAL_NAME = /^[A-Za-z0-9_.-]+$/;
 export const ENV_TOKEN_PREFIX = "islv_";
+
+/** Agent call verbs metrics name; anything else counts as `other`. */
+const AGENT_VERB_LABELS: ReadonlySet<string> = new Set(["create", "resume", "pause", "delete", "status", "connect", "list", "probe", "estimate", "snapshotCreate", "snapshotStatus", "snapshotDelete", "snapshotRestore", "control.run", "control.context"]);
 /** Environments fetch tokens every few minutes; this leaves room for retries and restarts. */
 const ENV_TOKEN_FETCHES_PER_MINUTE = 30;
 /** A control runtime asks for its network this often; its peers' tokens last TOKEN_TTL_MS. */
@@ -563,6 +571,10 @@ export class Broker {
   readonly costs: Costs;
   readonly currencies: Currencies;
   readonly gateways: Gateways;
+  /** Agents people run: their providers, gateways and the queue of calls they run (docs/agent.md). */
+  readonly agents: Agents;
+  /** Where provider credentials may live (`agents.custody`). */
+  readonly custody: "broker" | "agent-only";
   /** Webhooks: who is told of which events, and the deliveries that tell them. */
   readonly webhooks: Webhooks;
   /** Plans and payments: cloud mode only (attachBilling); a self-hosted broker never loads them. */
@@ -611,7 +623,22 @@ export class Broker {
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
     this.probes = new ProbeStore(store.db);
+    this.custody = custodyOf(config);
+    if (this.custody === "agent-only" && Object.keys(config.providers).length) {
+      throw new Error(`agents.custody is agent-only, so this control plane keeps no provider credentials, but broker.yaml configures providers (${Object.keys(config.providers).join(", ")}): remove them and run them on an agent (docs/agent.md)`);
+    }
+    this.agents = new Agents({
+      store,
+      config: config.agents,
+      publicUrl: config.publicUrl,
+      audited: this.#audited,
+      now: this.#now,
+      logger: this.logger,
+      onCall: (verb, seconds, outcome) => this.metrics.agentCallDuration.record(seconds, { verb: AGENT_VERB_LABELS.has(verb) ? verb : "other", outcome }),
+    });
     this.providers = new Providers({
+      agentClient: (row) => this.agents.client(row),
+      custody: this.custody,
       ...common,
       onCall: (provider, verb, seconds, code) => this.metrics.providerDuration.record(seconds, { provider, verb, code }),
       beforeDelete: (owner, name) => this.stores.providerDeleting(owner, name),
@@ -712,6 +739,7 @@ export class Broker {
     });
     this.snapshots = new Snapshots({
       store,
+      off: this.custody === "agent-only" ? AGENT_ONLY_LIGHT_SNAPSHOTS : undefined,
       stores: this.stores,
       policy: this.policy,
       now: this.#now,
@@ -795,6 +823,7 @@ export class Broker {
         return { counts: { priced }, next };
       },
     });
+    this.jobs.register({ name: "agent-calls", everyMs: background.agentCallsSeconds * 1000, run: async () => ({ counts: await this.agents.tick() }) });
     if (this.costs.billedSources.length) this.jobs.register({ name: "cost-sync", everyMs: config.cost.syncSeconds * 1000, run: async () => ({ counts: await this.costs.sync(this.#now()) }) });
     traceMethods(this as Broker, "broker", ["reap", "recover", "prune", "budgetTick"]);
     traceMethods(this.costs, "cost", ["estimate", "report", "tick", "sync"]);
@@ -1006,7 +1035,7 @@ export class Broker {
     let restoreFrom: string | undefined;
     let owner: string;
     if (request.restoreFrom !== undefined) {
-      if (!this.snapshots.enabled) throw new IsletError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)", { path: "restoreFrom" });
+      if (!this.snapshots.enabled) throw new IsletError("policy_denied", this.snapshots.offReason, { path: "restoreFrom" });
       const snapshot = await this.#snapshotFor(user, request.restoreFrom, { path: "restoreFrom" });
       restoreFrom = snapshot.id;
       owner = await this.#landing(user, (await this.store.getEnv(snapshot.envId))!, request, "restore");
@@ -1342,6 +1371,8 @@ export class Broker {
     if (!ACTIVE.has(row.state) || row.pause?.archived) return;
     try {
       const access = await this.#controlAccess(row, "system", "context");
+      // Queued for the agent, which pushes it through its own gateway; a stopped agent's environment takes it at its next start.
+      if (access.agent) return await this.agents.send(access.agent.id, access.agent.provider, "control.context", { envId: row.envId, token: access.token, open: { type: "context", name, version } });
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => (connection.close(), reject(new IsletError("backend_unavailable", "the environment did not answer within 5 s"))), 5000);
         const connection = openControl({
@@ -1414,6 +1445,36 @@ export class Broker {
 
   /** Each row with its provider's current status: one `list` call per provider. */
   async #live(rows: EnvRow[]): Promise<Environment[]> {
+    return this.#withAgents(await this.#liveNow(rows), rows);
+  }
+
+  /**
+   * Environments whose provider runs on an agent say which, and whether it is online: an offline agent's
+   * environments show their last known state, and calls to them wait or fail (docs/agent.md).
+   */
+  async #withAgents<E extends Environment>(envs: E[], rows: readonly Pick<EnvRow, "envId" | "providerScope" | "providerOwner" | "provider">[]): Promise<E[]> {
+    const seen = new Map<string, Promise<Environment["agent"]>>();
+    const agentOf = (row: Pick<EnvRow, "providerScope" | "providerOwner" | "provider">) => {
+      if (row.providerScope !== "user") return Promise.resolve(undefined);
+      const key = `${row.providerOwner}\0${row.provider}`;
+      let found = seen.get(key);
+      if (!found) {
+        found = this.store.getProvider(row.providerOwner, row.provider).then((provider) => (provider ? this.agents.forProvider(provider) : undefined));
+        seen.set(key, found);
+      }
+      return found;
+    };
+    const byId = new Map(rows.map((row) => [row.envId, row]));
+    return Promise.all(
+      envs.map(async (env) => {
+        const row = byId.get(env.envId);
+        const agent = row ? await agentOf(row) : undefined;
+        return agent ? { ...env, agent } : env;
+      }),
+    );
+  }
+
+  async #liveNow(rows: EnvRow[]): Promise<Environment[]> {
     const byProvider = new Map<string, EnvRow[]>();
     for (const row of rows) {
       const key = `${row.providerScope}/${row.providerOwner}/${row.provider}`;
@@ -2584,6 +2645,8 @@ export class Broker {
    */
   async #controlAccess(row: EnvRow, sub: string, scope: "run" | "context" | "snapshot"): Promise<ControlAccess> {
     const gateway = await this.#gatewayFor(row);
+    const agentId = await this.#agentOf(row);
+    if (agentId && !gateway) throw new IsletError("backend_unavailable", `${row.name} runs on an agent that runs no gateway, so nothing can reach its control runtime; give the agent a gateway (gateway: in agent.yaml) and restart it`);
     const { endpoints } = await (await this.providers.forEnv(row)).call("connect", { envId: row.envId });
     const endpoint = endpoints.find((each): each is Extract<Endpoint, { kind: "ws" }> => each.runtime === CONTROL_RUNTIME && each.kind === "ws");
     if (!endpoint) throw noControl(row.name);
@@ -2592,12 +2655,21 @@ export class Broker {
     const internal = gateway ? undefined : this.config.gatewayInternalUrl;
     const url = internal ? `${internal.replace(/\/$/, "")}/e/${row.envId}/${CONTROL_RUNTIME}/` : this.#gatewayUrl(row.envId, CONTROL_RUNTIME, gateway);
     if (!gateway) return { url, token };
+    // An agent's gateway is never dialled from here: the agent takes the token and dials its own.
+    if (agentId) return { url, token, agent: { id: agentId, provider: row.provider } };
     try {
       return { url, token, pinned: await resolveAllowed(new URL(url).hostname, this.gateways.allowPrivate) };
     } catch (error) {
       this.logger.warn("A registered gateway was not dialled: its name does not resolve to an address the broker may reach", { gateway_id: gateway.id, env_id: row.envId, reason: error instanceof OutboundRefused ? error.message : "lookup failed" });
       throw new IsletError("backend_unavailable", GATEWAY_UNREACHABLE);
     }
+  }
+
+  /** The agent the environment's provider runs on, if it runs on one. */
+  async #agentOf(row: EnvRow): Promise<string | undefined> {
+    if (row.providerScope !== "user") return undefined;
+    const provider = await this.store.getProvider(row.providerOwner, row.provider);
+    return provider?.kind === AGENT_KIND && typeof provider.settings.agent === "string" ? provider.settings.agent : undefined;
   }
 
   /** The registered gateway the environment's provider names, if any; refused (backend_unavailable) until it passes a check. */
@@ -3196,7 +3268,7 @@ export class Broker {
     for (let n = 2; (await this.store.findByRequest(owner, requestId))?.state === "deleted"; n++) requestId = `resume:${row.envId}:${chosen.id}:${n}`;
     const existing = await this.store.findByRequest(owner, requestId);
     if (existing) return this.#view(existing);
-    if (!this.snapshots.enabled) throw new IsletError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)", { path: "restoreFrom" });
+    if (!this.snapshots.enabled) throw new IsletError("policy_denied", this.snapshots.offReason, { path: "restoreFrom" });
     let specHashForAudit: string | null = null;
     // Made from the deleted one's resolved spec and runtimes, as recreate is: not re-resolved through the template and
     // the request, which could change what it runs (a template that locks its runtimes, a default that moved).
@@ -3307,7 +3379,7 @@ export class Broker {
   async #takeLight(row: EnvRow): Promise<string> {
     this.snapshots.mustBeEnabled();
     const access = await this.#controlAccess(row, "system", "snapshot");
-    const answer = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
+    const answer = access.agent ? await this.#agentSnapshot(row, access) : await new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
       let stdout = "";
       let stderr = "";
       const decoder = new TextDecoder();
@@ -3327,6 +3399,12 @@ export class Broker {
     const id = answer.code === 0 ? (JSON.parse(answer.stdout || "{}") as { id?: unknown }).id : undefined;
     if (typeof id !== "string") throw new IsletError("backend_unavailable", `the environment could not take a snapshot: ${answer.stderr.trim() || `it exited ${answer.code}`}`);
     return id;
+  }
+
+  /** The snapshot asked of an environment on an agent: a `control.run` call the agent takes to its own gateway. */
+  async #agentSnapshot(row: EnvRow, access: ControlAccess): Promise<{ code: number; stdout: string; stderr: string }> {
+    const answer = await this.agents.control(access.agent!.id, access.agent!.provider, "control.run", { envId: row.envId, token: access.token, open: { type: "snapshot" } }, { timeoutMs: 15 * 60_000 });
+    return { code: answer.code, stdout: Buffer.from(answer.stdout, "base64").toString(), stderr: Buffer.from(answer.stderr, "base64").toString() };
   }
 
   /** A snapshot of `row` by id or name, or not_found naming the environment. */
@@ -3594,7 +3672,7 @@ export class Broker {
       return { methods: ["light"] as ForkMethod[], skipped: [], notes };
     }
     if (!this.snapshots.enabled && !usable.length) {
-      throw new IsletError("policy_denied", `${row.name} cannot be forked: its provider cannot copy its disk here${skipped[0] ? ` (${skipped[0].reason})` : ""}, and a light fork needs snapshots, which policy turns off (snapshots.enabled)`);
+      throw new IsletError("policy_denied", `${row.name} cannot be forked: its provider cannot copy its disk here${skipped[0] ? ` (${skipped[0].reason})` : ""}, and a light fork needs light snapshots: ${this.snapshots.offReason}`);
     }
     const methods: ForkMethod[] = [...usable, ...(this.snapshots.enabled ? (["light"] as const) : [])];
     return { methods, skipped, notes };
@@ -4755,6 +4833,10 @@ export class Broker {
   }
 
   async #view(row: EnvRow): Promise<Environment> {
+    return (await this.#withAgents([await this.#viewNow(row)], [row]))[0]!;
+  }
+
+  async #viewNow(row: EnvRow): Promise<Environment> {
     if (row.state === "deleted") return this.#toEnvironment(row, { state: "deleted" });
     const levels = await this.#pauseLevels(row);
     if (row.pause?.archived) return this.#toEnvironment(row, { state: "paused" }, levels);

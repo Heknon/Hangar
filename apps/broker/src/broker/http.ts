@@ -17,6 +17,7 @@ import { orgOwner } from "./orgs.ts";
 import { pipeline, Transform, type Duplex } from "node:stream";
 import { openApiDocument } from "../openapi/spec.ts";
 import { routeAuth } from "./route-auth.ts";
+import { AGENT_ONLY_CUSTODY } from "./providers.ts";
 
 export interface HttpOptions {
   /** How often the events stream polls the provider. */
@@ -152,6 +153,10 @@ const BUDGET_ROUTE = /^\/v1\/budgets\/([^/]+)\/([^/]+)$/;
 /** An org, its members, one member: `/v1/orgs/{slug}[/members[/{user}]]`. */
 /** A registered gateway: `/v1/gateways/{id}[:check]`. */
 const GATEWAY_ROUTE = /^\/v1\/gateways\/([^/:]+)(?::(check))?$/;
+/** One of the caller's agents: `/v1/agents/{id}`. */
+const AGENT_ROUTE = /^\/v1\/agents\/([^/:]+)$/;
+/** An agent's answer to one call: `/v1/agent/calls/{id}/result`. */
+const AGENT_RESULT_ROUTE = /^\/v1\/agent\/calls\/([^/]+)\/result$/;
 const ORG_ROUTE = /^\/v1\/orgs\/([^/]+)(?:\/(members|retention|currency)(?:\/([^/]+))?)?$/;
 /** One share of an environment: `/v1/environments/{id}/shares/{user or org:slug}`. */
 const SHARE_ROUTE = /^\/v1\/environments\/([^/:]+)\/shares\/([^/]+)$/;
@@ -189,6 +194,8 @@ const BILLING_PAY_PATH = "/v1/billing/paddle/pay";
 const BILLING_CONFLICTS_PATH = "/v1/billing/conflicts";
 /** Operator admins: one conflict marked looked into, or a subscription bound to an org. */
 const BILLING_ADMIN_ROUTE = /^\/v1\/billing\/(?:conflicts\/([^/:]+):resolve|subscriptions\/([^/:]+):bind)$/;
+/** An agent's answer to one call: a provider's answer (a status with diagnostics) or a run's bounded output. */
+const AGENT_RESULT_LIMIT = 8 << 20;
 /** A webhook's largest body: Paddle's events are a few kilobytes. */
 const BILLING_WEBHOOK_LIMIT = 256 * 1024;
 
@@ -237,6 +244,7 @@ const STATIC_PATHS = new Set([
   "/v1/orgs", "/v1/costs", "/v1/budgets", "/v1/networks", "/v1/environment/network", "/v1/environment/network/paths", "/v1/environment/identity-token",
   "/.well-known/openid-configuration", "/.well-known/identity-jwks.json", "/v1/gateways", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
   BILLING_WEBHOOK_PATH, BILLING_PAY_PATH, BILLING_CONFLICTS_PATH, "/v1/webhooks", "/v1/openapi.json", "/v1/exchange-rates",
+  "/v1/agents", "/v1/agents/enrollments", "/v1/agent/enroll", "/v1/agent/register", "/v1/agent/poll", "/v1/agent/credential:rotate",
 ]);
 /** Every route with variable parts, and its template. */
 const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
@@ -258,6 +266,8 @@ const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
   [FORGE_ROUTE, (m) => `/v1/forges/{id}${m[2] ?? ""}`],
   [TICK_ROUTE, () => "/internal/tick/{id}"],
   [GATEWAY_ROUTE, (m) => `/v1/gateways/{id}${m[2] ? ":check" : ""}`],
+  [AGENT_ROUTE, () => "/v1/agents/{id}"],
+  [AGENT_RESULT_ROUTE, () => "/v1/agent/calls/{id}/result"],
   [NETWORK_ROUTE, (m) => `/v1/networks/{id}${m[2] ? "/members" : ""}${m[3] ? "/{id}" : ""}`],
   [NETWORK_PORT_ROUTE, (m) => `/v1/environments/{id}/network-ports${m[2] ? "/{port}" : ""}`],
   [BUDGET_ROUTE, () => "/v1/budgets/{id}/{id}"],
@@ -305,6 +315,12 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "POST /v1/internal/activity",
   "GET /v1/internal/revocations",
   "GET /v1/gateway/self",
+  // An agent's own calls (docs/agent.md): the enrollment token, then its isla_ credential.
+  "POST /v1/agent/enroll",
+  "POST /v1/agent/register",
+  "POST /v1/agent/poll",
+  "POST /v1/agent/calls/{id}/result",
+  "POST /v1/agent/credential:rotate",
   "GET /v1/internal/telemetry-key",
   "POST /v1/internal/preview-links",
   "GET /v1/environment/credentials",
@@ -361,6 +377,10 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "POST /v1/gateways",
   "DELETE /v1/gateways/{id}",
   "POST /v1/gateways/{id}:check",
+  "GET /v1/agents",
+  "POST /v1/agents/enrollments",
+  "GET /v1/agents/{id}",
+  "DELETE /v1/agents/{id}",
   "GET /v1/orgs",
   "POST /v1/orgs",
   "GET /v1/orgs/{id}",
@@ -639,6 +659,21 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     }
     // A registered gateway starting up: who it is and whose keys to trust.
     if (method === "GET" && path === "/v1/gateway/self") return sendJson(res, 200, await broker.gateways.self(req.headers.authorization));
+    // An agent: enrolling with its one-time token, then everything else with its own credential.
+    if (method === "POST" && path === "/v1/agent/enroll") return sendJson(res, 201, await broker.agents.enroll(await readJson(req)));
+    if (method === "POST" && (path === "/v1/agent/register" || path === "/v1/agent/poll" || path === "/v1/agent/credential:rotate" || AGENT_RESULT_ROUTE.test(path))) {
+      const agent = await broker.agents.authenticate(req.headers.authorization);
+      if (path === "/v1/agent/register") return sendJson(res, 200, await broker.agents.register(agent, await readJson(req)));
+      if (path === "/v1/agent/credential:rotate") return sendJson(res, 200, await broker.agents.rotate(agent));
+      if (path === "/v1/agent/poll") {
+        const body = await readJson(req);
+        // A poll the agent gave up on (its connection closed) stops waiting.
+        const gone = new AbortController();
+        res.once("close", () => gone.abort());
+        return sendJson(res, 200, await broker.agents.poll(agent, body, gone.signal), { "cache-control": "no-store" });
+      }
+      return sendJson(res, 200, await broker.agents.result(agent, decodeSegment(AGENT_RESULT_ROUTE.exec(path)![1]!), await readJson(req, AGENT_RESULT_LIMIT)));
+    }
     // The operator's own standalone gateway, without telemetry.hashKey, takes the deployment's telemetry key from
     // here so its pseudonyms match the broker's. Never a registered gateway: their owners are not the operator.
     if (method === "GET" && path === "/v1/internal/telemetry-key") {
@@ -840,6 +875,14 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (method === "GET") return sendJson(res, 200, await broker.retention.view(user.id));
       if (method === "PUT") return sendJson(res, 200, await broker.retention.put(user.id, user.id, await readJson(req)));
     }
+    if (path === "/v1/agents" && method === "GET") return sendJson(res, 200, { items: await broker.agents.list(user) });
+    if (path === "/v1/agents/enrollments" && method === "POST") return sendJson(res, 201, await broker.agents.createEnrollment(user, await readJson(req)));
+    const agentRoute = AGENT_ROUTE.exec(path);
+    if (agentRoute) {
+      const id = decodeSegment(agentRoute[1]!);
+      if (method === "GET") return sendJson(res, 200, await broker.agents.get(user, id));
+      if (method === "DELETE") return (await broker.agents.revoke(user, id), sendJson(res, 200, {}));
+    }
     if (path === "/v1/gateways") {
       if (method === "GET") return sendJson(res, 200, { items: await broker.gateways.list(user) });
       if (method === "POST") return sendJson(res, 201, await broker.gateways.create(user, await readJson(req)));
@@ -953,6 +996,10 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
 
       if (method === "GET" && path === "/v1/provider-kinds") return sendJson(res, 200, { items: providers.kinds(user) });
       // Snapshot stores and what snapshots take (stores.ts).
+      // Under agent-only custody a bucket's keys are an agent's to hold: none is taken here, nor changed.
+      if (broker.custody === "agent-only" && ((path === "/v1/stores" && method === "POST") || path === "/v1/stores:test" || (STORE_ROUTE.test(path) && method === "PATCH"))) {
+        throw new IsletError("policy_denied", AGENT_ONLY_CUSTODY);
+      }
       if (path === "/v1/stores") {
         if (method === "GET") return sendJson(res, 200, { items: await broker.stores.list(user) });
         if (method === "POST") return sendJson(res, 201, await broker.stores.create(user, await readJson(req)));

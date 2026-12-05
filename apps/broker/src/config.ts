@@ -198,7 +198,8 @@ export type ForgeConfig = z.infer<typeof ForgeConfig>;
 
 const Base64Key = z.string().refine((v) => Buffer.from(v, "base64").length === 32, "must be 32 bytes, base64-encoded");
 
-const ProviderConfig = z.union([
+/** One provider as broker.yaml (and an agent's agent.yaml) declares it. */
+export const ProviderConfig = z.union([
   z.strictObject({
     cli: z.array(z.string()).min(1),
     env: z.record(z.string(), z.string()).default({}),
@@ -393,7 +394,11 @@ export const BrokerConfig = z.strictObject({
   /** AES-256-GCM key for secrets at rest. ISLET_ENCRYPTION_KEY takes precedence; without either, `dataDir/credentials.key`. */
   encryptionKey: Base64Key.optional(),
   auth: Auth,
-  providers: z.record(z.string(), ProviderConfig).refine((p) => Object.keys(p).length > 0, "at least one provider is required"),
+  /**
+   * The operator's providers. May be empty when agents bring the providers (`agents`); with
+   * `agents.custody: agent-only` it must be, since the control plane then holds no provider credentials.
+   */
+  providers: z.record(z.string(), ProviderConfig).default({}),
   defaultProvider: z.string().optional(),
   /**
    * Zone providers: plugins that build zones (VMs, devices, clusters) for any environment, whatever runs it.
@@ -439,8 +444,10 @@ export const BrokerConfig = z.strictObject({
       retentionSeconds: z.number().positive().default(600),
       /** Webhook deliveries that are due (new ones, and retries whose backoff is over). */
       webhookSeconds: z.number().positive().default(5),
+      /** Agents' queue: expiring calls nobody took, returning lapsed leases, purging finished calls. */
+      agentCallsSeconds: z.number().positive().default(30),
     })
-    .default({ mode: "in-process", cronSecretEnv: "CRON_SECRET", batch: 100, reapSeconds: 60, recoverSeconds: 15, forgeRefreshSeconds: 60, retentionSeconds: 600, webhookSeconds: 5 }),
+    .default({ mode: "in-process", cronSecretEnv: "CRON_SECRET", batch: 100, reapSeconds: 60, recoverSeconds: 15, forgeRefreshSeconds: 60, retentionSeconds: 600, webhookSeconds: 5, agentCallsSeconds: 30 }),
   /**
    * Cost (next.md section 10). Pricing sources, rate cards and budgets' policy are in policy.yaml (`cost`); here
    * is how often the broker checks budgets and prices environments again, and the billing sources it syncs
@@ -521,6 +528,33 @@ export const BrokerConfig = z.strictObject({
       disableAfterFailedEvents: z.number().int().min(0).max(1000).default(3),
     })
     .default({ allowPrivate: [], timeoutSeconds: 10, maxPerOwner: 25, testsPerMinute: 6, rotationOverlapHours: 24, disableAfterFailedEvents: 3 }),
+  /**
+   * Agents (docs/agent.md): processes people run that hold their providers' credentials and connect out to this
+   * broker. `custody` says where provider credentials may live: `broker` (they may be in broker.yaml, the API and
+   * its database, as well as on agents) or `agent-only` (on agents alone: the API refuses provider definitions with
+   * credentials, bucket credentials and broker.yaml providers). Absent: `agent-only` in cloud mode, else `broker`.
+   */
+  agents: z
+    .strictObject({
+      custody: z.enum(["broker", "agent-only"]).optional(),
+      /** The longest a poll is held open, in seconds: under any function's maximum duration. */
+      pollWaitSeconds: z.number().min(1).max(55).default(25),
+      /** How often a held poll, and a caller waiting for a result, looks at the queue again. */
+      pollIntervalMs: z.number().int().min(50).max(10_000).default(1000),
+      /** An agent that has not polled for this long is offline: user calls to it fail at once. */
+      offlineAfterSeconds: z.number().positive().default(90),
+      /** How long a call from background work waits for an offline agent before it expires. */
+      callTtlSeconds: z.number().positive().default(3600),
+      /** How long an agent holds a call it took before it goes back to the queue (a poll's `working` renews it). */
+      leaseSeconds: z.number().positive().default(120),
+      /** How long finished and expired calls (and their encrypted payloads) are kept, in hours. */
+      keepCallsHours: z.number().positive().default(24),
+      /** How long an enrollment token works by default, in minutes. */
+      enrollMinutes: z.number().int().min(1).max(60).default(15),
+      /** How long a background job waits for an agent's answer before leaving the call queued for its next pass. */
+      backgroundWaitSeconds: z.number().min(0).max(60).default(5),
+    })
+    .default({ pollWaitSeconds: 25, pollIntervalMs: 1000, offlineAfterSeconds: 90, callTtlSeconds: 3600, leaseSeconds: 120, keepCallsHours: 24, enrollMinutes: 15, backgroundWaitSeconds: 5 }),
   userProviders: UserProviders.default({
     enabled: false,
     bundleImage: "ghcr.io/heknon/islet-bundle:0.1.0",
@@ -656,6 +690,12 @@ export const BrokerConfig = z.strictObject({
   ui: z.strictObject({ dir: z.string().optional() }).default({}),
 });
 export type BrokerConfig = z.infer<typeof BrokerConfig>;
+
+/** Where provider credentials may live: the setting, or the mode's default (cloud: on agents alone). */
+export function custodyOf(config: Pick<BrokerConfig, "agents" | "mode">): "broker" | "agent-only" {
+  return config.agents.custody ?? (config.mode === "cloud" ? "agent-only" : "broker");
+}
+
 export type AuthConfig = BrokerConfig["auth"];
 
 /** The subset of a broker config the gateway needs, so a gateway-only file can stay small. */
@@ -671,7 +711,7 @@ export const GatewayFileConfig = z.object({
 });
 export type GatewayFileConfig = z.infer<typeof GatewayFileConfig>;
 
-function readYaml(path: string): unknown {
+export function readYaml(path: string): unknown {
   return parseYaml(readFileSync(path, "utf8"));
 }
 

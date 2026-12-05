@@ -1,12 +1,12 @@
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { Duplex } from "node:stream";
-import { IsletError, RunRequest, type RunEvent } from "@islet/protocol";
+import { AGENT_RUN_OUTPUT_LIMIT, IsletError, RunRequest, type RunEvent } from "@islet/protocol";
 import { controlFailure, openControl, parseOrThrow, type ControlFailure } from "@islet/core";
 import { addPersonal } from "@islet/telemetry";
 import { WebSocket as WsWebSocket } from "ws";
 import type { Principal } from "./auth.ts";
-import type { Broker } from "./broker.ts";
+import type { Broker, ControlAccess } from "./broker.ts";
 import { GATEWAY_UNREACHABLE } from "./gateways.ts";
 import { pinnedLookup } from "./outbound.ts";
 
@@ -24,6 +24,7 @@ export async function streamRun(broker: Broker, user: Principal, ref: string, bo
   // What the user runs is theirs: an error that echoes it stays out of this request's telemetry.
   addPersonal(commandWords(run));
   const access = await broker.runAccess(user, ref);
+  if (access.agent) return agentRun(broker, access as ControlAccess & { envId: string; agent: NonNullable<ControlAccess["agent"]> }, run, res);
   await new Promise<void>((resolve, reject) => {
     let started = false;
     let ended = false;
@@ -89,6 +90,27 @@ export async function streamRun(broker: Broker, user: Principal, ref: string, bo
 }
 
 /**
+ * A run in an environment on an agent: a queued `control.run` call the agent answers with the command's output
+ * (at most AGENT_RUN_OUTPUT_LIMIT per stream) once it exits, so nothing here dials the agent. The lines come all at
+ * once at the end; output that must stream, or stdin, goes to the agent's gateway directly (islet run, islet shell: POST :connect).
+ */
+async function agentRun(broker: Broker, access: ControlAccess & { envId: string; agent: NonNullable<ControlAccess["agent"]> }, run: RunRequest, res: ServerResponse): Promise<void> {
+  const abort = new AbortController();
+  res.once("close", () => abort.abort());
+  // The command's own timeout, and a minute more for the queue; without one, ten minutes.
+  const timeoutMs = ((run.timeout ?? 540) + 60) * 1000;
+  const answer = await broker.agents.control(access.agent.id, access.agent.provider, "control.run", { envId: access.envId, token: access.token, open: { type: "run", ...run } }, { signal: abort.signal, timeoutMs });
+  res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
+  const line = (event: RunEvent) => res.write(`${JSON.stringify(event)}\n`);
+  if (answer.stdout) line({ channel: "stdout", data: answer.stdout });
+  if (answer.stderr) line({ channel: "stderr", data: answer.stderr });
+  if (answer.truncated) line({ channel: "stderr", data: Buffer.from(`islet: output past ${AGENT_RUN_OUTPUT_LIMIT >> 20} MiB per stream was dropped by the agent; for long output, use islet run, which reads it from the agent's gateway directly\n`).toString("base64") });
+  const { stdout: _stdout, stderr: _stderr, truncated: _truncated, ...exit } = answer;
+  line({ channel: "exit", ...exit });
+  res.end();
+}
+
+/**
  * Why a run never reached its command, by what the broker reached. Only an answer the gateway or the control runtime
  * marked as its own is put down to them; a key mismatch between the broker and either is the instance's fault, never
  * the user's sign-in (503, not 401). Anything else did not come from the gateway at all.
@@ -121,6 +143,8 @@ export function commandWords(run: { argv: string[]; cwd?: string | undefined; en
  */
 export async function runUpgrade(broker: Broker, user: Principal, ref: string, req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
   const access = await broker.runAccess(user, ref);
+  // The control plane never dials an agent: an interactive run goes to the agent's gateway, as a shell does.
+  if (access.agent) throw new IsletError("conflict", `${ref} runs on an agent, which this control plane never dials: open the session at the agent's gateway directly (POST :connect, as islet run and islet shell do), or POST :run without an upgrade for output the agent sends back when the command exits`);
   const target = new URL(access.url.replace(/^ws/, "http"));
   const headers: Record<string, string> = {
     connection: "Upgrade",

@@ -6,10 +6,10 @@
  */
 
 /**
- * Who may call a route. `payment-provider`: no credential, but the payment provider's signature on the body, which
+ * Who may call a route. `agent`: an agent's own credential (or, to enroll, its one-time token). `payment-provider`: no credential, but the payment provider's signature on the body, which
  * the billing module checks (cloud mode with payments on; without them the route is not found).
  */
-export type RouteAuth = "public" | "signed-in" | "gateway" | "cron" | "environment" | "payment-provider";
+export type RouteAuth = "public" | "signed-in" | "gateway" | "cron" | "environment" | "payment-provider" | "agent";
 
 /** Routes anyone may call that the rules below do not already cover: sign-in flows, health, this API's description. */
 const PUBLIC_ROUTES: ReadonlySet<string> = new Set([
@@ -42,5 +42,7 @@ export function routeAuth(route: string): RouteAuth {
   if (path.startsWith("/internal/tick/")) return "cron";
   if (path.startsWith("/v1/internal/") || path === "/v1/gateway/self") return "gateway";
   if (path.startsWith("/v1/environment/")) return "environment";
+  // An agent's own calls: its enrollment token (enroll), then its `isla_` credential (docs/agent.md).
+  if (path.startsWith("/v1/agent/")) return "agent";
   return "signed-in";
 }

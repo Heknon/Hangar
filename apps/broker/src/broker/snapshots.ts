@@ -14,6 +14,8 @@ export const SNAPSHOT_REASONS: ReadonlySet<string> = new Set(["pause", "periodic
 
 export interface SnapshotsOptions {
   store: Store;
+  /** Why light snapshots are off whatever the policy says (agent-only custody), if they are. */
+  off?: string | undefined;
   /** Where archives go and are found (stores.ts): the broker's own store, buckets, the hosted store. */
   stores: SnapshotStores;
   policy: Policy;
@@ -72,7 +74,12 @@ export class Snapshots {
   }
 
   get enabled(): boolean {
-    return this.#o.policy.snapshots.enabled;
+    return this.#o.policy.snapshots.enabled && !this.#o.off;
+  }
+
+  /** What a refused light snapshot says: why they are off. */
+  get offReason(): string {
+    return this.#o.off ?? "snapshots are not enabled by policy (snapshots.enabled)";
   }
 
   /** The broker's own store's kind. */
@@ -146,7 +153,7 @@ export class Snapshots {
   }
 
   #mustBeEnabled(): void {
-    if (!this.enabled) throw new IsletError("policy_denied", "snapshots are not enabled by policy (snapshots.enabled)");
+    if (!this.enabled) throw new IsletError("policy_denied", this.offReason);
   }
 
   /** PUT /v1/environment/snapshot: an environment stores a snapshot of itself. */

@@ -11,6 +11,7 @@ import type { Principal } from "./auth.ts";
 import { BUILT_IN_KINDS, checkInput, formValues, mergedAuth, type KindContext, type KindDefinition, type ProviderKindDefinition } from "./provider-kinds.ts";
 import type { EnvRow, ProviderAuthRow, ProviderRow, ProviderScope, ProviderSettingsRow, Store } from "./store.ts";
 import { assertLeaseHeld } from "./lease.ts";
+import { AGENT_KIND } from "./agents.ts";
 import type { ProbeKey } from "./probes.ts";
 import type { S3StoreOptions } from "./snapshot-store.ts";
 
@@ -72,7 +73,14 @@ export interface ProvidersOptions {
   logger?: Logger;
   /** The workload identity issuer, for kinds that sign in to a cloud keyless (KindContext.identity). */
   identity?: { issuer: () => string; token: (subject: string, audience: string) => Promise<string> };
+  /** The client for a provider an agent registered (kind `agent`): its calls are queued for the agent (agents.ts). */
+  agentClient?: (row: ProviderRow) => ProviderClient;
+  /** `agent-only`: provider credentials live on agents alone, so definitions with credentials are refused. */
+  custody?: "broker" | "agent-only";
 }
+
+/** What a refusal under agent-only custody says, wherever a provider credential was offered. */
+export const AGENT_ONLY_CUSTODY = "this control plane keeps no provider credentials (agents.custody: agent-only): run your providers on an agent you start yourself, which holds their credentials. Enroll one with islet agent enroll (or the console's Agents page); see /docs/agent";
 
 const CAPABILITIES_TTL_MS = 60_000;
 
@@ -145,6 +153,8 @@ export class Providers {
   readonly #secret: (purpose: string) => Buffer;
   readonly #logger: Logger;
   readonly #identity: ProvidersOptions["identity"];
+  readonly #agentClient: ProvidersOptions["agentClient"];
+  readonly #custody: "broker" | "agent-only";
   readonly #capabilities = new WeakMap<ProviderClient, { at: number; value: Promise<Capabilities> }>();
   /** Per provider: the placement it last gave, and until when not to wait for it because it was slow. */
   readonly #placements = new Map<string, { value?: Pick<Capabilities, "placement" | "adoptsEnvId" | "envIds"> | undefined; slowUntil?: number | undefined }>();
@@ -154,6 +164,8 @@ export class Providers {
     this.#secret = (purpose) => createHmac("sha256", kindKey).update(purpose).digest();
     this.#logger = options.logger ?? silentLogger;
     this.#identity = options.identity;
+    this.#agentClient = options.agentClient;
+    this.#custody = options.custody ?? "broker";
     this.#onCall = options.onCall;
     this.#probes = options.probes;
     this.#beforeDelete = options.beforeDelete;
@@ -172,7 +184,13 @@ export class Providers {
   }
 
   get #enabled(): boolean {
-    return this.#config.userProviders.enabled;
+    return this.#config.userProviders.enabled && this.#custody !== "agent-only";
+  }
+
+  /** The user's own provider row when it may be used: an agent's always, one defined in Islet while they are enabled. */
+  async #usable(owner: string, name: string): Promise<ProviderRow | undefined> {
+    const row = await this.#store.getProvider(owner, name);
+    return row && (row.kind === AGENT_KIND || this.#enabled) ? row : undefined;
   }
 
   /** The shared provider a create that names none uses. */
@@ -184,10 +202,13 @@ export class Providers {
   async resolve(user: Principal, name: string | undefined): Promise<ResolvedProvider> {
     if (name === undefined) {
       const fallback = this.defaultName;
-      if (!fallback) throw new IsletError("invalid_spec", "no provider given and this broker has no shared provider", { path: "provider" });
-      return { scope: "shared", owner: "", name: fallback, client: this.shared[fallback]! };
+      if (fallback) return { scope: "shared", owner: "", name: fallback, client: this.shared[fallback]! };
+      // No operator provider: the caller's agent provider, when they have exactly one.
+      const agents = (await this.#store.listProviders(user.id)).filter((row) => row.kind === AGENT_KIND);
+      if (agents.length === 1) return { scope: "user", owner: agents[0]!.owner, name: agents[0]!.name, client: this.#instance(agents[0]!) };
+      throw new IsletError("invalid_spec", agents.length ? `no provider given: choose one of your agents' providers (${agents.map((row) => row.name).join(", ")})` : "no provider given and this broker has no shared provider; start an agent with your providers (islet agent enroll)", { path: "provider" });
     }
-    const own = this.#enabled ? await this.#store.getProvider(user.id, name) : undefined;
+    const own = await this.#usable(user.id, name);
     if (own) return { scope: "user", owner: own.owner, name, client: this.#instance(own) };
     const shared = this.shared[name];
     if (shared) return { scope: "shared", owner: "", name, client: shared };
@@ -210,7 +231,7 @@ export class Providers {
   /** Whether a provider is still configured (a shared one in the config, a user's own still saved): one that is not never comes back by itself. */
   async configured(key: { scope: "shared" | "user"; owner: string; name: string }): Promise<boolean> {
     if (key.scope === "shared") return !!this.shared[key.name];
-    return this.#enabled && !!(await this.#store.getProvider(key.owner, key.name));
+    return !!(await this.#usable(key.owner, key.name));
   }
 
   async forEnv(row: EnvRow): Promise<ProviderClient> {
@@ -220,7 +241,7 @@ export class Providers {
       if (!client) throw new IsletError("backend_unavailable", `provider ${row.provider} is no longer configured`);
       return this.#guarded(client);
     }
-    const own = this.#enabled ? await this.#store.getProvider(row.providerOwner, row.provider) : undefined;
+    const own = await this.#usable(row.providerOwner, row.provider);
     if (!own) throw new IsletError("backend_unavailable", `provider ${row.providerOwner}/${row.provider} no longer exists`);
     // Its stored probe results may name its namespace and identity, before any call to it adds them.
     this.#identify(own);
@@ -236,7 +257,7 @@ export class Providers {
     }
     addPersonal([key.providerOwner]);
     addPersonal([key.provider], { idShaped: true });
-    const own = this.#enabled ? await this.#store.getProvider(key.providerOwner, key.provider) : undefined;
+    const own = await this.#usable(key.providerOwner, key.provider);
     if (!own) throw new IsletError("backend_unavailable", `provider ${key.providerOwner}/${key.provider} no longer exists`);
     this.#identify(own);
     return this.#guarded(this.#instance(own));
@@ -288,7 +309,7 @@ export class Providers {
 
   async list(user: Principal): Promise<ProviderListItem[]> {
     const counts = await this.#store.envCountsByProvider(user.id);
-    const own = this.#enabled ? await this.#store.listProviders(user.id) : [];
+    const own = (await this.#store.listProviders(user.id)).filter((row) => row.kind === AGENT_KIND || this.#enabled);
     return Promise.all([
       ...own.map(async (row) => this.#withProbes(await this.#placed(this.#view(row, counts.get(`user/${row.owner}/${row.name}`) ?? 0), `user/${row.owner}/${row.name}`, () => this.#instance(row)), userKey(row))),
       ...Object.keys(this.shared).map(async (name) => this.#withProbes(await this.#placed(this.#sharedView(name, counts.get(`shared//${name}`) ?? 0), `shared//${name}`, () => this.shared[name]!), sharedKey(name))),
@@ -330,7 +351,7 @@ export class Providers {
 
   async get(user: Principal, name: string): Promise<ProviderListItem> {
     const counts = await this.#store.envCountsByProvider(user.id);
-    const own = this.#enabled ? await this.#store.getProvider(user.id, name) : undefined;
+    const own = await this.#usable(user.id, name);
     if (own) return this.#withProbes(this.#view(own, counts.get(`user/${own.owner}/${name}`) ?? 0), userKey(own));
     if (this.shared[name]) return this.#withProbes(this.#sharedView(name, counts.get(`shared//${name}`) ?? 0), sharedKey(name));
     throw new IsletError("not_found", `provider ${name} not found`);
@@ -342,7 +363,7 @@ export class Providers {
    * probe makes test objects on the operator's cluster, an admin's.
    */
   async check(user: Principal, name: string): Promise<ProbeResult | undefined> {
-    const own = this.#enabled ? await this.#store.getProvider(user.id, name) : undefined;
+    const own = await this.#usable(user.id, name);
     if (own) return this.#probes?.run(userKey(own), this.#instance(own));
     const shared = this.shared[name];
     if (!shared) throw new IsletError("not_found", `provider ${name} not found`);
@@ -361,7 +382,7 @@ export class Providers {
    */
   async snapshotBucket(owner: string, name: string): Promise<Omit<S3StoreOptions, "fetch" | "now"> | undefined> {
     const row = this.#enabled ? await this.#store.getProvider(owner, name) : undefined;
-    if (!row) return undefined;
+    if (!row || row.kind === AGENT_KIND) return undefined;
     this.#identify(row);
     return this.#kinds.get(row.kind)?.snapshotBucket?.(row, this.#context);
   }
@@ -448,11 +469,12 @@ export class Providers {
   }
 
   #requireEnabled(): void {
+    if (this.#custody === "agent-only") throw new IsletError("policy_denied", AGENT_ONLY_CUSTODY);
     if (!this.#enabled) throw new IsletError("forbidden", "user-defined providers are disabled on this broker");
   }
 
   async #own(user: Principal, name: string): Promise<ProviderRow> {
-    const row = this.#enabled ? await this.#store.getProvider(user.id, name) : undefined;
+    const row = await this.#usable(user.id, name);
     if (!row) throw new IsletError("not_found", `provider ${name} not found`);
     return row;
   }
@@ -478,6 +500,7 @@ export class Providers {
   }
 
   #kind(name: string): ProviderKindDefinition {
+    if (name === AGENT_KIND) throw new IsletError("invalid_spec", "an agent's providers are registered by the agent itself (its agent.yaml), not defined here", { path: "kind" });
     const kind = this.#kinds.get(name);
     if (!kind) throw new IsletError("invalid_spec", `this broker has no provider kind ${name}; it offers ${[...this.#kinds.keys()].join(", ")}`, { path: "kind" });
     return kind;
@@ -518,6 +541,13 @@ export class Providers {
     const key = `${row.owner}\0${row.name}`;
     const cached = options.cache === false ? undefined : this.#instances.get(key);
     if (cached?.updatedAt === row.updatedAt) return cached.client;
+    if (row.kind === AGENT_KIND) {
+      if (!this.#agentClient) throw new IsletError("backend_unavailable", `provider ${row.name} runs on an agent, and this broker does not take agents`);
+      const client = labelledClient(this.#agentClient(row), "user:agent", this.#onCall);
+      const scoped = scopedClient(client, { personal: [row.owner, row.name], secrets: [] });
+      if (options.cache !== false) this.#instances.set(key, { updatedAt: row.updatedAt, client: scoped });
+      return scoped;
+    }
     const kind = this.#kind(row.kind);
     const provider = kind.provider(row, this.#context);
     const client = scopedClient(labelledClient(inProcessClient(provider), `user:${row.kind}`, this.#onCall), providerIdentity(kind, row));
@@ -526,6 +556,10 @@ export class Providers {
   }
 
   #view(row: ProviderRow, environments: number): ProviderListItem {
+    if (row.kind === AGENT_KIND) {
+      const { capabilities: _, ...settings } = row.settings;
+      return { ...settings, name: row.name, kind: AGENT_KIND, ...(row.description ? { description: row.description } : {}), scope: "user", createdAt: row.createdAt, updatedAt: row.updatedAt, environments } as ProviderListItem;
+    }
     // Settings show; credentials never do, beyond how the provider signs in.
     return {
       ...row.settings,

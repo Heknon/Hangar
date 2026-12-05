@@ -35,6 +35,550 @@
         ],
         "type": "object"
       },
+      "AgentCall": {
+        "properties": {
+          "attempt": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "leaseUntil": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "request": {
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "verb": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "provider",
+          "verb",
+          "request",
+          "leaseUntil",
+          "attempt"
+        ],
+        "type": "object"
+      },
+      "AgentCallResult": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "response": {}
+            },
+            "required": [
+              "response"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "properties": {
+                  "code": {
+                    "$ref": "#/components/schemas/ErrorCode"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "default": false,
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "AgentCredentialRotated": {
+        "properties": {
+          "credential": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "credential"
+        ],
+        "type": "object"
+      },
+      "AgentEnrollRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+            "type": "string"
+          },
+          "token": {
+            "format": "starts_with",
+            "pattern": "^isle_.*",
+            "type": "string"
+          },
+          "version": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "name"
+        ],
+        "type": "object"
+      },
+      "AgentEnrolled": {
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "credential": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agentId",
+          "owner",
+          "credential"
+        ],
+        "type": "object"
+      },
+      "AgentEnrollment": {
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "expiresAt",
+          "owner",
+          "command"
+        ],
+        "type": "object"
+      },
+      "AgentEnrollmentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "minutes": {
+            "maximum": 60,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "AgentPollRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "max": {
+            "default": 8,
+            "maximum": 32,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "waitSeconds": {
+            "maximum": 60,
+            "minimum": 0,
+            "type": "number"
+          },
+          "working": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 256,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "AgentPollResponse": {
+        "properties": {
+          "calls": {
+            "items": {
+              "$ref": "#/components/schemas/AgentCall"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "calls"
+        ],
+        "type": "object"
+      },
+      "AgentProviderName": {
+        "pattern": "^[a-z][a-z0-9-]{0,30}$",
+        "type": "string"
+      },
+      "AgentProviderRegistration": {
+        "properties": {
+          "capabilities": {
+            "properties": {
+              "adoptsEnvId": {
+                "type": "boolean"
+              },
+              "connectKinds": {
+                "items": {
+                  "enum": [
+                    "ws",
+                    "ssh"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "envIds": {
+                "$ref": "#/components/schemas/EnvIdFormsInput"
+              },
+              "estimate": {
+                "$ref": "#/components/schemas/EstimateCapabilities"
+              },
+              "fork": {
+                "$ref": "#/components/schemas/ForkCapabilities"
+              },
+              "maxResources": {
+                "default": {},
+                "properties": {
+                  "cpus": {
+                    "type": "number"
+                  },
+                  "gpu": {
+                    "type": "boolean"
+                  },
+                  "memory": {
+                    "type": "string"
+                  },
+                  "storage": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "network": {
+                "properties": {
+                  "direct": {
+                    "default": [],
+                    "items": {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "maxItems": 16,
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              "pause": {
+                "default": [],
+                "items": {
+                  "$ref": "#/components/schemas/PauseDescriptorInput"
+                },
+                "type": "array"
+              },
+              "persistentDisk": {
+                "default": false,
+                "type": "boolean"
+              },
+              "placement": {
+                "$ref": "#/components/schemas/PlacementCapabilitiesInput",
+                "default": {
+                  "arch": [],
+                  "capacity": [
+                    "on-demand"
+                  ],
+                  "regions": []
+                }
+              },
+              "protocols": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "provider": {
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "version"
+                ],
+                "type": "object"
+              },
+              "root": {
+                "type": "boolean"
+              },
+              "snapshots": {
+                "$ref": "#/components/schemas/SnapshotCapabilities"
+              },
+              "supportedFields": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "zoneKindInfo": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ZoneKindInfoInput"
+                },
+                "default": {},
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "zoneKinds": {
+                "default": [],
+                "items": {
+                  "$ref": "#/components/schemas/ZoneKind"
+                },
+                "type": "array"
+              },
+              "zoneTargets": {
+                "default": [],
+                "items": {
+                  "enum": [
+                    "dynamic",
+                    "fixed"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "provider",
+              "protocols",
+              "supportedFields",
+              "connectKinds"
+            ],
+            "type": "object"
+          },
+          "name": {
+            "$ref": "#/components/schemas/AgentProviderName"
+          }
+        },
+        "required": [
+          "name",
+          "capabilities"
+        ],
+        "type": "object"
+      },
+      "AgentProviderView": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "regions": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "regions"
+        ],
+        "type": "object"
+      },
+      "AgentRegisterRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "gateway": {
+            "additionalProperties": false,
+            "properties": {
+              "hostSuffix": {
+                "pattern": "^[a-z0-9.-]+(:\\d+)?$",
+                "type": "string"
+              },
+              "url": {
+                "format": "uri",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "type": "object"
+          },
+          "newGatewayToken": {
+            "type": "boolean"
+          },
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/AgentProviderRegistration"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "version": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "providers"
+        ],
+        "type": "object"
+      },
+      "AgentRegistered": {
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "gatewayId": {
+            "type": "string"
+          },
+          "gatewayToken": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "pollWaitSeconds": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "agentId",
+          "owner",
+          "pollWaitSeconds"
+        ],
+        "type": "object"
+      },
+      "AgentResultResponse": {
+        "properties": {
+          "accepted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "accepted"
+        ],
+        "type": "object"
+      },
+      "AgentView": {
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "gatewayUrl": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "lastSeenAt": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "providers": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AgentProviderView"
+            },
+            "type": "array"
+          },
+          "queued": {
+            "default": 0,
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "revokedAt": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "owner",
+          "createdAt",
+          "createdBy",
+          "online",
+          "providers",
+          "queued"
+        ],
+        "type": "object"
+      },
+      "AgentViewList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AgentView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ApiToken": {
         "properties": {
           "createdAt": {
@@ -1559,6 +2103,13 @@
         ],
         "type": "object"
       },
+      "DiskMethod": {
+        "enum": [
+          "volume-clone",
+          "volume-snapshot"
+        ],
+        "type": "string"
+      },
       "DisplayCurrencyRequest": {
         "properties": {
           "currency": {
@@ -1706,6 +2257,21 @@
         ],
         "type": "object"
       },
+      "EnvIdFormsInput": {
+        "properties": {
+          "hosted": {
+            "default": false,
+            "type": "boolean"
+          },
+          "maxLength": {
+            "default": 36,
+            "maximum": 64,
+            "minimum": 5,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "Environment": {
         "properties": {
           "access": {
@@ -1716,6 +2282,28 @@
               "viewer"
             ],
             "type": "string"
+          },
+          "agent": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "lastSeenAt": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "online": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "online"
+            ],
+            "type": "object"
           },
           "cost": {
             "$ref": "#/components/schemas/EnvironmentCost"
@@ -2390,6 +2978,21 @@
         ],
         "type": "object"
       },
+      "EstimateCapabilities": {
+        "properties": {
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderPricingSource"
+            },
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "sources"
+        ],
+        "type": "object"
+      },
       "ExchangeRatesResponse": {
         "properties": {
           "rates": {
@@ -2579,6 +3182,18 @@
         "required": [
           "items"
         ],
+        "type": "object"
+      },
+      "ForkCapabilities": {
+        "properties": {
+          "methods": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DiskMethod"
+            },
+            "type": "array"
+          }
+        },
         "type": "object"
       },
       "ForkMethod": {
@@ -4689,6 +5304,58 @@
         ],
         "type": "object"
       },
+      "PauseDescriptorInput": {
+        "properties": {
+          "billing": {
+            "$ref": "#/components/schemas/PauseBilling"
+          },
+          "costHourly": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "default": {
+            "type": "boolean"
+          },
+          "label": {
+            "maxLength": 40,
+            "minLength": 1,
+            "type": "string"
+          },
+          "level": {
+            "$ref": "#/components/schemas/PauseLevel"
+          },
+          "notes": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Note"
+            },
+            "type": "array"
+          },
+          "resumeSeconds": {
+            "properties": {
+              "typical": {
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "typical"
+            ],
+            "type": "object"
+          },
+          "survives": {
+            "$ref": "#/components/schemas/PauseSurvives"
+          }
+        },
+        "required": [
+          "level",
+          "label",
+          "billing",
+          "survives",
+          "resumeSeconds"
+        ],
+        "type": "object"
+      },
       "PauseLevel": {
         "enum": [
           "suspend",
@@ -4892,6 +5559,34 @@
           "arch",
           "capacity"
         ],
+        "type": "object"
+      },
+      "PlacementCapabilitiesInput": {
+        "properties": {
+          "arch": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Arch"
+            },
+            "type": "array"
+          },
+          "capacity": {
+            "default": [
+              "on-demand"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Capacity"
+            },
+            "type": "array"
+          },
+          "regions": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Region"
+            },
+            "type": "array"
+          }
+        },
         "type": "object"
       },
       "PlanName": {
@@ -5585,6 +6280,13 @@
           "scope"
         ],
         "type": "object"
+      },
+      "ProviderPricingSource": {
+        "enum": [
+          "live",
+          "bundled"
+        ],
+        "type": "string"
       },
       "ProviderSetupStep": {
         "properties": {
@@ -6545,6 +7247,15 @@
           "size",
           "reason"
         ],
+        "type": "object"
+      },
+      "SnapshotCapabilities": {
+        "properties": {
+          "disk": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "SnapshotKind": {
@@ -8778,6 +9489,38 @@
         ],
         "type": "object"
       },
+      "ZoneKindInfoInput": {
+        "properties": {
+          "apps": {
+            "default": false,
+            "type": "boolean"
+          },
+          "description": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "options": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "units": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "ZoneKindInfoList": {
         "properties": {
           "items": {
@@ -8984,6 +9727,11 @@
       }
     },
     "securitySchemes": {
+      "agentCredential": {
+        "description": "An agent's own `isla_` credential, from enrolling with a one-time `isle_` token (which POST /v1/agent/enroll takes in its body).",
+        "scheme": "bearer",
+        "type": "http"
+      },
       "bearerToken": {
         "description": "An API token (`islet token create`, POST /v1/me/tokens), a session token from POST /v1/auth/login, a static token, or an OIDC access token. An API token does only what its scopes allow: each operation lists the scope it needs (also as `x-islet-scope`); `admin` covers everything its user can do.",
         "scheme": "bearer",
@@ -9222,6 +9970,430 @@
         "tags": [
           "System"
         ]
+      }
+    },
+    "/v1/agent/calls/{call}/result": {
+      "post": {
+        "operationId": "agentResult",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "call",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentCallResult"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentResultResponse"
+                }
+              }
+            },
+            "description": "An agent answers one call; repeats are accepted and change nothing"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "agentCredential": []
+          }
+        ],
+        "summary": "An agent answers one call; repeats are accepted and change nothing",
+        "tags": [
+          "Agents"
+        ]
+      }
+    },
+    "/v1/agent/credential:rotate": {
+      "post": {
+        "operationId": "agentRotate",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentCredentialRotated"
+                }
+              }
+            },
+            "description": "An agent replaces its credential"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "agentCredential": []
+          }
+        ],
+        "summary": "An agent replaces its credential",
+        "tags": [
+          "Agents"
+        ]
+      }
+    },
+    "/v1/agent/enroll": {
+      "post": {
+        "operationId": "agentEnroll",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentEnrollRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentEnrolled"
+                }
+              }
+            },
+            "description": "An agent trades its enrollment token for its credential"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [],
+        "summary": "An agent trades its enrollment token for its credential",
+        "tags": [
+          "Agents"
+        ]
+      }
+    },
+    "/v1/agent/poll": {
+      "post": {
+        "operationId": "agentPoll",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentPollRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentPollResponse"
+                }
+              }
+            },
+            "description": "An agent waits for calls (a bounded long poll)"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "agentCredential": []
+          }
+        ],
+        "summary": "An agent waits for calls (a bounded long poll)",
+        "tags": [
+          "Agents"
+        ]
+      }
+    },
+    "/v1/agent/register": {
+      "post": {
+        "operationId": "agentRegister",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentRegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRegistered"
+                }
+              }
+            },
+            "description": "An agent registers its providers and gateway"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "agentCredential": []
+          }
+        ],
+        "summary": "An agent registers its providers and gateway",
+        "tags": [
+          "Agents"
+        ]
+      }
+    },
+    "/v1/agents": {
+      "get": {
+        "operationId": "listAgents",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentViewList"
+                }
+              }
+            },
+            "description": "Your agents: last seen, version, providers and gateway"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "envs:read"
+            ]
+          },
+          {
+            "consoleSession": []
+          }
+        ],
+        "summary": "Your agents: last seen, version, providers and gateway",
+        "tags": [
+          "Agents"
+        ],
+        "x-islet-scope": "envs:read"
+      }
+    },
+    "/v1/agents/enrollments": {
+      "post": {
+        "operationId": "createAgentEnrollment",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentEnrollmentRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentEnrollment"
+                }
+              }
+            },
+            "description": "A one-time token to start an agent with; shown once"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "A one-time token to start an agent with; shown once",
+        "tags": [
+          "Agents"
+        ],
+        "x-islet-scope": "admin"
+      }
+    },
+    "/v1/agents/{agent}": {
+      "delete": {
+        "operationId": "revokeAgent",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            },
+            "description": "Revoke an agent: its credential stops working and its waiting calls expire"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "admin"
+            ]
+          },
+          {
+            "consoleSession": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Revoke an agent: its credential stops working and its waiting calls expire",
+        "tags": [
+          "Agents"
+        ],
+        "x-islet-scope": "admin"
+      },
+      "get": {
+        "operationId": "getAgent",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentView"
+                }
+              }
+            },
+            "description": "One of your agents"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "envs:read"
+            ]
+          },
+          {
+            "consoleSession": []
+          }
+        ],
+        "summary": "One of your agents",
+        "tags": [
+          "Agents"
+        ],
+        "x-islet-scope": "envs:read"
       }
     },
     "/v1/artifactory": {
@@ -18712,6 +19884,9 @@
   "tags": [
     {
       "name": "Account"
+    },
+    {
+      "name": "Agents"
     },
     {
       "name": "Auth"

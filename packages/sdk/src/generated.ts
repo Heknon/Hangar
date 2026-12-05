@@ -11,6 +11,150 @@ export type AddNetworkMemberRequest = {
   env: string;
 };
 
+export type AgentCall = {
+  attempt: number;
+  id: string;
+  leaseUntil: string;
+  provider: string;
+  request: {
+    [key: string]: unknown;
+  };
+  verb: string;
+};
+
+export type AgentCallResult = {
+  response: unknown;
+} | {
+  error: {
+    code: ErrorCode;
+    message: string;
+    path?: string;
+    retryable?: boolean;
+  };
+};
+
+export type AgentCredentialRotated = {
+  credential: string;
+};
+
+export type AgentEnrollRequest = {
+  name: string;
+  token: string;
+  version?: string;
+};
+
+export type AgentEnrolled = {
+  agentId: string;
+  credential: string;
+  owner: string;
+};
+
+export type AgentEnrollment = {
+  command: string;
+  expiresAt: string;
+  owner: string;
+  token: string;
+};
+
+export type AgentEnrollmentRequest = {
+  minutes?: number;
+};
+
+export type AgentPollRequest = {
+  max?: number;
+  waitSeconds?: number;
+  working?: string[];
+};
+
+export type AgentPollResponse = {
+  calls: AgentCall[];
+};
+
+export type AgentProviderName = string;
+
+export type AgentProviderRegistration = {
+  capabilities: {
+    adoptsEnvId?: boolean;
+    connectKinds: ("ws" | "ssh")[];
+    envIds?: EnvIdFormsInput;
+    estimate?: EstimateCapabilities;
+    fork?: ForkCapabilities;
+    maxResources?: {
+      cpus?: number;
+      gpu?: boolean;
+      memory?: string;
+      storage?: string;
+    };
+    network?: {
+      direct?: string[];
+    };
+    pause?: PauseDescriptorInput[];
+    persistentDisk?: boolean;
+    placement?: PlacementCapabilitiesInput;
+    protocols: string[];
+    provider: {
+      name: string;
+      version: string;
+    };
+    root?: boolean;
+    snapshots?: SnapshotCapabilities;
+    supportedFields: string[];
+    zoneKindInfo?: {
+      [key: string]: ZoneKindInfoInput;
+    };
+    zoneKinds?: ZoneKind[];
+    zoneTargets?: ("dynamic" | "fixed")[];
+  };
+  name: AgentProviderName;
+};
+
+export type AgentProviderView = {
+  kind: string;
+  name: string;
+  regions: string[];
+};
+
+export type AgentRegisterRequest = {
+  gateway?: {
+    hostSuffix?: string;
+    url: string;
+  };
+  newGatewayToken?: boolean;
+  providers: AgentProviderRegistration[];
+  version: string;
+};
+
+export type AgentRegistered = {
+  agentId: string;
+  gatewayId?: string;
+  gatewayToken?: string;
+  owner: string;
+  pollWaitSeconds: number;
+};
+
+export type AgentResultResponse = {
+  accepted: boolean;
+};
+
+export type AgentView = {
+  createdAt: string;
+  createdBy: string;
+  gatewayUrl?: string;
+  id: string;
+  lastSeenAt?: string;
+  name: string;
+  online: boolean;
+  owner: string;
+  providers: AgentProviderView[];
+  queued: number;
+  revokedAt?: string;
+  version?: string;
+};
+
+export type AgentViewList = {
+  items: AgentView[];
+};
+
 export type ApiToken = {
   createdAt: string;
   expiresAt?: string;
@@ -417,6 +561,8 @@ export type Diagnostics = {
   pod?: PodSummary;
 };
 
+export type DiskMethod = "volume-clone" | "volume-snapshot";
+
 export type DisplayCurrencyRequest = {
   currency: Currency | null;
 };
@@ -454,8 +600,19 @@ export type EnvIdForms = {
   maxLength: number;
 };
 
+export type EnvIdFormsInput = {
+  hosted?: boolean;
+  maxLength?: number;
+};
+
 export type Environment = {
   access?: "owner" | "admin" | "user" | "viewer";
+  agent?: {
+    id: string;
+    lastSeenAt?: string;
+    name: string;
+    online: boolean;
+  };
   cost?: EnvironmentCost;
   createdAt: string;
   deletedAt?: string;
@@ -628,6 +785,10 @@ export type Estimate = {
   updatedAt: string;
 };
 
+export type EstimateCapabilities = {
+  sources: ProviderPricingSource[];
+};
+
 export type ExchangeRatesResponse = {
   rates?: ExchangeRatesView;
 };
@@ -680,6 +841,10 @@ export type ForgeView = {
 
 export type ForgeViewList = {
   items: ForgeView[];
+};
+
+export type ForkCapabilities = {
+  methods?: DiskMethod[];
 };
 
 export type ForkMethod = "volume-clone" | "volume-snapshot" | "light";
@@ -1244,6 +1409,19 @@ export type PauseDescriptor = {
   survives: PauseSurvives;
 };
 
+export type PauseDescriptorInput = {
+  billing: PauseBilling;
+  costHourly?: number;
+  default?: boolean;
+  label: string;
+  level: PauseLevel;
+  notes?: Note[];
+  resumeSeconds: {
+    typical: number;
+  };
+  survives: PauseSurvives;
+};
+
 export type PauseLevel = "suspend" | "stop" | "park" | "archive";
 
 export type PauseRequest = {
@@ -1303,6 +1481,12 @@ export type PlacementCapabilities = {
   arch: Arch[];
   capacity: Capacity[];
   regions: Region[];
+};
+
+export type PlacementCapabilitiesInput = {
+  arch?: Arch[];
+  capacity?: Capacity[];
+  regions?: Region[];
 };
 
 export type PlanName = "personal" | "team" | "enterprise";
@@ -1486,6 +1670,8 @@ export type ProviderPermission = {
   verbs?: string[];
   why: string;
 };
+
+export type ProviderPricingSource = "live" | "bundled";
 
 export type ProviderSetupStep = {
   code?: string;
@@ -1753,6 +1939,10 @@ export type Snapshot = {
   size: number;
   store?: string;
   unreachable?: string;
+};
+
+export type SnapshotCapabilities = {
+  disk?: boolean;
 };
 
 export type SnapshotKind = "light" | "disk";
@@ -2315,6 +2505,16 @@ export type ZoneKindInfo = {
   units: string[];
 };
 
+export type ZoneKindInfoInput = {
+  apps?: boolean;
+  description?: string;
+  format?: string;
+  options?: {
+    [key: string]: string;
+  };
+  units?: string[];
+};
+
 export type ZoneKindInfoList = {
   items: ZoneKindInfo[];
 };
@@ -2374,6 +2574,16 @@ export const OPERATIONS = {
   acceptInvite: { method: "POST", path: "/v1/auth/invites:accept", params: [], query: [], status: 200, content: "json" },
   /** Add an environment to a network */
   addNetworkMember: { method: "POST", path: "/v1/networks/{network}/members", params: ["network"], query: [], status: 200, content: "json", scope: "admin" },
+  /** An agent trades its enrollment token for its credential */
+  agentEnroll: { method: "POST", path: "/v1/agent/enroll", params: [], query: [], status: 201, content: "json" },
+  /** An agent waits for calls (a bounded long poll) */
+  agentPoll: { method: "POST", path: "/v1/agent/poll", params: [], query: [], status: 200, content: "json" },
+  /** An agent registers its providers and gateway */
+  agentRegister: { method: "POST", path: "/v1/agent/register", params: [], query: [], status: 200, content: "json" },
+  /** An agent answers one call; repeats are accepted and change nothing */
+  agentResult: { method: "POST", path: "/v1/agent/calls/{call}/result", params: ["call"], query: [], status: 200, content: "json" },
+  /** An agent replaces its credential */
+  agentRotate: { method: "POST", path: "/v1/agent/credential:rotate", params: [], query: [], status: 200, content: "json" },
   /** Approve a zone request */
   approveZoneRequest: { method: "POST", path: "/v1/zone-requests/{request}:approve", params: ["request"], query: [], status: 200, content: "json", scope: "admin" },
   /** Your Artifactory connection */
@@ -2402,6 +2612,8 @@ export const OPERATIONS = {
   copyPublishedTemplate: { method: "POST", path: "/v1/catalog/templates/{author}/{name}:copy", params: ["author", "name"], query: [], status: 201, content: "json", scope: "admin" },
   /** A month's cost: your own, an org's or someone else's */
   costReport: { method: "GET", path: "/v1/costs", params: [], query: ["owner", "org", "month"], status: 200, content: "json", scope: "envs:read" },
+  /** A one-time token to start an agent with; shown once */
+  createAgentEnrollment: { method: "POST", path: "/v1/agents/enrollments", params: [], query: [], status: 201, content: "json", scope: "admin" },
   /** Sign in to the console; sets the session cookie */
   createConsoleSession: { method: "POST", path: "/v1/auth/session", params: [], query: [], status: 200, content: "json" },
   /** Create an environment; it starts in the background */
@@ -2524,6 +2736,8 @@ export const OPERATIONS = {
   forkEnvironment: { method: "POST", path: "/v1/environments/{env}:fork", params: ["env"], query: [], status: 202, content: "json", scope: "envs:create" },
   /** A registered gateway: who it is and whose keys to trust */
   gatewaySelf: { method: "GET", path: "/v1/gateway/self", params: [], query: [], status: 200, content: "json" },
+  /** One of your agents */
+  getAgent: { method: "GET", path: "/v1/agents/{agent}", params: ["agent"], query: [], status: 200, content: "json", scope: "envs:read" },
   /** One environment, by envId, name or owner/name */
   getEnvironment: { method: "GET", path: "/v1/environments/{env}", params: ["env"], query: [], status: 200, content: "json", scope: "envs:read" },
   /** One network and its members */
@@ -2548,6 +2762,8 @@ export const OPERATIONS = {
   identityJwks: { method: "GET", path: "/.well-known/identity-jwks.json", params: [], query: [], status: 200, content: "json" },
   /** The keys gateways verify the broker's tokens with */
   jwks: { method: "GET", path: "/.well-known/jwks.json", params: [], query: [], status: 200, content: "json" },
+  /** Your agents: last seen, version, providers and gateway */
+  listAgents: { method: "GET", path: "/v1/agents", params: [], query: [], status: 200, content: "json", scope: "envs:read" },
   /** The budgets you may read, with this month's spend */
   listBudgets: { method: "GET", path: "/v1/budgets", params: [], query: [], status: 200, content: "json", scope: "envs:read" },
   /** The names of your stored credentials */
@@ -2676,6 +2892,8 @@ export const OPERATIONS = {
   restoreSnapshot: { method: "POST", path: "/v1/environments/{env}:restore", params: ["env"], query: [], status: 202, content: "json", scope: "snapshots:write" },
   /** Resume a paused environment, or bring back a deleted one */
   resumeEnvironment: { method: "POST", path: "/v1/environments/{env}:resume", params: ["env"], query: [], status: 202, content: "json", scope: "envs:pause" },
+  /** Revoke an agent: its credential stops working and its waiting calls expire */
+  revokeAgent: { method: "DELETE", path: "/v1/agents/{agent}", params: ["agent"], query: [], status: 200, content: "json", scope: "admin" },
   /** Revoke a port's share links */
   revokePreviewLinks: { method: "DELETE", path: "/v1/environments/{env}/ports/{port}/links", params: ["env", "port"], query: [], status: 200, content: "json", scope: "admin" },
   /** Replace a webhook's signing secret; the new one is shown once */
@@ -2746,6 +2964,11 @@ export type OperationId = keyof typeof OPERATIONS;
 export interface Operations {
   acceptInvite: { params: {}; query: {}; body: AcceptInviteRequest; bodyRequired: true; response: ConsoleSession };
   addNetworkMember: { params: { network: string }; query: {}; body: AddNetworkMemberRequest; bodyRequired: true; response: Network };
+  agentEnroll: { params: {}; query: {}; body: AgentEnrollRequest; bodyRequired: true; response: AgentEnrolled };
+  agentPoll: { params: {}; query: {}; body: AgentPollRequest; bodyRequired: false; response: AgentPollResponse };
+  agentRegister: { params: {}; query: {}; body: AgentRegisterRequest; bodyRequired: true; response: AgentRegistered };
+  agentResult: { params: { call: string }; query: {}; body: AgentCallResult; bodyRequired: false; response: AgentResultResponse };
+  agentRotate: { params: {}; query: {}; body: never; bodyRequired: false; response: AgentCredentialRotated };
   approveZoneRequest: { params: { request: string }; query: {}; body: ZoneDecision; bodyRequired: false; response: ZoneApproval };
   artifactory: { params: {}; query: {}; body: never; bodyRequired: false; response: ArtifactoryView };
   artifactoryRepositories: { params: {}; query: { type?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: ArtifactoryRepositoryList };
@@ -2760,6 +2983,7 @@ export interface Operations {
   consoleSession: { params: {}; query: {}; body: never; bodyRequired: false; response: ConsoleSession };
   copyPublishedTemplate: { params: { author: string; name: string }; query: {}; body: never; bodyRequired: false; response: TemplateView };
   costReport: { params: {}; query: { owner?: string | number | boolean | string[]; org?: string | number | boolean | string[]; month?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: CostReport };
+  createAgentEnrollment: { params: {}; query: {}; body: AgentEnrollmentRequest; bodyRequired: false; response: AgentEnrollment };
   createConsoleSession: { params: {}; query: {}; body: SessionRequest; bodyRequired: true; response: ConsoleSession };
   createEnvironment: { params: {}; query: {}; body: CreateEnvironmentRequest; bodyRequired: false; response: Environment };
   createGateway: { params: {}; query: {}; body: GatewayRequest; bodyRequired: true; response: GatewayCreated };
@@ -2821,6 +3045,7 @@ export interface Operations {
   forgeOAuthCallback: { params: {}; query: {}; body: never; bodyRequired: false; response: void };
   forkEnvironment: { params: { env: string }; query: {}; body: ForkRequest; bodyRequired: true; response: ForkResponse };
   gatewaySelf: { params: {}; query: {}; body: never; bodyRequired: false; response: GatewaySelf };
+  getAgent: { params: { agent: string }; query: {}; body: never; bodyRequired: false; response: AgentView };
   getEnvironment: { params: { env: string }; query: {}; body: never; bodyRequired: false; response: Environment };
   getNetwork: { params: { network: string }; query: {}; body: never; bodyRequired: false; response: Network };
   getOrg: { params: { org: string }; query: {}; body: never; bodyRequired: false; response: Org };
@@ -2833,6 +3058,7 @@ export interface Operations {
   identityDiscovery: { params: {}; query: {}; body: never; bodyRequired: false; response: OpenIdConfiguration };
   identityJwks: { params: {}; query: {}; body: never; bodyRequired: false; response: Jwks };
   jwks: { params: {}; query: {}; body: never; bodyRequired: false; response: Jwks };
+  listAgents: { params: {}; query: {}; body: never; bodyRequired: false; response: AgentViewList };
   listBudgets: { params: {}; query: {}; body: never; bodyRequired: false; response: BudgetStatusList };
   listCredentials: { params: {}; query: {}; body: never; bodyRequired: false; response: NamedCredentialList };
   listEnvironments: { params: {}; query: { limit?: string | number | boolean | string[]; cursor?: string | number | boolean | string[]; state?: string | number | boolean | string[]; template?: string | number | boolean | string[]; provider?: string | number | boolean | string[]; label?: string | number | boolean | string[]; q?: string | number | boolean | string[]; all?: string | number | boolean | string[]; scope?: string | number | boolean | string[]; deleted?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: EnvironmentPage };
@@ -2897,6 +3123,7 @@ export interface Operations {
   resolveBillingConflict: { params: { conflict: string }; query: {}; body: never; bodyRequired: false; response: BillingConflict };
   restoreSnapshot: { params: { env: string }; query: {}; body: RestoreSnapshotRequest; bodyRequired: true; response: Environment };
   resumeEnvironment: { params: { env: string }; query: {}; body: Empty; bodyRequired: false; response: Environment };
+  revokeAgent: { params: { agent: string }; query: {}; body: never; bodyRequired: false; response: Empty };
   revokePreviewLinks: { params: { env: string; port: number }; query: {}; body: never; bodyRequired: false; response: Revoked };
   rotateWebhookSecret: { params: { webhook: string }; query: {}; body: never; bodyRequired: false; response: WebhookCreated };
   runCommand: { params: { env: string }; query: {}; body: RunRequest; bodyRequired: true; response: RunEvent };
