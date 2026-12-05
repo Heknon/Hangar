@@ -1,0 +1,247 @@
+# Run providers on your own agent
+
+An agent is the `islet agent` process you run where your provider credentials already are: a laptop, a server, or a pod in your cluster. It runs your providers, holds their credentials, runs the gateway your shells and ports go through, and connects out to the Islet control plane over HTTPS. The control plane (the API, the console and its database) never holds a cloud credential and never opens a connection to you.
+
+| Runs on the control plane | Runs on your agent |
+| --- | --- |
+| The API and the console | Your providers (Docker, Kubernetes, AWS, anything `broker.yaml` can declare) |
+| The database: environments, policy, audit, the call queue | Their credentials, in `agent.yaml` and its environment |
+| Background jobs (reaping, recovery, the agent-call queue) | The gateway: shells, `islet run`, ports, SSH |
+| | Its own policy, and an audit log of every call it ran |
+
+## How a call reaches your agent
+
+1. You ask the control plane for something: `islet new api --provider docker`.
+2. The control plane writes a call (a provider verb such as `create`, with its request) to the `agent_calls` table, encrypted with the control plane's key.
+3. Your agent holds a poll open (`POST /v1/agent/poll`, up to 25 seconds). Whichever control plane instance answers it reads the queue and hands the call over with a lease.
+4. The agent checks its policy, runs the verb on its provider, writes a line to its audit log, and posts the answer (`POST /v1/agent/calls/<id>/result`).
+5. The instance waiting for that answer reads the row and returns it to you.
+
+Every step is a short HTTPS request your agent starts, and every piece of state is in the database, so the control plane runs as many short-lived instances, Vercel functions included. A call has an id, and the first answer to it wins: an agent that restarts in the middle of a call posts the answer it kept, or runs the call again when the lease lapses, and a second answer changes nothing. The same create asked twice (a retry, or a background job's next pass) is one call.
+
+## Enroll an agent
+
+In the console, open **Agents** and choose **Add agent**. Islet shows one command, with a one-time token in it. From the CLI:
+
+```sh
+islet agent enroll
+```
+
+```console
+Run this where your provider credentials are (it works once, until 2026-12-05T09:15:00.000Z):
+
+  islet agent start --control-plane https://islet.example.com --enroll isle_7Qm…
+
+Add --config agent.yaml for its providers; see /docs/agent.
+```
+
+The token starts with `isle_`, works once, and expires after 15 minutes (`--minutes`, at most 60). Islet keeps only its SHA-256.
+
+On the machine with your credentials, write `agent.yaml` and run the command with `--config`:
+
+```yaml
+# agent.yaml
+providers:
+  docker:
+    cli: ["islet", "provider", "serve", "docker"]
+    env:
+      ISLET_DOCKER_BUNDLE_DIR: /opt/islet-bundle
+      ISLET_DOCKER_NETWORKS: '{"open": "bridge"}'
+  cluster:
+    cli: ["islet", "provider", "serve", "kubernetes", "--config", "/etc/islet/kubernetes.yaml"]
+gateway:
+  listen: { host: 127.0.0.1, port: 7480 }
+policy:
+  deny: [delete]
+```
+
+```sh
+islet agent start --control-plane https://islet.example.com --enroll isle_7Qm… --config agent.yaml
+```
+
+A provider in `agent.yaml` is declared exactly as in `broker.yaml` ([Configuration](operations/configuration.md)): a `cli` command with its `env`, or an `http` provider with its `token`. Its credentials stay in that file and in the agent's environment. The control plane sees each provider's name and capabilities (regions, pause levels, what it can fork), which the agent registers at every start.
+
+The agent trades the token for its own credential (`isla_…`, stored by the control plane as SHA-256) and keeps it in its state directory. Later starts need no token:
+
+```sh
+islet agent start --config agent.yaml
+```
+
+Your providers now show in `islet provider list` and on the console's **Providers** page as "On an agent", and you create environments on them by name, as on any provider:
+
+```sh
+islet new api --provider docker
+```
+
+## The state directory
+
+The agent keeps its state in `$XDG_STATE_HOME/islet/agent` (`~/.local/state/islet/agent` when that is unset), or the directory `--state-dir`, `ISLET_AGENT_STATE_DIR` or `stateDir` in `agent.yaml` names. The directory is mode 0700 and every file in it 0600, written whole and renamed into place.
+
+| File | What it holds |
+| --- | --- |
+| `credential.json` | The control plane's URL, the agent's id, owner and name, and its `isla_` credential |
+| `gateway.json` | Its gateway's `islw_` token |
+| `status.json` | What `islet agent status` prints: when it last polled, its providers, its calls |
+| `pending/<call>.json` | An answer the agent has not posted yet; it posts it first after a restart |
+| `audit.jsonl` | Every call it ran or refused (`audit` in `agent.yaml` puts it elsewhere) |
+
+Anyone who can read `credential.json` can act as the agent. Back the directory up as you would an SSH key, or not at all: a lost credential costs a new enrollment.
+
+## Run it as a service
+
+On Linux, with systemd (`/etc/systemd/system/islet-agent.service`):
+
+```ini
+[Unit]
+Description=Islet agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=islet
+ExecStart=/usr/local/bin/islet agent start --config /etc/islet/agent.yaml --state-dir /var/lib/islet-agent
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Enroll once as that user, then enable the unit:
+
+```sh
+sudo -u islet islet agent start --control-plane https://islet.example.com --enroll isle_7Qm… --config /etc/islet/agent.yaml --state-dir /var/lib/islet-agent
+sudo systemctl enable --now islet-agent
+```
+
+On macOS, with launchd (`~/Library/LaunchAgents/com.example.islet-agent.plist`):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.example.islet-agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/islet</string><string>agent</string><string>start</string>
+    <string>--config</string><string>/Users/you/.config/islet/agent.yaml</string>
+  </array>
+  <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>/Users/you/Library/Logs/islet-agent.log</string>
+</dict>
+</plist>
+```
+
+```sh
+launchctl load ~/Library/LaunchAgents/com.example.islet-agent.plist
+```
+
+In a container, mount the state directory and `agent.yaml`, and pass the token once through the environment (`ISLET_AGENT_CONTROL_PLANE`, `ISLET_AGENT_ENROLL`); a restart with the same state volume does not enroll again. In Kubernetes, run it as a Deployment with one replica and the state directory on a PersistentVolumeClaim. Each environment's NetworkPolicy lets in only the pods the kubernetes provider's `gateway` selector names (by default, label `app.kubernetes.io/name: islet-gateway` in namespace `islet`), so run the agent there with that label, or point the selector at it.
+
+## Check on it
+
+On the agent's machine, from its state directory alone:
+
+```sh
+islet agent status
+```
+
+```console
+agent          ag-4f2c9a01b3d7 (laptop)
+owner          alice
+control plane  https://islet.example.com
+state          running (pid 41213)
+last poll      2s ago
+providers      docker, cluster
+gateway        http://127.0.0.1:7480
+calls          0 running, 37 done, 1 failed, 2 refused
+state dir      /home/alice/.local/state/islet/agent
+```
+
+From anywhere you are signed in:
+
+```sh
+islet agent list
+```
+
+`islet list` and `islet status <env>` say when an environment's agent is offline, and the console's **Agents** page shows each agent's state, last poll, providers, gateway and the calls waiting for it. The control plane's `/metrics` has `islet_agent_call_duration_seconds` (each call from queueing to its answer, by verb and outcome), `islet_agent_queue_depth` (calls queued or running, across agents) and `islet_agents_online`.
+
+## When the agent is offline
+
+An agent that has not polled for 90 seconds (`agents.offlineAfterSeconds`) is offline. Then:
+
+- Anything you ask of its environments fails at once with the agent's name and what to do: `agent laptop (ag-4f2c9a01b3d7) is offline (last seen 2026-12-05T08:31:02.000Z); start it (islet agent start on the machine it runs on) and try again`. Nothing waits.
+- `islet list` shows `docker (agent offline)` for its environments, and the console marks them.
+- Background work (reaping idle environments, recovery) leaves its calls queued for up to an hour (`agents.callTtlSeconds`); the agent runs them when it returns, and an expired call is tried again on the job's next pass.
+- Environments keep running on your side. Only the control plane's view of them stops changing.
+
+When the agent polls again, everything works again; there is nothing to reset.
+
+## Your agent's policy
+
+The `policy` in `agent.yaml` is checked before every call, whatever the control plane asks:
+
+```yaml
+policy:
+  providers: [docker]        # calls may use only these providers (default: all of agent.yaml's)
+  allow: [create, get, list, connect, pause, resume, status, probe, control.run]  # only these verbs (default: all)
+  deny: [delete]             # never these, whatever allow says
+```
+
+A verb is a provider verb (`create`, `delete`, `pause`, `resume`, `snapshotCreate`, …) or one of the two control calls: `control.run` (a command run through `POST :run`) and `control.context` (pushing a new name into a running environment). A refused call is answered with `policy_denied` and the reason, which the person who asked sees. `deny: [delete]` keeps every environment on the agent from being deleted through the control plane.
+
+Each call adds one line to `audit.jsonl`:
+
+```json
+{"ts":"2026-12-05T08:04:51.120Z","call":"call-7dnVIX72eAXk","provider":"docker","verb":"delete","envId":"env-8b7683593b68","outcome":"refused","code":"policy_denied","reason":"the agent's policy refuses delete (policy.deny)"}
+```
+
+What was asked (a spec, a command line, a command's output) stays out of the line; the call id finds the request in the control plane's own audit.
+
+## The gateway
+
+With a `gateway` section, the agent runs the gateway and registers its URL. Shells (`islet shell`), `islet run`, `islet open`, ports and SSH connect to it directly: the control plane hands out its URL and a token for the one environment and runtime, and never carries the traffic. Without a `gateway` section the agent's environments take no shells, runs or ports.
+
+By default it listens on `127.0.0.1:7480`, which is enough on the machine itself. For anyone else to reach it, put it behind something you control and set the URL clients should use:
+
+```yaml
+gateway:
+  listen: { host: 127.0.0.1, port: 7480 }
+  publicUrl: https://envs.example.com    # your ingress, reverse proxy or tunnel
+  hostSuffix: envs.example.com           # with wildcard DNS *.envs.example.com: preview hosts
+```
+
+`POST /v1/environments/<env>:run` without a WebSocket upgrade goes through the queue as a `control.run` call: the agent dials its own gateway, runs the command and posts its exit code with at most 1 MiB of stdout and 1 MiB of stderr, saying so when it cut either. The WebSocket form of `:run` is refused for an agent's environment: open a session at its gateway with `POST :connect`, as `islet run` and `islet shell` do. A rename reaches a running environment as a `control.context` call.
+
+## Custody: agent-only
+
+`agents.custody` in the control plane's `broker.yaml` says where provider credentials may live. In cloud mode it is `agent-only`; elsewhere it is `broker` unless set. Under `agent-only`:
+
+- Defining a provider through the API or the console (`POST /v1/providers`, its test and its changes) is refused (403, `policy_denied`) with a message that points to `islet agent enroll`. So is giving a bucket's keys (`POST /v1/stores`, `POST /v1/stores:test`, `PATCH /v1/stores/<id>`).
+- The control plane refuses to start with providers in its `broker.yaml`.
+- Light snapshots are off: a light snapshot is the environment's files and agent history, packed and stored by the control plane, so it would carry your data through it. Disk snapshots and forks (`islet snapshot save --disk`, `islet fork`) run on the agent's provider and stay on your side, where the provider can take them.
+
+What does pass through the control plane: each call's request (an environment's spec, its secrets and its credential, for the provider to put in the environment) and each answer (environment ids, states, endpoints; no provider credential). Both are encrypted in `agent_calls` with the control plane's key and deleted 24 hours after they finish (`agents.keepCallsHours`). A provider error is redacted of the call's own secrets on the agent, and again on the control plane, before it is stored, logged or returned.
+
+## Several agents
+
+You may run as many agents as you like, each with its own enrollment. Provider names are yours across all of them: an agent that registers a provider name another of your live agents already registered is refused, with that agent's id (`provider docker is already registered by your agent laptop (ag-4f2c9a01b3d7)`). Rename the provider in one `agent.yaml`, or revoke the other agent. A provider name you already defined on the control plane is refused the same way. An agent that restarts registers its own names again without conflict.
+
+## Rotate and revoke
+
+```sh
+islet agent rotate
+```
+
+`rotate` runs on the agent's machine. It gives the agent a new credential, writes it to the state directory and makes the old one stop working; a running agent picks the new one up when the old one is refused.
+
+```sh
+islet agent revoke ag-4f2c9a01b3d7
+```
+
+`revoke` stops the credential at once, fails the calls waiting for that agent, and unregisters its gateway. The agent exits with "the control plane refused this agent's credential". Its environments stay listed; calls to them fail until an agent registers their provider again.
+
+## Cost of an online agent
+
+A held poll looks at the queue once a second (`agents.pollIntervalMs`), with one indexed query that finds nothing when there is no work. While any agent is online, the control plane's database is therefore never idle. On Neon or another Postgres that scales to zero, an online agent keeps the database's compute awake. Stop agents you do not use, or raise `pollIntervalMs` to trade how fast calls are picked up for fewer queries.
