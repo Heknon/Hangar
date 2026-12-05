@@ -4993,6 +4993,9 @@ export class Broker {
   async #withLease<T>(envId: string, fn: (row: EnvRow) => Promise<T>, options: { background?: boolean } = {}): Promise<T | undefined> {
     const token = randomUUID();
     let row = await this.store.acquireLease(envId, token, this.#leaseMs, this.#leaseAt?.());
+    // Held by someone else, on an agent that is away: whatever this request would do fails on it, so it says so at
+    // once rather than wait for the lease (recovery's look at it, say).
+    if (!row && !options.background) await this.#agentReachable(envId);
     // A user's change waits a little for a short holder (recovery's look), asking after 50, 100, then every
     // 200 ms so that many waiters do not hammer the database; background work never waits.
     for (let pause = 50, until = Date.now() + this.#leaseWaitMs; !row && !options.background && Date.now() < until; pause = Math.min(pause * 2, 200)) {
@@ -5026,6 +5029,12 @@ export class Broker {
       clearInterval(heartbeat);
       await this.store.releaseLease(envId, token).catch((error: unknown) => this.logger.warn("Releasing a lifecycle lease failed; it runs out on its own", { env_id: envId, error }));
     }
+  }
+
+  async #agentReachable(envId: string): Promise<void> {
+    const env = await this.store.getEnv(envId);
+    const provider = env?.providerScope === "user" ? await this.store.getProvider(env.providerOwner, env.provider) : undefined;
+    if (provider) await this.agents.mustBeOnline(provider);
   }
 
   /** `#withLease` for a user's request: it gets the lease or a retryable conflict. */

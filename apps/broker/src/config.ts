@@ -553,8 +553,14 @@ export const BrokerConfig = z.strictObject({
       enrollMinutes: z.number().int().min(1).max(60).default(15),
       /** How long a background job waits for an agent's answer before leaving the call queued for its next pass. */
       backgroundWaitSeconds: z.number().min(0).max(60).default(5),
+      /**
+       * How long a finished call's answer waits for a repeat of the same operation to take it (a client retrying
+       * after its broker died). A create's answer nobody took by then made an environment nobody knows: the
+       * agent-calls job deletes it.
+       */
+      attachWindowSeconds: z.number().positive().default(600),
     })
-    .default({ pollWaitSeconds: 25, pollIntervalMs: 1000, offlineAfterSeconds: 90, callTtlSeconds: 3600, leaseSeconds: 120, keepCallsHours: 24, enrollMinutes: 15, backgroundWaitSeconds: 5 }),
+    .default({ pollWaitSeconds: 25, pollIntervalMs: 1000, offlineAfterSeconds: 90, callTtlSeconds: 3600, leaseSeconds: 120, keepCallsHours: 24, enrollMinutes: 15, backgroundWaitSeconds: 5, attachWindowSeconds: 600 }),
   userProviders: UserProviders.default({
     enabled: false,
     bundleImage: "ghcr.io/heknon/islet-bundle:0.1.0",

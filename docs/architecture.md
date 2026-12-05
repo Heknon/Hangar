@@ -1634,13 +1634,26 @@ answers with a new `islw_` gateway token when the gateway is new or the agent as
 **A call.** `Agents.call` inserts the row (or, with a dedupe key, finds the queued or recently finished one:
 a retried create and a job's next pass are the same call) and then reads it every `pollIntervalMs` until it is
 done. A poll first looks for queued rows of that agent (the one indexed query an empty poll costs), then claims
-them with an update that requires `state = 'queued'`, so two pollers never take one call. The answer is written once (`where state in ('queued', 'leased')`): a repeat is `accepted: false` and
-changes nothing, and since the waiter reads the row, the answer may be posted to any broker instance. A user's
-call to an offline agent (no poll for `offlineAfterSeconds`) fails at once with `backend_unavailable`, and one
-nobody takes before its deadline is expired rather than run later. Background work's calls wait
-`backgroundWaitSeconds`, then leave the call queued (up to `callTtlSeconds`) and fail retryably; the job's next
-pass finds the same call by its dedupe key and takes its answer. The `agent-calls` job requeues calls whose
-lease lapsed (attempts + 1), expires calls past their TTL and deletes finished ones after `keepCallsHours`.
+them with an update that requires `state = 'queued'`, so two pollers never take one call. The answer is written
+once (`where state in ('queued', 'leased')`): a repeat is `accepted: false` and changes nothing, and since the
+waiter reads the row, the answer may be posted to any broker instance. A user's call to an offline agent (no
+poll for `offlineAfterSeconds`) fails at once with `backend_unavailable`, and one nobody takes before its
+deadline is expired rather than run later. Background work's calls wait `backgroundWaitSeconds` (not at all
+when the agent is offline), then leave the call queued (up to `callTtlSeconds`) and fail retryably; the job's
+next pass finds the same call by its dedupe key and takes its answer. A `status` is never queued for an offline
+agent, and a repeat takes one at most 10 s old, so an agent that comes back finds no backlog of them.
+
+An answer belongs to one operation. Each row records the environment it acts on (`env_id`); a lifecycle verb
+(create, delete, pause, resume, snapshotRestore) voids the answers of the environment's other operations
+that nobody took, so a pause after a resume runs again instead of taking the pause before it. A finished
+call's answer is attachable for `attachWindowSeconds` (600). The `agent-calls` job requeues calls whose lease
+lapsed (attempts + 1), expires calls past their TTL that are queued or whose lease lapsed (a call the agent
+keeps in `working` is never expired, so a job's next pass never runs it twice), and deletes finished ones after
+`keepCallsHours`. An answer to a call that expired anyway is recorded. The job also settles creates: an answered
+create whose environment the control plane does not know (the broker waiting for it died, or a function hit its
+maximum duration) is deleted on the agent, a minute after its caller took the answer, or after the attach
+window when nobody did. A user's request on an environment whose lease someone else holds fails at once when
+the environment's agent is offline, instead of waiting for the lease.
 
 **Control calls.** What the broker does by dialing an environment's control runtime becomes a typed call for
 an agent's environments, since the broker cannot reach them: `control.run` (POST `:run` without an upgrade,
@@ -1670,7 +1683,9 @@ provider of that name is registered.
 
 **Tests.** apps/broker/src/broker/agents.test.ts (enrollment, rotation, revocation, file modes, the lifecycle
 on an agent, owners, duplicate names, offline and recovery, policy and audit, first answer wins, lease lapse,
-purge, two brokers on one database, custody); apps/cli/src/commands/agent.test.ts (a real `islet agent start`
+purge, two brokers on one database, custody); apps/broker/src/broker/agent-calls.test.ts (a later operation
+never takes an earlier one's answer, a call being run never expires, orphaned creates are deleted, a broker
+killed with SIGKILL while it waits for a create, offline agents and status calls); apps/cli/src/commands/agent.test.ts (a real `islet agent start`
 process); test/agent.e2e.test.ts (two brokers behind test/load-balancer.ts with external ticks, the memory and
 Docker providers on an agent, the agent and a broker killed mid-call, a scan of `pg_dump`, logs and answers for
 provider credentials); apps/broker/src/agent/kubernetes.e2e.test.ts (a real cluster); the leak test's agent

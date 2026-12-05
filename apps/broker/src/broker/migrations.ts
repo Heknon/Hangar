@@ -854,7 +854,9 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
   // 46: agents (docs/agent.md). An agent holds its owner's provider credentials and connects out: enrollment tokens
   // (one use, minutes long), agents and their credentials (hashes), and the queue of provider calls they run. A
   // call's request and result are encrypted like every other secret at rest; `dedupe` lets a repeat of the same
-  // operation (from any broker) attach to the call already made instead of making a second.
+  // operation (from any broker) attach to the call already made instead of making a second; `env_id` is the
+  // environment it acts on (a later, different operation on it voids answers nobody took); `settled_at` marks a
+  // create's answer checked against the environments the control plane knows (orphans are deleted).
   [
     `create table agent_enrollments (
       token_hash text primary key,
@@ -896,13 +898,17 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       result text,
       error jsonb,
       finished_at timestamptz,
-      consumed_at timestamptz
+      consumed_at timestamptz,
+      env_id text,
+      settled_at timestamptz
     )`,
     // The empty poll: one indexed lookup of an agent's waiting calls.
     `create index agent_calls_waiting on agent_calls (agent_id, created_at) where state = 'queued'`,
     `create index agent_calls_leased on agent_calls (lease_until) where state = 'leased'`,
     `create index agent_calls_finished on agent_calls (finished_at) where state in ('done', 'expired')`,
     `create unique index agent_calls_dedupe on agent_calls (agent_id, dedupe) where dedupe is not null and consumed_at is null and state <> 'expired'`,
+    `create index agent_calls_env on agent_calls (agent_id, env_id) where env_id is not null and consumed_at is null and state = 'done'`,
+    `create index agent_calls_unsettled on agent_calls (finished_at) where verb = 'create' and state = 'done' and settled_at is null`,
   ],
 ];
 

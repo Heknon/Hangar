@@ -39,7 +39,10 @@ import type { ProviderRow, Store } from "./store.ts";
 export const AGENT_KIND = "agent";
 
 
-/** Verbs that change something: a repeat of the same one attaches to the call already made (`dedupe`). */
+/**
+ * Verbs that change something, and `status`: a repeat of the same one attaches to the call already made (`dedupe`)
+ * rather than make a second.
+ */
 function dedupeOf(verb: string, request: Record<string, unknown>): string | undefined {
   const s = (key: string) => (typeof request[key] === "string" ? (request[key] as string) : "");
   switch (verb) {
@@ -51,19 +54,28 @@ function dedupeOf(verb: string, request: Record<string, unknown>): string | unde
       return `pause:${s("envId")}:${s("level")}`;
     case "resume":
       return `resume:${s("envId")}`;
+    case "status":
+      return s("envId") ? `status:${s("envId")}` : undefined;
     case "snapshotCreate":
       return `snapshotCreate:${s("snapshotId")}`;
     case "snapshotDelete":
       return `snapshotDelete:${s("handle")}`;
     case "snapshotRestore":
       return `snapshotRestore:${s("envId")}:${s("handle")}`;
+    case "snapshots.delete":
+      return `snapshots.delete:${s("key")}`;
+    case "snapshots.copy":
+      return `snapshots.copy:${s("to")}`;
     default:
       return undefined;
   }
 }
 
-/** A finished call another repeat may still take the answer of; older ones are left alone. */
-const ATTACH_WINDOW_SECONDS = 600;
+/** Verbs that move an environment from one state to another: a later one voids earlier answers nobody took. */
+const LIFECYCLE_VERBS = ["create", "delete", "pause", "resume", "snapshotRestore"];
+
+/** How old a finished `status` answer a repeat may still take, in seconds: it says how things were, not how they are. */
+const STATUS_ATTACH_SECONDS = 10;
 
 /**
  * Background work (a job's pass) runs here: a call to an agent waits briefly, then stays queued for the next
@@ -112,6 +124,7 @@ export interface AgentsOptions {
     keepCallsHours: number;
     enrollMinutes: number;
     backgroundWaitSeconds: number;
+    attachWindowSeconds: number;
   };
   publicUrl: string;
   audited: Audited;
@@ -345,9 +358,17 @@ export class Agents {
     );
     await this.#db.query("update agents set last_seen_at = $2 where id = $1", [agent.id, at]);
     if (!rows.length) {
-      const known = await this.#db.query("select 1 from agent_calls where id = $1 and agent_id = $2", [id, agent.id]);
-      if (!known.rows.length) throw new IsletError("not_found", `no call ${id} for this agent`);
-      return { accepted: false };
+      const known = (await this.#db.query<{ state: string; dedupe: string | null }>("select state, dedupe from agent_calls where id = $1 and agent_id = $2", [id, agent.id])).rows[0];
+      if (!known) throw new IsletError("not_found", `no call ${id} for this agent`);
+      if (known.state !== "expired") return { accepted: false };
+      // It ran after all (its lease lapsed while the agent was cut off): what it did is recorded. A repeat may take
+      // it unless one was queued meanwhile, and a create's answer is settled like any other (#settleCreates).
+      const live = known.dedupe ? (await this.#db.query("select 1 from agent_calls where agent_id = $1 and dedupe = $2 and id <> $3 and consumed_at is null and state <> 'expired'", [agent.id, known.dedupe, id])).rows.length > 0 : false;
+      const late = await this.#db.query(
+        `update agent_calls set state = 'done', result = $3, error = $4, finished_at = $5, consumed_at = $6 where id = $1 and agent_id = $2 and state = 'expired' returning id`,
+        [id, agent.id, sealed, "error" in result ? JSON.stringify(result.error) : null, at, live ? at : null],
+      );
+      return { accepted: late.rows.length > 0 };
     }
     const row = rows[0]!;
     this.#o.onCall?.(String(row.verb), (this.#o.now() - Date.parse(iso(row.created_at)!)) / 1000, "error" in result ? result.error.code : "ok");
@@ -380,32 +401,48 @@ export class Agents {
     const agent = await this.#get(agentId);
     if (!agent || agent.revokedAt) throw new IsletError("backend_unavailable", `the agent that ran provider ${provider} was revoked; enroll an agent again and start it with that provider`);
     const background = isBackground();
+    const online = this.#online(agent);
     const dedupe = options.dedupe ?? dedupeOf(verb, request);
+    const envId = typeof request.envId === "string" ? request.envId : undefined;
     const at = () => new Date(this.#o.now()).toISOString();
     const started = this.#o.now();
+    // What only reads (a status) is not queued for an agent that is away: by the time it is back the answer
+    // would be stale, and every pass of a job would queue another. The job asks again once it is back.
+    if (!online && (verb === "status" || !dedupe)) throw this.#offline(agent);
     let id: string | undefined;
     if (dedupe) {
+      // A later, different operation on the same environment (a resume after a pause) voids the answers nobody
+      // took: a repeat of the earlier one is a new operation by now, never the old answer.
+      if (envId && LIFECYCLE_VERBS.includes(verb)) {
+        await this.#db.query(
+          `update agent_calls set consumed_at = $4 where agent_id = $1 and env_id = $2 and dedupe <> $3 and consumed_at is null and state = 'done' and verb = any($5)`,
+          [agentId, envId, dedupe, at(), LIFECYCLE_VERBS],
+        );
+      }
       // A finished call too old to attach to is let go, so the unique index takes a new one.
       await this.#db.query(
         `update agent_calls set consumed_at = $3 where agent_id = $1 and dedupe = $2 and consumed_at is null and state = 'done' and finished_at < $3::timestamptz - make_interval(secs => $4::double precision)`,
-        [agentId, dedupe, at(), ATTACH_WINDOW_SECONDS],
+        [agentId, dedupe, at(), verb === "status" ? STATUS_ATTACH_SECONDS : this.#o.config.attachWindowSeconds],
       );
       id = (await this.#db.query<{ id: string }>("select id from agent_calls where agent_id = $1 and dedupe = $2 and consumed_at is null and state <> 'expired'", [agentId, dedupe])).rows[0]?.id;
     }
     if (!id) {
-      if (!this.#online(agent) && !background) throw this.#offline(agent);
+      if (!online && !background) throw this.#offline(agent);
       id = `call-${randomBytes(9).toString("base64url")}`;
       const ttl = background ? this.#o.config.callTtlSeconds : Math.max(60, Math.ceil((options.timeoutMs ?? 10 * 60_000) / 1000));
       const inserted = await this.#db.query(
-        `insert into agent_calls (id, agent_id, owner, provider, verb, dedupe, background, request, state, created_at, expires_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, 'queued', $9, $9::timestamptz + make_interval(secs => $10::double precision))
+        `insert into agent_calls (id, agent_id, owner, provider, verb, dedupe, background, request, state, created_at, expires_at, env_id)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, 'queued', $9, $9::timestamptz + make_interval(secs => $10::double precision), $11)
          on conflict do nothing returning id`,
-        [id, agentId, agent.owner, provider, verb, dedupe ?? null, background, this.#o.store.seal(JSON.stringify(request)), at(), ttl],
+        [id, agentId, agent.owner, provider, verb, dedupe ?? null, background, this.#o.store.seal(JSON.stringify(request)), at(), ttl, envId ?? null],
       );
       // Another broker queued the same operation meanwhile: wait for that one.
       if (!inserted.rows.length) id = (await this.#db.query<{ id: string }>("select id from agent_calls where agent_id = $1 and dedupe = $2 and consumed_at is null and state <> 'expired'", [agentId, dedupe])).rows[0]?.id;
       if (!id) throw new IsletError("conflict", "the same call was queued and finished meanwhile; try again", { retryable: true });
     }
+    // Background work never waits on an agent that is away: the call stays queued (its TTL) for the next pass, and
+    // nothing the job holds meanwhile (an environment's lifecycle lease) keeps a user's request waiting.
+    if (background && !online) throw this.#offline(agent);
     const limit = background ? this.#o.config.backgroundWaitSeconds * 1000 : (options.timeoutMs ?? 10 * 60_000);
     const deadline = started + limit;
     for (let checks = 0; ; checks++) {
@@ -470,14 +507,63 @@ export class Agents {
 
   // Background: the `agent-calls` job
 
-  /** Expires calls nobody took in time, returns lapsed leases and purges finished calls (and their payloads) past `keepCallsHours`. */
-  async tick(): Promise<{ expired: number; requeued: number; purged: number }> {
+  /**
+   * Expires calls nobody took in time (a call the agent holds and keeps in `working` is never expired: it is being
+   * run, and a repeat would run it twice), returns lapsed leases, settles creates and purges finished calls (and
+   * their payloads) past `keepCallsHours`.
+   */
+  async tick(): Promise<{ expired: number; requeued: number; purged: number; orphans: number }> {
     const at = new Date(this.#o.now()).toISOString();
-    const expired = await this.#db.query(`update agent_calls set state = 'expired', finished_at = $1, lease_until = null where state in ('queued', 'leased') and expires_at <= $1 returning id`, [at]);
+    const expired = await this.#db.query(
+      `update agent_calls set state = 'expired', finished_at = $1, lease_until = null where expires_at <= $1 and (state = 'queued' or (state = 'leased' and lease_until < $1)) returning id`,
+      [at],
+    );
     const requeued = await this.#db.query(`update agent_calls set state = 'queued', lease_until = null where state = 'leased' and lease_until < $1 returning id`, [at]);
+    const orphans = await this.#settleCreates(at);
     const purged = await this.#db.query(`delete from agent_calls where state in ('done', 'expired') and finished_at < $1::timestamptz - make_interval(secs => $2::double precision) returning id`, [at, this.#o.config.keepCallsHours * 3600]);
     await this.#db.query("delete from agent_enrollments where expires_at < $1::timestamptz - interval '1 day'", [at]);
-    return { expired: expired.rows.length, requeued: requeued.rows.length, purged: purged.rows.length };
+    return { expired: expired.rows.length, requeued: requeued.rows.length, purged: purged.rows.length, orphans };
+  }
+
+  /**
+   * A create the agent answered is settled once the control plane knows the environment it made. One it does not
+   * know by then is an orphan (the broker that waited for it died, or a function hit its maximum duration, before
+   * it recorded it): deleted on the agent, so nothing runs that nobody sees or pays attention to. A create whose
+   * caller took its answer has had a minute to record it; one nobody took waits the attach window, for the
+   * client's retry to take it.
+   */
+  async #settleCreates(at: string): Promise<number> {
+    const { rows } = await this.#db.query(
+      `select id, agent_id, provider, result, consumed_at from agent_calls where verb = 'create' and state = 'done' and settled_at is null and error is null
+       and finished_at < $1::timestamptz - make_interval(secs => case when consumed_at is null then $2::double precision else 60 end) order by finished_at limit 50`,
+      [at, this.#o.config.attachWindowSeconds],
+    );
+    let orphans = 0;
+    for (const row of rows) {
+      let envId: string | undefined;
+      try {
+        envId = (JSON.parse(this.#unseal(row.result)) as { envId?: unknown } | null)?.envId as string | undefined;
+      } catch {
+        envId = undefined;
+      }
+      const settle = () => this.#db.query("update agent_calls set settled_at = $2, consumed_at = coalesce(consumed_at, $2) where id = $1", [row.id, at]);
+      if (typeof envId !== "string" || (await this.#o.store.getEnv(envId))) {
+        await settle();
+        continue;
+      }
+      try {
+        await this.call(String(row.agent_id), String(row.provider), "delete", { protocol: "islet/1", envId });
+      } catch (error) {
+        if (!(error instanceof IsletError && error.code === "not_found")) {
+          this.#o.logger.info("An environment no create recorded is not deleted yet; the next pass tries again", { agent_id: String(row.agent_id), env_id: envId, error_code: IsletError.wrap(error).code });
+          continue;
+        }
+      }
+      this.#o.logger.warn("Deleted an environment an agent made that the control plane never recorded", { agent_id: String(row.agent_id), env_id: envId });
+      orphans++;
+      await settle();
+    }
+    return orphans;
   }
 
   /** Calls waiting, for the queue-depth gauge. */
@@ -520,6 +606,13 @@ export class Agents {
     const agent = await this.#get(row.settings.agent);
     if (!agent) return undefined;
     return { id: agent.id, name: agent.name, online: this.#online(agent), ...(agent.lastSeenAt ? { lastSeenAt: agent.lastSeenAt } : {}) };
+  }
+
+  /** Throws what a call to it would, at once, when `row` is an agent's provider and that agent is away. */
+  async mustBeOnline(row: Pick<ProviderRow, "kind" | "settings">): Promise<void> {
+    if (row.kind !== AGENT_KIND || typeof row.settings.agent !== "string") return;
+    const agent = await this.#get(row.settings.agent);
+    if (agent && !agent.revokedAt && !this.#online(agent)) throw this.#offline(agent);
   }
 
   async #get(id: string): Promise<AgentRow | undefined> {
