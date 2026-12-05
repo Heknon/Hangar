@@ -747,7 +747,13 @@ export class Broker {
         if (!agent) return undefined;
         return { id: agent.id, name: agent.name, ...(agent.snapshots ? { store: agent.snapshots.store, snapshotUrl: agent.snapshots.url } : {}) };
       },
-      agentStore: (owner, location) => this.agents.storeAt(owner, location),
+      // An org's environments run on its members' agents, so an org row's archives are in one of theirs.
+      agentStore: async (owner, location) => {
+        const slug = orgSlugOf(owner);
+        const org = slug ? await store.orgBySlug(slug) : undefined;
+        const members = org && !org.deleted ? (await store.orgMembers(org.id)).map((member) => member.user) : [];
+        return this.agents.storeAt([owner, ...members], location);
+      },
       custody: this.custody,
       agentOnlyMessage: AGENT_ONLY_LIGHT_SNAPSHOTS,
     });

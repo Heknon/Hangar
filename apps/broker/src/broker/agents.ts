@@ -640,12 +640,14 @@ export class Agents {
   }
 
   /**
-   * One of `owner`'s agents with a store at `location`, as a store the control plane deletes and copies in by calls
+   * One of `owners`' agents with a store at `location` (for an org's row, the agents of its members, since an org
+   * environment runs on a member's agent), as a store the control plane deletes and copies in by calls
    * to it (it never reads the archives: those go between environments and agents). The one seen last is asked; an
    * agent that is away gets the call when it is back (background work), or the user's request fails saying so.
    */
-  async storeAt(owner: string, location: string): Promise<SnapshotStore | undefined> {
-    const { rows } = await this.#db.query("select * from agents where owner = $1 and revoked_at is null and snapshots->'store'->>'location' = $2 order by last_seen_at desc nulls last limit 1", [owner, location]);
+  async storeAt(owners: readonly string[], location: string): Promise<SnapshotStore | undefined> {
+    if (!owners.length) return undefined;
+    const { rows } = await this.#db.query("select * from agents where owner = any($1::text[]) and revoked_at is null and snapshots->'store'->>'location' = $2 order by last_seen_at desc nulls last limit 1", [[...owners], location]);
     const agent = rows[0] && agentFrom(rows[0]);
     if (!agent?.snapshots) return undefined;
     const name = agent.snapshots.store.name;

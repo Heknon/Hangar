@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Policy, type AgentEnrollment, type Environment, type Snapshot } from "@islet/protocol";
 import { inProcessClient } from "@islet/provider-kit";
@@ -183,6 +183,48 @@ describe("light snapshots in an agent's store", () => {
     const env2 = (await t.alice<Environment>("POST", "/v1/environments", { name: "keeps", provider: "kept" })).body;
     expect(env2.pauseLevels?.map((l) => l.level)).toContain("archive");
     expect((await put(t.accessOf(kept.spy), "state")).status).toBe(201);
+  });
+
+  it("an org environment on a member's agent: its archives there are pruned, deleted, expired and go with it", async () => {
+    const t = await setup();
+    const dir = tempDir();
+    const a = await agentWith(t, "ma", { name: "disk", filesystem: { dir } });
+    expect((await t.alice("POST", "/v1/orgs", { slug: "acme", name: "Acme" })).status).toBe(201);
+    const env = (await t.alice<Environment>("POST", "/v1/environments", { name: "orgapp", provider: "ma", org: "acme" })).body;
+    expect(env.owner).toBe("acme");
+    const access = t.accessOf(a.spy);
+    const files = () => readdirSync(dir, { recursive: true }).filter((f) => String(f).endsWith(".tar.gz")).length;
+    // keep (3): the fourth put prunes the oldest, in alice's agent's store.
+    for (let i = 0; i < 4; i++) expect((await put(access, `org state ${i}`)).status).toBe(201);
+    expect(await t.broker.store.listSnapshots(env.envId)).toHaveLength(3);
+    await until("the pruned archive to go", async () => (files() === 3 ? true : undefined));
+    // Deleted by an owner of the org.
+    const oldest = (await t.broker.store.listSnapshots(env.envId)).sort((x, y) => x.createdAt.localeCompare(y.createdAt))[0]!;
+    const deleted = await t.alice("DELETE", `/v1/snapshots/${oldest.id}`);
+    expect(deleted.status, JSON.stringify(deleted.body)).toBe(200);
+    await until("the deleted archive to go", async () => (files() === 2 ? true : undefined));
+    // Past retention, beyond keep: expired.
+    expect((await put(access, "org state 4")).status).toBe(201);
+    const newest = (await t.broker.store.listSnapshots(env.envId))[0]!;
+    const aged = { id: "snap-orgagedxxxxx", key: newest.key.replace(newest.id, "snap-orgagedxxxxx") };
+    writeFileSync(join(dir, aged.key), "aged");
+    await t.broker.store.insertSnapshot({ id: aged.id, envId: env.envId, owner: newest.owner, key: aged.key, size: 4, reason: "periodic", createdAt: new Date(Date.now() - 90 * 86_400_000).toISOString(), store: newest.store });
+    expect(await t.broker.snapshots.prune()).toEqual([aged.id]);
+    await until("the expired archive to go", async () => (existsSync(join(dir, aged.key)) ? undefined : true));
+    // A named one goes with its environment.
+    const named = await put(access, "org named");
+    await t.broker.store.db.query("update snapshots set name = 'keepme' where id = $1", [named.body.id]);
+    const key = (await t.broker.store.getSnapshot(named.body.id))!.key;
+    expect(existsSync(join(dir, key))).toBe(true);
+    expect((await t.alice("DELETE", `/v1/environments/${env.envId}`)).status).toBeLessThan(300);
+    expect(await t.broker.store.getSnapshot(named.body.id)).toBeUndefined();
+    await until("the named archive to go", async () => (existsSync(join(dir, key)) ? undefined : true));
+    // Its automatic ones stay for the retention period after it is deleted, then expire.
+    const left = await t.broker.store.listSnapshots(env.envId);
+    expect(left.length).toBeGreaterThan(0);
+    await t.broker.store.db.query("update environments set deleted_at = $2 where env_id = $1", [env.envId, new Date(Date.now() - 90 * 86_400_000).toISOString()]);
+    expect((await t.broker.snapshots.prune()).sort()).toEqual(left.map((r) => r.id).sort());
+    await until("the expired archives to go", async () => (files() === 0 ? true : undefined));
   });
 
   it("a restore of a snapshot the agent's store does not hold is fetched from the control plane (custody broker)", async () => {
