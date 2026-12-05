@@ -240,3 +240,63 @@ it.skipIf(!dockerOk)("deletes the environment a create made when the broker wait
   closers.push(() => db.close());
   expect((await db.query("select settled_at is not null as settled from agent_calls where verb = 'create'")).rows).toEqual([{ settled: true }]);
 }, 120_000);
+
+it.skipIf(!dockerOk)("never hands a retry the id of an environment the orphan pass is deleting (r2 race)", async () => {
+  const container = `islet-test-orphan-race-${process.pid}-${randomBytes(3).toString("hex")}`;
+  closers.push(() => removeContainers(container));
+  const pgUrl = await startPostgresContainer(container);
+  const key = randomBytes(32).toString("base64");
+  const proc = spawn(process.execPath, [join(import.meta.dirname, "../agent/orphan-fixture.ts"), pgUrl, key, tempDir()], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, CRON_SECRET: "unused" } });
+  closers.push(() => void proc.kill("SIGKILL"));
+  const a = await new Promise<string>((done) => {
+    let out = "";
+    proc.stdout!.on("data", (data) => {
+      out += data;
+      const url = /URL (\S+)/.exec(out)?.[1];
+      if (url) done(url);
+    });
+  });
+  // B, in this process, on a database whose "take the answer" round trip can be held up, as a slow round trip
+  // to another instance's database would be.
+  const db = postgresDb(pgUrl);
+  const gate = { on: false };
+  const query = db.query.bind(db);
+  (db as { query: typeof db.query }).query = (async (sql: string, params?: unknown[]) => {
+    if (gate.on && /^update agent_calls set consumed_at = \$2 where id = \$1 and consumed_at is null/.test(sql)) await Bun.sleep(3000);
+    return query(sql as never, params as never);
+  }) as typeof db.query;
+  const b = await testBroker({ db, config: { database: { url: pgUrl }, encryptionKey: key, agents: { ...AGENTS, offlineAfterSeconds: 60, attachWindowSeconds: 3 } }, providers: { local: inProcessClient(memoryProvider({ readyAfterMs: 0 })) } });
+  closers.push(b.close);
+  const provider = counted();
+  provider.slow.set("create", 3000);
+  await agentFor(b.url, provider.client, api(b.url, TOKENS.alice));
+  const listed = async () => ((await provider.memory.call("list", {} as never)) as { items: { envId: string }[] }).items.map((each) => each.envId);
+  const known = async () => (await api(b.url, TOKENS.alice)<{ items: { envId: string; state: string }[] }>("GET", "/v1/environments")).body.items.filter((each) => each.state !== "deleted").map((each) => each.envId);
+
+  // The create goes to A, which dies while the agent creates.
+  const body = { name: "edge", provider: "mem", requestId: "req-edge-1" };
+  const pending = api(a, TOKENS.alice)("POST", "/v1/environments", body).catch(() => undefined);
+  await Bun.sleep(1000);
+  proc.kill("SIGKILL");
+  await pending;
+  const done = async () => (await db.query("select 1 from agent_calls where verb = 'create' and state = 'done'")).rows.length > 0;
+  for (let i = 0; i < 200 && !(await done()); i++) await Bun.sleep(50);
+  const finished = Date.now();
+  // The client's retry attaches inside the attach window, but takes the answer only after the orphan pass ran.
+  await Bun.sleep(2500);
+  gate.on = true;
+  const retry = api(b.url, TOKENS.alice)("POST", "/v1/environments", body);
+  await Bun.sleep(Math.max(0, finished + 3600 - Date.now()));
+  expect((await inBackground(() => b.broker.agents.tick())).orphans).toBe(1);
+  const refused = await retry;
+  gate.on = false;
+  expect(refused.status, JSON.stringify(refused.body)).toBe(409);
+  expect(JSON.stringify(refused.body)).toContain("send the request again");
+  expect(await listed()).toEqual([]);
+  expect(await known()).toEqual([]);
+  // Sent again, it makes a new one, which is recorded.
+  const again = await api(b.url, TOKENS.alice)<Environment>("POST", "/v1/environments", body);
+  expect(again.status, JSON.stringify(again.body)).toBe(202);
+  expect(await listed()).toEqual([again.body.envId]);
+  expect(await known()).toEqual([again.body.envId]);
+}, 120_000);

@@ -459,7 +459,13 @@ export class Agents {
       const raw = (await this.#db.query("select state, result, error, expires_at from agent_calls where id = $1", [id])).rows[0];
       if (!raw) throw new IsletError("backend_unavailable", `call ${id} to the agent was purged before it was answered`);
       if (raw.state === "done") {
-        await this.#db.query("update agent_calls set consumed_at = $2 where id = $1 and consumed_at is null", [id, at()]);
+        // Taken unless the orphan pass claimed it first (#settleCreates): then the environment it made is being
+        // deleted, and its id is never handed out. (Another waiter for the same call may have taken it: that is fine.)
+        const took = await this.#db.query("update agent_calls set consumed_at = $2 where id = $1 and consumed_at is null and settled_at is null returning id", [id, at()]);
+        if (!took.rows.length && verb === "create") {
+          const settled = (await this.#db.query("select settled_at, consumed_at from agent_calls where id = $1", [id])).rows[0];
+          if (settled?.settled_at && String(settled.settled_at) === String(settled.consumed_at)) throw new IsletError("conflict", "the environment that create made was not recorded in time, so it is being deleted; send the request again to create a new one", { retryable: true });
+        }
         if (raw.error) {
           const error = (typeof raw.error === "string" ? JSON.parse(raw.error) : raw.error) as { code: string; message: string; retryable?: boolean };
           throw IsletError.from({ code: error.code as never, message: error.message, retryable: error.retryable ?? false });
@@ -567,22 +573,35 @@ export class Agents {
       } catch {
         envId = undefined;
       }
-      const settle = () => this.#db.query("update agent_calls set settled_at = $2, consumed_at = coalesce(consumed_at, $2) where id = $1", [row.id, at]);
       if (typeof envId !== "string" || (await this.#o.store.getEnv(envId))) {
-        await settle();
+        await this.#db.query("update agent_calls set settled_at = $2, consumed_at = coalesce(consumed_at, $2) where id = $1 and settled_at is null", [row.id, at]);
         continue;
       }
+      // Claimed before it is deleted, atomically: a client's retry that takes the answer first wins (the next pass
+      // finds the environment recorded), and one that comes after is refused (Agents.call), never handed the id of
+      // an environment being deleted. One nobody took is claimed only while still untaken; settled_at equal to
+      // consumed_at marks the claim. Another instance's pass claims it at most once.
+      const claimed = await this.#db.query(
+        row.consumed_at === null || row.consumed_at === undefined
+          ? "update agent_calls set settled_at = $2, consumed_at = $2 where id = $1 and consumed_at is null and settled_at is null returning id"
+          : "update agent_calls set settled_at = $2 where id = $1 and settled_at is null returning id",
+        [row.id, at],
+      );
+      if (!claimed.rows.length) continue;
+      // A create whose caller took its answer a minute ago and still has not recorded it: one last look.
+      if (await this.#o.store.getEnv(envId)) continue;
       try {
         await this.call(String(row.agent_id), String(row.provider), "delete", { protocol: "islet/1", envId });
       } catch (error) {
         if (!(error instanceof IsletError && error.code === "not_found")) {
           this.#o.logger.info("An environment no create recorded is not deleted yet; the next pass tries again", { agent_id: String(row.agent_id), env_id: envId, error_code: IsletError.wrap(error).code });
+          // Left claimed (consumed), so no retry attaches to it; unsettled, so the next pass deletes it.
+          await this.#db.query("update agent_calls set settled_at = null where id = $1", [row.id]);
           continue;
         }
       }
       this.#o.logger.warn("Deleted an environment an agent made that the control plane never recorded", { agent_id: String(row.agent_id), env_id: envId });
       orphans++;
-      await settle();
     }
     return orphans;
   }
