@@ -183,9 +183,10 @@ When the agent polls again, everything works again; there is nothing to reset.
 The `policy` in `agent.yaml` is checked before every call, whatever the control plane asks:
 
 ```yaml
+# agent.yaml
 policy:
   providers: [docker]        # calls may use only these providers (default: all of agent.yaml's)
-  allow: [create, get, list, connect, pause, resume, status, probe, control.run]  # only these verbs (default: all)
+  allow: [capabilities, create, list, connect, pause, resume, status, probe, control.run]  # only these verbs (default: all)
   deny: [delete]             # never these, whatever allow says
 ```
 
@@ -206,6 +207,7 @@ With a `gateway` section, the agent runs the gateway and registers its URL. Shel
 By default it listens on `127.0.0.1:7480`, which is enough on the machine itself. For anyone else to reach it, put it behind something you control and set the URL clients should use:
 
 ```yaml
+# agent.yaml
 gateway:
   listen: { host: 127.0.0.1, port: 7480 }
   publicUrl: https://envs.example.com    # your ingress, reverse proxy or tunnel

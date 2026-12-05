@@ -3,6 +3,7 @@ import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { parse } from "yaml";
 import { Policy } from "@islet/protocol";
+import { AgentFileConfig } from "./agent/config.ts";
 import { BrokerConfig } from "./config.ts";
 
 /**
@@ -64,6 +65,13 @@ describe("YAML in the docs", () => {
     const policy = blocks.filter((block) => block.file === "policy.yaml");
     expect(policy.length).toBeGreaterThan(0);
     const failures = policy.flatMap((block) => issues(Policy.safeParse({ ...POLICY_BASE, ...parse(block.text) })).map((issue) => `${block.where} ${issue}`));
+    expect(failures).toEqual([]);
+  });
+
+  it("parses every agent.yaml block with AgentFileConfig", () => {
+    const agent = blocks.filter((block) => block.file === "agent.yaml");
+    expect(agent.length).toBeGreaterThan(2);
+    const failures = agent.flatMap((block) => issues(AgentFileConfig.safeParse(parse(block.text))).map((issue) => `${block.where} ${issue}`));
     expect(failures).toEqual([]);
   });
 
