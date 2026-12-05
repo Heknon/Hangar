@@ -11,7 +11,7 @@ An agent is the `islet agent` process you run where your provider credentials al
 
 ## How a call reaches your agent
 
-1. You ask the control plane for something: `islet new api --provider docker`.
+1. You ask the control plane for something: `islet new api --provider laptop-docker`.
 2. The control plane writes a call (a provider verb such as `create`, with its request) to the `agent_calls` table, encrypted with the control plane's key.
 3. Your agent holds a poll open (`POST /v1/agent/poll`, up to 25 seconds). Whichever control plane instance answers it reads the queue and hands the call over with a lease.
 4. The agent checks its policy, runs the verb on its provider, writes a line to its audit log, and posts the answer (`POST /v1/agent/calls/<id>/result`).
@@ -42,7 +42,7 @@ On the machine with your credentials, write `agent.yaml` and run the command wit
 ```yaml
 # agent.yaml
 providers:
-  docker:
+  laptop-docker:
     cli: ["islet", "provider", "serve", "docker"]
     env:
       ISLET_DOCKER_BUNDLE_DIR: /opt/islet-bundle
@@ -54,7 +54,7 @@ providers:
 gateway:
   listen: { host: 127.0.0.1, port: 7480 }
 snapshots:                                # optional: light snapshots in a store of yours (see Snapshots)
-  url: http://host.docker.internal:7481
+  url: http://172.17.0.1:7481             # Docker's bridge on Linux; host.docker.internal on Docker Desktop
   listen: { host: 0.0.0.0, port: 7481 }
   store: { name: laptop, filesystem: { dir: /var/lib/islet-agent/snapshots } }
 policy:
@@ -76,7 +76,7 @@ islet agent start --config agent.yaml
 Your providers now show in `islet provider list` (kind `agent`) and on the console's **Providers** page as "On an agent", and you create environments on them by name, as on any provider:
 
 ```sh
-islet new api --provider docker
+islet new api --provider laptop-docker
 ```
 
 ## The state directory
@@ -102,7 +102,7 @@ On Linux, with systemd, keep everything the agent needs in `/etc/islet/agent.yam
 controlPlane: https://islet.example.com
 stateDir: /var/lib/islet-agent
 providers:
-  docker:
+  laptop-docker:
     cli: ["islet", "provider", "serve", "docker"]
 gateway:
   listen: { host: 127.0.0.1, port: 7480 }
@@ -178,7 +178,7 @@ owner          alice
 control plane  https://islet.example.com
 state          running (pid 41213)
 last poll      2s ago
-providers      docker, cluster
+providers      laptop-docker, cluster
 gateway        http://127.0.0.1:7480
 calls          0 running, 37 done, 1 failed, 2 refused
 state dir      /home/alice/.local/state/islet/agent
@@ -197,7 +197,7 @@ islet agent list
 An agent that has not polled for 90 seconds (`agents.offlineAfterSeconds`) is offline. Then:
 
 - Anything you ask of its environments fails at once with the agent's name and what to do: `agent laptop (ag-4f2c9a01b3d7) is offline (last seen 2026-12-05T08:31:02.000Z); start it (islet agent start on the machine it runs on) and try again`. Nothing waits.
-- `islet list` shows `docker (agent offline)` for its environments, and the console marks them.
+- `islet list` shows `laptop-docker (agent offline)` for its environments, and the console marks them.
 - Background work (reaping idle environments, recovery) never waits for it. A change it makes (a pause, a delete) stays queued for up to an hour (`agents.callTtlSeconds`), and the agent runs it when it returns; an expired call is tried again on the job's next pass. A status check is not queued at all: the job asks again once the agent is back, so the agent finds no pile of them.
 - Environments keep running on your side. Only the control plane's view of them stops changing.
 
@@ -210,7 +210,7 @@ The `policy` in `agent.yaml` is checked before every call, whatever the control 
 ```yaml
 # agent.yaml
 policy:
-  providers: [docker]        # calls may use only these providers (default: all of agent.yaml's)
+  providers: [laptop-docker]        # calls may use only these providers (default: all of agent.yaml's)
   allow: [capabilities, create, list, connect, pause, resume, status, probe, control.run]  # only these verbs (default: all)
   deny: [delete]             # never these, whatever allow says
 ```
@@ -220,7 +220,7 @@ A verb is a provider verb (`create`, `delete`, `pause`, `resume`, `snapshotCreat
 Each call adds one line to `audit.jsonl`:
 
 ```json
-{"ts":"2026-12-05T08:04:51.120Z","call":"call-7dnVIX72eAXk","provider":"docker","verb":"delete","envId":"env-8b7683593b68","outcome":"refused","code":"policy_denied","reason":"the agent's policy refuses delete (policy.deny)"}
+{"ts":"2026-12-05T08:04:51.120Z","call":"call-7dnVIX72eAXk","provider":"laptop-docker","verb":"delete","envId":"env-8b7683593b68","outcome":"refused","code":"policy_denied","reason":"the agent's policy refuses delete (policy.deny)"}
 ```
 
 What was asked (a spec, a command line, a command's output) stays out of the line; the call id finds the request in the control plane's own audit.
@@ -248,7 +248,7 @@ A light snapshot is an environment's uncommitted work, agent history and declare
 ```yaml
 # agent.yaml
 snapshots:
-  url: http://host.docker.internal:7481    # where environments reach the agent (default http://<listen>)
+  url: http://172.17.0.1:7481     # where environments reach the agent: Docker's bridge on Linux (default http://<listen>)
   listen: { host: 0.0.0.0, port: 7481 }
   store:
     name: laptop
@@ -296,7 +296,7 @@ What does pass through the control plane: each call's request (an environment's 
 
 ## Several agents
 
-You may run as many agents as you like, each with its own enrollment. Provider names are yours across all of them: an agent that registers a provider name another of your live agents already registered is refused, with that agent's id (`provider docker is already registered by your agent laptop (ag-4f2c9a01b3d7)`). Rename the provider in one `agent.yaml`, or revoke the other agent. A provider name you already defined on the control plane is refused the same way, and so is the name of one of the control plane's own providers (its `broker.yaml`), which yours would hide. An agent that restarts registers its own names again without conflict.
+You may run as many agents as you like, each with its own enrollment. Provider names are yours across all of them: an agent that registers a provider name another of your live agents already registered is refused, with that agent's id (`provider laptop-docker is already registered by your agent laptop (ag-4f2c9a01b3d7)`). Rename the provider in one `agent.yaml`, or revoke the other agent. A provider name you already defined on the control plane is refused the same way, and so is the name of one of the control plane's own providers (its `broker.yaml`), which yours would hide. An agent that restarts registers its own names again without conflict.
 
 ## Rotate and revoke
 

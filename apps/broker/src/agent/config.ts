@@ -58,7 +58,7 @@ export type AgentSnapshotStoreConfig = z.infer<typeof AgentSnapshotStoreConfig>;
 export const AgentSnapshotsConfig = z.strictObject({
   /** Where environments put and get their snapshots (default 127.0.0.1:7481; port 0 takes a free one). */
   listen: z.strictObject({ host: z.string().default("127.0.0.1"), port: z.number().int().min(0).max(65535).default(7481) }).default({ host: "127.0.0.1", port: 7481 }),
-  /** The URL environments reach that on (a container reaches the host as host.docker.internal). Default: http://<listen host>:<port>. */
+  /** The URL environments reach that on (a container on Linux reaches the host at Docker's bridge, 172.17.0.1; on Docker Desktop at host.docker.internal). Default: http://<listen host>:<port>. */
   url: z.url({ protocol: /^https?$/ }).optional(),
   store: AgentSnapshotStoreConfig,
   /** Archives going in or out at once (default 4); more are answered 503 to retry. Each is spooled to disk, not held in memory. */
