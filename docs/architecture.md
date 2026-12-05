@@ -2453,14 +2453,19 @@ what a function cannot do is handled as follows:
   (`<S3_PREFIX>islet/agents/<agentId>.json`, hosted/presence.ts: its credential's hash, `seenAt`, `wakeAt`,
   `hotUntil`, `servedAt`) and one more holds the newest revocation's id. The function answers an idle poll from
   them, before building the broker: no call in flight, no call queued since a poll last reached the database
-  (`Agents.call`, `send` and the store's queue write `wakeAt`), not hot, a poll reached the database within the
-  hour, and the gateway's revocation cursor at the newest. It writes `seenAt` every fourth poll (115 s), and the
+  (`Agents.call`, `send`, the store's queue and both requeues, the poll's and `Agents#tick`'s, write `wakeAt`
+  before the database commits, and a write S3 refuses fails the request), not hot, a poll reached the database
+  within 50 minutes or no tick ran against Postgres in the last 2 (so the refresh rides on a tick and never wakes
+  Neon; at most a day apart), no revocation marked pending, and the gateway's revocation cursor at the newest.
+  A missing or unreadable object sends the poll to the database. Revoke and rotate write the object before the
+  database (`forget` leaves a tombstone a registration never undoes). It writes `seenAt` every fourth poll (115 s), and the
   hosted profile counts an agent offline after ten intervals (5 minutes). The console's online state and
   `Agents#online` read it (`Agents#seen`), since last_seen_at moves only on polls that reach the database. Any other poll goes to the database and is held up to `pollWaitSeconds` only while the agent is hot
   (`hotSeconds`, 120 s after a call was queued for it); its answer's `nextPollSeconds` is 0 while hot, else
   `pollIdleSeconds`. Only such busy polls mark the idle marker's agent online, so the ticks stay idle too. A
-  revocation's signal that could not be written reaches gateways at the next poll that goes to the database, at
-  the latest within the hour.
+  change that takes access away first marks a revocation pending in the bucket (`revoking`), and a mark S3 refuses
+  fails the request; the newest id is written after the commit, and if that write fails the mark stays and polls
+  go to the database until one of them writes the newest id (`revocationsServed`).
 - **Disk.** Nothing is written outside `/tmp`: the encryption key comes from ISLET_ENCRYPTION_SECRET (HKDF),
   snapshots go to S3 under S3_PREFIX with the function's web identity (`snapshotCredentials`), and the audit
   log goes to Postgres (`audit.sinks: postgres`).
