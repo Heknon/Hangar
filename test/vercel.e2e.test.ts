@@ -288,10 +288,12 @@ describe.skipIf(!dockerOk)("the hosted control plane, simulated as Vercel runs i
   it("runs the ticks only when Vercel Cron calls them with CRON_SECRET, on production only", async () => {
     expect((await fetch(`${sites.production.url}/internal/tick/reap`)).status).toBe(401);
     expect((await fetch(`${sites.production.url}/internal/tick/reap`, { headers: { authorization: "Bearer wrong-secret-0123456789abcdef" } })).status).toBe(401);
-    // Readiness says whether the scheduler calls: ok on production once Cron has, off where the kit gives no secret.
+    // Readiness says whether the scheduler calls: ok on production once Cron has, or idle once its ticks skip
+    // Postgres (no agent online yet, nothing due: jobs that never ran then wait for work); off where the kit gives
+    // no secret.
     await until("production's ticks", async () => {
       const ready = (await (await fetch(`${sites.production.url}/readyz`)).json()) as { ticks?: { state: string } };
-      return ready.ticks?.state === "ok" ? true : undefined;
+      return ready.ticks?.state === "ok" || ready.ticks?.state === "idle" ? true : undefined;
     }, 120_000);
     const dev = (await (await fetch(`${sites.dev.url}/readyz`, { headers: { "x-vercel-protection-bypass": BYPASS } })).json()) as { ready: boolean; ticks?: { state: string } };
     expect(dev).toMatchObject({ ready: true, ticks: { state: "off" } });
