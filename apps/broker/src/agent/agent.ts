@@ -21,7 +21,7 @@ import { createLogger, registerSecret, type Logger } from "@islet/telemetry";
 import { WebSocket as WsWebSocket } from "ws";
 import { startRegisteredGateway, type RunningGateway } from "../server.ts";
 import type { AgentGatewayConfig, AgentPolicy } from "./config.ts";
-import { AuditLog, refusal } from "./policy.ts";
+import { AgentAuditLog, refusal } from "./policy.ts";
 import { AgentState, type AgentCredentialFile, type AgentStatusFile } from "./state.ts";
 
 export interface AgentOptions {
@@ -102,20 +102,31 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
   const doFetch = options.fetch ?? fetch;
   const controlPlane = options.controlPlane.replace(/\/$/, "");
   const { state } = options;
-  registerSecret(options.credential.credential);
-  const audit = new AuditLog(options.auditPath);
+  let credential = options.credential.credential;
+  registerSecret(credential);
+  const audit = new AgentAuditLog(options.auditPath);
   const concurrency = options.concurrency ?? 4;
   const stop = new AbortController();
 
   const post = async <T>(path: string, body: unknown, timeoutMs = 30_000): Promise<T> => {
     const response = await doFetch(`${controlPlane}${path}`, {
       method: "POST",
-      headers: { authorization: `Bearer ${options.credential.credential}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" },
       body: JSON.stringify(body),
       signal: AbortSignal.any([stop.signal, AbortSignal.timeout(timeoutMs)]),
     });
     const answer = (await response.json().catch(() => ({}))) as T & { error?: ErrorBody };
-    if (response.status === 401) throw new Refused(`the control plane refused this agent's credential (${answer.error?.message ?? "401"}): it was revoked or rotated elsewhere; enroll again`);
+    if (response.status === 401) {
+      // Rotated meanwhile (islet agent rotate, while this runs): the state directory has the new one.
+      const kept = state.credential()?.credential;
+      if (kept && kept !== credential) {
+        credential = kept;
+        registerSecret(credential);
+        logger.info("The agent took its rotated credential from its state directory", {});
+        return post<T>(path, body, timeoutMs);
+      }
+      throw new Refused(`the control plane refused this agent's credential (${answer.error?.message ?? "401"}): it was revoked or rotated elsewhere; enroll again`);
+    }
     if (!response.ok) throw IsletError.from({ code: answer.error?.code ?? "backend_unavailable", message: answer.error?.message ?? `${path} answered ${response.status}`, retryable: answer.error?.retryable ?? response.status >= 500 });
     return answer;
   };

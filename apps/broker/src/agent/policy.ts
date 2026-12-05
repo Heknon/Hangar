@@ -14,7 +14,7 @@ export function refusal(policy: AgentPolicy, provider: string, verb: string): st
  * One line of the agent's audit log: a call it ran, or refused. What was asked stays out (a run's command, a
  * create's spec): the call's id finds it in the control plane's own audit.
  */
-export interface AuditLine {
+export interface AgentAuditLine {
   ts: string;
   call: string;
   provider: string;
@@ -27,7 +27,7 @@ export interface AuditLine {
 }
 
 /** The agent's audit log: JSON lines, appended (O_APPEND), never rewritten, readable by its owner only. */
-export class AuditLog {
+export class AgentAuditLog {
   readonly path: string;
 
   constructor(path: string) {
@@ -35,7 +35,7 @@ export class AuditLog {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   }
 
-  write(line: AuditLine): void {
+  write(line: AgentAuditLine): void {
     appendFileSync(this.path, `${JSON.stringify(line)}\n`, { mode: 0o600, flag: "a" });
   }
 }

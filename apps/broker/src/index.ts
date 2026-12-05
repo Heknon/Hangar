@@ -17,3 +17,7 @@ export * from "./broker/static.ts";
 export * from "./broker/store.ts";
 export * from "./broker/templates.ts";
 export * from "./gateway/gateway.ts";
+export * from "./agent/agent.ts";
+export * from "./agent/config.ts";
+export * from "./agent/policy.ts";
+export * from "./agent/state.ts";
