@@ -878,7 +878,8 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
       version text,
       gateway_id text,
       providers jsonb not null default '[]',
-      revoked_at timestamptz
+      revoked_at timestamptz,
+      snapshots jsonb
     )`,
     `create index agents_owner on agents (owner)`,
     `create table agent_calls (
@@ -909,6 +910,9 @@ export const MIGRATIONS: readonly (readonly string[])[] = [
     `create unique index agent_calls_dedupe on agent_calls (agent_id, dedupe) where dedupe is not null and consumed_at is null and state <> 'expired'`,
     `create index agent_calls_env on agent_calls (agent_id, env_id) where env_id is not null and consumed_at is null and state = 'done'`,
     `create index agent_calls_unsettled on agent_calls (finished_at) where verb = 'create' and state = 'done' and settled_at is null`,
+    // An agent's snapshot store (agents.snapshots: its URL, name, kind and location) keeps archives the control
+    // plane never reads; it records their digest with their size.
+    `alter table snapshots add column digest text`,
   ],
 ];
 

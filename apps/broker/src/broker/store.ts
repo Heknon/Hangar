@@ -193,6 +193,8 @@ export interface SnapshotRow {
   failed?: string | undefined;
   /** Its store could not be reached as it was to be deleted, and why: kept until it can be, or is forgotten. */
   unreachable?: string | undefined;
+  /** `sha256:<hex>` of the archive, when the agent that stored it said (an agent's store, which the broker never reads). */
+  digest?: string | undefined;
 }
 
 export interface ZoneRow {
@@ -693,6 +695,7 @@ const snapshotFrom = (r: Raw): SnapshotRow => ({
   ...(r.pending === true ? { pending: true } : {}),
   ...(r.failed ? { failed: String(r.failed) } : {}),
   ...(r.unreachable ? { unreachable: String(r.unreachable) } : {}),
+  ...(r.digest ? { digest: String(r.digest) } : {}),
 });
 
 const userFrom = (r: Raw): UserRow => ({ id: String(r.id), name: str(r.name), email: str(r.email), admin: r.admin === true, emailVerified: r.email_verified === true });
@@ -2331,7 +2334,7 @@ export class Store {
       if (!rows.length) throw new StoreGone();
       if (!rows[0]!.same) throw new StoreGone(true);
     }
-    await db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at, name, kind, store, handle, pending) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)", [
+    await db.query("insert into snapshots (id, env_id, owner, key, size, reason, created_at, name, kind, store, handle, pending, digest) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)", [
       row.id,
       row.envId,
       row.owner,
@@ -2344,6 +2347,7 @@ export class Store {
       row.store ?? null,
       row.handle ?? null,
       row.pending ?? false,
+      row.digest ?? null,
     ]);
   }
 

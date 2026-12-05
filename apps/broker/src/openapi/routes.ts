@@ -256,6 +256,10 @@ export const ROUTE_DOCS: Record<string, RouteDoc> = {
   "POST /v1/agent/poll": { operationId: "agentPoll", summary: "An agent waits for calls (a bounded long poll)", tag: agents, body: P.AgentPollRequest, response: P.AgentPollResponse },
   "POST /v1/agent/calls/{id}/result": { operationId: "agentResult", summary: "An agent answers one call; repeats are accepted and change nothing", tag: agents, body: P.AgentCallResult, response: z.object({ accepted: z.boolean() }) },
   "POST /v1/agent/credential:rotate": { operationId: "agentRotate", summary: "An agent replaces its credential", tag: agents, response: P.AgentCredentialRotated },
+  "POST /v1/agent/snapshots:begin": { operationId: "agentSnapshotBegin", summary: "An agent asks where an environment's snapshot goes in its store", tag: agents, body: P.AgentSnapshotBegin, response: P.AgentSnapshotBegun },
+  "POST /v1/agent/snapshots": { operationId: "agentSnapshotRecord", summary: "An agent records a snapshot it stored: id, size and digest", tag: agents, body: P.AgentSnapshotRecord, response: P.Snapshot, status: 201 },
+  "POST /v1/agent/snapshots:restore": { operationId: "agentSnapshotRestore", summary: "An agent asks what an environment restores (410 when gone)", tag: agents, body: P.AgentSnapshotRestore, response: P.AgentSnapshotRestoring },
+  "POST /v1/agent/snapshots:restored": { operationId: "agentSnapshotRestored", summary: "An agent says an environment has its whole archive", tag: agents, body: P.AgentSnapshotRestored, response: Empty },
 
   "GET /v1/orgs": { operationId: "listOrgs", summary: "Orgs you belong to", tag: org, response: listOf(P.Org) },
   "POST /v1/orgs": { operationId: "createOrg", summary: "Create an org", tag: org, body: P.CreateOrgRequest, response: P.Org, status: 201 },

@@ -1,11 +1,13 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { startPostgresContainer } from "../apps/broker/src/testkit.ts";
 import { buildBundle } from "../packages/bundle/src/build.ts";
+import { SNAPSHOT_MANIFEST, writeTar } from "../packages/bundle/src/snapshot.ts";
 import { unusedPort } from "../packages/core/src/test-ports.ts";
 
 /**
@@ -17,7 +19,9 @@ import { unusedPort } from "../packages/core/src/test-ports.ts";
  *
  * On the way: the agent restarted while a call runs, the agent offline (a clear error, then recovery), one broker
  * killed while it waits for an answer, and a scan of the control plane's database, logs and answers for the
- * provider credentials agent.yaml holds.
+ * provider credentials agent.yaml holds. Light snapshots go to the agent's own store (agent.yaml `snapshots`), which
+ * the control plane never reads: a move from the memory provider to Docker, archive and resume, the resume of a
+ * deleted environment and a fork onto another provider all restore from there.
  *
  * Needs Docker (Postgres, and the docker provider); skipped cleanly without it.
  */
@@ -43,6 +47,8 @@ const brokers: { port: number; gateway: number; child?: ChildProcess; log: strin
 const others: ChildProcess[] = [];
 let agent: ChildProcess | undefined;
 let agentLog = "";
+/** Where environments reach the agent's snapshot endpoint. */
+let snapshotUrl = "";
 /** Every answer the control plane gave this test, to scan for credentials. */
 const answers: string[] = [];
 
@@ -130,7 +136,12 @@ describe.skipIf(!dockerOk)("the agent, with the control plane as serverless func
     const port = await unusedPort();
     url = `http://127.0.0.1:${port}`;
     mkdirSync(join(dir, "templates"));
-    writeFileSync(join(dir, "templates/default.jsonc"), `// Plain image\n${JSON.stringify({ image: IMAGE, remoteUser: "dev" })}\n`);
+    // Its snapshots keep ~/notes.
+    writeFileSync(join(dir, "templates/default.jsonc"), `// Plain image\n${JSON.stringify({ image: IMAGE, remoteUser: "dev", customizations: { islet: { state: ["~/notes"] } } })}\n`);
+    writeFileSync(
+      join(dir, "policy.yaml"),
+      JSON.stringify({ apiVersion: "islet/1", kind: "Policy", images: { allow: ["**"] }, features: { allow: ["**"] }, networkProfiles: { open: { egress: ["**"], default: true } }, mcp: { allowHttp: ["**"], allowStdio: ["**"] }, skills: { allow: ["**"] }, snapshots: { enabled: true } }),
+    );
     for (let i = 0; i < 2; i++) brokers.push({ port: await unusedPort(), gateway: await unusedPort(), log: join(dir, `broker-${i}.log`) });
     for (const broker of brokers) {
       writeFileSync(
@@ -149,6 +160,7 @@ describe.skipIf(!dockerOk)("the agent, with the control plane as serverless func
           database: { url: databaseUrl },
           auth: { tokens: { [TOKEN]: { user: "alice" } } },
           templates: join(dir, "templates"),
+          policy: join(dir, "policy.yaml"),
           gatewaySecret: "agent-e2e-gateway-secret-0123456789",
           gateway: { listen: { host: "127.0.0.1", port: broker.gateway } },
           gateways: { allowPrivate: ["127.0.0.0/8"] },
@@ -164,6 +176,8 @@ describe.skipIf(!dockerOk)("the agent, with the control plane as serverless func
     await healthy(`${url}/healthz`);
 
     const gatewayPort = await unusedPort();
+    const snapshotPort = await unusedPort();
+    snapshotUrl = `http://${bridgeGateway || "127.0.0.1"}:${snapshotPort}`;
     writeFileSync(
       join(dir, "agent.yaml"),
       [
@@ -177,8 +191,16 @@ describe.skipIf(!dockerOk)("the agent, with the control plane as serverless func
         "  docker:",
         `    cli: [${JSON.stringify(process.execPath)}, ${JSON.stringify(CLI)}, provider, serve, docker]`,
         `    env: { ISLET_DOCKER_BUNDLE_DIR: ${JSON.stringify(bundle)}, ISLET_DOCKER_NAME_PREFIX: ${JSON.stringify(PREFIX)}, ISLET_DOCKER_NETWORKS: '{"open":"bridge"}', DOCKER_REGISTRY_PASSWORD: ${JSON.stringify(PROVIDER_SECRET)}, PATH: ${JSON.stringify(process.env.PATH ?? "")} }`,
+        "  docker2:",
+        `    cli: [${JSON.stringify(process.execPath)}, ${JSON.stringify(CLI)}, provider, serve, docker]`,
+        `    env: { ISLET_DOCKER_BUNDLE_DIR: ${JSON.stringify(bundle)}, ISLET_DOCKER_NAME_PREFIX: ${JSON.stringify(`${PREFIX}-two`)}, ISLET_DOCKER_NETWORKS: '{"open":"bridge"}', PATH: ${JSON.stringify(process.env.PATH ?? "")} }`,
         "gateway:",
         `  listen: { host: 127.0.0.1, port: ${gatewayPort} }`,
+        // Environments reach its snapshot endpoint on Docker's bridge gateway, as they reach the control plane.
+        "snapshots:",
+        `  listen: { host: ${bridgeGateway ? "0.0.0.0" : "127.0.0.1"}, port: ${snapshotPort} }`,
+        `  url: ${snapshotUrl}`,
+        `  store: { name: disk, filesystem: { dir: ${JSON.stringify(join(dir, "agent-snapshots"))} } }`,
         "",
       ].join("\n"),
     );
@@ -207,7 +229,7 @@ describe.skipIf(!dockerOk)("the agent, with the control plane as serverless func
     await online(true);
     const [listed] = isletJson<{ items: { name: string; providers: { name: string; kind: string }[]; gatewayUrl?: string }[] }>("agent", "list").items;
     expect(listed!.name).toBe("e2e-agent");
-    expect(listed!.providers.map((p) => `${p.name}:${p.kind}`)).toEqual(["mem:memory", "slow:memory", "docker:docker"]);
+    expect(listed!.providers.map((p) => `${p.name}:${p.kind}`)).toEqual(["mem:memory", "slow:memory", "docker:docker", "docker2:docker"]);
     expect(listed!.gatewayUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
     // The token worked once.
     expect((await fetch(`${url}/v1/agent/enroll`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token, name: "again" }) })).status).toBe(401);
@@ -225,10 +247,6 @@ describe.skipIf(!dockerOk)("the agent, with the control plane as serverless func
     const fork = isletJson<{ name: string; method: string; environment: Env }>("fork", "m1", "m1-copy");
     expect(fork).toMatchObject({ name: "m1-copy", method: "volume-clone", environment: { provider: "mem" } });
     await until("the fork to be ready", async () => ((await call<Env>("GET", "/v1/environments/m1-copy")).body.state === "ready" ? true : undefined));
-    // A light snapshot would carry the environment's data through the control plane: refused, saying why.
-    const light = islet("snapshot", "save", "m1", "light-one");
-    expect(light.code).not.toBe(0);
-    expect(light.err).toContain("agent-only");
     for (const name of ["m1-copy", "m1"]) expect(islet("delete", name, "--yes").code).toBe(0);
   }, 5 * 60_000);
 
@@ -252,6 +270,72 @@ describe.skipIf(!dockerOk)("the agent, with the control plane as serverless func
     }, 30_000).catch(() => undefined);
     expect(islet("delete", "d2", "--yes").code).toBe(0);
   }, 10 * 60_000);
+
+  it("keeps light snapshots in the agent's store: a move from memory to Docker, archive and resume, a deleted one resumed, a fork onto another provider", async () => {
+    const store = join(dir, "agent-snapshots");
+    const notes = (name: string) => {
+      const ran = islet("run", name, "--", "sh", "-c", "cat ~/notes");
+      expect(ran.code, ran.err).toBe(0);
+      return ran.out.trim();
+    };
+    const snapshotsOf = async (envId: string) => (await call<{ items: { id: string; store?: string; size: number }[] }>("GET", `/v1/environments/${envId}/snapshots`)).body.items;
+
+    // A memory environment has no disk to snapshot: its init's upload is played with the credential it was given.
+    const mem = isletJson<Env>("new", "mv", "--provider", "mem", "--runtime", "echo");
+    const access = (JSON.parse(readFileSync(join(dir, "memory.json"), "utf8")) as { envs: Record<string, { islet?: { token: string; snapshotUrl?: string } }> }).envs[mem.envId]!.islet!;
+    expect(access.snapshotUrl).toBe(snapshotUrl);
+    const manifest = { version: 1, envId: mem.envId, createdAt: new Date().toISOString(), paths: [{ path: "~/notes", present: true }] };
+    const archive = gzipSync(
+      writeTar([
+        { name: SNAPSHOT_MANIFEST, type: "file", mode: 0o644, mtime: Date.now(), body: Buffer.from(JSON.stringify(manifest)) },
+        { name: "home/notes", type: "file", mode: 0o644, mtime: Date.now(), body: Buffer.from("written on the memory provider\n") },
+      ]),
+    );
+    const put = await fetch(`${access.snapshotUrl}/v1/environment/snapshot?reason=periodic`, { method: "PUT", headers: { authorization: `Bearer ${access.token}` }, body: archive });
+    expect(put.status, await put.clone().text()).toBe(201);
+    const [first] = await snapshotsOf(mem.envId);
+    expect(first!.store).toMatch(/^agent:[0-9a-f]{32}\/disk$/);
+    expect(first!.size).toBe(archive.length);
+    expect(readdirSync(store, { recursive: true }).some((f) => String(f).endsWith(`${first!.id}.tar.gz`))).toBe(true);
+
+    // Moved to Docker: its restore step gets the archive from the agent.
+    expect(isletJson<Env>("pause", "mv").state).toBe("paused");
+    const moved = islet("move", "mv", "--provider", "docker", "--yes");
+    expect(moved.code, moved.err).toBe(0);
+    await until("mv to be ready on docker", async () => ((await call<Env>("GET", "/v1/environments/mv")).body.state === "ready" ? true : undefined), 5 * 60_000);
+    expect(notes("mv")).toBe("written on the memory provider");
+
+    // Archived: its snapshot is taken into the agent's store and its container goes; a resume restores it.
+    expect(islet("run", "mv", "--", "sh", "-c", "echo archived >> ~/notes").code).toBe(0);
+    const archived = islet("pause", "mv", "--level", "archive");
+    expect(archived.code, archived.err).toBe(0);
+    expect((await call<Env & { pause?: { level: string } }>("GET", "/v1/environments/mv")).body.pause?.level).toBe("archive");
+    expect((await snapshotsOf(mem.envId))[0]!.store).toBe(first!.store);
+    const resumed = islet("resume", "mv");
+    expect(resumed.code, resumed.err).toBe(0);
+    await until("mv to be ready again", async () => ((await call<Env>("GET", "/v1/environments/mv")).body.state === "ready" ? true : undefined), 5 * 60_000);
+    expect(notes("mv")).toBe("written on the memory provider\narchived");
+
+    // Deleted, then brought back from its newest snapshot.
+    expect(islet("delete", "mv", "--yes").code).toBe(0);
+    const back = islet("resume", mem.envId);
+    expect(back.code, back.err).toBe(0);
+    await until("mv to be back", async () => ((await call<Env>("GET", "/v1/environments/mv")).body.state === "ready" ? true : undefined), 5 * 60_000);
+    expect(notes("mv")).toContain("archived");
+
+    // Forked onto the other Docker provider: copied within the agent's store, restored there.
+    const fork = isletJson<{ method: string; environment: Env }>("fork", "mv", "mv-fork", "--provider", "docker2");
+    expect(fork.method).toBe("light");
+    await until("the fork to be ready", async () => ((await call<Env>("GET", "/v1/environments/mv-fork")).body.state === "ready" ? true : undefined), 5 * 60_000);
+    expect(notes("mv-fork")).toContain("archived");
+
+    // No archive is anywhere in the control plane's data.
+    for (const broker of brokers) {
+      const data = join(dir, `data-${broker.port}`);
+      expect(existsSync(data) ? readdirSync(data, { recursive: true }).filter((f) => String(f).endsWith(".tar.gz")) : []).toEqual([]);
+    }
+    for (const name of ["mv-fork", "mv"]) expect(islet("delete", name, "--yes").code).toBe(0);
+  }, 20 * 60_000);
 
   it("finishes a call the agent was running when it restarted", async () => {
     const pending = spawn(process.execPath, [CLI, "new", "s1", "--provider", "slow", "--json"], { cwd: ROOT, env: { ...process.env, ISLET_CONFIG: join(dir, "cli.json") } });

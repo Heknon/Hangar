@@ -460,6 +460,23 @@
             "maxItems": 32,
             "type": "array"
           },
+          "snapshots": {
+            "additionalProperties": false,
+            "properties": {
+              "store": {
+                "$ref": "#/components/schemas/AgentSnapshotStore"
+              },
+              "url": {
+                "format": "uri",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url",
+              "store"
+            ],
+            "type": "object"
+          },
           "version": {
             "maxLength": 64,
             "type": "string"
@@ -504,6 +521,188 @@
         },
         "required": [
           "accepted"
+        ],
+        "type": "object"
+      },
+      "AgentSnapshotBegin": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "size": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "token": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "AgentSnapshotBegun": {
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "maxBytes": {
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991,
+            "type": "integer"
+          },
+          "snapshotId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "snapshotId",
+          "key",
+          "maxBytes"
+        ],
+        "type": "object"
+      },
+      "AgentSnapshotRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "size": {
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991,
+            "type": "integer"
+          },
+          "snapshotId": {
+            "type": "string"
+          },
+          "token": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "snapshotId",
+          "reason",
+          "size",
+          "digest"
+        ],
+        "type": "object"
+      },
+      "AgentSnapshotRestore": {
+        "additionalProperties": false,
+        "properties": {
+          "token": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "type": "object"
+      },
+      "AgentSnapshotRestored": {
+        "additionalProperties": false,
+        "properties": {
+          "snapshotId": {
+            "type": "string"
+          },
+          "token": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "snapshotId"
+        ],
+        "type": "object"
+      },
+      "AgentSnapshotRestoring": {
+        "anyOf": [
+          {
+            "properties": {
+              "none": {
+                "const": true,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "none"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "controlPlane": {
+                "const": true,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "controlPlane"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "digest": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "size": {
+                "type": "number"
+              },
+              "snapshotId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "snapshotId",
+              "key",
+              "size"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "AgentSnapshotStore": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "filesystem",
+              "s3"
+            ],
+            "type": "string"
+          },
+          "location": {
+            "pattern": "^[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "name": {
+            "$ref": "#/components/schemas/AgentProviderName"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "location"
         ],
         "type": "object"
       },
@@ -10226,6 +10425,190 @@
           }
         ],
         "summary": "An agent registers its providers and gateway",
+        "tags": [
+          "Agents"
+        ]
+      }
+    },
+    "/v1/agent/snapshots": {
+      "post": {
+        "operationId": "agentSnapshotRecord",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentSnapshotRecord"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snapshot"
+                }
+              }
+            },
+            "description": "An agent records a snapshot it stored: id, size and digest"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "agentCredential": []
+          }
+        ],
+        "summary": "An agent records a snapshot it stored: id, size and digest",
+        "tags": [
+          "Agents"
+        ]
+      }
+    },
+    "/v1/agent/snapshots:begin": {
+      "post": {
+        "operationId": "agentSnapshotBegin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentSnapshotBegin"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSnapshotBegun"
+                }
+              }
+            },
+            "description": "An agent asks where an environment's snapshot goes in its store"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "agentCredential": []
+          }
+        ],
+        "summary": "An agent asks where an environment's snapshot goes in its store",
+        "tags": [
+          "Agents"
+        ]
+      }
+    },
+    "/v1/agent/snapshots:restore": {
+      "post": {
+        "operationId": "agentSnapshotRestore",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentSnapshotRestore"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSnapshotRestoring"
+                }
+              }
+            },
+            "description": "An agent asks what an environment restores (410 when gone)"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "agentCredential": []
+          }
+        ],
+        "summary": "An agent asks what an environment restores (410 when gone)",
+        "tags": [
+          "Agents"
+        ]
+      }
+    },
+    "/v1/agent/snapshots:restored": {
+      "post": {
+        "operationId": "agentSnapshotRestored",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentSnapshotRestored"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            },
+            "description": "An agent says an environment has its whole archive"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The error: its code, a message and whether retrying may help."
+          }
+        },
+        "security": [
+          {
+            "agentCredential": []
+          }
+        ],
+        "summary": "An agent says an environment has its whole archive",
         "tags": [
           "Agents"
         ]

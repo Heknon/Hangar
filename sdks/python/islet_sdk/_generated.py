@@ -79,6 +79,7 @@ AgentRegisterRequest = TypedDict("AgentRegisterRequest", {
     "gateway": NotRequired[dict[str, Any]],
     "newGatewayToken": NotRequired[bool],
     "providers": Required[list["AgentProviderRegistration"]],
+    "snapshots": NotRequired[dict[str, Any]],
     "version": Required[str],
 }, total=False)
 
@@ -92,6 +93,43 @@ AgentRegistered = TypedDict("AgentRegistered", {
 
 AgentResultResponse = TypedDict("AgentResultResponse", {
     "accepted": Required[bool],
+}, total=False)
+
+AgentSnapshotBegin = TypedDict("AgentSnapshotBegin", {
+    "reason": Required[str],
+    "size": NotRequired[int],
+    "token": Required[str],
+}, total=False)
+
+AgentSnapshotBegun = TypedDict("AgentSnapshotBegun", {
+    "key": Required[str],
+    "maxBytes": Required[int],
+    "snapshotId": Required[str],
+}, total=False)
+
+AgentSnapshotRecord = TypedDict("AgentSnapshotRecord", {
+    "digest": Required[str],
+    "reason": Required[str],
+    "size": Required[int],
+    "snapshotId": Required[str],
+    "token": Required[str],
+}, total=False)
+
+AgentSnapshotRestore = TypedDict("AgentSnapshotRestore", {
+    "token": Required[str],
+}, total=False)
+
+AgentSnapshotRestored = TypedDict("AgentSnapshotRestored", {
+    "snapshotId": Required[str],
+    "token": Required[str],
+}, total=False)
+
+AgentSnapshotRestoring = Union[dict[str, Any], dict[str, Any], dict[str, Any]]
+
+AgentSnapshotStore = TypedDict("AgentSnapshotStore", {
+    "kind": Required[Literal["filesystem", "s3"]],
+    "location": Required[str],
+    "name": Required["AgentProviderName"],
 }, total=False)
 
 AgentView = TypedDict("AgentView", {
@@ -2006,6 +2044,10 @@ OPERATIONS: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...], int, str
     "agentRegister": ("POST", "/v1/agent/register", (), (), 200, "json", None),
     "agentResult": ("POST", "/v1/agent/calls/{call}/result", ("call",), (), 200, "json", None),
     "agentRotate": ("POST", "/v1/agent/credential:rotate", (), (), 200, "json", None),
+    "agentSnapshotBegin": ("POST", "/v1/agent/snapshots:begin", (), (), 200, "json", None),
+    "agentSnapshotRecord": ("POST", "/v1/agent/snapshots", (), (), 201, "json", None),
+    "agentSnapshotRestore": ("POST", "/v1/agent/snapshots:restore", (), (), 200, "json", None),
+    "agentSnapshotRestored": ("POST", "/v1/agent/snapshots:restored", (), (), 200, "json", None),
     "approveZoneRequest": ("POST", "/v1/zone-requests/{request}:approve", ("request",), (), 200, "json", "admin"),
     "artifactory": ("GET", "/v1/artifactory", (), (), 200, "json", "envs:read"),
     "artifactoryRepositories": ("GET", "/v1/artifactory/repositories", (), ("type",), 200, "json", "envs:read"),

@@ -1,14 +1,14 @@
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
-import { AGENT_CONTROL_VERBS, AgentProviderName, Verbs } from "@islet/protocol";
+import { AGENT_CONTROL_VERBS, AGENT_STORE_VERBS, AgentProviderName, Verbs } from "@islet/protocol";
 import { parseOrThrow } from "@islet/core";
 import { ProviderConfig, readYaml } from "../config.ts";
 
-/** The verbs an agent's policy may name: every provider verb, and the two control calls. */
-export const AGENT_VERBS = [...Object.keys(Verbs), ...AGENT_CONTROL_VERBS] as readonly string[];
+/** The verbs an agent's policy may name: every provider verb, the two control calls and the two on its snapshot store. */
+export const AGENT_VERBS = [...Object.keys(Verbs), ...AGENT_CONTROL_VERBS, ...AGENT_STORE_VERBS] as readonly string[];
 
-const VerbName = z.string().refine((verb) => AGENT_VERBS.includes(verb), { message: `a provider verb (${Object.keys(Verbs).join(", ")}) or ${AGENT_CONTROL_VERBS.join(" or ")}` });
+const VerbName = z.string().refine((verb) => AGENT_VERBS.includes(verb), { message: `a provider verb (${Object.keys(Verbs).join(", ")}), ${AGENT_CONTROL_VERBS.join(", ")} or ${AGENT_STORE_VERBS.join(", ")}` });
 
 /**
  * What the agent lets the control plane ask of it, checked before every call. `providers` limits the providers
@@ -32,6 +32,38 @@ export const AgentGatewayConfig = z.strictObject({
 });
 export type AgentGatewayConfig = z.infer<typeof AgentGatewayConfig>;
 
+/**
+ * Where the agent keeps its environments' light snapshots (docs/agent.md, "Snapshots"): a directory on this host,
+ * or an S3 bucket whose keys are read from the agent's environment. The control plane never sees the keys, the
+ * bucket or the directory; it records each snapshot's id, size, digest and the store's name and location (a hash).
+ */
+export const AgentSnapshotStoreConfig = z.union([
+  z.strictObject({ name: AgentProviderName, filesystem: z.strictObject({ dir: z.string().min(1) }) }),
+  z.strictObject({
+    name: AgentProviderName,
+    s3: z.strictObject({
+      endpoint: z.url({ protocol: /^https?$/ }),
+      region: z.string().default("us-east-1"),
+      bucket: z.string().min(1),
+      prefix: z.string().default(""),
+      forcePathStyle: z.boolean().default(false),
+      accessKeyIdEnv: z.string().default("AWS_ACCESS_KEY_ID"),
+      secretAccessKeyEnv: z.string().default("AWS_SECRET_ACCESS_KEY"),
+      sessionTokenEnv: z.string().default("AWS_SESSION_TOKEN"),
+    }),
+  }),
+]);
+export type AgentSnapshotStoreConfig = z.infer<typeof AgentSnapshotStoreConfig>;
+
+export const AgentSnapshotsConfig = z.strictObject({
+  /** Where environments put and get their snapshots (default 127.0.0.1:7481; port 0 takes a free one). */
+  listen: z.strictObject({ host: z.string().default("127.0.0.1"), port: z.number().int().min(0).max(65535).default(7481) }).default({ host: "127.0.0.1", port: 7481 }),
+  /** The URL environments reach that on (a container reaches the host as host.docker.internal). Default: http://<listen host>:<port>. */
+  url: z.url({ protocol: /^https?$/ }).optional(),
+  store: AgentSnapshotStoreConfig,
+});
+export type AgentSnapshotsConfig = z.infer<typeof AgentSnapshotsConfig>;
+
 /** agent.yaml: its providers as broker.yaml declares them, its gateway, and its local policy. */
 export const AgentFileConfig = z.strictObject({
   /** The control plane's URL (or --control-plane, ISLET_AGENT_CONTROL_PLANE). */
@@ -43,6 +75,8 @@ export const AgentFileConfig = z.strictObject({
   providers: z.record(AgentProviderName, ProviderConfig).default({}),
   /** Its gateway; absent: none, and its environments take no shells, ports or runs. */
   gateway: AgentGatewayConfig.optional(),
+  /** Its snapshot store; absent: its environments' light snapshots go to the control plane, or none under agent-only custody. */
+  snapshots: AgentSnapshotsConfig.optional(),
   policy: AgentPolicy.default({ deny: [] }),
   /** The longest one poll waits for work, in seconds (default: what the control plane says, 25). */
   pollWaitSeconds: z.number().min(1).max(55).optional(),
@@ -58,7 +92,8 @@ export function loadAgentConfig(path: string | undefined): AgentFileConfig {
   const config = parseOrThrow(AgentFileConfig, readYaml(path), path);
   const base = resolve(path, "..");
   const at = (p: string | undefined) => (p && !isAbsolute(p) ? resolve(base, p) : p);
-  return { ...config, ...(config.stateDir ? { stateDir: at(config.stateDir) } : {}), ...(config.audit ? { audit: at(config.audit) } : {}) };
+  const snapshots = config.snapshots && "filesystem" in config.snapshots.store ? { ...config.snapshots, store: { ...config.snapshots.store, filesystem: { dir: at(config.snapshots.store.filesystem.dir)! } } } : config.snapshots;
+  return { ...config, ...(config.stateDir ? { stateDir: at(config.stateDir) } : {}), ...(config.audit ? { audit: at(config.audit) } : {}), ...(snapshots ? { snapshots } : {}) };
 }
 
 /** $XDG_STATE_HOME/islet/agent, or ~/.local/state/islet/agent. */

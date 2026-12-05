@@ -53,6 +53,10 @@ providers:
     cli: ["islet", "provider", "serve", "kubernetes", "--config", "/etc/islet/kubernetes.yaml"]
 gateway:
   listen: { host: 127.0.0.1, port: 7480 }
+snapshots:                                # optional: light snapshots in a store of yours (see Snapshots)
+  url: http://host.docker.internal:7481
+  listen: { host: 0.0.0.0, port: 7481 }
+  store: { name: laptop, filesystem: { dir: /var/lib/islet-agent/snapshots } }
 policy:
   deny: [delete]
 ```
@@ -211,7 +215,7 @@ policy:
   deny: [delete]             # never these, whatever allow says
 ```
 
-A verb is a provider verb (`create`, `delete`, `pause`, `resume`, `snapshotCreate`, …) or one of the two control calls: `control.run` (a command run through `POST :run`) and `control.context` (pushing a new name into a running environment). A refused call is answered with `policy_denied` and the reason, which the person who asked sees. `deny: [delete]` keeps every environment on the agent from being deleted through the control plane.
+A verb is a provider verb (`create`, `delete`, `pause`, `resume`, `snapshotCreate`, …), one of the two control calls (`control.run`, a command run through `POST :run`, and `control.context`, pushing a new name into a running environment), or one of the two calls on the agent's snapshot store: `snapshots.delete` and `snapshots.copy`. `providers` does not apply to the store calls, which name no provider. A refused call is answered with `policy_denied` and the reason, which the person who asked sees. `deny: [delete]` keeps every environment on the agent from being deleted through the control plane.
 
 Each call adds one line to `audit.jsonl`:
 
@@ -237,13 +241,55 @@ gateway:
 
 `POST /v1/environments/<env>:run` without a WebSocket upgrade goes through the queue as a `control.run` call: the agent dials its own gateway, runs the command and posts its exit code with at most 1 MiB of stdout and 1 MiB of stderr, saying so when it cut either. The WebSocket form of `:run` is refused for an agent's environment: open a session at its gateway with `POST :connect`, as `islet run` and `islet shell` do. A rename reaches a running environment as a `control.context` call.
 
+## Snapshots
+
+A light snapshot is an environment's uncommitted work, agent history and declared state paths, packed into an archive. It is what the archive pause level keeps, what a move and a light fork carry, and what a deleted environment is resumed from. With a `snapshots` section, the agent keeps these archives in a store of yours, and they never pass through the control plane:
+
+```yaml
+# agent.yaml
+snapshots:
+  url: http://host.docker.internal:7481    # where environments reach the agent (default http://<listen>)
+  listen: { host: 0.0.0.0, port: 7481 }
+  store:
+    name: laptop
+    filesystem: { dir: /var/lib/islet-agent/snapshots }
+```
+
+Or an S3 bucket, with its keys in the agent's environment:
+
+```yaml
+snapshots:
+  url: https://snapshots.example.com
+  store:
+    name: team-bucket
+    s3:
+      endpoint: https://s3.eu-west-1.amazonaws.com
+      region: eu-west-1
+      bucket: acme-islet
+      prefix: snapshots/
+      accessKeyIdEnv: AWS_ACCESS_KEY_ID           # the defaults
+      secretAccessKeyEnv: AWS_SECRET_ACCESS_KEY
+```
+
+An environment on one of the agent's providers is told the agent's `url` and puts its archive there with its own credential. The agent asks the control plane whether to take it and under which key, writes it to the store, and records its id, size and SHA-256. A restore goes the same way back. The control plane keeps no bytes, keys, bucket names or paths: it knows the store by its name and a hash of where it is (the endpoint, bucket and prefix, or the host and directory).
+
+Two stores with the same location are one place. So:
+
+- Agents that share a store (the same bucket and prefix, or the same directory on one host) move, fork and resume each other's environments: `islet move api --provider other-agent-docker` restores on the other agent from the shared store. A copy for a fork or a named snapshot is made in the store by an agent (`snapshots.copy`), and a deleted snapshot's archive is deleted there (`snapshots.delete`); both are calls in the queue like any other.
+- With `custody: broker`, add the same bucket as your store (the **Storage** page, or `POST /v1/stores`) and the control plane reads and writes it too: environments move and fork between the agent's providers and the control plane's.
+- With `custody: broker`, an agent's environment also restores a snapshot the control plane keeps (its own store, a bucket of yours): the agent fetches it from the control plane for the environment.
+
+What cannot restore is refused before anything changes, with what to configure: a move or fork of an environment whose snapshots are in an agent's store onto a provider that cannot read that store, for example, says `snapshot snap-… is in agent store laptop, and provider local runs on no agent with that store: use a provider on an agent whose agent.yaml has the same store, or add that bucket to Islet as a store of yours`.
+
+Without a `snapshots` section, the agent's environments keep their light snapshots on the control plane as before (`custody: broker`), or take none (`custody: agent-only`).
+
 ## Custody: agent-only
 
 `agents.custody` in the control plane's `broker.yaml` says where provider credentials may live. In cloud mode it is `agent-only`; elsewhere it is `broker` unless set. Under `agent-only`:
 
 - Defining a provider through the API or the console (`POST /v1/providers`, its test and its changes) is refused (403, `policy_denied`) with a message that points to `islet agent enroll`. So is giving a bucket's keys (`POST /v1/stores`, `POST /v1/stores:test`, `PATCH /v1/stores/<id>`).
 - The control plane refuses to start with providers in its `broker.yaml`.
-- Light snapshots are off: a light snapshot is the environment's files and agent history, packed and stored by the control plane, so it would carry your data through it. Disk snapshots and forks (`islet snapshot save --disk`, `islet fork`) run on the agent's provider and stay on your side, where the provider can take them.
+- Light snapshots go only to agents' own stores ([Snapshots](#snapshots)), since an archive stored by the control plane would carry your data through it. On an agent without a `snapshots` section, a light snapshot, the archive pause level, a move and a light fork are refused with `add a snapshots section to that agent's agent.yaml`, and the archive level is not offered. Disk snapshots and forks (`islet snapshot save --disk`, `islet fork`) run on the agent's provider either way.
 
 What does pass through the control plane: each call's request (an environment's spec, its secrets and its credential, for the provider to put in the environment) and each answer (environment ids, states, endpoints; no provider credential). Both are encrypted in `agent_calls` with the control plane's key and deleted 24 hours after they finish (`agents.keepCallsHours`). A provider error is redacted of the call's own secrets on the agent, and again on the control plane, before it is stored, logged or returned.
 

@@ -100,6 +100,7 @@ async function start(argv: string[], ctx: Ctx): Promise<number> {
       credential: with_,
       providers,
       gateway: config.gateway,
+      snapshots: config.snapshots,
       policy: config.policy,
       auditPath: config.audit ?? resolve(state.dir, "audit.jsonl"),
       version: VERSION,
@@ -119,7 +120,7 @@ async function start(argv: string[], ctx: Ctx): Promise<number> {
     });
     agent = await run(credential);
   }
-  logger.info("Agent running", { agent_id: agent.agentId, ...(agent.gatewayUrl ? { gateway: agent.gatewayUrl } : {}) });
+  logger.info("Agent running", { agent_id: agent.agentId, ...(agent.gatewayUrl ? { gateway: agent.gatewayUrl } : {}), ...(agent.snapshotUrl ? { snapshots: agent.snapshotUrl } : {}) });
   const stopped = new Promise<number>((done) => {
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void agent.close().then(() => done(0)));
   });

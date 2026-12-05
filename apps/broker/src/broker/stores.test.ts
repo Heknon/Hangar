@@ -1,10 +1,15 @@
 import { spawnSync } from "node:child_process";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
-import { Policy, type Environment, type Snapshot, type StorageUsage, type StoreTestResult, type StoreView } from "@islet/protocol";
+import { join } from "node:path";
+import { Policy, type AgentEnrollment, type Environment, type Snapshot, type StorageUsage, type StoreTestResult, type StoreView } from "@islet/protocol";
 import { inProcessClient } from "@islet/provider-kit";
 import { memoryProvider } from "@islet/provider-memory";
 import { startBroker, type RunningBroker } from "../server.ts";
-import { api, sandboxKind, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+import { api, sandboxKind, spyClient, tempDir, testConfig, testDb, testPolicy, testTemplates, TOKENS } from "../testkit.ts";
+import { enroll, startAgent } from "../agent/agent.ts";
+import { AgentPolicy } from "../agent/config.ts";
+import { AgentState } from "../agent/state.ts";
+import { silentLogger } from "@islet/telemetry";
 import { filesystemStore, s3Store } from "./snapshot-store.ts";
 import { scrubText, withContext } from "@islet/telemetry";
 
@@ -428,6 +433,60 @@ describe.skipIf(!dockerOk)("buckets of your own, on a real S3-compatible server"
     for (const s of [before, after]) expect((await t.alice("DELETE", `/v1/snapshots/${s.id}`)).status).toBe(200);
     expect((await t.alice("DELETE", "/v1/providers/lab")).status).toBe(200);
     expect((await t.broker.store.db.query("select id from snapshot_stores where provider is not null")).rows).toEqual([]);
+  }, MINIO_MS);
+
+  it("an agent's store that is also its owner's bucket here: the control plane reads and writes it, so an environment moves and forks between the agent and this control plane's providers", async () => {
+    const t = await setup({ allowPrivate: ["127.0.0.1/32"] });
+    await t.alice<StoreView>("POST", "/v1/stores", bucketInput());
+    // An agent of alice's with the same bucket and prefix as its store, its keys in its own environment.
+    process.env.ISLET_TEST_AGENT_S3_KEY = KEY;
+    process.env.ISLET_TEST_AGENT_S3_SECRET = SECRET;
+    const dir = tempDir();
+    const state = new AgentState(join(dir, "state"));
+    const credential = await enroll({ controlPlane: t.url, token: (await t.alice<AgentEnrollment>("POST", "/v1/agents/enrollments", {})).body.token, name: "edge", version: "test" });
+    state.saveCredential(credential);
+    const edge = spyClient(inProcessClient(memoryProvider({ readyAfterMs: 0 })));
+    const agent = await startAgent({
+      controlPlane: t.url,
+      state,
+      credential,
+      providers: { edge },
+      snapshots: { listen: { host: "127.0.0.1", port: 0 }, store: { name: "minio", s3: { endpoint, region: "us-east-1", bucket: "alice-snaps", prefix: "islet/", forcePathStyle: true, accessKeyIdEnv: "ISLET_TEST_AGENT_S3_KEY", secretAccessKeyEnv: "ISLET_TEST_AGENT_S3_SECRET", sessionTokenEnv: "ISLET_TEST_AGENT_S3_SESSION" } } },
+      policy: AgentPolicy.parse({}),
+      auditPath: join(dir, "audit.jsonl"),
+      version: "test",
+      logger: silentLogger,
+    });
+    const accessOn = () => (edge.calls.filter((c) => c.verb === "create").at(-1)!.request as { islet: { token: string; snapshotUrl: string } }).islet;
+    try {
+      // On the agent: its archive goes to the bucket through the agent, recorded as the agent's store.
+      const env = (await t.alice<Environment>("POST", "/v1/environments", { name: "edge-app", provider: "edge" })).body;
+      const access = accessOn();
+      const put = await fetch(`${access.snapshotUrl}/v1/environment/snapshot?reason=periodic`, { method: "PUT", headers: { authorization: `Bearer ${access.token}` }, body: "made on the agent" });
+      expect(put.status).toBe(201);
+      const snapshot = (await put.json()) as Snapshot;
+      expect(snapshot.store).toMatch(/^agent:[0-9a-f]{32}\/minio$/);
+      const row = (await t.broker.store.getSnapshot(snapshot.id))!;
+      expect((await object("alice-snaps", `islet/${row.key}`))?.toString()).toBe("made on the agent");
+      expect((await t.alice<StorageUsage>("GET", "/v1/storage")).body.items.find((i) => i.envId === env.envId)!.stores).toEqual(["Agent store minio"]);
+
+      // Moved onto this control plane's provider: restored from the bucket by the control plane.
+      await t.alice("POST", `/v1/environments/${env.envId}:pause`, {});
+      const moved = await t.alice("POST", `/v1/environments/${env.envId}:move`, { provider: "local" });
+      expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+      expect(await t.restore(env.envId)).toBe("made on the agent");
+
+      // The other way: a snapshot the control plane put in the bucket, forked onto the agent, restored there.
+      const here = await t.upload(env.envId, "made here");
+      expect(here.store).toMatch(/^bucket:/);
+      await t.alice("POST", `/v1/environments/${env.envId}:pause`, {});
+      const fork = await t.alice<{ environment: Environment }>("POST", `/v1/environments/${env.envId}:fork`, { name: "back-on-edge", provider: "edge" });
+      expect(fork.status, JSON.stringify(fork.body)).toBe(202);
+      const forked = accessOn();
+      expect(await (await fetch(`${forked.snapshotUrl}/v1/environment/snapshot`, { headers: { authorization: `Bearer ${forked.token}` } })).text()).toBe("made here");
+    } finally {
+      await agent.close();
+    }
   }, MINIO_MS);
 });
 

@@ -167,5 +167,8 @@ export function storeLabel(ref: string | undefined): string {
   if (ref.startsWith("bucket:")) return "Bucket";
   const provider = /^provider:(?:[^/]*)\/(.+)$/.exec(ref);
   if (provider) return `Provider ${provider[1]}'s bucket`;
+  // An agent's own store (docs/agent.md, "Snapshots"): its location, then its name in agent.yaml.
+  const agent = /^agent:[0-9a-f]{32}\/(.+)$/.exec(ref);
+  if (agent) return `Agent store ${agent[1]}`;
   return ref;
 }

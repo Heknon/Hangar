@@ -1657,7 +1657,7 @@ the environment's agent is offline, instead of waiting for the lease.
 
 **Control calls.** What the broker does by dialing an environment's control runtime becomes a typed call for
 an agent's environments, since the broker cannot reach them: `control.run` (POST `:run` without an upgrade,
-and the light snapshot's pack, which `agent-only` custody turns off) and `control.context` (a rename). The
+and the light snapshot's pack) and `control.context` (a rename). The
 request carries a gateway token for that environment's control runtime, scoped to the one action; the agent
 dials its own gateway with it and posts the exit and at most 1 MiB of each stream (`AGENT_RUN_OUTPUT_LIMIT`).
 The WebSocket form of `:run` is refused for agent environments: clients connect to the agent's gateway, whose
@@ -1679,8 +1679,22 @@ before it is posted; the broker redacts it again against the call's own request 
 
 **Custody.** `agents.custody` (`agent-only` by default in cloud mode) decides whether provider credentials may
 be in broker.yaml, the API (`/v1/providers` with credentials, user provider kinds, bucket keys) and the
-database. Under `agent-only` all of those are refused (`AGENT_ONLY_CUSTODY` in providers.ts) and light snapshots
-are off (`Snapshots.off`): their archive is the environment's files, which would pass through the broker.
+database. Under `agent-only` all of those are refused (`AGENT_ONLY_CUSTODY` in providers.ts), and light snapshots
+go only to agents' own stores: an environment on no agent with a store is refused (`SnapshotStores.choose`).
+
+**Light snapshots on an agent.** An agent with a `snapshots` section registers its store's name, kind and
+location (`storeLocation`: a hash of the S3 endpoint, bucket and prefix, or the host and directory) and the URL
+environments reach it on. An environment on one of its providers gets that URL as `islet.snapshotUrl`, and the
+bundle puts and gets its archive there (packages/bundle/src/snapshot.ts). The agent passes the environment's
+credential with its own to `POST /v1/agent/snapshots:begin` (the id and key), writes the archive, and records
+it with `POST /v1/agent/snapshots` (id, size, SHA-256); a restore asks `:restore` and confirms `:restored`
+before the last byte. The row's store is `agent:<location>/<name>`. Where the broker needs the archive itself,
+it opens the owner's bucket with the same location if there is one (custody broker); otherwise it asks an agent
+of the owner's with that location by call (`snapshots.copy` for a fork or a named copy, `snapshots.delete`,
+queued without waiting). An agent's environment restores what is at its store's location, or, under custody
+broker, what the broker reads, which the agent fetches from `GET /v1/environment/snapshot`.
+`Snapshots.whyNotRestorable` decides this, and create, resume, restore, move and fork call it before anything
+changes, so what cannot restore is refused up front with what to configure.
 
 **Several agents.** Provider names are per owner across every source: an agent registering a name another
 live agent of the owner holds is refused with `conflict`, naming that agent; so is a name the owner defined on
@@ -1689,12 +1703,16 @@ provider of that name is registered.
 
 **Tests.** apps/broker/src/broker/agents.test.ts (enrollment, rotation, revocation, file modes, the lifecycle
 on an agent, owners, duplicate names, offline and recovery, policy and audit, first answer wins, lease lapse,
-purge, two brokers on one database, custody); apps/broker/src/broker/agent-calls.test.ts (a later operation
+purge, two brokers on one database, custody); apps/broker/src/broker/agent-snapshots.test.ts (two agents sharing a
+store: move, fork, resume of a deleted environment and deletes across them; refusals up front; agent-only custody;
+a restore fetched from the broker); stores.test.ts (an agent's S3 store that is also the owner's bucket, both
+ways, on MinIO); apps/broker/src/broker/agent-calls.test.ts (a later operation
 never takes an earlier one's answer, a call being run never expires, orphaned creates are deleted, a broker
 killed with SIGKILL while it waits for a create, offline agents and status calls); apps/cli/src/commands/agent.test.ts (a real `islet agent start`
 process); test/agent.e2e.test.ts (two brokers behind test/load-balancer.ts with external ticks, the memory and
 Docker providers on an agent, the agent and a broker killed mid-call, a scan of `pg_dump`, logs and answers for
-provider credentials); apps/broker/src/agent/kubernetes.e2e.test.ts (a real cluster); the leak test's agent
+provider credentials, and light snapshots in the agent's store: a move from the memory provider to Docker,
+archive and resume, a deleted environment resumed, a fork onto a second Docker provider); apps/broker/src/agent/kubernetes.e2e.test.ts (a real cluster); the leak test's agent
 round.
 
 ## Provider kinds

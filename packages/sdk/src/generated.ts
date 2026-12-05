@@ -121,6 +121,10 @@ export type AgentRegisterRequest = {
   };
   newGatewayToken?: boolean;
   providers: AgentProviderRegistration[];
+  snapshots?: {
+    store: AgentSnapshotStore;
+    url: string;
+  };
   version: string;
 };
 
@@ -134,6 +138,52 @@ export type AgentRegistered = {
 
 export type AgentResultResponse = {
   accepted: boolean;
+};
+
+export type AgentSnapshotBegin = {
+  reason: string;
+  size?: number;
+  token: string;
+};
+
+export type AgentSnapshotBegun = {
+  key: string;
+  maxBytes: number;
+  snapshotId: string;
+};
+
+export type AgentSnapshotRecord = {
+  digest: string;
+  reason: string;
+  size: number;
+  snapshotId: string;
+  token: string;
+};
+
+export type AgentSnapshotRestore = {
+  token: string;
+};
+
+export type AgentSnapshotRestored = {
+  snapshotId: string;
+  token: string;
+};
+
+export type AgentSnapshotRestoring = {
+  none: true;
+} | {
+  controlPlane: true;
+} | {
+  digest?: string;
+  key: string;
+  size: number;
+  snapshotId: string;
+};
+
+export type AgentSnapshotStore = {
+  kind: "filesystem" | "s3";
+  location: string;
+  name: AgentProviderName;
 };
 
 export type AgentView = {
@@ -2593,6 +2643,14 @@ export const OPERATIONS = {
   agentResult: { method: "POST", path: "/v1/agent/calls/{call}/result", params: ["call"], query: [], status: 200, content: "json" },
   /** An agent replaces its credential */
   agentRotate: { method: "POST", path: "/v1/agent/credential:rotate", params: [], query: [], status: 200, content: "json" },
+  /** An agent asks where an environment's snapshot goes in its store */
+  agentSnapshotBegin: { method: "POST", path: "/v1/agent/snapshots:begin", params: [], query: [], status: 200, content: "json" },
+  /** An agent records a snapshot it stored: id, size and digest */
+  agentSnapshotRecord: { method: "POST", path: "/v1/agent/snapshots", params: [], query: [], status: 201, content: "json" },
+  /** An agent asks what an environment restores (410 when gone) */
+  agentSnapshotRestore: { method: "POST", path: "/v1/agent/snapshots:restore", params: [], query: [], status: 200, content: "json" },
+  /** An agent says an environment has its whole archive */
+  agentSnapshotRestored: { method: "POST", path: "/v1/agent/snapshots:restored", params: [], query: [], status: 200, content: "json" },
   /** Approve a zone request */
   approveZoneRequest: { method: "POST", path: "/v1/zone-requests/{request}:approve", params: ["request"], query: [], status: 200, content: "json", scope: "admin" },
   /** Your Artifactory connection */
@@ -2978,6 +3036,10 @@ export interface Operations {
   agentRegister: { params: {}; query: {}; body: AgentRegisterRequest; bodyRequired: true; response: AgentRegistered };
   agentResult: { params: { call: string }; query: {}; body: AgentCallResult; bodyRequired: false; response: AgentResultResponse };
   agentRotate: { params: {}; query: {}; body: never; bodyRequired: false; response: AgentCredentialRotated };
+  agentSnapshotBegin: { params: {}; query: {}; body: AgentSnapshotBegin; bodyRequired: true; response: AgentSnapshotBegun };
+  agentSnapshotRecord: { params: {}; query: {}; body: AgentSnapshotRecord; bodyRequired: true; response: Snapshot };
+  agentSnapshotRestore: { params: {}; query: {}; body: AgentSnapshotRestore; bodyRequired: true; response: AgentSnapshotRestoring };
+  agentSnapshotRestored: { params: {}; query: {}; body: AgentSnapshotRestored; bodyRequired: true; response: Empty };
   approveZoneRequest: { params: { request: string }; query: {}; body: ZoneDecision; bodyRequired: false; response: ZoneApproval };
   artifactory: { params: {}; query: {}; body: never; bodyRequired: false; response: ArtifactoryView };
   artifactoryRepositories: { params: {}; query: { type?: string | number | boolean | string[] }; body: never; bodyRequired: false; response: ArtifactoryRepositoryList };

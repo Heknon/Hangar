@@ -84,6 +84,19 @@ export const AgentProviderRegistration = z.object({
   capabilities: Verbs.capabilities.response,
 });
 
+/**
+ * An agent's snapshot store as the control plane knows it: its name in agent.yaml, its kind, and `location`, a hash of
+ * where it is (an S3 endpoint, bucket and prefix; a host and directory). Two stores with one location are the same
+ * place: an archive one agent put there, another (or the control plane, through a bucket of the owner's with the
+ * same location) can read. The location's parts and the store's keys never leave the agent.
+ */
+export const AgentSnapshotStore = z.strictObject({
+  name: AgentProviderName,
+  kind: z.enum(["filesystem", "s3"]),
+  location: z.string().regex(/^[0-9a-f]{32}$/),
+});
+export type AgentSnapshotStore = z.infer<typeof AgentSnapshotStore>;
+
 /** POST /v1/agent/register: the agent's providers and gateway, sent at every start. */
 export const AgentRegisterRequest = z.strictObject({
   version: z.string().max(64),
@@ -97,6 +110,13 @@ export const AgentRegisterRequest = z.strictObject({
     .optional(),
   /** Ask for a new gateway token (the agent lost its own). */
   newGatewayToken: z.boolean().optional(),
+  /** Its snapshot store, when it keeps light snapshots: where environments reach it, and the store (no credential). */
+  snapshots: z
+    .strictObject({
+      url: z.url({ protocol: /^https?$/ }),
+      store: AgentSnapshotStore,
+    })
+    .optional(),
 });
 export type AgentRegisterRequest = z.input<typeof AgentRegisterRequest>;
 
@@ -168,6 +188,44 @@ export const AgentControlResponse = ControlExit.extend({
 export type AgentControlResponse = z.infer<typeof AgentControlResponse>;
 
 export const AgentCredentialRotated = z.object({ credential: z.string() });
+
+/**
+ * Light snapshots on an agent (docs/agent.md, "Snapshots"). An environment puts and gets its archive at its agent's
+ * snapshot endpoint with its own credential (`token`); the agent asks the control plane, with that credential and
+ * its own, what to do, and keeps the archive in its store. The control plane records only the snapshot's id, size,
+ * digest and store.
+ */
+/** POST /v1/agent/snapshots:begin: may this environment store a snapshot now, and under which id and key. */
+export const AgentSnapshotBegin = z.strictObject({ token: z.string().min(1), reason: z.string().max(32), size: z.number().int().nonnegative().optional() });
+export const AgentSnapshotBegun = z.object({ snapshotId: z.string(), key: z.string(), maxBytes: z.number().int().positive() });
+export type AgentSnapshotBegun = z.infer<typeof AgentSnapshotBegun>;
+/** POST /v1/agent/snapshots: the archive is in the agent's store; record it. Answers with the Snapshot. */
+export const AgentSnapshotRecord = z.strictObject({
+  token: z.string().min(1),
+  snapshotId: z.string(),
+  reason: z.string().max(32),
+  size: z.number().int().positive(),
+  digest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+});
+/** POST /v1/agent/snapshots:restore: what this environment restores, if anything, and where it is in the agent's store. */
+export const AgentSnapshotRestore = z.strictObject({ token: z.string().min(1) });
+export const AgentSnapshotRestoring = z.union([
+  z.object({ none: z.literal(true) }),
+  /** The archive is not in the agent's store but the control plane reads it: the agent gets it there, at GET /v1/environment/snapshot. */
+  z.object({ controlPlane: z.literal(true) }),
+  z.object({ snapshotId: z.string(), key: z.string(), size: z.number(), digest: z.string().optional() }),
+]);
+export type AgentSnapshotRestoring = z.infer<typeof AgentSnapshotRestoring>;
+/** POST /v1/agent/snapshots:restored: the whole archive went out to the environment. */
+export const AgentSnapshotRestored = z.strictObject({ token: z.string().min(1), snapshotId: z.string() });
+
+/**
+ * Calls on the agent's snapshot store rather than a provider (their `provider` is empty): deleting an archive
+ * (`key`), and copying one within the store (`from`, `to`) for a named snapshot or a fork.
+ */
+export const AGENT_STORE_VERBS = ["snapshots.delete", "snapshots.copy"] as const;
+export type AgentStoreVerb = (typeof AGENT_STORE_VERBS)[number];
+export const AgentStoreRequest = z.object({ key: z.string().optional(), from: z.string().optional(), to: z.string().optional() });
 
 /** The non-secret summary of a provider an agent registered, kept by the broker. */
 export function agentProviderView(name: string, capabilities: Capabilities): AgentProviderView {

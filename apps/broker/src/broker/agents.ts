@@ -20,6 +20,7 @@ import {
   type AgentEnrollment,
   type AgentProviderView,
   type AgentRegistered,
+  type AgentSnapshotStore,
   type AgentView,
   type Capabilities,
   type EnvironmentAgent,
@@ -33,6 +34,7 @@ import type { Principal } from "./auth.ts";
 import type { Db } from "./db.ts";
 import { GATEWAY_TOKEN_PREFIX } from "./gateways.ts";
 import { sha256Hex } from "./secretbox.ts";
+import type { SnapshotStore } from "./snapshot-store.ts";
 import type { ProviderRow, Store } from "./store.ts";
 
 /** The provider kind an agent's providers are stored as: rows the agent registers, never the API. */
@@ -96,6 +98,8 @@ export interface AgentRow {
   gatewayId: string | undefined;
   providers: AgentProviderView[];
   revokedAt: string | undefined;
+  /** Its snapshot store, when it keeps light snapshots (agent.yaml `snapshots`): where environments reach it, and the store. */
+  snapshots: { url: string; store: AgentSnapshotStore } | undefined;
 }
 
 const iso = (value: unknown): string | undefined => (value === null || value === undefined ? undefined : value instanceof Date ? value.toISOString() : new Date(String(value)).toISOString());
@@ -111,6 +115,7 @@ const agentFrom = (r: Record<string, unknown>): AgentRow => ({
   gatewayId: (r.gateway_id as string | null) ?? undefined,
   providers: (typeof r.providers === "string" ? JSON.parse(r.providers) : r.providers) as AgentProviderView[],
   revokedAt: iso(r.revoked_at),
+  snapshots: ((typeof r.snapshots === "string" ? JSON.parse(r.snapshots) : r.snapshots) ?? undefined) as AgentRow["snapshots"],
 });
 
 export interface AgentsOptions {
@@ -292,7 +297,8 @@ export class Agents {
       else await store.insertProvider(row);
     }
     const views = request.providers.map((p) => agentProviderView(p.name, p.capabilities as Capabilities));
-    await this.#db.query("update agents set version = $2, providers = $3, gateway_id = $4, last_seen_at = $5 where id = $1", [agent.id, request.version, JSON.stringify(views), gatewayId ?? null, at]);
+    const snapshots = request.snapshots ? { url: request.snapshots.url.replace(/\/$/, ""), store: request.snapshots.store } : null;
+    await this.#db.query("update agents set version = $2, providers = $3, gateway_id = $4, last_seen_at = $5, snapshots = $6 where id = $1", [agent.id, request.version, JSON.stringify(views), gatewayId ?? null, at, snapshots && JSON.stringify(snapshots)]);
     return this.#o.audited(agent.createdBy, `agents.register:${agent.id}`, async () => ({
       agentId: agent.id,
       owner: agent.owner,
@@ -500,6 +506,17 @@ export class Agents {
     );
   }
 
+  /** Queues a call to an agent's store nobody waits for; a repeat of one still queued is the same call. */
+  async #queue(agent: AgentRow, verb: string, request: Record<string, unknown>, dedupe: string): Promise<void> {
+    const at = new Date(this.#o.now()).toISOString();
+    await this.#db.query(
+      `insert into agent_calls (id, agent_id, owner, provider, verb, dedupe, background, request, state, created_at, expires_at)
+       values ($1, $2, $3, '', $4, $5, true, $6, 'queued', $7, $7::timestamptz + make_interval(secs => $8::double precision))
+       on conflict do nothing`,
+      [`call-${randomBytes(9).toString("base64url")}`, agent.id, agent.owner, verb, dedupe, this.#o.store.seal(JSON.stringify(request)), at, this.#o.config.callTtlSeconds],
+    );
+  }
+
   #startHint(agent: AgentRow): string {
     return `start it (islet agent start on the machine it runs on) and try again`;
   }
@@ -610,6 +627,47 @@ export class Agents {
     const agent = await this.#get(row.settings.agent);
     if (!agent) return undefined;
     return { id: agent.id, name: agent.name, online: this.#online(agent), ...(agent.lastSeenAt ? { lastSeenAt: agent.lastSeenAt } : {}), ...(agent.revokedAt ? { revoked: true } : {}) };
+  }
+
+  /**
+   * The agent a provider row runs on, with its snapshot store if it keeps one (stores.ts routes that environment's
+   * light snapshots there). Undefined for a provider on no agent, or on a revoked one.
+   */
+  async ofProvider(row: Pick<ProviderRow, "kind" | "settings">): Promise<AgentRow | undefined> {
+    if (row.kind !== AGENT_KIND || typeof row.settings.agent !== "string") return undefined;
+    const agent = await this.#get(row.settings.agent);
+    return agent && !agent.revokedAt ? agent : undefined;
+  }
+
+  /**
+   * One of `owner`'s agents with a store at `location`, as a store the control plane deletes and copies in by calls
+   * to it (it never reads the archives: those go between environments and agents). The one seen last is asked; an
+   * agent that is away gets the call when it is back (background work), or the user's request fails saying so.
+   */
+  async storeAt(owner: string, location: string): Promise<SnapshotStore | undefined> {
+    const { rows } = await this.#db.query("select * from agents where owner = $1 and revoked_at is null and snapshots->'store'->>'location' = $2 order by last_seen_at desc nulls last limit 1", [owner, location]);
+    const agent = rows[0] && agentFrom(rows[0]);
+    if (!agent?.snapshots) return undefined;
+    const name = agent.snapshots.store.name;
+    return {
+      kind: "agent",
+      put: async () => {
+        throw new IsletError("conflict", `this environment keeps its light snapshots in the snapshot store ${name} of agent ${agent.name}: it puts them at the agent (islet.snapshotUrl), not at the control plane`);
+      },
+      get: async () => {
+        throw new IsletError("conflict", `the archive is in the snapshot store ${name} of agent ${agent.name}, which only an environment on an agent with that store restores`);
+      },
+      prepare: async () => undefined,
+      check: async () => undefined,
+      // A delete is queued and not waited for (deleting what is gone is no error): the row goes now, and the agent
+      // deletes the archive when it next polls, so pruning as a snapshot is recorded never waits on the agent.
+      delete: async (key) => {
+        await this.#queue(agent, "snapshots.delete", { key }, `snapshots.delete:${key}`);
+      },
+      copy: async (from, to) => {
+        await this.call(agent.id, "", "snapshots.copy", { from, to });
+      },
+    };
   }
 
   /** Throws what a call to it would, at once, when `row` is an agent's provider and that agent is away. */

@@ -2,6 +2,7 @@ import { createServer } from "node:net";
 import { hostname } from "node:os";
 import {
   AGENT_CONTROL_VERBS,
+  AGENT_STORE_VERBS,
   AGENT_RUN_OUTPUT_LIMIT,
   AgentControlRequest,
   AgentEnrolled,
@@ -20,7 +21,8 @@ import type { ProviderClient } from "@islet/provider-kit";
 import { addSecrets, createLogger, redactSecrets, registerSecret, withContext, type Logger } from "@islet/telemetry";
 import { WebSocket as WsWebSocket } from "ws";
 import { startRegisteredGateway, type RunningGateway } from "../server.ts";
-import type { AgentGatewayConfig, AgentPolicy } from "./config.ts";
+import type { AgentGatewayConfig, AgentPolicy, AgentSnapshotsConfig } from "./config.ts";
+import { agentSnapshotStore, runStoreCall, startSnapshotServer } from "./snapshots.ts";
 import { AgentAuditLog, refusal } from "./policy.ts";
 import { AgentState, type AgentCredentialFile, type AgentStatusFile } from "./state.ts";
 
@@ -31,6 +33,8 @@ export interface AgentOptions {
   credential: AgentCredentialFile;
   providers: Record<string, ProviderClient>;
   gateway?: AgentGatewayConfig | undefined;
+  /** Its snapshot store and the endpoint its environments reach it on (agent.yaml `snapshots`). */
+  snapshots?: AgentSnapshotsConfig | undefined;
   policy: AgentPolicy;
   auditPath: string;
   version: string;
@@ -43,6 +47,8 @@ export interface AgentOptions {
 export interface RunningAgent {
   agentId: string;
   gatewayUrl: string | undefined;
+  /** Where its environments put and get their light snapshots, with a store. */
+  snapshotUrl: string | undefined;
   /** Resolves when the agent stops: closed, or refused by the control plane (revoked). */
   done: Promise<void>;
   close(): Promise<void>;
@@ -127,7 +133,7 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
       }
       throw new Refused(`the control plane refused this agent's credential (${answer.error?.message ?? "401"}): it was revoked or rotated elsewhere; enroll again`);
     }
-    if (!response.ok) throw IsletError.from({ code: answer.error?.code ?? "backend_unavailable", message: answer.error?.message ?? `${path} answered ${response.status}`, retryable: answer.error?.retryable ?? response.status >= 500 });
+    if (!response.ok) throw IsletError.from({ code: answer.error?.code ?? "backend_unavailable", message: answer.error?.message ?? `${path} answered ${response.status}`, retryable: answer.error?.retryable ?? response.status >= 500, ...(answer.error?.path ? { path: answer.error.path } : {}) });
     return answer;
   };
 
@@ -146,16 +152,23 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
     const reachable = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host.includes(":") ? `[${host}]` : host;
     gatewayUrl = options.gateway.publicUrl ?? `http://${reachable}:${port}`;
   }
+  // Its snapshot store, and the endpoint environments reach it on: listening before it registers, so an environment
+  // told about it finds it there.
+  const snapshotStore = options.snapshots ? agentSnapshotStore(options.snapshots.store, process.env, options.fetch) : undefined;
+  if (snapshotStore) await snapshotStore.store.prepare();
+  const snapshotServer = options.snapshots && snapshotStore ? await startSnapshotServer({ config: options.snapshots, store: snapshotStore.store, controlPlane, post, logger, ...(options.fetch ? { fetch: options.fetch } : {}) }) : undefined;
   let gatewayToken = state.gatewayToken();
   const register = async (newGatewayToken: boolean) =>
     post<AgentRegistered>("/v1/agent/register", {
       version: options.version,
       providers: registrations,
+      ...(snapshotServer && snapshotStore ? { snapshots: { url: snapshotServer.url, store: snapshotStore.info } } : {}),
       ...(gatewayUrl ? { gateway: { url: gatewayUrl, ...(options.gateway?.hostSuffix ? { hostSuffix: options.gateway.hostSuffix } : {}) } } : {}),
       ...(newGatewayToken ? { newGatewayToken: true } : {}),
     } satisfies AgentRegisterRequest);
   // Refused at the start (revoked, or rotated elsewhere): an unauthorized error its caller can act on (enroll again).
-  let registered = await register(!!gatewayUrl && !gatewayToken).catch((error: unknown) => {
+  let registered = await register(!!gatewayUrl && !gatewayToken).catch(async (error: unknown) => {
+    await snapshotServer?.close();
     throw error instanceof Refused ? new IsletError("unauthorized", error.message) : error;
   });
   if (registered.gatewayToken) {
@@ -272,14 +285,28 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
     const kept = state.pendingFor(call.id);
     // Run before, its answer not yet taken: post that answer, never run it twice.
     if (kept !== undefined) return answer(call.id, kept);
-    const refused = !(call.verb in Verbs) && !(AGENT_CONTROL_VERBS as readonly string[]).includes(call.verb) ? `${call.verb} is not a call this agent runs` : options.providers[call.provider] ? refusal(options.policy, call.provider, call.verb) : `this agent has no provider ${call.provider}`;
+    // A call on the snapshot store names no provider.
+    const onStore = (AGENT_STORE_VERBS as readonly string[]).includes(call.verb) && call.provider === "";
+    const refused = onStore
+      ? snapshotStore
+        ? options.policy.deny.includes(call.verb) || (options.policy.allow && !options.policy.allow.includes(call.verb))
+          ? `the agent's policy refuses ${call.verb}`
+          : undefined
+        : "this agent keeps no snapshot store"
+      : !(call.verb in Verbs) && !(AGENT_CONTROL_VERBS as readonly string[]).includes(call.verb)
+        ? `${call.verb} is not a call this agent runs`
+        : options.providers[call.provider]
+          ? refusal(options.policy, call.provider, call.verb)
+          : `this agent has no provider ${call.provider}`;
     if (refused) {
       status.refused++;
       audit.write({ ts: new Date().toISOString(), ...line, outcome: "refused", code: "policy_denied", reason: refused });
       return answer(call.id, { error: { code: "policy_denied", message: refused, retryable: false } });
     }
     try {
-      const response = (AGENT_CONTROL_VERBS as readonly string[]).includes(call.verb)
+      const response = onStore
+        ? await runStoreCall(snapshotStore!.store, call.verb, call.request)
+        : (AGENT_CONTROL_VERBS as readonly string[]).includes(call.verb)
         ? await runControl(call)
         : await options.providers[call.provider]!.call(call.verb as Verb, Verbs[call.verb as Verb].request.parse(call.request) as never);
       status.done++;
@@ -347,6 +374,7 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
     status.stoppedAt = new Date().toISOString();
     saveStatus();
     await gateway?.close().catch(() => undefined);
+    await snapshotServer?.close().catch(() => undefined);
     if (refusedBy) throw new IsletError("unauthorized", refusedBy);
   };
   const done = loop();
@@ -355,6 +383,7 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
   return {
     agentId: registered.agentId,
     gatewayUrl,
+    snapshotUrl: snapshotServer?.url,
     done,
     close: async () => {
       stop.abort();

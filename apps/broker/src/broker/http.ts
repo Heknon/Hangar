@@ -230,6 +230,9 @@ function flowCookie(broker: Broker, flow: "oidc" | "oauth", value: string | unde
 
 const isApiPath = (path: string) => path === "/v1" || path.startsWith("/v1/") || path.startsWith("/.well-known/") || path.startsWith("/internal/") || path === "/healthz" || path === "/readyz";
 
+/** An agent's light snapshot calls, each with its credential and the environment's (docs/agent.md, "Snapshots"). */
+const AGENT_SNAPSHOT_PATHS = ["/v1/agent/snapshots:begin", "/v1/agent/snapshots", "/v1/agent/snapshots:restore", "/v1/agent/snapshots:restored"];
+
 /** A scheduler's tick for one background job (next.md section 11). */
 const TICK_ROUTE = /^\/internal\/tick\/([^/]+)$/;
 
@@ -245,6 +248,7 @@ const STATIC_PATHS = new Set([
   "/.well-known/openid-configuration", "/.well-known/identity-jwks.json", "/v1/gateways", "/v1/gateway/self", "/v1/internal/telemetry-key", "/v1/auth/providers", "/v1/auth/session", OIDC_CALLBACK_PATH, "/v1/auth/invites", "/v1/auth/invites:accept", "/v1/me/password",
   BILLING_WEBHOOK_PATH, BILLING_PAY_PATH, BILLING_CONFLICTS_PATH, "/v1/webhooks", "/v1/openapi.json", "/v1/exchange-rates",
   "/v1/agents", "/v1/agents/enrollments", "/v1/agent/enroll", "/v1/agent/register", "/v1/agent/poll", "/v1/agent/credential:rotate",
+  ...AGENT_SNAPSHOT_PATHS,
 ]);
 /** Every route with variable parts, and its template. */
 const ROUTE_TEMPLATES: [RegExp, (match: RegExpExecArray) => string][] = [
@@ -321,6 +325,10 @@ export const API_ROUTES: ReadonlySet<string> = new Set([
   "POST /v1/agent/poll",
   "POST /v1/agent/calls/{id}/result",
   "POST /v1/agent/credential:rotate",
+  "POST /v1/agent/snapshots:begin",
+  "POST /v1/agent/snapshots",
+  "POST /v1/agent/snapshots:restore",
+  "POST /v1/agent/snapshots:restored",
   "GET /v1/internal/telemetry-key",
   "POST /v1/internal/preview-links",
   "GET /v1/environment/credentials",
@@ -673,6 +681,20 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         return sendJson(res, 200, await broker.agents.poll(agent, body, gone.signal), { "cache-control": "no-store" });
       }
       return sendJson(res, 200, await broker.agents.result(agent, decodeSegment(AGENT_RESULT_ROUTE.exec(path)![1]!), await readJson(req, AGENT_RESULT_LIMIT)));
+    }
+    if (method === "POST" && AGENT_SNAPSHOT_PATHS.includes(path)) {
+      const agent = await broker.agents.authenticate(req.headers.authorization);
+      const body = await readJson(req);
+      if (path === "/v1/agent/snapshots:begin") return sendJson(res, 200, await broker.snapshots.agentBegin(agent, body), { "cache-control": "no-store" });
+      if (path === "/v1/agent/snapshots") return sendJson(res, 201, await broker.snapshots.agentRecord(agent, body));
+      if (path === "/v1/agent/snapshots:restored") return (await broker.snapshots.agentRestored(agent, body), sendJson(res, 200, {}));
+      const restoring = await broker.snapshots.agentRestore(agent, body).catch((error: unknown) => {
+        if (!(error instanceof RestoreGone)) throw error;
+        sendJson(res, 410, { error: { ...error.toBody(), message: redactSecrets(error.message) } }, { "cache-control": "no-store" });
+        return null;
+      });
+      if (restoring) return sendJson(res, 200, restoring, { "cache-control": "no-store" });
+      return;
     }
     // The operator's own standalone gateway, without telemetry.hashKey, takes the deployment's telemetry key from
     // here so its pseudonyms match the broker's. Never a registered gateway: their owners are not the operator.

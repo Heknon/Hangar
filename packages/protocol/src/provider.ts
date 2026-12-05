@@ -279,6 +279,11 @@ export const IsletAccess = z.object({
    * or the snapshot. Providers pass it through with the rest of `islet`.
    */
   restore: z.boolean().optional(),
+  /**
+   * Where the environment puts and gets its light snapshots, when not at `url`: its agent's snapshot endpoint
+   * (docs/agent.md), so the archive goes to the agent's own store and never through the control plane.
+   */
+  snapshotUrl: z.string().min(1).optional(),
 });
 export type IsletAccess = z.infer<typeof IsletAccess>;
 

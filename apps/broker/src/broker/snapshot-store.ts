@@ -28,6 +28,18 @@ export interface SnapshotStore {
   prepare(): Promise<void>;
   /** Throws unless the store answers a read within `timeoutMs` (GET /readyz). Never writes. */
   check(timeoutMs: number): Promise<void>;
+  /** Copies an archive within the store, where the store does it itself (an agent's store, by a call to the agent). */
+  copy?(from: string, to: string): Promise<void>;
+}
+
+/**
+ * Where a store keeps its archives, as a hash: an S3 endpoint, bucket and prefix, or a host and directory. Two
+ * stores at one location are one place (agents.ts, AgentSnapshotStore): an agent's store and a bucket of its
+ * owner's configured on the control plane with the same endpoint, bucket and prefix included.
+ */
+export function storeLocation(place: { kind: "s3"; endpoint: string; bucket: string; prefix: string } | { kind: "filesystem"; host: string; dir: string }): string {
+  const parts = place.kind === "s3" ? ["s3", place.endpoint.replace(/\/+$/, ""), place.bucket, place.prefix] : ["filesystem", place.host, place.dir.replace(/\/+$/, "")];
+  return sha256Hex(parts.join("\n")).slice(0, 32);
 }
 
 /** The object written once at startup and read by every /readyz. */

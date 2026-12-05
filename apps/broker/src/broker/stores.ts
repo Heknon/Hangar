@@ -8,7 +8,8 @@ import type { Audited } from "./audit.ts";
 import type { Principal } from "./auth.ts";
 import { allowList, checkedFetch, SMALL_ANSWER } from "./outbound.ts";
 import { withinLimits } from "./scopes.ts";
-import { s3Store, type S3StoreOptions, type SnapshotStore } from "./snapshot-store.ts";
+import { s3Store, storeLocation, type S3StoreOptions, type SnapshotStore } from "./snapshot-store.ts";
+import type { AgentSnapshotStore } from "@islet/protocol";
 import type { EnvRow, SnapshotStoreRow, Store } from "./store.ts";
 
 /**
@@ -28,6 +29,28 @@ import type { EnvRow, SnapshotStoreRow, Store } from "./store.ts";
 /** What the broker's own store and the hosted one are called on snapshot rows (their kind, as before stores were routed). */
 export const HOSTED = "hosted";
 const bucketRef = (id: string) => `bucket:${id}`;
+/** An agent's store on a snapshot row: its location (what makes two stores one place) and its name in agent.yaml. */
+export const agentRef = (store: Pick<AgentSnapshotStore, "location" | "name">) => `agent:${store.location}/${store.name}`;
+const agentRefParts = (ref: string | undefined) => {
+  const match = ref ? /^agent:([0-9a-f]{32})\/(.+)$/.exec(ref) : null;
+  return match ? { location: match[1]!, name: match[2]! } : undefined;
+};
+
+/** Light snapshots are off for this environment: why, and what to configure. */
+export class NoSnapshotStore extends IsletError {
+  constructor(message: string) {
+    super("policy_denied", message, { retryable: false });
+  }
+}
+
+/** The agent an environment's provider runs on, and its snapshot store if it keeps one. */
+export interface EnvAgent {
+  id: string;
+  name: string;
+  store?: AgentSnapshotStore | undefined;
+  /** Where its environments put and get their snapshots (agent.yaml `snapshots.url`), with a store. */
+  snapshotUrl?: string | undefined;
+}
 /** At this share of a quota, owners are warned; at 1, saves and archives are refused. */
 const WARNING_AT = 0.8;
 /** GET /v1/storage's page size, unless asked for fewer. */
@@ -59,6 +82,14 @@ export interface SnapshotStoresOptions {
   wrap?: (store: SnapshotStore) => SnapshotStore;
   /** The most an archive's GET from a person's bucket reads (the policy's snapshot maxSize plus slack); SMALL_ANSWER by default. */
   archiveMax?: () => number;
+  /** The agent an environment's provider runs on (undefined: it runs on none). */
+  agentOf?: (env: Pick<EnvRow, "owner" | "providerScope" | "providerOwner" | "provider">) => Promise<EnvAgent | undefined>;
+  /** An agent of `owner`'s with a store at `location`, as a store the control plane can delete and copy in (by calls). */
+  agentStore?: (owner: string, location: string) => Promise<SnapshotStore | undefined>;
+  /** `agent-only`: no archive passes through the control plane, so light snapshots live in agents' stores alone. */
+  custody?: "broker" | "agent-only";
+  /** What a refusal under agent-only custody says for an environment on no agent. */
+  agentOnlyMessage?: string;
 }
 
 /** Where an archive goes: the reference recorded on its row, and the store. */
@@ -87,8 +118,25 @@ export class SnapshotStores {
     return !!this.#o.hosted && this.#o.config.mode === "cloud";
   }
 
-  /** Where a new archive of this environment goes. */
-  async choose(env: Pick<EnvRow, "owner" | "providerScope" | "providerOwner" | "provider">): Promise<Target> {
+  /**
+   * Where a new archive of this environment goes. On an agent with a store: that store (the environment puts it
+   * there through the agent). Under agent-only custody, nowhere else: an environment on no agent, or on one without
+   * a store, is refused saying what to configure.
+   */
+  async choose(env: Pick<EnvRow, "owner" | "providerScope" | "providerOwner" | "provider">, options: { notAgent?: boolean } = {}): Promise<Target> {
+    const agent = options.notAgent ? undefined : await this.agentOf(env);
+    if (agent?.store) {
+      const ref = agentRef(agent.store);
+      const store = await this.open(ref, env.owner);
+      return { ref, store: store ?? unreadable(ref) };
+    }
+    if (this.#o.custody === "agent-only") {
+      throw new NoSnapshotStore(
+        agent
+          ? `provider ${env.provider} runs on agent ${agent.name} (${agent.id}), which keeps no snapshot store, and this control plane keeps no archives (agents.custody: agent-only): add a snapshots section to that agent's agent.yaml (docs/agent.md, "Snapshots") and restart it`
+          : (this.#o.agentOnlyMessage ?? "light snapshots are off on this control plane (agents.custody: agent-only)"),
+      );
+    }
     // A provider's bucket is its owner's: only their own environments' snapshots go there.
     if (env.providerScope === "user" && env.providerOwner === env.owner) {
       const bucket = await this.#o.providerBucket(env.providerOwner, env.provider);
@@ -106,8 +154,62 @@ export class SnapshotStores {
     return { ref: this.ownRef, store: this.#o.own };
   }
 
+  /** The agent `env`'s provider runs on, if any, with its store if it keeps one. */
+  async agentOf(env: Pick<EnvRow, "owner" | "providerScope" | "providerOwner" | "provider">): Promise<EnvAgent | undefined> {
+    return this.#o.agentOf?.(env);
+  }
+
+  /** agent-only custody: no archive passes through the control plane. */
+  get agentOnly(): boolean {
+    return this.#o.custody === "agent-only";
+  }
+
+  /** Whether the control plane reads and writes `ref`'s archives itself (not only through an agent's calls). */
+  async readable(ref: string | undefined, owner: string): Promise<boolean> {
+    const store = await this.open(ref, owner);
+    return store !== undefined && store.kind !== "agent";
+  }
+
+  /**
+   * Whether this environment's light snapshots have somewhere to go (choose would not refuse), and if not, why.
+   */
+  async why(env: Pick<EnvRow, "owner" | "providerScope" | "providerOwner" | "provider">): Promise<string | undefined> {
+    try {
+      await this.choose(env);
+      return undefined;
+    } catch (error) {
+      if (error instanceof NoSnapshotStore) return error.message;
+      throw error;
+    }
+  }
+
+  /**
+   * Where `ref`'s archives are, as a hash (storeLocation): an agent's store's, or a bucket's of the owner's.
+   * Undefined for the broker's own store and the hosted one, which no agent reads.
+   */
+  async locationOf(ref: string | undefined): Promise<string | undefined> {
+    const agent = agentRefParts(ref);
+    if (agent) return agent.location;
+    if (!ref?.startsWith("bucket:")) return undefined;
+    const row = await this.#o.store.getSnapshotStoreById(ref.slice("bucket:".length));
+    return row ? bucketLocation(row.settings) : undefined;
+  }
+
+  /** A bucket of `owner`'s at `location`, which the control plane reads and writes itself. */
+  async #bucketAt(owner: string, location: string): Promise<SnapshotStore | undefined> {
+    if (this.#o.custody === "agent-only") return undefined;
+    const row = (await this.#o.store.listSnapshotStores([owner])).find((each) => bucketLocation(each.settings) === location);
+    return row ? this.#bucket(row) : undefined;
+  }
+
   /** The store a reference names, or undefined when it is not set up here (any more): its archives wait for it. */
-  async open(ref: string | undefined): Promise<SnapshotStore | undefined> {
+  async open(ref: string | undefined, owner?: string): Promise<SnapshotStore | undefined> {
+    const agent = agentRefParts(ref);
+    if (agent) {
+      if (!owner) return undefined;
+      // The same place configured as the owner's bucket here: read and written directly. Else through an agent.
+      return (await this.#bucketAt(owner, agent.location)) ?? (await this.#o.agentStore?.(owner, agent.location));
+    }
     if (!ref || ref === this.ownRef) return this.#o.own;
     if (ref === HOSTED) return this.#o.hosted;
     if (!ref.startsWith("bucket:")) return undefined;
@@ -412,6 +514,17 @@ export class SnapshotStores {
 const PLACE = ["endpoint", "region", "bucket", "prefix", "forcePathStyle"] as const;
 
 /** A provider bucket's settings as a store row keeps them (the same shape, so equal settings compare equal). */
+/** A bucket's location (storeLocation): an agent's S3 store with the same endpoint, bucket and prefix is the same place. */
+const bucketLocation = (settings: SnapshotStoreRow["settings"]) => storeLocation({ kind: "s3", endpoint: settings.endpoint, bucket: settings.bucket, prefix: settings.prefix ?? "" });
+
+/** A store the control plane cannot reach at all (an agent's, with no live agent to ask): it refuses every use, saying so. */
+function unreadable(ref: string): SnapshotStore {
+  const refuse = async (): Promise<never> => {
+    throw new IsletError("backend_unavailable", `no agent of yours with the snapshot store ${agentRefParts(ref)?.name ?? ref} is enrolled now; start one`, { retryable: true });
+  };
+  return { kind: "agent", put: refuse, get: refuse, delete: refuse, prepare: async () => undefined, check: async () => undefined, copy: refuse };
+}
+
 const providerSettings = (s: Omit<S3StoreOptions, "fetch" | "now" | "credentials">): SnapshotStoreRow["settings"] => ({ endpoint: s.endpoint.replace(/\/$/, ""), region: s.region, bucket: s.bucket, prefix: s.prefix ?? "", forcePathStyle: s.forcePathStyle ?? true });
 
 const sameItem = (a: StorageItem, b: StorageItem) => a.envId === b.envId;
