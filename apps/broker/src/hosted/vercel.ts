@@ -118,7 +118,11 @@ export function createHostedHandler(env: Env = process.env, options: HostedHandl
       profiled.gate = new IdleGate({
         store: s3MarkerStore({ ...profile.idle, credentials: hostedS3Credentials(profile.s3, env, tokens, options) }),
         logger,
-        offlineAfterMs: profile.config.agents.offlineAfterSeconds * 1000,
+        // With adaptive polling only busy polls mark the agent online (below), and an agent is busy while it is
+        // hot: the ticks run for that, the write interval and a margin after its last busy poll, 4 minutes.
+        ...(profile.config.agents.pollIdleSeconds
+          ? { offlineAfterMs: profile.config.agents.hotSeconds * 1000, agentWriteMs: 60_000 }
+          : { offlineAfterMs: profile.config.agents.offlineAfterSeconds * 1000 }),
       });
     }
     return profiled;
@@ -327,6 +331,9 @@ export function createHostedHandler(env: Env = process.env, options: HostedHandl
           response = new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers });
         }
         if (busy) await gate.agentPolled();
+        // A poll makes no work for a job: a busy one keeps the ticks running anyway, and an idle agent's hourly
+        // poll to the database must not wake them (nor Postgres) again.
+        return response;
       }
       // Its work is committed once the broker answers: the next tick runs (a stream's later events make none).
       if (!tick && !NO_WORK.test(path)) await gate.workMayExist();

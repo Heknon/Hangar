@@ -13,9 +13,9 @@ import type { S3JsonObject } from "./idle.ts";
  * - calls in flight (`working`: their leases are renewed there);
  * - a call queued since a poll last reached the database (`wakeAt` at or after `servedAt`, less a margin for
  *   instances' clocks), or the agent hot (`hotUntil`: someone queued a call in the last `hotSeconds`);
- * - no poll reached the database for `refreshMs` (1 hour), and Postgres has been awake since (a tick ran after the
- *   last one, `databaseAwakeAt`): its last_seen_at and the queue are looked at then, while the database is up
- *   anyway, so many agents' refreshes never wake it one by one;
+ * - no poll reached the database for `refreshMs` (50 minutes), and a tick ran against Postgres within the last 2
+ *   minutes and after that poll (`databaseAwakeAt`): its last_seen_at and the queue are looked at then, while the
+ *   database is up anyway, so idle agents' refreshes never wake it (a day at most without one);
  * - the gateway's revocations: a first poll (no cursor), a newest revocation unknown here or being saved
  *   (`pendingAt`), or newer than the gateway's cursor.
  * Such a poll writes only the agent's `seenAt` (conditional on the version it read, so it never undoes a wake), and
@@ -43,6 +43,12 @@ export interface AgentPresenceOptions {
   revocationsCacheMs?: number;
   now?: () => number;
 }
+
+/**
+ * How long after a tick ran against Postgres an agent's hourly refresh may ride on it: Neon suspends 5 minutes after
+ * the last statement, and the tick's time is read at most every 30 s (IdleGate.lastComputedAt).
+ */
+const AWAKE_MS = 2 * 60_000;
 
 /** Margin for the clocks of the instances that wrote `wakeAt` and `servedAt`. */
 const CLOCK_MARGIN_MS = 5000;
@@ -114,7 +120,8 @@ export class AgentPresence implements AgentSignals {
   }
 
   get refreshMs(): number {
-    return this.#o.refreshMs ?? 60 * 60_000;
+    // Under an hour, so the refresh rides on every hourly tick (a poll 50 to 60 minutes after the last one).
+    return this.#o.refreshMs ?? 50 * 60_000;
   }
 
   async #read(agentId: string): Promise<{ record?: AgentPresenceRecord; etag?: string }> {
@@ -257,11 +264,12 @@ export class AgentPresence implements AgentSignals {
     if (!record.servedAt) return undefined;
     if (record.wakeAt && Date.parse(record.wakeAt) >= Date.parse(record.servedAt) - CLOCK_MARGIN_MS) return undefined;
     if (now - Date.parse(record.servedAt) > this.refreshMs) {
-      // Due for its refresh: without a way to tell when the database is up, now; with one, once it has been.
+      // Due for its refresh: without a way to tell when the database is up, now; with one, only while it is (a tick
+      // ran against it within AWAKE_MS, and after this agent's last refresh), so refreshes never wake it.
       const awake = databaseAwakeAt ? await databaseAwakeAt() : undefined;
-      if (!databaseAwakeAt || (awake && Date.parse(awake) > Date.parse(record.servedAt))) return undefined;
+      if (!databaseAwakeAt || (awake && Date.parse(awake) > Date.parse(record.servedAt) && now - Date.parse(awake) <= AWAKE_MS)) return undefined;
       // A day at most, whatever the marker says.
-      if (now - Date.parse(record.servedAt) > 24 * this.refreshMs) return undefined;
+      if (now - Date.parse(record.servedAt) > 24 * 60 * 60_000) return undefined;
     }
     let revocations: IdleAnswer["revocations"];
     if (poll.revocations !== undefined) {
