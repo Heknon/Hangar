@@ -470,6 +470,21 @@ describe.skipIf(!dockerOk)("the hosted control plane, simulated as Vercel runs i
     expect(((await sim("/__sim")) as { timeouts: number }).timeouts).toBe(0);
   }, 120_000);
 
+  it("keeps every instance well under the function's memory, 2 GB with no swap, which each instance ran with", async () => {
+    let peak = 0;
+    let memoryMb = 0;
+    for (const site of Object.values(sites)) {
+      const counters = (await sim("/__sim", "GET", site)) as { memoryMb: number; peakRssBytes: number };
+      memoryMb = counters.memoryMb;
+      peak = Math.max(peak, counters.peakRssBytes);
+    }
+    console.log(`peak resident memory of an instance: ${(peak / 2 ** 20).toFixed(0)} MB of ${memoryMb} MB`);
+    if (process.env.ISLET_SIM_MEMORY_REPORT) writeFileSync(process.env.ISLET_SIM_MEMORY_REPORT, JSON.stringify({ memoryMb, peakRssMb: Math.round(peak / 2 ** 20) }));
+    expect(peak).toBeGreaterThan(0);
+    // Half of it at most: room for a heavier request than the simulation makes, and for the platform's own share.
+    expect(peak).toBeLessThan((memoryMb * 2 ** 20) / 2);
+  });
+
   it("wrote nothing outside /tmp, and no account's credential reached a log", async () => {
     // Every instance had a read-only root: a write outside /tmp would have failed the request that made it.
     for (const site of Object.values(sites)) {

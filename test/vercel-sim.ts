@@ -10,6 +10,10 @@
  * - the function runs in instances of its own: each a container with a read-only root and a tmpfs /tmp (no
  *   disk), host networking, Bun and the repository mounted read-only, serving api/islet.js. An instance serves a
  *   batch of requests (`batch`) and is then retired; up to `instances` run at once, taking requests in turn;
+ * - an instance has 2 GB, no swap and 1 CPU, Vercel's Standard size (the smallest under Fluid compute, set in the
+ *   project's settings: vercel.json cannot set it): past it, the kernel kills the instance. The peak resident
+ *   memory of every instance is in the counters (`peakRssBytes`), read from each instance as it runs and before
+ *   it goes;
  * - a request still running at maxDuration (vercel.json) is ended with 504 FUNCTION_INVOCATION_TIMEOUT, and its
  *   instance is killed with everything else it was doing;
  * - x-forwarded-for is the client's address, whatever the client sent; x-vercel-oidc-token comes with each call;
@@ -49,8 +53,10 @@ const vercel = JSON.parse(readFileSync(join(config.repo, "vercel.json"), "utf8")
   crons: { path: string; schedule: string }[];
 };
 const maxDurationMs = Object.values(vercel.functions)[0]!.maxDuration * 1000;
+/** Vercel's Standard size, 2 GB with 1 vCPU: the default, and the smallest Fluid compute offers. */
+const memoryMb = 2048;
 
-const counters = { requests: 0, functionRequests: 0, instancesStarted: 0, instancesKilled: 0, timeouts: 0, cronCalls: 0, cronFailures: [] as string[], statuses: {} as Record<string, number>, paths: {} as Record<string, number> };
+const counters = { requests: 0, functionRequests: 0, instancesStarted: 0, instancesKilled: 0, timeouts: 0, cronCalls: 0, cronFailures: [] as string[], statuses: {} as Record<string, number>, paths: {} as Record<string, number>, memoryMb, peakRssBytes: 0 };
 
 interface Instance {
   id: number;
@@ -68,6 +74,8 @@ let cronsPaused = false;
 let nextRequest = 0;
 let turn = 0;
 const live: Instance[] = [];
+/** Every instance not yet gone: the live ones and those retiring with requests still in flight. */
+const running = new Set<Instance>();
 
 const freePort = () =>
   new Promise<number>((done, fail) => {
@@ -87,7 +95,7 @@ async function startInstance(): Promise<Instance> {
   const port = await freePort();
   const name = `islet-sim-${config.name}-${process.pid}-${id}`;
   const env = { ...config.env, ISLET_SIM_PORT: String(port), HOME: "/tmp", TMPDIR: "/tmp" };
-  const args = ["run", "-d", "--rm", "--name", name, "--network", "host", "--read-only", "--tmpfs", "/tmp:rw,size=256m", "--user", `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, "-v", `${config.repo}:${config.repo}:ro`, "-v", `${config.bun}:/usr/local/bin/bun:ro`, "-w", "/tmp"];
+  const args = ["run", "-d", "--rm", "--name", name, "--network", "host", "--read-only", "--tmpfs", "/tmp:rw,size=256m", "--memory", `${memoryMb}m`, "--memory-swap", `${memoryMb}m`, "--cpus", "1", "--user", `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, "-v", `${config.repo}:${config.repo}:ro`, "-v", `${config.bun}:/usr/local/bin/bun:ro`, "-w", "/tmp"];
   for (const [key, value] of Object.entries(env)) args.push("-e", `${key}=${value}`);
   args.push(config.image, "bun", join(config.repo, "test", "vercel-instance.ts"));
   const run = spawnSync("docker", args, { encoding: "utf8" });
@@ -95,6 +103,7 @@ async function startInstance(): Promise<Instance> {
   counters.instancesStarted++;
   started.add(name);
   const instance: Instance = { id, name, port, served: 0, inFlight: new Map(), dead: false, ready: Promise.resolve() };
+  running.add(instance);
   instance.ready = (async () => {
     for (let i = 0; i < 300; i++) {
       if (await fetch(`http://127.0.0.1:${port}/__instance`).then((r) => r.ok, () => false)) return;
@@ -105,6 +114,14 @@ async function startInstance(): Promise<Instance> {
   return instance;
 }
 
+/** Raises the counters' peak to the instance's peak resident memory so far. */
+async function samplePeak(instance: Instance): Promise<void> {
+  const answer = await fetch(`http://127.0.0.1:${instance.port}/__instance`, { signal: AbortSignal.timeout(2000) }).then((r) => r.json() as Promise<{ peakRss: number }>, () => undefined);
+  if (answer) counters.peakRssBytes = Math.max(counters.peakRssBytes, answer.peakRss);
+}
+
+setInterval(() => void Promise.all([...running].map(samplePeak)), 1000).unref();
+
 /** An instance's own output, into this process's log, before it goes. */
 function dumpLogs(instance: Instance): void {
   const logs = spawnSync("docker", ["logs", instance.name], { encoding: "utf8" });
@@ -114,6 +131,7 @@ function dumpLogs(instance: Instance): void {
 function kill(instance: Instance, why: string): void {
   if (instance.dead) return;
   instance.dead = true;
+  running.delete(instance);
   counters.instancesKilled++;
   dumpLogs(instance);
   spawnSync("docker", ["kill", instance.name], { stdio: "ignore" });
@@ -126,7 +144,15 @@ function kill(instance: Instance, why: string): void {
 function retire(instance: Instance): void {
   const at = live.indexOf(instance);
   if (at >= 0) live.splice(at, 1);
-  const stop = () => (instance.inFlight.size ? setTimeout(stop, 200) : (instance.dead = true, dumpLogs(instance), spawnSync("docker", ["rm", "-f", instance.name], { stdio: "ignore" })));
+  const stop = (): unknown =>
+    instance.inFlight.size
+      ? setTimeout(stop, 200)
+      : void samplePeak(instance).then(() => {
+          instance.dead = true;
+          running.delete(instance);
+          dumpLogs(instance);
+          spawnSync("docker", ["rm", "-f", instance.name], { stdio: "ignore" });
+        });
   stop();
 }
 
@@ -269,12 +295,13 @@ async function serveFunction(req: IncomingMessage, res: ServerResponse, url: URL
 const server = createServer((req, res) => {
   void (async () => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
-    if (url.pathname === "/__sim") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...counters, live: live.map((i) => ({ id: i.id, served: i.served, inFlight: [...i.inFlight.values()] })) }));
+    if (url.pathname === "/__sim") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...counters, live: [...running].map((i) => ({ id: i.id, served: i.served, inFlight: [...i.inFlight.values()] })) }));
     if (url.pathname === "/__sim/kill" && req.method === "POST") {
       const prefix = url.searchParams.get("path") ?? "/";
       let victim: Instance | undefined;
       let oldest = Infinity;
-      for (const instance of live) for (const each of instance.inFlight.values()) if (each.path.startsWith(prefix) && each.started < oldest) (victim = instance), (oldest = each.started);
+      // A retiring instance still runs its requests: Vercel may stop it as well.
+      for (const instance of running) for (const each of instance.inFlight.values()) if (each.path.startsWith(prefix) && each.started < oldest) (victim = instance), (oldest = each.started);
       if (victim) kill(victim, "asked to");
       return void res.writeHead(victim ? 200 : 404).end(victim ? `killed ${victim.id}` : "no such request");
     }
