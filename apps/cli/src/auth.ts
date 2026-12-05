@@ -1,13 +1,14 @@
 import { z } from "zod";
+import { controlPlaneHeaders } from "@islet/core";
 import { IsletError, WellKnown } from "@islet/protocol";
 import type { InstanceEntry } from "./config.ts";
 
 const trim = (url: string) => url.replace(/\/+$/, "");
 
-async function getJson(url: string, what: string): Promise<unknown> {
+async function getJson(url: string, what: string, headers: Record<string, string> = {}): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch(url, { headers: { accept: "application/json" } });
+    response = await fetch(url, { headers: { ...headers, accept: "application/json" } });
   } catch (error) {
     throw new IsletError("backend_unavailable", `cannot reach ${url}: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -26,7 +27,8 @@ export interface Discovery {
 /** GET /.well-known/islet. `apiBase` may be absolute or relative, and may or may not include `/v1`. */
 export async function discover(url: string): Promise<Discovery> {
   const base = trim(url);
-  const parsed = WellKnown.safeParse(await getJson(`${base}/.well-known/islet`, "Islet discovery"));
+  // The control plane's own extra headers (ISLET_CONTROL_PLANE_HEADERS), never an identity provider's.
+  const parsed = WellKnown.safeParse(await getJson(`${base}/.well-known/islet`, "Islet discovery", controlPlaneHeaders(process.env)));
   if (!parsed.success) throw new IsletError("backend_unavailable", `${base} is not an Islet broker (invalid /.well-known/islet)`);
   const apiRoot = trim(new URL(parsed.data.apiBase || "/", `${base}/`).toString()).replace(/\/v1$/, "");
   return { wellKnown: parsed.data, apiRoot };

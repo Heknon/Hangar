@@ -319,6 +319,12 @@ const Telemetry = z.strictObject({
   /** The key that turns user and org ids into the pseudonyms telemetry carries. Unset: derived from the encryption key. Never logged. */
   hashKey: z.string().min(16).optional(),
   metrics: MetricsListener,
+  /**
+   * When the gauges that count rows are re-read. `timer` (default): at start and every minute, in the process.
+   * `tick` (the hosted profile): by the agent-calls job only, so a function instance runs no query of its own
+   * at start or between requests.
+   */
+  gaugeRefresh: z.enum(["timer", "tick"]).default("timer"),
 });
 
 /** A price as a decimal string in the plan's currency: `"5.00"`. */
@@ -490,6 +496,12 @@ export const BrokerConfig = z.strictObject({
       mode: z.enum(["in-process", "external"]).default("in-process"),
       /** The variable holding the tick endpoint's bearer secret; the endpoint answers only when it is set. */
       cronSecretEnv: z.string().default("CRON_SECRET"),
+      /**
+       * Whether `external` refuses to start without the secret. The hosted profile turns it off outside
+       * production, where the kit gives no CRON_SECRET and Vercel Cron does not call: jobs do not run there, and
+       * /readyz says so (ticks `off`).
+       */
+      cronSecretRequired: z.boolean().default(true),
       /** At most this many environments per job per tick. */
       batch: z.number().int().positive().default(100),
       reapSeconds: z.number().positive().default(60),
@@ -503,7 +515,7 @@ export const BrokerConfig = z.strictObject({
       /** Agents' queue: expiring calls nobody took, returning lapsed leases, purging finished calls. */
       agentCallsSeconds: z.number().positive().default(30),
     })
-    .default({ mode: "in-process", cronSecretEnv: "CRON_SECRET", batch: 100, reapSeconds: 60, recoverSeconds: 15, forgeRefreshSeconds: 60, retentionSeconds: 600, webhookSeconds: 5, agentCallsSeconds: 30 }),
+    .default({ mode: "in-process", cronSecretEnv: "CRON_SECRET", cronSecretRequired: true, batch: 100, reapSeconds: 60, recoverSeconds: 15, forgeRefreshSeconds: 60, retentionSeconds: 600, webhookSeconds: 5, agentCallsSeconds: 30 }),
   /**
    * Cost (next.md section 10). Pricing sources, rate cards and budgets' policy are in policy.yaml (`cost`); here
    * is how often the broker checks budgets and prices environments again, and the billing sources it syncs
@@ -729,7 +741,7 @@ export const BrokerConfig = z.strictObject({
    * Logs, traces and metrics. The broker's own traces and metric pushes go to OTEL_EXPORTER_OTLP_ENDPOINT
    * when it is set; nothing is sent otherwise.
    */
-  telemetry: Telemetry.default({ metrics: {} }),
+  telemetry: Telemetry.default({ metrics: {}, gaugeRefresh: "timer" }),
   /** `require`: a failing snapshot store makes /readyz fail. `report` (default): /readyz shows it, and stays ready. */
   readiness: z.strictObject({ snapshotStore: z.enum(["report", "require"]).default("report") }).default({ snapshotStore: "report" }),
   /**

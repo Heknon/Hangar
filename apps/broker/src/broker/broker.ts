@@ -622,7 +622,7 @@ export class Broker {
   #readiness: { at: number; answer: Promise<Readiness> } | undefined;
   /** Whether the snapshot store's readiness probe is written; a write in flight; when one was last tried. */
   #probe: { written: boolean; writing?: Promise<void> | undefined; triedAt: number } = { written: false, triedAt: -Infinity };
-  readonly #gaugeTimer: NodeJS.Timeout;
+  readonly #gaugeTimer: NodeJS.Timeout | undefined;
 
   constructor(options: BrokerOptions, store: Store, signer: Signer) {
     const { config } = options;
@@ -844,7 +844,7 @@ export class Broker {
     );
     traceMethods(this.forges, "forges", ["refreshDue"]);
     const { background } = config;
-    if (background.mode === "external" && !this.cronSecret) {
+    if (background.mode === "external" && background.cronSecretRequired && !this.cronSecret) {
       throw new Error(`background.mode is external, so jobs run only when ticked, but ${background.cronSecretEnv} is not set (at least 16 characters): set it, or use in-process`);
     }
     this.jobs = new Jobs({ db: store.db, logger: this.logger, batch: background.batch, ...(this.#leaseAt ? { at: this.#leaseAt } : {}) });
@@ -875,15 +875,26 @@ export class Broker {
       },
     });
     // Pending operations first: one whose answer is in is finished (adopted) before the orphan pass looks at it.
-    this.jobs.register({ name: "agent-calls", everyMs: background.agentCallsSeconds * 1000, run: async () => ({ counts: { ...prefixed("pending", await this.adoptPending()), ...(await this.agents.tick()) } }) });
+    this.jobs.register({
+      name: "agent-calls",
+      everyMs: background.agentCallsSeconds * 1000,
+      run: async () => {
+        const counts = { ...prefixed("pending", await this.adoptPending()), ...(await this.agents.tick()) };
+        if (config.telemetry.gaugeRefresh === "tick") await this.metrics.refresh().catch(() => undefined);
+        return { counts };
+      },
+    });
     if (this.costs.billedSources.length) this.jobs.register({ name: "cost-sync", everyMs: config.cost.syncSeconds * 1000, run: async () => ({ counts: await this.costs.sync(this.#now()) }) });
     traceMethods(this as Broker, "broker", ["reap", "recover", "prune", "budgetTick"]);
     traceMethods(this.costs, "cost", ["estimate", "report", "tick", "sync"]);
 
-    // Gauges that count rows are read from a cache refreshed in the background, so a scrape never waits on Postgres.
-    void this.metrics.refresh().catch(() => undefined);
-    this.#gaugeTimer = setInterval(() => void this.metrics.refresh().catch(() => undefined), GAUGE_REFRESH_MS);
-    this.#gaugeTimer.unref();
+    // Gauges that count rows are read from a cache refreshed in the background, so a scrape never waits on Postgres
+    // (telemetry.gaugeRefresh `tick`: by the agent-calls job instead).
+    if (config.telemetry.gaugeRefresh === "timer") {
+      void this.metrics.refresh().catch(() => undefined);
+      this.#gaugeTimer = setInterval(() => void this.metrics.refresh().catch(() => undefined), GAUGE_REFRESH_MS);
+      this.#gaugeTimer.unref();
+    }
     if (this.snapshots.enabled) void this.#writeProbe();
     if (!config.audit.sinks.length && !options.audit) this.logger.warn("audit.sinks is empty, so the audit trail is not written; remove the setting for the default file or add a sink");
 
@@ -1026,7 +1037,7 @@ export class Broker {
     if (!this.cronSecret) return { state: "off" };
     const stale = await this.jobs.stale().catch(() => undefined);
     if (stale === undefined) return { state: "ok" };
-    if (stale.length) this.logger.warn("Background jobs have not run for longer than twice their interval; is the scheduler calling /internal/tick?", { jobs: stale });
+    if (stale.length) this.logger.warn("Background jobs have not run for longer than twice their interval; is the scheduler calling /internal/tick?", { failed_checks: stale });
     return stale.length ? { state: "stale", stale } : { state: "ok" };
   }
 
@@ -3395,7 +3406,7 @@ export class Broker {
       "insert into pending_ops (id, call_id, operation, env_id, principal, request, created_at, next_at) values ($1, $2, $3, $4, $5, $6, $7, $8)",
       [`op-${randomBytes(9).toString("base64url")}`, pending.callId ?? null, op.operation, op.operation === "create" ? null : op.ref, this.store.seal(JSON.stringify(user)), this.store.seal(JSON.stringify(op)), at, next],
     );
-    this.logger.info("A lifecycle request was answered as pending; the agent-calls job finishes it if the caller does not come back", { operation: op.operation, call_id: pending.callId });
+    this.logger.info("A lifecycle request was answered as pending; the agent-calls job finishes it if the caller does not come back", { verb: op.operation, call_id: pending.callId });
     const doing = { create: "creating", pause: "pausing", resume: "resuming", delete: "deleting", move: "moving" }[op.operation];
     const message = `${pending.message}; send the same request again in a few seconds to take its answer, or watch the environment: Islet finishes ${doing} it either way`;
     const answer: PendingAnswer = {
@@ -3422,9 +3433,10 @@ export class Broker {
     const maxAgeMs = (this.config.agents.callTtlSeconds + 600) * 1000;
     for (const row of rows) {
       const id = String(row.id);
+      /** `why` is a label: undecryptable, call_expired, call_unanswered or taken. */
       const drop = async (why: string) => {
         await this.store.db.query("delete from pending_ops where id = $1", [id]);
-        this.logger.info("A pending operation needs nothing more", { op_id: id, operation: String(row.operation), why });
+        this.logger.info("A pending operation needs nothing more", { call_id: String(row.call_id ?? ""), verb: String(row.operation), reason: why });
         counts.dropped++;
       };
       const later = async (failed = false) => {
@@ -3434,7 +3446,7 @@ export class Broker {
       const plainUser = this.store.unseal(String(row.principal));
       const plainOp = this.store.unseal(String(row.request));
       if (plainUser === undefined || plainOp === undefined) {
-        await drop("it could not be decrypted with this control plane's key");
+        await drop("undecryptable");
         continue;
       }
       const user = JSON.parse(plainUser) as Principal;
@@ -3445,17 +3457,17 @@ export class Broker {
       if (callId && op.operation !== "move") {
         const call = await this.agents.callState(callId);
         if (!call || call.state === "expired") {
-          await drop("its call to the agent expired before the agent ran it");
+          await drop("call_expired");
           continue;
         }
         if (call.state !== "done") {
-          if (age > maxAgeMs) await drop("its call to the agent was still not answered");
+          if (age > maxAgeMs) await drop("call_unanswered");
           else await later();
           continue;
         }
         if (call.consumedAt) {
           if (op.operation !== "create") {
-            await drop("its caller took the answer");
+            await drop("taken");
             continue;
           }
           // Taken by a request that may still be recording it: give it a minute before taking it back.
@@ -3475,7 +3487,7 @@ export class Broker {
           await later(!(error instanceof Pending));
           continue;
         }
-        this.logger.warn("A pending operation could not be finished", { op_id: id, operation: op.operation, error_code: wrapped.code, error: wrapped.message });
+        this.logger.warn("A pending operation could not be finished", { verb: op.operation, error_code: wrapped.code, error: wrapped.message });
         await drop(`finishing it failed: ${wrapped.code}`);
       }
     }

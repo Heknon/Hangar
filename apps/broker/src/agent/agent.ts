@@ -65,7 +65,7 @@ export async function enroll(options: { controlPlane: string; token: string; nam
     body: JSON.stringify({ token: options.token, name, version: options.version }),
     signal: AbortSignal.timeout(30_000),
   });
-  const body = (await response.json().catch(() => ({}))) as { error?: ErrorBody };
+  const body = ((await response.json().catch(() => undefined)) ?? {}) as { error?: ErrorBody };
   if (!response.ok) throw new IsletError(body.error?.code ?? "backend_unavailable", `enrollment refused: ${body.error?.message ?? `${controlPlane} answered ${response.status}`}`);
   const enrolled = AgentEnrolled.parse(body);
   registerSecret(enrolled.credential);
@@ -77,7 +77,7 @@ export async function rotate(state: AgentState, options: { fetch?: typeof fetch 
   const current = state.credential();
   if (!current) throw new IsletError("not_found", `no agent credential in ${state.dir}; enroll first: islet agent start --control-plane <url> --enroll <token>`);
   const response = await (options.fetch ?? fetch)(`${current.controlPlane}/v1/agent/credential:rotate`, { method: "POST", headers: { authorization: `Bearer ${current.credential}` }, signal: AbortSignal.timeout(30_000) });
-  const body = (await response.json().catch(() => ({}))) as { credential?: string; error?: ErrorBody };
+  const body = ((await response.json().catch(() => undefined)) ?? {}) as { credential?: string; error?: ErrorBody };
   if (!response.ok || !body.credential) throw new IsletError(body.error?.code ?? "backend_unavailable", `rotation refused: ${body.error?.message ?? `the control plane answered ${response.status}`}`);
   const next = { ...current, credential: body.credential };
   state.saveCredential(next);
@@ -121,7 +121,8 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
       body: JSON.stringify(body),
       signal: AbortSignal.any([stop.signal, AbortSignal.timeout(timeoutMs)]),
     });
-    const answer = (await response.json().catch(() => ({}))) as T & { error?: ErrorBody };
+    // A platform in front of the control plane may answer an error with no JSON at all (a 502 from a stopped instance).
+    const answer = ((await response.json().catch(() => undefined)) ?? {}) as T & { error?: ErrorBody };
     if (response.status === 401) {
       // Rotated meanwhile (islet agent rotate, while this runs): the state directory has the new one.
       const kept = state.credential()?.credential;
