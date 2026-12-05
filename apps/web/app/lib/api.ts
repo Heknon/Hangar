@@ -11,6 +11,8 @@ import {
   AuthProviderInfo,
   ConsoleSession,
   GatewayView,
+  AgentEnrollment,
+  AgentView,
   Invite,
   MoveResult,
   Network,
@@ -430,6 +432,11 @@ export function createClient(options: ClientOptions = {}) {
     },
     gateways: {
       list: () => call("GET", "/v1/gateways", { schema: list(GatewayView) }).then((r) => r.items),
+    },
+    agents: {
+      list: () => call("GET", "/v1/agents", { schema: list(AgentView) }).then((r) => r.items),
+      enroll: () => call("POST", "/v1/agents/enrollments", { body: {}, schema: AgentEnrollment }),
+      revoke: (id: string) => call("DELETE", `/v1/agents/${seg(id)}`),
     },
     ports: {
       list: (envId: string) => call("GET", `/v1/environments/${seg(envId)}/ports`, { schema: PortList }).then((r) => r.items),

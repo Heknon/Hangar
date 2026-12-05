@@ -97,6 +97,10 @@ describe("islet agent", () => {
     expect(after.code).toBe(1);
     expect(JSON.parse(after.out)).toMatchObject({ running: false });
     expect(JSON.parse((await cli(["agent", "list", "--json"], as(TOKENS.alice))).out).items).toEqual([]);
+    // Its environments say so.
+    const shown = await cli(["status", "via-cli-agent"], as(TOKENS.alice));
+    expect(shown.out).toMatch(/\nagent +cli-test, offline \(last seen \d+s ago\): calls to it fail until it polls again; start it with islet agent start\n/);
+    expect((await cli(["list"], as(TOKENS.alice))).out).toMatch(/via-cli-agent +\S+ +mem \(agent offline\)/);
   }, 60_000);
 
   it("says what to do without an enrolled agent", async () => {

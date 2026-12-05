@@ -10,6 +10,7 @@ import { Button, Empty, ErrorState, Loading, PageHeader, useConfirm, useToast } 
 /** A kind's label, from the kinds the broker offers (a shared provider's kind is the operator's). */
 export function kindLabel(kind: string, kinds: readonly ProviderKindView[] | undefined): string {
   if (kind === "operator") return "Operator";
+  if (kind === "agent") return "On an agent";
   return kinds?.find((k) => k.kind === kind)?.label ?? kind;
 }
 
@@ -115,7 +116,7 @@ export function ProvidersPage() {
               {list.data.map((p) => (
                 <tr key={p.name}>
                   <td>
-                    {p.scope === "user" ? (
+                    {p.scope === "user" && p.kind !== "agent" ? (
                       <Link href={`/providers/${encodeURIComponent(p.name)}`} className="cell-main mono">
                         {p.name}
                       </Link>
@@ -140,10 +141,16 @@ export function ProvidersPage() {
                   </td>
                   <td className="row-actions">
                     <div className="actions">
-                      <Button size="sm" busy={testing === p.name} onClick={() => test(p)} aria-label={`Test ${p.name}`}>
-                        Test
-                      </Button>
-                      {p.scope === "user" && (
+                      {p.kind === "agent" ? (
+                        <Link className="btn btn-sm btn-ghost" href="/agents">
+                          Agents
+                        </Link>
+                      ) : (
+                        <Button size="sm" busy={testing === p.name} onClick={() => test(p)} aria-label={`Test ${p.name}`}>
+                          Test
+                        </Button>
+                      )}
+                      {p.scope === "user" && p.kind !== "agent" && (
                         <>
                           <Link className="btn btn-sm btn-ghost btn-icon hide-sm" href={`/providers/${encodeURIComponent(p.name)}`} aria-label={`Edit ${p.name}`} title="Edit">
                             <Icon name="edit" size={14} />

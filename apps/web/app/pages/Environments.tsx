@@ -27,6 +27,7 @@ import {
   SecretValue,
   Segmented,
   Select,
+  Badge,
   StateBadge,
   Tabs,
   useConfirm,
@@ -291,6 +292,7 @@ function LiveEnvironments({ envId }: { envId: string | undefined }) {
                       {env.template ? <span className="mono small">{env.template}</span> : <span className="muted">no template</span>}
                       <div className="cell-sub">
                         {env.provider}
+                        {env.agent && !env.agent.online && <span className="text-warn"> · agent offline</span>}
                         <span className="only-xl"> · active {relativeTime(env.lastActiveAt, now)}</span>
                       </div>
                     </td>
@@ -855,6 +857,26 @@ function EnvironmentDrawer({
                 <span className="muted"> · {[env.placement.region, env.placement.arch, env.placement.capacity === "spot" ? "spot" : undefined].filter(Boolean).join(", ")}</span>
               )}
             </dd>
+            {env.agent && (
+              <>
+                <dt>Agent</dt>
+                <dd>
+                  <Link href="/agents" className="mono">
+                    {env.agent.name}
+                  </Link>{" "}
+                  {env.agent.online ? (
+                    <Badge tone="ok">Online</Badge>
+                  ) : (
+                    <>
+                      <Badge tone="warn">Agent offline</Badge>
+                      <div className="small muted">
+                        {env.agent.lastSeenAt ? `Last seen ${relativeTime(env.agent.lastSeenAt, Date.now())}. ` : ""}Changes to this environment fail until the agent polls again; start it with <code>islet agent start</code>.
+                      </div>
+                    </>
+                  )}
+                </dd>
+              </>
+            )}
             <dt>Template</dt>
             <dd className="mono">{env.template ?? "—"}</dd>
             <dt>Created</dt>

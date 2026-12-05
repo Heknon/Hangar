@@ -234,6 +234,12 @@ export function renderDiagnostics(env: Environment, now = Date.now()): string {
   return out.length ? `${out.join("\n")}\n` : "";
 }
 
+/** `laptop, online` or `laptop, offline (last seen 3m ago): calls to it fail until it polls again`. */
+export function agentLine(agent: NonNullable<Environment["agent"]>, now = Date.now()): string {
+  if (agent.online) return `${agent.name}, online`;
+  return `${agent.name}, offline (${agent.lastSeenAt ? `last seen ${age(agent.lastSeenAt, now)} ago` : "never seen"}): calls to it fail until it polls again; start it with islet agent start`;
+}
+
 const runtimeRef = (r: { name: string; version?: string | undefined }) => (r.version ? `${r.name}@${r.version}` : r.name);
 
 export function renderEnvironment(env: ApiEnvironment, now = Date.now()): string {
@@ -245,6 +251,7 @@ export function renderEnvironment(env: ApiEnvironment, now = Date.now()): string
       ["paused", env.pause ? `${env.pause.label} since ${env.pause.since} (${SURVIVES[env.pause.survives]}, ${BILLING[env.pause.billing]})` : undefined],
       ["owner", env.owner],
       ["provider", env.provider],
+      ["agent", env.agent ? agentLine(env.agent, now) : undefined],
       ["size", sizeLine(env)],
       ["cost", env.cost ? hourlyLine(env.cost) : env.state === "deleted" ? undefined : notPriced(env.unpriced)],
       ["spent", env.cost ? soFarLine(env.cost) : undefined],
