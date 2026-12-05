@@ -2,7 +2,7 @@ import { hkdfSync } from "node:crypto";
 import { parseOrThrow, parsePolicyText, permissivePolicy } from "@islet/core";
 import type { Policy } from "@islet/protocol";
 import { BrokerConfig } from "../config.ts";
-import { vercelPreviewPattern } from "../broker/authjs.ts";
+import { originAllowed, vercelPreviewPattern } from "../broker/authjs.ts";
 
 /**
  * The hosted profile: the control plane as a project-kit app on Vercel (docs/operations/hosted.md). It builds the
@@ -11,7 +11,8 @@ import { vercelPreviewPattern } from "../broker/authjs.ts";
  *
  * | Variable | Becomes |
  * |---|---|
- * | `APP_URL` (previews: `https://$VERCEL_BRANCH_URL`, else `$VERCEL_URL`) | publicUrl |
+ * | `APP_URL` (previews: `https://$VERCEL_BRANCH_URL`, else `$VERCEL_URL`) | publicUrl; a preview signs in on either |
+ * | `ISLET_PREVIEW_ORIGINS` (plain, optional) | more preview origins the dev deployment returns sign-ins to |
  * | `APP_ENV` | the instance's name suffix outside production; nothing else depends on it |
  * | `DATABASE_URL` | database.url, through Neon's pooler in transaction mode when `DATABASE_URL_UNPOOLED` differs |
  * | `DATABASE_URL_UNPOOLED` | migrations only (`bun run db:migrate:deploy`); the function never migrates |
@@ -62,6 +63,7 @@ export const HOSTED_VARIABLES: readonly { name: string; from: "kit" | "generated
   { name: "AUTH_GOOGLE_SECRET", from: "kit", about: "the Google OAuth client secret" },
   { name: "AUTH_URL", from: "kit", about: "the sign-in origin (production and dev); unset in previews" },
   { name: "AUTH_REDIRECT_PROXY_URL", from: "kit", about: "dev and previews: the dev deployment's /api/auth" },
+  { name: "ISLET_PREVIEW_ORIGINS", from: "plain", about: "optional: more preview origins dev returns sign-ins to, comma-separated (exact, or one * as in https://<project>-*-<team>.vercel.app)" },
   { name: "ISLET_ENCRYPTION_SECRET", from: "generated", about: "derives the key that encrypts secrets, signing keys and queued agent calls at rest" },
   { name: "ISLET_GATEWAY_SECRET", from: "generated", about: "the shared secret of a gateway run beside the control plane (none by default)" },
   { name: "ISLET_ADMINS", from: "plain", about: "optional: operator admins, comma-separated, as google:<subject>" },
@@ -119,12 +121,40 @@ export function encryptionKeyFrom(secret: string): string {
   return Buffer.from(hkdfSync("sha256", Buffer.from(secret, "utf8"), Buffer.alloc(0), Buffer.from("islet encryption key v1"), 32)).toString("base64");
 }
 
-/** The deployment's public origin: APP_URL, or in a preview (no APP_URL) its branch URL, else its own. */
+/**
+ * The previews the dev deployment returns sign-ins to: the project's own preview hosts, from its deployment URL
+ * (and branch URL, when Vercel gives one), and ISLET_PREVIEW_ORIGINS. The same in dev and every preview, which
+ * share the project and the team.
+ */
+export function previewOrigins(env: Env): string[] {
+  const derived = vercelPreviewPattern(env.VERCEL_URL?.trim(), env.VERCEL_BRANCH_URL?.trim() || undefined) ?? vercelPreviewPattern(env.VERCEL_URL?.trim());
+  const listed = (env.ISLET_PREVIEW_ORIGINS ?? "").split(",").map((each) => each.trim()).filter(Boolean);
+  for (const each of listed) {
+    if (!/^https:\/\/[a-z0-9*.-]+$/.test(each) || (each.match(/\*/g) ?? []).length > 1 || /\*\.|\.\*/.test(each)) {
+      throw new Error(`ISLET_PREVIEW_ORIGINS holds ${JSON.stringify(each)}: give https origins, each with at most one * inside a host label`);
+    }
+  }
+  return [...new Set([...(derived ? [derived] : []), ...listed])];
+}
+
+/**
+ * The deployment's public origin, and in a preview its other one. APP_URL when set; a preview (no APP_URL) answers
+ * on its deployment URL and its branch URL, and signs in on each that the dev deployment returns sign-ins to
+ * (accounts.ts, signInOrigin): publicUrl is the branch URL when it is one of those, else the deployment URL.
+ */
+export function publicOrigins(env: Env): { publicUrl: string; selfOrigins: string[] } {
+  if (env.APP_URL?.trim()) return { publicUrl: origin(env.APP_URL.trim(), "APP_URL"), selfOrigins: [] };
+  const hosts = [env.VERCEL_BRANCH_URL?.trim(), env.VERCEL_URL?.trim()].filter((h): h is string => !!h).map((h) => origin(`https://${h}`, "VERCEL_URL"));
+  if (!hosts.length) throw new Error("the hosted profile needs APP_URL (or, in a preview, VERCEL_BRANCH_URL or VERCEL_URL)");
+  const patterns = previewOrigins(env);
+  const signIn = hosts.filter((h) => originAllowed(h, patterns));
+  const publicUrl = signIn[0] ?? hosts[0]!;
+  return { publicUrl, selfOrigins: [...new Set(hosts)].filter((h) => h !== publicUrl) };
+}
+
+/** The deployment's public origin (publicOrigins). */
 export function publicOrigin(env: Env): string {
-  if (env.APP_URL?.trim()) return origin(env.APP_URL.trim(), "APP_URL");
-  const host = env.VERCEL_BRANCH_URL?.trim() || env.VERCEL_URL?.trim();
-  if (host) return origin(`https://${host}`, env.VERCEL_BRANCH_URL?.trim() ? "VERCEL_BRANCH_URL" : "VERCEL_URL");
-  throw new Error("the hosted profile needs APP_URL (or, in a preview, VERCEL_BRANCH_URL or VERCEL_URL)");
+  return publicOrigins(env).publicUrl;
 }
 
 /** Every S3 key the control plane writes starts with S3_PREFIX: `""`, `dev/` or `preview/pr-<n>/`. */
@@ -147,7 +177,7 @@ const seconds = (env: Env, name: string, fallback: number, min: number, max: num
  * missing or wrong: a deployment that cannot serve says why at its first request.
  */
 export function hostedProfile(env: Env): HostedProfile {
-  const publicUrl = publicOrigin(env);
+  const { publicUrl, selfOrigins } = publicOrigins(env);
   const appEnv = env.APP_ENV?.trim() || "local";
   if (!["production", "dev", "preview", "local"].includes(appEnv)) throw new Error(`APP_ENV is ${appEnv}; the kit sets production, dev or preview`);
   if (env.AUTH_URL?.trim() && origin(env.AUTH_URL.trim(), "AUTH_URL") !== publicUrl) {
@@ -176,8 +206,7 @@ export function hostedProfile(env: Env): HostedProfile {
   need(env, "AUTH_SECRET", "signs the sign-in state");
   const proxy = env.AUTH_REDIRECT_PROXY_URL?.trim() ? new URL(env.AUTH_REDIRECT_PROXY_URL.trim()) : undefined;
   if (proxy) origin(proxy.href, "AUTH_REDIRECT_PROXY_URL");
-  const team = vercelPreviewPattern(env.VERCEL_URL?.trim(), env.VERCEL_BRANCH_URL?.trim());
-  const returnOrigins = [...new Set([...(proxy ? [proxy.origin] : []), publicUrl, ...(team ? [team] : []), "http://localhost:*", "http://127.0.0.1:*"])];
+  const returnOrigins = [...new Set([...(proxy ? [proxy.origin] : []), publicUrl, ...previewOrigins(env), "http://localhost:*", "http://127.0.0.1:*"])];
 
   const encryptionKey = encryptionKeyFrom(need(env, "ISLET_ENCRYPTION_SECRET", "generated by the kit: the key for data at rest"));
   const gatewaySecret = need(env, "ISLET_GATEWAY_SECRET", "generated by the kit");
@@ -214,7 +243,7 @@ export function hostedProfile(env: Env): HostedProfile {
         },
       ],
       admins,
-      authjs: { secretEnv: "AUTH_SECRET", ...(proxy ? { redirectProxyUrl: proxy.href.replace(/\/$/, "") } : {}), returnOrigins },
+      authjs: { secretEnv: "AUTH_SECRET", ...(proxy ? { redirectProxyUrl: proxy.href.replace(/\/$/, "") } : {}), returnOrigins, selfOrigins },
     },
     background: {
       mode: "external",

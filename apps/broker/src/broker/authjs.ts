@@ -55,8 +55,11 @@ export function readState(key: Buffer, value: string | null, now: number): Authj
 
 /**
  * Whether `origin` may be sent a proxied callback: an exact origin, `http://localhost:*` / `http://127.0.0.1:*`
- * (any port), or a pattern with one `*` that stands for letters, digits and dashes within one DNS label
- * (`https://islet-*-example-team.vercel.app`).
+ * (any port), or a pattern with one `*`. In a `*.vercel.app` pattern (`https://islet-*-example-team.vercel.app`)
+ * the `*` stands only for what Vercel generates between a project's name and its team's: a deployment's 9-character
+ * hash, or `git-<branch>` for a branch without a dash. A branch with a dash is refused: `islet-git-main-x-acme`
+ * is as much branch `main` of team `x-acme` as branch `main-x` of team `acme`. Elsewhere the `*` stands for letters,
+ * digits and dashes within one DNS label.
  */
 export function originAllowed(origin: string, patterns: readonly string[]): boolean {
   let url: URL;
@@ -77,29 +80,34 @@ export function originAllowed(origin: string, patterns: readonly string[]): bool
     if (star < 0 || pattern.indexOf("*", star + 1) >= 0) continue;
     const [before, after] = [pattern.slice(0, star), pattern.slice(star + 1)];
     if (!origin.startsWith(before) || !origin.endsWith(after) || origin.length <= before.length + after.length) continue;
-    if (/^[a-z0-9-]+$/.test(origin.slice(before.length, origin.length - after.length))) return true;
+    const middle = origin.slice(before.length, origin.length - after.length);
+    if (/\.vercel\.app$/.test(after) ? VERCEL_GENERATED.test(middle) : /^[a-z0-9-]+$/.test(middle)) return true;
   }
   return false;
 }
 
+/** What Vercel puts between a project's name and its team's in a preview host: a hash, or a dashless branch. */
+const VERCEL_GENERATED = /^(?:[a-z0-9]{9}|git-[a-z0-9]+)$/;
+
 /**
  * The previews a dev deployment may return sign-ins to, from its own Vercel URLs: its deployment URL
- * (`<project>-<hash>-<team>.vercel.app`) and branch URL (`<project>-git-<branch>-<team>.vercel.app`) share the
- * project's prefix and the team's suffix, which every preview of the project has too. No team is named in code.
+ * (`<project>-<hash>-<team>.vercel.app`, the hash 9 characters) and, when Vercel gives one, its branch URL
+ * (`<project>-git-<branch>-<team>.vercel.app`). The pattern is the project's exact name and the team's exact slug
+ * around a `*` that `originAllowed` reads as Vercel's generated shapes only. Undefined when the URLs do not say
+ * where the project's name ends: then ISLET_PREVIEW_ORIGINS names the previews. No team is named in code.
  */
-export function vercelPreviewPattern(deploymentHost: string | undefined, branchHost: string | undefined): string | undefined {
-  if (!deploymentHost || !branchHost) return undefined;
-  const a = deploymentHost.toLowerCase();
-  const b = branchHost.toLowerCase();
-  if (!a.endsWith(".vercel.app") || !b.endsWith(".vercel.app") || a === b) return undefined;
-  let p = 0;
-  while (p < a.length && p < b.length && a[p] === b[p]) p++;
-  let s = 0;
-  while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
-  const prefix = a.slice(0, a.lastIndexOf("-", p - 1) + 1);
-  const common = a.slice(a.length - s);
-  const suffix = common.slice(common.indexOf("-"));
-  // The project's name, then a dash; a dash, then the team and .vercel.app.
-  if (!prefix || prefix === "-" || !suffix.startsWith("-") || suffix === "-.vercel.app" || !/^[a-z0-9-]+-$/.test(prefix)) return undefined;
-  return `https://${prefix}*${suffix}`;
+export function vercelPreviewPattern(deploymentHost: string | undefined, branchHost?: string): string | undefined {
+  const label = /^([a-z0-9-]+)\.vercel\.app$/.exec(deploymentHost?.toLowerCase() ?? "")?.[1];
+  if (!label) return undefined;
+  const branch = branchHost ? /^([a-z0-9-]+)\.vercel\.app$/.exec(branchHost.toLowerCase())?.[1] : undefined;
+  const parts = label.split("-");
+  const found = new Set<string>();
+  for (let i = 1; i < parts.length - 1; i++) {
+    if (!/^[a-z0-9]{9}$/.test(parts[i]!)) continue;
+    const [project, team] = [parts.slice(0, i).join("-"), parts.slice(i + 1).join("-")];
+    if (!project || !team) continue;
+    if (branch && !(branch.startsWith(`${project}-git-`) && branch.endsWith(`-${team}`) && branch.length > project.length + team.length + 6)) continue;
+    found.add(`https://${project}-*-${team}.vercel.app`);
+  }
+  return found.size === 1 ? [...found][0] : undefined;
 }

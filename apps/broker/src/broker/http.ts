@@ -608,13 +608,24 @@ function sessionCookie(broker: Broker, session: { token: string; expiresAt: stri
  * a browser, and has no one's cookies to set. Origins `corsOrigins` lists (not `*`) count as the console's too
  * (a development server in front of the broker).
  */
+/**
+ * The origin the browser addressed: publicUrl's scheme with the Host header, or behind trusted proxies the
+ * x-forwarded-host they set. Only compared against this deployment's own origins, never trusted as one by itself.
+ */
+function requestOrigin(req: IncomingMessage, broker: Broker): string | undefined {
+  const forwarded = broker.config.trustedProxyHops > 0 ? req.headers["x-forwarded-host"] : undefined;
+  const host = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(",")[0]?.trim() || req.headers.host;
+  if (!host || !/^[a-z0-9.-]+(:[0-9]{1,5})?$/i.test(host)) return undefined;
+  return `${new URL(broker.config.publicUrl).protocol}//${host.toLowerCase()}`;
+}
+
 function sameOriginOnly(req: IncomingMessage, broker: Broker): void {
   const refuse = () => {
     throw new IsletError("forbidden", "sign in from this Islet's own console page; a request from another site cannot sign anyone in");
   };
   const origin = req.headers.origin;
   if (origin !== undefined) {
-    const allowed = new Set([new URL(broker.config.publicUrl).origin, ...broker.config.corsOrigins.filter((each) => each !== "*")]);
+    const allowed = new Set([...broker.accounts.ownOrigins, ...broker.config.corsOrigins.filter((each) => each !== "*")]);
     if (!allowed.has(origin)) refuse();
     return;
   }
@@ -851,7 +862,15 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     const oidcStart = OIDC_START_ROUTE.exec(path);
     if (method === "GET" && oidcStart) {
       const remember = ["1", "true"].includes(url.searchParams.get("remember") ?? "");
-      const { location, browserNonce } = await broker.accounts.oidcStart(decodeSegment(oidcStart[1]!), url.searchParams.get("return"), remember);
+      // A sign-in belongs to the host the browser is on, when that is one of this deployment's own; from any other
+      // host it starts again on publicUrl, so the state, the flow cookie and the callback all name one host.
+      const here = requestOrigin(req, broker);
+      const origin = broker.accounts.signInOrigin(here);
+      if (here !== undefined && here !== origin && broker.config.auth.authjs?.selfOrigins.length) {
+        res.writeHead(302, { location: `${origin}${path}${url.search}`, "cache-control": "no-store" });
+        return void res.end();
+      }
+      const { location, browserNonce } = await broker.accounts.oidcStart(decodeSegment(oidcStart[1]!), url.searchParams.get("return"), remember, here);
       res.writeHead(302, { location, "cache-control": "no-store", "set-cookie": flowCookie(broker, "oidc", browserNonce) });
       return void res.end();
     }
@@ -863,7 +882,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       try {
         const provider = authjsCallback ? decodeSegment(authjsCallback[1]!) : undefined;
         // The redirect proxy: a sign-in another deployment started goes back there, its query as it came.
-        const forward = provider ? broker.accounts.authjsForward(provider, url.searchParams, url.search) : undefined;
+        const forward = provider ? broker.accounts.authjsForward(provider, url.searchParams, url.search, requestOrigin(req, broker)) : undefined;
         if (forward) {
           res.writeHead(302, { location: forward, "cache-control": "no-store", "referrer-policy": "no-referrer" });
           return void res.end();
@@ -872,7 +891,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
         // is this browser's own cannot be told, so neither is taken.
         const flows = cookies(req, oidcCookieName(broker.config.publicUrl));
         if (flows.length > 1) throw new IsletError("unauthorized", "the sign-in did not complete: this browser sent more than one sign-in cookie, so which flow is its own cannot be told; sign in again");
-        const signedIn = await broker.accounts.oidcCallback(url.searchParams, flows[0], provider);
+        const signedIn = await broker.accounts.oidcCallback(url.searchParams, flows[0], provider, requestOrigin(req, broker));
         addSecrets([signedIn.token]);
         res.writeHead(302, { location: signedIn.returnTo, "cache-control": "no-store", "set-cookie": [clearFlow, sessionCookie(broker, signedIn)] });
       } catch (cause) {

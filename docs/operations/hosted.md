@@ -76,7 +76,7 @@ The kit sets every variable; you set none by hand. `.env.example` lists them all
 | Name | From | Scope | What the control plane does with it |
 |---|---|---|---|
 | `APP_ENV` | kit | all | `production`, `dev` or `preview`; names the instance outside production |
-| `APP_URL` | kit | production, dev | The public origin. Previews use `https://$VERCEL_BRANCH_URL` |
+| `APP_URL` | kit | production, dev | The public origin. Previews have none: see [Sign-in on previews](#sign-in-on-previews) |
 | `DATABASE_URL` | kit (Neon) | all | Pooled connections, in transaction mode |
 | `DATABASE_URL_UNPOOLED` | kit (Neon) | all | `bun run db:migrate:deploy` only |
 | `S3_BUCKET`, `S3_REGION`, `S3_ROLE_ARN` | kit | all | The bucket, and the role the function assumes |
@@ -90,10 +90,20 @@ The kit sets every variable; you set none by hand. `.env.example` lists them all
 | `ISLET_GATEWAY_SECRET` | kit (generated, `--generate`) | separate for production and non-production | The shared secret of a gateway beside the control plane |
 | `ISLET_ADMINS` | you (`--set env.…`) | production | Operator admins, as `google:<subject>` |
 | `ISLET_POLICY` | you, optional | any | The [policy](configuration.md#templates-policy-and-images), as YAML or one line of JSON. Unset: everything allowed, light snapshots on |
+| `ISLET_PREVIEW_ORIGINS` | you, optional | dev, previews | More preview origins dev returns sign-ins to. See [Sign-in on previews](#sign-in-on-previews) |
 | `ISLET_IDLE_TICKS` | you, optional | production | `off` makes every tick use Postgres. See [Costs](#costs) |
 | `ISLET_INLINE_WAIT_SECONDS`, `ISLET_DB_MAX_CONNECTIONS`, `ISLET_INSTANCE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT` | you, optional | any | See `.env.example` |
 
 Keep `ISLET_ENCRYPTION_SECRET` for the life of the database: data encrypted with it cannot be read with another one.
+
+## Sign-in on previews
+
+Google redirects only to the URIs you register, so a preview sends its sign-in through the dev deployment's callback (`AUTH_REDIRECT_PROXY_URL`). Dev sends the browser back to the preview only if the preview's origin is one it returns sign-ins to:
+
+- The project's own previews: `https://<project>-<hash>-<team>.vercel.app` and `https://<project>-git-<branch>-<team>.vercel.app`, for a branch name without a dash. Dev reads the project's name and the team's slug from its own `VERCEL_URL` (and `VERCEL_BRANCH_URL` when Vercel sets it). A host from another team or another project is refused.
+- Each origin in `ISLET_PREVIEW_ORIGINS`: exact `https` origins, or one `*` as in `https://<project>-*-<team>.vercel.app`. Set it when the project's name holds a 9-character label, so `VERCEL_URL` cannot say where it ends, or for a preview domain of your own.
+
+A preview signs you in on the host you opened it on, its deployment URL or its branch URL. Open a branch whose name has a dash and the sign-in moves you to the deployment URL: `islet-git-main-x-acme` could be branch `main-x` of team `acme` or branch `main` of team `x-acme`, so dev refuses that shape.
 
 ## Requests that wait on an agent
 

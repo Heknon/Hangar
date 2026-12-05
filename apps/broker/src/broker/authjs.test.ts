@@ -32,7 +32,7 @@ describe("return origins", () => {
   const patterns = ["https://dev.example.test", "https://islet-*-example-team.vercel.app", "http://localhost:*", "http://127.0.0.1:*"];
 
   it("accepts the dev origin, the team's previews and localhost on any port", () => {
-    for (const origin of ["https://dev.example.test", "https://islet-git-feature-x-example-team.vercel.app", "https://islet-a1b2c3d4e-example-team.vercel.app", "http://localhost:3000", "http://127.0.0.1:5173"]) {
+    for (const origin of ["https://dev.example.test", "https://islet-git-feature-example-team.vercel.app", "https://islet-a1b2c3d4e-example-team.vercel.app", "http://localhost:3000", "http://127.0.0.1:5173"]) {
       expect(originAllowed(origin, patterns)).toBe(true);
     }
   });
@@ -40,6 +40,13 @@ describe("return origins", () => {
   it("refuses another team, another project, a dot in the wildcard, another scheme, a path and a non-origin", () => {
     for (const origin of [
       "https://islet-git-x-other-team.vercel.app",
+      // Another account's hosts that end in the team's slug (review R1): a production domain, another team's
+      // preview, another team's branch URL. Only Vercel's own shapes stand between project and team.
+      "https://islet-evil-example-team.vercel.app",
+      "https://islet-k3j2h1g0f-evil-example-team.vercel.app",
+      "https://islet-git-main-x-example-team.vercel.app",
+      "https://islet-a1b2c3d4-example-team.vercel.app",
+      "https://islet-git--example-team.vercel.app",
       "https://other-git-x-example-team.vercel.app",
       "https://islet-a.evil.example-team.vercel.app",
       "https://islet--example-team.vercel.app.evil.example",
@@ -58,6 +65,19 @@ describe("return origins", () => {
     expect(vercelPreviewPattern(undefined, "islet-git-dev-example-team.vercel.app")).toBeUndefined();
     expect(vercelPreviewPattern("dev.example.test", "islet-git-dev-example-team.vercel.app")).toBeUndefined();
     expect(vercelPreviewPattern("islet-git-dev-example-team.vercel.app", "islet-git-dev-example-team.vercel.app")).toBeUndefined();
+    // Without a branch URL (review R6) the deployment URL alone names project and team, when it can.
+    expect(vercelPreviewPattern("islet-a1b2c3d4e-example-team.vercel.app")).toBe("https://islet-*-example-team.vercel.app");
+    expect(vercelPreviewPattern("my-islet-a1b2c3d4e-acme.vercel.app")).toBe("https://my-islet-*-acme.vercel.app");
+    // Two 9-character labels: where the project ends cannot be told without the branch URL.
+    expect(vercelPreviewPattern("my-control01-a1b2c3d4e-acme.vercel.app")).toBeUndefined();
+    expect(vercelPreviewPattern("my-control01-a1b2c3d4e-acme.vercel.app", "my-control01-git-dev-acme.vercel.app")).toBe("https://my-control01-*-acme.vercel.app");
+  });
+
+  it("R1: the project's own previews pass and the review's hosts do not", () => {
+    const pattern = vercelPreviewPattern("islet-a1b2c3d4e-acme.vercel.app", "islet-git-dev-acme.vercel.app")!;
+    expect(pattern).toBe("https://islet-*-acme.vercel.app");
+    for (const ok of ["https://islet-k3j2h1g0f-acme.vercel.app", "https://islet-git-main-acme.vercel.app"]) expect(originAllowed(ok, [pattern])).toBe(true);
+    for (const bad of ["https://islet-evil-acme.vercel.app", "https://islet-k3j2h1g0f-evil-acme.vercel.app", "https://islet-git-main-x-acme.vercel.app"]) expect(originAllowed(bad, [pattern])).toBe(false);
   });
 });
 
@@ -68,7 +88,7 @@ afterEach(async () => {
 
 const CLIENT = { id: "islet-console", secret: "console-secret-0123456789" };
 const DEV = "https://dev.example.test";
-const PREVIEW = "https://islet-git-feature-x-example-team.vercel.app";
+const PREVIEW = "https://islet-git-feature-example-team.vercel.app";
 const FLOW = "__Host-islet_oidc";
 const SESSION = "__Host-islet_session";
 
@@ -167,5 +187,76 @@ describe("the redirect proxy (preview → dev → preview)", () => {
   it("answers the old callback path with not found once Auth.js-style sign-in is on", async () => {
     const d = await deployments();
     expect((await fetch(`${d.dev.url}/v1/auth/oidc/callback?state=x&code=y`, { redirect: "manual" })).status).toBe(404);
+  });
+});
+
+describe("a preview signs in on the host the browser is on (review B2)", () => {
+  const BRANCH = "https://islet-git-feature-example-team.vercel.app";
+  const DEPLOYMENT = "https://islet-a1b2c3d4e-example-team.vercel.app";
+  const DASHED = "https://islet-git-feature-x-example-team.vercel.app";
+  const PATTERN = "https://islet-*-example-team.vercel.app";
+
+  /** Dev and a preview that answers on its branch and deployment URLs (behind a proxy that sets x-forwarded-host). */
+  async function pair(previewUrls: { publicUrl: string; selfOrigins: string[] }) {
+    const idp = await startFakeIdp({ clientId: CLIENT.id, clientSecret: CLIENT.secret, person: { sub: "g-1", email: "ada@example.test", email_verified: true, name: "Ada" } });
+    closers.push(idp.close);
+    const provider = { kind: "oidc", id: "google", label: "Google", issuer: idp.issuer, clientId: CLIENT.id, clientSecretEnv: "TEST_GOOGLE_SECRET", requireVerifiedEmail: true };
+    const start = (publicUrl: string, selfOrigins: string[]) =>
+      testBroker({
+        config: { publicUrl, trustedProxyHops: 1, auth: { tokens: { [TOKENS.root]: { user: "root", admin: true } }, providers: [provider], authjs: { secretEnv: "TEST_AUTH_SECRET", redirectProxyUrl: `${DEV}/api/auth`, returnOrigins: [DEV, PATTERN], selfOrigins } } },
+        env: { ...process.env, TEST_AUTH_SECRET: SECRET, TEST_GOOGLE_SECRET: CLIENT.secret },
+      });
+    const dev = await start(DEV, []);
+    closers.push(dev.close);
+    const preview = await start(previewUrls.publicUrl, previewUrls.selfOrigins);
+    closers.push(preview.close);
+    return { dev, preview };
+  }
+
+  /** The whole flow from `host`: every request names the host the browser is on, as Vercel's edge does. */
+  async function signInFrom(p: Awaited<ReturnType<typeof pair>>, host: string) {
+    const as = (origin: string) => ({ "x-forwarded-host": new URL(origin).host });
+    let start = await fetch(`${p.preview.url}/v1/auth/oidc/google/start?return=/environments`, { redirect: "manual", headers: as(host) });
+    let at = host;
+    if (!cookieOf(start, FLOW)) {
+      // Sent on to the host the sign-in can finish on.
+      const moved = new URL(start.headers.get("location")!);
+      at = moved.origin;
+      start = await fetch(`${p.preview.url}${moved.pathname}${moved.search}`, { redirect: "manual", headers: as(at) });
+    }
+    const flow = cookieOf(start, FLOW)!;
+    const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+    const named = (JSON.parse(Buffer.from(state.split(".")[0]!, "base64url").toString()) as { o: string }).o;
+    const back = new URL((await fetch(start.headers.get("location")!, { redirect: "manual" })).headers.get("location")!);
+    const atDev = await fetch(`${p.dev.url}${back.pathname}${back.search}`, { redirect: "manual", headers: as(DEV) });
+    const next = new URL(atDev.headers.get("location")!, DEV);
+    const done = await fetch(`${p.preview.url}${next.pathname}${next.search}`, { redirect: "manual", headers: { ...as(next.origin), cookie: `${FLOW}=${flow}` } });
+    return { cookieHost: at, stateOrigin: named, callbackOrigin: next.origin, done };
+  }
+
+  it("signs in on the branch URL and on the deployment URL, the state, cookie and callback naming one host", async () => {
+    const p = await pair({ publicUrl: BRANCH, selfOrigins: [DEPLOYMENT] });
+    for (const host of [BRANCH, DEPLOYMENT]) {
+      const r = await signInFrom(p, host);
+      expect({ cookie: r.cookieHost, state: r.stateOrigin, callback: r.callbackOrigin }).toEqual({ cookie: host, state: host, callback: host });
+      expect(r.done.status).toBe(302);
+      expect(r.done.headers.get("location")).toBe("/environments");
+      expect(cookieOf(r.done, SESSION)).toBeTruthy();
+    }
+  });
+
+  it("sends a sign-in started on a branch URL dev will not return to (a dashed branch) to the deployment URL", async () => {
+    const p = await pair({ publicUrl: DEPLOYMENT, selfOrigins: [DASHED] });
+    const r = await signInFrom(p, DASHED);
+    expect({ cookie: r.cookieHost, state: r.stateOrigin, callback: r.callbackOrigin }).toEqual({ cookie: DEPLOYMENT, state: DEPLOYMENT, callback: DEPLOYMENT });
+    expect(cookieOf(r.done, SESSION)).toBeTruthy();
+  });
+
+  it("never signs a host that is not its own into the state, whatever x-forwarded-host says", async () => {
+    const p = await pair({ publicUrl: BRANCH, selfOrigins: [DEPLOYMENT] });
+    const start = await fetch(`${p.preview.url}/v1/auth/oidc/google/start`, { redirect: "manual", headers: { "x-forwarded-host": "islet-k3j2h1g0f-example-team.vercel.app" } });
+    expect(start.status).toBe(302);
+    expect(new URL(start.headers.get("location")!).origin).toBe(BRANCH);
+    expect(cookieOf(start, FLOW)).toBeFalsy();
   });
 });

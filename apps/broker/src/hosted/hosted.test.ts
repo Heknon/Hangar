@@ -48,7 +48,7 @@ const PREVIEW: Env = {
   AUTH_URL: undefined,
   CRON_SECRET: undefined,
   VERCEL_URL: "islet-f9e8d7c6b-example-team.vercel.app",
-  VERCEL_BRANCH_URL: "islet-git-feature-x-example-team.vercel.app",
+  VERCEL_BRANCH_URL: "islet-git-feature-example-team.vercel.app",
   S3_PREFIX: "preview/pr-7/",
   AUTH_REDIRECT_PROXY_URL: "https://islet-dev.example.test/api/auth",
 };
@@ -78,7 +78,7 @@ describe("the hosted profile (env → broker config)", () => {
     expect(config.gatewaySecret).toBe(PRODUCTION.ISLET_GATEWAY_SECRET!);
     expect(config.encryptionKey).toBe(encryptionKeyFrom(PRODUCTION.ISLET_ENCRYPTION_SECRET!));
     expect(config.auth.providers).toEqual([expect.objectContaining({ kind: "oidc", id: "google", issuer: "https://accounts.google.com", clientId: PRODUCTION.AUTH_GOOGLE_ID, clientSecretEnv: "AUTH_GOOGLE_SECRET", requireVerifiedEmail: true })]);
-    expect(config.auth.authjs).toEqual({ secretEnv: "AUTH_SECRET", returnOrigins });
+    expect(config.auth.authjs).toEqual({ secretEnv: "AUTH_SECRET", returnOrigins, selfOrigins: [] });
     expect(s3).toMatchObject({ kind: "role", roleArn: PRODUCTION.S3_ROLE_ARN, bucket: PRODUCTION.S3_BUCKET, prefix: "", endpoint: "https://s3.eu-central-1.amazonaws.com" });
     expect(config.snapshots.store).toMatchObject({ kind: "s3", bucket: PRODUCTION.S3_BUCKET, prefix: "islet/snapshots/", forcePathStyle: false });
     expect(config.snapshots.hosted).toMatchObject({ bucket: PRODUCTION.S3_BUCKET, prefix: "islet/hosted/" });
@@ -88,7 +88,9 @@ describe("the hosted profile (env → broker config)", () => {
 
   it("serves a preview at its branch URL, under its S3 prefix, through the dev deployment's callback", () => {
     const { config, returnOrigins } = hostedProfile(PREVIEW);
-    expect(config.publicUrl).toBe("https://islet-git-feature-x-example-team.vercel.app");
+    expect(config.publicUrl).toBe("https://islet-git-feature-example-team.vercel.app");
+    // It signs in on its deployment URL too (review B2): the host the browser is on.
+    expect(config.auth.authjs?.selfOrigins).toEqual(["https://islet-f9e8d7c6b-example-team.vercel.app"]);
     expect(config.instanceName).toBe("Islet (preview)");
     expect(config.background.cronSecretRequired).toBe(false);
     expect(config.auth.authjs?.redirectProxyUrl).toBe("https://islet-dev.example.test/api/auth");
@@ -97,6 +99,21 @@ describe("the hosted profile (env → broker config)", () => {
     expect(config.snapshots.hosted).toMatchObject({ prefix: "preview/pr-7/islet/hosted/" });
     // Without a branch URL, the deployment's own.
     expect(publicOrigin({ VERCEL_URL: "islet-f9e8d7c6b-example-team.vercel.app" })).toBe("https://islet-f9e8d7c6b-example-team.vercel.app");
+    // A branch with a dash is not one dev returns sign-ins to: the deployment URL is the public one.
+    const dashed = hostedProfile({ ...PREVIEW, VERCEL_BRANCH_URL: "islet-git-feature-x-example-team.vercel.app" });
+    expect(dashed.config.publicUrl).toBe("https://islet-f9e8d7c6b-example-team.vercel.app");
+    expect(dashed.config.auth.authjs?.selfOrigins).toEqual(["https://islet-git-feature-x-example-team.vercel.app"]);
+  });
+
+  it("accepts previews at dev without VERCEL_BRANCH_URL, and from ISLET_PREVIEW_ORIGINS (review R6)", () => {
+    const DEV: Env = { ...PRODUCTION, APP_ENV: "dev", APP_URL: "https://dev.example.test", AUTH_URL: "https://dev.example.test", AUTH_REDIRECT_PROXY_URL: "https://dev.example.test/api/auth", CRON_SECRET: undefined };
+    const dev = hostedProfile({ ...DEV, VERCEL_BRANCH_URL: undefined });
+    expect(dev.returnOrigins).toEqual(["https://dev.example.test", "https://islet-*-example-team.vercel.app", "http://localhost:*", "http://127.0.0.1:*"]);
+    const listed = hostedProfile({ ...DEV, VERCEL_URL: "dev.example.test", VERCEL_BRANCH_URL: undefined, ISLET_PREVIEW_ORIGINS: "https://islet-*-example-team.vercel.app, https://review.example.test" });
+    expect(listed.returnOrigins).toEqual(["https://dev.example.test", "https://islet-*-example-team.vercel.app", "https://review.example.test", "http://localhost:*", "http://127.0.0.1:*"]);
+    for (const bad of ["http://x.example.test", "https://*.vercel.app", "https://a-*-*-b.vercel.app", "https://x.example.test/path"]) {
+      expect(() => hostedProfile({ ...DEV, ISLET_PREVIEW_ORIGINS: bad })).toThrow("ISLET_PREVIEW_ORIGINS");
+    }
   });
 
   it("puts S3_PREFIX before every key, and refuses one that is not a key prefix", () => {

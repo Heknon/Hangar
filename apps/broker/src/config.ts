@@ -123,13 +123,18 @@ const Auth = z
      * `secretEnv`. With `redirectProxyUrl` (previews), the identity provider is sent to
      * `<redirectProxyUrl>/callback/<provider id>` instead; the deployment whose own origin is that URL's sends the
      * browser back to the origin the state names, if it is in `returnOrigins` (exact origins, `http://localhost:*`,
-     * or one `*` standing for a DNS label's letters, digits and dashes).
+     * or one `*`: in a `*.vercel.app` pattern Vercel's generated hash or dashless `git-<branch>`, elsewhere a DNS
+     * label's letters, digits and dashes). `selfOrigins` are the exact origins besides `publicUrl` this deployment
+     * answers on and signs in from (a Vercel preview's deployment and branch URLs): a sign-in started on one of them
+     * names that origin in its state, so the state, the flow cookie and the callback all use the host the browser
+     * is on. A sign-in started on any other host is sent to `publicUrl` first.
      */
     authjs: z
       .strictObject({
         secretEnv: z.string().default("AUTH_SECRET"),
         redirectProxyUrl: z.url({ protocol: /^https?$/ }).optional(),
         returnOrigins: z.array(z.string()).default([]),
+        selfOrigins: z.array(z.url({ protocol: /^https?$/ })).default([]),
       })
       .optional(),
   })
