@@ -525,7 +525,7 @@ describe("restart with graceful pod shutdown", () => {
 
   it("waits for the old pod to go before creating the new one, so stop then start is a real restart with fresh inputs", async () => {
     const client = provider();
-    const islet = { url: "http://islet.test", token: "hgv_one" };
+    const islet = { url: "http://islet.test", token: "islv_one" };
     const assertion = { issuer: "https://islet.test", jwksUrl: "https://islet.test/.well-known/jwks.json" };
     const { envId } = await client.call("create", { requestId: "lag", owner: "alice", spec: spec(), specHash: "h", runtimes: [{ name: "t3-server" }], secrets: { "llm-key": "one" }, islet, assertion });
     expect(inputsOf(envId)).toMatchObject({ islet, assertion, secrets: { "llm-key": "one" } });
@@ -536,8 +536,8 @@ describe("restart with graceful pod shutdown", () => {
     await client.call("pause", { envId });
     expect(fake.objects.get(`${paths.pods(NS)}/${name}`)?.metadata.deletionTimestamp).toBeDefined();
     expect((await client.call("status", { envId })).state).toBe("pausing");
-    await client.call("resume", { envId, secrets: { "llm-key": "two" }, islet: { ...islet, token: "hgv_two" } });
-    expect(inputsOf(envId)).toMatchObject({ islet: { token: "hgv_two" }, secrets: { "llm-key": "two" } });
+    await client.call("resume", { envId, secrets: { "llm-key": "two" }, islet: { ...islet, token: "islv_two" } });
+    expect(inputsOf(envId)).toMatchObject({ islet: { token: "islv_two" }, secrets: { "llm-key": "two" } });
     await untilReady(client, envId);
     expect(pods.get(name)!.generation).toBeGreaterThan(before);
     await client.call("delete", { envId });

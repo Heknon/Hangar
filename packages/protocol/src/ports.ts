@@ -67,7 +67,7 @@ export const PreviewLink = PreviewLinkInfo.extend({ port: z.number().int(), url:
 export type PreviewLink = z.infer<typeof PreviewLink>;
 
 /** The prefix of a share link's secret, so the redactor knows one. */
-export const PREVIEW_LINK_PREFIX = "hgl_";
+export const PREVIEW_LINK_PREFIX = "isll_";
 /** The query parameter a share link carries its secret in; the gateway turns it into a cookie of the same name. */
 export const PREVIEW_LINK_PARAM = "islet_link";
 

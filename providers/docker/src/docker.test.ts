@@ -408,13 +408,13 @@ describe("docker provider with a fake runner", () => {
 
   it("copies the environment's broker credential into inputs.json, never into labels", async () => {
     const { client, calls, containers } = setup();
-    const { envId } = await client.call("create", { ...createRequest, islet: { url: "https://islet.internal", token: "hgv_one" } });
+    const { envId } = await client.call("create", { ...createRequest, islet: { url: "https://islet.internal", token: "islv_one" } });
     const inputs = () => JSON.parse(calls.filter((c) => c.stdin).at(-1)!.stdin!);
-    expect(inputs().islet).toEqual({ url: "https://islet.internal", token: "hgv_one" });
-    expect(JSON.stringify(containers.get(`islet-${envId}`)!.labels)).not.toContain("hgv_");
+    expect(inputs().islet).toEqual({ url: "https://islet.internal", token: "islv_one" });
+    expect(JSON.stringify(containers.get(`islet-${envId}`)!.labels)).not.toContain("islv_");
     await client.call("pause", { envId });
-    await client.call("resume", { envId, islet: { url: "https://islet.internal", token: "hgv_two" } });
-    expect(inputs().islet.token).toBe("hgv_two");
+    await client.call("resume", { envId, islet: { url: "https://islet.internal", token: "islv_two" } });
+    expect(inputs().islet.token).toBe("islv_two");
   });
 
   it("keeps the create's context on a start that gives none, and each field a start does not give", async () => {

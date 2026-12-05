@@ -26,7 +26,7 @@ describe("the console's cookie session", () => {
     expect(del!.credentials).toBe("same-origin");
 
     // Nothing of it in web storage, and a legacy bearer session there is cleared.
-    window.localStorage.setItem("islet.session", JSON.stringify({ token: "hgs_old" }));
+    window.localStorage.setItem("islet.session", JSON.stringify({ token: "isls_old" }));
     saveSession(started);
     expect(window.localStorage.getItem("islet.session")).toBeNull();
     expect(JSON.stringify({ ...window.localStorage, ...window.sessionStorage })).not.toContain(session.csrf);
@@ -44,7 +44,7 @@ describe("the console's cookie session", () => {
   });
 
   it("creates scoped, limited tokens", async () => {
-    const fetchImpl = mock<Fetch>(async () => json(201, { id: "tok_1", name: "ci", createdAt: "2026-01-01T00:00:00Z", scopes: ["envs:create", "envs:run"], limits: { template: "ci", name: "ci-*" }, token: "hgr_x" }));
+    const fetchImpl = mock<Fetch>(async () => json(201, { id: "tok_1", name: "ci", createdAt: "2026-01-01T00:00:00Z", scopes: ["envs:create", "envs:run"], limits: { template: "ci", name: "ci-*" }, token: "islr_x" }));
     const client = createClient({ fetch: fetchImpl });
     await client.tokens.create("ci", { expiresInDays: 7, scopes: ["envs:create", "envs:run"], limits: { template: "ci", name: "ci-*" } });
     expect(JSON.parse(String(fetchImpl.mock.calls[0]![1]!.body))).toEqual({ name: "ci", expiresInDays: 7, scopes: ["envs:create", "envs:run"], limits: { template: "ci", name: "ci-*" } });

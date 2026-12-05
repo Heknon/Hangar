@@ -47,10 +47,10 @@ describe("parseInputs", () => {
         secrets: { "gitlab-token": "x" },
         git: { secret: "gitlab-token" },
         assertion: { issuer: "https://islet.internal", jwksUrl: "https://islet.internal/.well-known/jwks.json" },
-        islet: { url: "https://islet.internal", token: "hgv_x" },
+        islet: { url: "https://islet.internal", token: "islv_x" },
       }),
     );
-    expect(inputs.islet).toEqual({ url: "https://islet.internal", token: "hgv_x" });
+    expect(inputs.islet).toEqual({ url: "https://islet.internal", token: "islv_x" });
     expect(inputs.git).toEqual({ username: "oauth2", secret: "gitlab-token" });
     expect(inputs.assertion?.issuer).toBe("https://islet.internal");
   });

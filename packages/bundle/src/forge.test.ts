@@ -125,10 +125,10 @@ describe("credential agent", () => {
     const paths = forgePaths(join(temp(), "forge"));
     const reports: { lastRefreshAt?: string; hosts: string[]; error?: string }[] = [];
     let now = Date.parse("2026-11-01T10:00:00Z");
-    const agent = credentialAgent({ access: { url, token: "hgv_env" }, paths, helper: "/h", owner: undefined, onReport: (r) => reports.push(r), log: () => {}, now: () => now, initialRetryMs: 1 });
+    const agent = credentialAgent({ access: { url, token: "islv_env" }, paths, helper: "/h", owner: undefined, onReport: (r) => reports.push(r), log: () => {}, now: () => now, initialRetryMs: 1 });
 
     expect((await agent.start()).map((i) => i.host)).toEqual(["gitlab.test", "github.test"]);
-    expect(seen).toEqual(["hgv_env"]);
+    expect(seen).toEqual(["islv_env"]);
     expect(readFileSync(paths.credentials, "utf8")).toContain("glo-one");
     expect(reports.at(-1)).toEqual({ lastRefreshAt: "2026-11-01T10:00:00.000Z", hosts: ["gitlab.test", "github.test"] });
 
@@ -150,7 +150,7 @@ describe("credential agent", () => {
     const seen: (typeof artifactory | undefined)[] = [];
     const paths: string[] = [];
     const url = await fakeBroker((_, path) => (paths.push(path), { status: 200, body: { items, artifactory } }));
-    const agent = credentialAgent({ access: { url, token: "hgv_env" }, paths: forgePaths(join(temp(), "forge")), helper: "/h", owner: undefined, onReport: () => {}, log: () => {}, onArtifactory: (a) => void seen.push(a as typeof artifactory) });
+    const agent = credentialAgent({ access: { url, token: "islv_env" }, paths: forgePaths(join(temp(), "forge")), helper: "/h", owner: undefined, onReport: () => {}, log: () => {}, onArtifactory: (a) => void seen.push(a as typeof artifactory) });
     await agent.start();
     expect(seen).toEqual([artifactory]);
     expect(agent.artifactory).toEqual(artifactory);
@@ -158,7 +158,7 @@ describe("credential agent", () => {
     agent.stop();
 
     const legacy = await fakeBroker((_, path) => (path === "/v1/environment/credentials" ? { status: 404, body: { error: { code: "not_found", message: "no route" } } } : { status: 200, body: { items } }));
-    const old = credentialAgent({ access: { url: legacy, token: "hgv_env" }, paths: forgePaths(join(temp(), "forge")), helper: "/h", owner: undefined, onReport: () => {}, log: () => {}, onArtifactory: (a) => void seen.push(a as typeof artifactory) });
+    const old = credentialAgent({ access: { url: legacy, token: "islv_env" }, paths: forgePaths(join(temp(), "forge")), helper: "/h", owner: undefined, onReport: () => {}, log: () => {}, onArtifactory: (a) => void seen.push(a as typeof artifactory) });
     expect((await old.start()).map((i) => i.host)).toEqual(["gitlab.test", "github.test"]);
     expect(seen.at(-1)).toBeUndefined();
     old.stop();
@@ -168,7 +168,7 @@ describe("credential agent", () => {
   it("gives up quickly at start when the broker is unreachable, without failing", async () => {
     const paths = forgePaths(join(temp(), "forge"));
     const reports: { error?: string }[] = [];
-    const agent = credentialAgent({ access: { url: "http://127.0.0.1:1", token: "hgv_x" }, paths, helper: "/h", owner: undefined, onReport: (r) => reports.push(r), log: () => {}, initialAttempts: 2, initialRetryMs: 1 });
+    const agent = credentialAgent({ access: { url: "http://127.0.0.1:1", token: "islv_x" }, paths, helper: "/h", owner: undefined, onReport: (r) => reports.push(r), log: () => {}, initialAttempts: 2, initialRetryMs: 1 });
     expect(await agent.start()).toEqual([]);
     expect(reports).toHaveLength(2);
     expect(reports[0]!.error).toMatch(/cannot reach the broker/);

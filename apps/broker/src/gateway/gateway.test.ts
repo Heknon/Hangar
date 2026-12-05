@@ -200,7 +200,7 @@ describe("gateway", () => {
 
   it("never passes the console's session cookie to an app, nor lets an app set it, over HTTP or an upgrade", async () => {
     const token = await mint();
-    const cookie = "islet_session=hgc_victim; __Host-islet_session=hgc_victim; __Host-app=3; app=1";
+    const cookie = "islet_session=islc_victim; __Host-islet_session=islc_victim; __Host-app=3; app=1";
     const { status, echo, headers } = await get("/e/env-abc/echo/plant", { authorization: `Bearer ${token}`, cookie });
     expect(status).toBe(200);
     expect(echo!.headers.cookie).toBe("__Host-app=3; app=1");

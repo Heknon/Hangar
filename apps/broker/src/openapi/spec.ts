@@ -191,9 +191,9 @@ const SECURITY_SCHEMES: JsonObject = {
     name: "X-Islet-CSRF",
     description: "With the session cookie, every request that changes something (not GET, HEAD or OPTIONS) carries the session's CSRF token (GET /v1/auth/session answers it).",
   },
-  gatewaySecret: { type: "http", scheme: "bearer", description: "The deployment's gateway secret, or a registered gateway's own `hgw_` token." },
+  gatewaySecret: { type: "http", scheme: "bearer", description: "The deployment's gateway secret, or a registered gateway's own `islw_` token." },
   cronSecret: { type: "http", scheme: "bearer", description: "The deployment's cron secret (`background.cronSecretEnv`)." },
-  environmentCredential: { type: "http", scheme: "bearer", description: "An environment's own `hgv_` credential, given to it at start; never a user's." },
+  environmentCredential: { type: "http", scheme: "bearer", description: "An environment's own `islv_` credential, given to it at start; never a user's." },
   paddleSignature: {
     type: "apiKey",
     in: "header",

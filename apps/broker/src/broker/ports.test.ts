@@ -144,14 +144,14 @@ describe("share links", () => {
     await alice()("POST", `/v1/environments/${envId}/ports`, { port: 3000, visibility: "link" });
     const made = await alice()<PreviewLink>("POST", `/v1/environments/${envId}/ports/3000/links`, {});
     expect(made.status).toBe(201);
-    expect(made.body.url).toMatch(new RegExp(`^https://${envId}--p3000\\.envs\\.test/\\?islet_link=hgl_[A-Za-z0-9_-]{43}$`));
+    expect(made.body.url).toMatch(new RegExp(`^https://${envId}--p3000\\.envs\\.test/\\?islet_link=isll_[A-Za-z0-9_-]{43}$`));
     expect(Date.parse(made.body.expiresAt) - clock).toBe(3600_000);
     expect((await alice()<PreviewLink>("POST", `/v1/environments/${envId}/ports/3000/links`, { expiresIn: "24h" })).status).toBe(201);
     const tooLong = await alice()<{ error: { code: string } }>("POST", `/v1/environments/${envId}/ports/3000/links`, { expiresIn: "25h" });
     expect([tooLong.status, tooLong.body.error.code]).toEqual([403, "policy_denied"]);
     const listed = (await alice()<{ items: ExposedPort[] }>("GET", `/v1/environments/${envId}/ports`)).body.items[0]!;
     expect(listed.links).toHaveLength(2);
-    expect(JSON.stringify(listed)).not.toContain("hgl_");
+    expect(JSON.stringify(listed)).not.toContain("isll_");
     // The secret is kept only as its hash.
     const { rows } = await t.broker.store.db.query<{ secret_hash: string }>("select secret_hash from env_port_links where env_id = $1", [envId]);
     expect(rows.every((row) => /^[0-9a-f]{64}$/.test(row.secret_hash))).toBe(true);
@@ -170,7 +170,7 @@ describe("share links", () => {
     expect(Date.parse(body.expiresAt) - clock).toBe(2 * 3600_000);
     expect(decodeJwt(body.token)).toMatchObject({ aud: envId, runtime: "p3000", control: "port", upstream: CONTROL_URL, sub: expect.stringMatching(/^link:lnk-[0-9a-f]{12}$/) });
     // Another port of the same environment, another environment, a made-up secret: refused alike.
-    for (const wrong of [{ envId, port: 3001, link: secret }, { envId: "env-other", port: 3000, link: secret }, { envId, port: 3000, link: "hgl_madeup" }]) {
+    for (const wrong of [{ envId, port: 3001, link: secret }, { envId: "env-other", port: 3000, link: secret }, { envId, port: 3000, link: "isll_madeup" }]) {
       expect((await redeem(wrong)).status).toBe(401);
     }
     expect((await alice()<{ revoked: number }>("DELETE", `/v1/environments/${envId}/ports/3000/links`)).body).toEqual({ revoked: 1 });

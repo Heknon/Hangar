@@ -72,13 +72,22 @@ export function forgetSecrets(): void {
   configuredMatcher = undefined;
 }
 
+/**
+ * Islet's token prefixes, one letter per kind: `islv_` environment credentials, `isls_` CLI sessions, `islc_` console
+ * sessions, `islr_` personal API tokens, `isli_` invites, `islw_` registered gateways, `isll_` preview share links,
+ * `islo_` a local server's own admin token (`islet server start --local`). Redacted with the prefix kept, so a log
+ * still says which kind of token was there.
+ */
+export const ISLET_TOKEN_KINDS = { islv_: "environment credential", isls_: "CLI session", islc_: "console session", islr_: "personal API token", isli_: "invite", islw_: "registered gateway", isll_: "preview share link", islo_: "local server token" } as const;
+const ISLET_TOKEN = /\bisl[vscriwlo]_[A-Za-z0-9_-]{6,256}/g;
+
 const TOKEN_PATTERNS: RegExp[] = [
   // PEM and PGP private keys (service account JSON, SSH keys, signing keys).
   /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]{0,8192}?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|$)/g,
   // JWTs: gateway tokens, OIDC tokens, assertions.
   /\beyJ[A-Za-z0-9_-]{5,2048}\.[A-Za-z0-9_-]{5,4096}\.[A-Za-z0-9_-]{0,2048}/g,
-  // Islet's own tokens: environment credentials, sessions, personal API tokens, preview share links.
-  /\bhg[vsrl]_[A-Za-z0-9_-]{6,256}/g,
+  // Islet's own tokens (docs/architecture.md, "Token prefixes"): `isl`, one letter for the kind, `_`.
+  ISLET_TOKEN,
   // Forges.
   /\b(?:gh[pousr]_[A-Za-z0-9]{20,255}|github_pat_[A-Za-z0-9_]{20,255}|gl(?:pat|oas|rt|dt|ptt|cbt|imt|agent|ft)-[A-Za-z0-9_-]{16,255})/g,
   // Cloud: AWS access key ids, Google API keys and OAuth access tokens, DigitalOcean, Fly.io.
@@ -121,7 +130,7 @@ const FLAG = /(--?(?:password|passwd|pass|pwd|passphrase|token|secret|api-key|ap
  */
 export function redactSecrets(text: string, extra: readonly string[] = []): string {
   let out = text;
-  for (const pattern of TOKEN_PATTERNS) out = out.replace(pattern, (match) => (/^hg[vsrl]_/.test(match) ? `${match.slice(0, 4)}${REDACTED}` : REDACTED));
+  for (const pattern of TOKEN_PATTERNS) out = out.replace(pattern, (match) => (/^isl[a-z]_/.test(match) ? `${match.slice(0, 5)}${REDACTED}` : REDACTED));
   out = out.replace(AUTH_SCHEME, (match, scheme: string, space: string, value: string) => (looksLikeToken(value) ? `${scheme}${space}${REDACTED}` : match));
   out = out.replace(COOKIE, (_, name: string, sep: string) => `${name}${sep}${REDACTED}`);
   out = out.replace(HEADER, (_, name: string, sep: string) => `${name}${sep}${REDACTED}`);

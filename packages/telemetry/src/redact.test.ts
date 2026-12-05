@@ -17,6 +17,7 @@ import {
   safeString,
   scrubText,
   setTelemetryKey,
+  ISLET_TOKEN_KINDS,
   TELEMETRY_FIELDS,
   telemetryFields,
 } from "./redact.ts";
@@ -29,9 +30,18 @@ describe("redactSecrets", () => {
     const { secretValue, awsSecretAccessKey, bearer, ...shaped } = LEAK_SECRETS;
     const text = Object.values(shaped).map((value) => `value ${value} end`).join("\n");
     expect(findLeaks(redactSecrets(`Authorization: Bearer ${bearer}\n${text}`), { bearer, ...shaped })).toEqual([]);
-    expect(redactSecrets(`token ${LEAK_SECRETS.environmentToken}`)).toBe("token hgv_[redacted]");
+    expect(redactSecrets(`token ${LEAK_SECRETS.environmentToken}`)).toBe("token islv_[redacted]");
     expect(redactSecrets(`https://env-a--p3000.envs.test/?islet_link=${LEAK_SECRETS.previewLink}`)).toBe("https://env-a--p3000.envs.test/?islet_link=[redacted]");
-    expect(redactSecrets(`link ${LEAK_SECRETS.previewLink}`)).toBe("link hgl_[redacted]");
+    expect(redactSecrets(`link ${LEAK_SECRETS.previewLink}`)).toBe("link isll_[redacted]");
+  });
+
+  it("redacts every kind of Islet token, keeping only its prefix", () => {
+    for (const prefix of Object.keys(ISLET_TOKEN_KINDS)) {
+      expect(redactSecrets(`t ${prefix}abc123XYZ_-def end`)).toBe(`t ${prefix}[redacted] end`);
+    }
+    // The broker's own prefixes are all kinds the redaction knows.
+    const fixtures = Object.values(LEAK_SECRETS).filter((v) => /^isl[a-z]_/.test(v)).map((v) => v.slice(0, 5));
+    expect(new Set(fixtures)).toEqual(new Set(Object.keys(ISLET_TOKEN_KINDS)));
   });
 
   it("keeps the scheme of an authorization header and the user of a URL", () => {

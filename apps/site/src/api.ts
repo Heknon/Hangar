@@ -288,7 +288,7 @@ export function buildApi(spec: OpenApi = loadSpec()): { index: ApiPage; tags: Ap
   const index = html`<p>Every operation the broker answers, generated from its route table. The document itself is served by every broker at <code>GET /v1/openapi.json</code> and kept in the repository as <code>docs/api/openapi.json</code>; the TypeScript and Python SDKs and the Terraform provider's client are generated from it.</p>
 <h2 id="calling-the-api">Calling the API<a class="anchor" href="#calling-the-api" aria-label="Link to this section">#</a></h2>
 <p>The base URL is your broker's public URL; <code>GET /.well-known/islet</code> answers it as <code>apiBase</code>. Send an API token as a bearer token. Make one with <code>islet token create</code> and give it only the scopes it needs; each operation below names its scope.</p>
-${raw(codeBlock('export ISLET_URL=https://islet.example.com\nexport ISLET_TOKEN=hgr_...\ncurl "$ISLET_URL/v1/environments" -H "Authorization: Bearer $ISLET_TOKEN"', "sh"))}
+${raw(codeBlock('export ISLET_URL=https://islet.example.com\nexport ISLET_TOKEN=islr_...\ncurl "$ISLET_URL/v1/environments" -H "Authorization: Bearer $ISLET_TOKEN"', "sh"))}
 <p>Errors are JSON with a stable code, a message and whether retrying may help. Every answer carries an <code>X-Request-Id</code> header; quote it when you report a problem.</p>
 ${raw(codeBlock('{ "error": { "code": "not_found", "message": "environment api not found", "retryable": false } }', "json"))}
 <h2 id="credentials">Credentials<a class="anchor" href="#credentials" aria-label="Link to this section">#</a></h2>

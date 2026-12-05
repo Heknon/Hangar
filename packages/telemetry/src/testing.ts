@@ -14,11 +14,15 @@ export { forgetTelemetryKey } from "./key.ts";
  */
 export const LEAK_SECRETS = {
   bearer: "leak0Bearer0token0value0123456789",
-  environmentToken: "hgv_leak0environment0credential0abcdef",
-  session: "hgs_leak0session0token0abcdef012345",
-  personalToken: "hgr_leak0personal0token0abcdef01234",
+  environmentToken: "islv_leak0environment0credential0abcdef",
+  session: "isls_leak0session0token0abcdef012345",
+  personalToken: "islr_leak0personal0token0abcdef01234",
+  consoleSession: "islc_leak0console0session0abcdef0123",
+  invite: "isli_leak0invite0token0abcdef0123456",
+  gatewayToken: "islw_leak0gateway0token0abcdef012345",
+  localToken: "islo_leak0local0server0token0abcdef01",
   /** A preview's share link (`?islet_link=`), the secret part of its URL. */
-  previewLink: "hgl_leak0preview0link0abcdef0123456789",
+  previewLink: "isll_leak0preview0link0abcdef0123456789",
   awsAccessKeyId: "AKIALEAKTESTKEY01234",
   awsSecretAccessKey: "leak/aws/secret/access/key/0123456789ABCD",
   googleOauth: "ya29.leak0google0oauth0access0token0123",

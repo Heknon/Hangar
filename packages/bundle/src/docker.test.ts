@@ -331,7 +331,7 @@ describe.skipIf(!dockerOk)("bundle in Docker", () => {
       envId: "env-forge",
       owner: "alice",
       runtimes: [{ name: "echo" }],
-      islet: { url: "http://islet.test", token: "hgv_forge_test" },
+      islet: { url: "http://islet.test", token: "islv_forge_test" },
       spec: { image: SCM, remoteUser: "dev", workspaceFolder: "/workspaces/demo", customizations: { islet: { repo: { url: "https://gitlab.test/demo.git" } } } },
     });
     const report = await waitForReport(name, 60_000);
@@ -396,7 +396,7 @@ artifactory:
     };
     const start = (name: string, osPackages: "allow" | "deny") => {
       runContainer(name, ["--network", network], PKG_IMAGE);
-      writeInputs(name, { envId: name, owner: "alice", runtimes: [{ name: "echo" }], islet: { url: "http://islet.test", token: "hgv_pkg_test" }, spec: specFor(osPackages) });
+      writeInputs(name, { envId: name, owner: "alice", runtimes: [{ name: "echo" }], islet: { url: "http://islet.test", token: "islv_pkg_test" }, spec: specFor(osPackages) });
       return name;
     };
     const allow = start(`${prefix}-pkg-allow`, "allow");

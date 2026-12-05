@@ -9007,12 +9007,12 @@
         "type": "apiKey"
       },
       "environmentCredential": {
-        "description": "An environment's own `hgv_` credential, given to it at start; never a user's.",
+        "description": "An environment's own `islv_` credential, given to it at start; never a user's.",
         "scheme": "bearer",
         "type": "http"
       },
       "gatewaySecret": {
-        "description": "The deployment's gateway secret, or a registered gateway's own `hgw_` token.",
+        "description": "The deployment's gateway secret, or a registered gateway's own `islw_` token.",
         "scheme": "bearer",
         "type": "http"
       },

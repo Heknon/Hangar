@@ -863,7 +863,7 @@ keys.
 - **Logs:** structured JSON, one logger shared by the broker, gateway, providers and bundle. Context
   comes from `AsyncLocalStorage` (`service`, `version`, `trace_id`, `span_id`, `request_id`,
   `env_id`, `user_id`, `org_id`, `provider`, `zone_id`). A central redactor removes bearer tokens,
-  `hgv_`, `hgs_` and `hgr_` tokens, cloud, payment-provider and OAuth keys, and any `secrets` map. Tests feed
+  `islv_`, `isls_` and `islr_` tokens, cloud, payment-provider and OAuth keys, and any `secrets` map. Tests feed
   known secrets through every log, trace and error path and assert that none come out.
 - **Traces:** OpenTelemetry spans from HTTP through the resolver, policy, Postgres, provider calls,
   bootstrap steps, gateway upgrades, runs, snapshots, zones, webhooks and billing. W3C `traceparent`

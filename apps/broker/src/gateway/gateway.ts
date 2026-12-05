@@ -38,7 +38,7 @@ export interface GatewayOptions {
   /** The operator's gateway: the deployment's gateway secret, for its activity reports. */
   gatewaySecret?: string;
   /**
-   * A registered gateway (`islet gateway start --broker`): its id and its `hgw_` token. It accepts only
+   * A registered gateway (`islet gateway start --broker`): its id and its `islw_` token. It accepts only
    * tokens minted for it (`gw` claim), answers the broker's check, and reports activity with the token.
    */
   registered?: { id: string; token: string };

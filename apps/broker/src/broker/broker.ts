@@ -228,7 +228,7 @@ export const ENV_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
  */
 export const PROVIDER_ENV_ID = /^env-[a-z0-9]+(-[a-z0-9]+)*$/;
 const CREDENTIAL_NAME = /^[A-Za-z0-9_.-]+$/;
-export const ENV_TOKEN_PREFIX = "hgv_";
+export const ENV_TOKEN_PREFIX = "islv_";
 /** Environments fetch tokens every few minutes; this leaves room for retries and restarts. */
 const ENV_TOKEN_FETCHES_PER_MINUTE = 30;
 /** A control runtime asks for its network this often; its peers' tokens last TOKEN_TTL_MS. */

@@ -10,7 +10,7 @@ const USERS: Record<string, { kind: "github" | "gitlab"; username: string; token
   "github.test": { kind: "github", username: "x-access-token", token: "gho-forge-test", account: "alice-gh" },
   "gitlab.test": { kind: "gitlab", username: "oauth2", token: "glo-forge-test", account: "alice-gl" },
 };
-const ENV_TOKEN = "hgv_forge_test";
+const ENV_TOKEN = "islv_forge_test";
 
 const git = (...args: string[]) => execFileSync("git", args, { env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
 git("init", "-q", "-b", "main", "/tmp/seed");

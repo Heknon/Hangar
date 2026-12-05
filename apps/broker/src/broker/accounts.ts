@@ -29,13 +29,15 @@ import { sha256Hex } from "./secretbox.ts";
 import type { ApiTokenRow, Store, UserSource } from "./store.ts";
 
 /** A CLI session (`POST /v1/auth/login`): a bearer token. */
-export const SESSION_PREFIX = "hgs_";
+export const SESSION_PREFIX = "isls_";
 /**
  * A console session: only ever the console's cookie. Presented as a bearer token it is refused, so a copy of the
  * cookie (an app it leaked to, a log) cannot be used from a script to mint tokens.
  */
-export const CONSOLE_SESSION_PREFIX = "hgc_";
-export const API_TOKEN_PREFIX = "hgr_";
+export const CONSOLE_SESSION_PREFIX = "islc_";
+export const API_TOKEN_PREFIX = "islr_";
+/** An invite to set a local password (`POST /v1/auth/invites`). */
+export const INVITE_PREFIX = "isli_";
 const TOUCH_EVERY_MS = 60_000;
 
 const newSecret = (prefix: string) => `${prefix}${randomBytes(32).toString("base64url")}`;
@@ -562,7 +564,7 @@ export class Accounts {
       // An existing user (from LDAP or OIDC) gets a local password only by an admin's choice: this invite is that choice.
       // An org's slug is never a user's id, nor a static token's user anyone's but that token's.
       if (this.#staticUsers.has(request.user) || (await this.#store.orgBySlug(request.user))) throw new IsletError("conflict", `${request.user} is taken; choose another id`, { path: "user" });
-      const token = newSecret("hgi_");
+      const token = newSecret(INVITE_PREFIX);
       const expiresAt = this.#iso(request.expiresInHours * 3_600_000);
       // An existing account's invite is a reset: always for a local one; for one that signs in elsewhere only when the
       // admin says so, since whoever signs in there keeps the account too.

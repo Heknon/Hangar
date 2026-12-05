@@ -73,12 +73,12 @@ describe("Artifactory accounts", () => {
     expect(env.status).toBe(202);
     expect(env.body.spec.customizations.islet.operator).toEqual({ artifactory: { url: t.fake.url, ecosystems: { pypi: { default: "pypi-official" }, apt: { default: { "debian-12": "debian-bookworm" } } } }, osPackages: "allow" });
     const access = t.isletOf();
-    expect(access?.token).toMatch(/^hgv_/);
+    expect(access?.token).toMatch(/^islv_/);
     expect((await t.credentials(access!.token)).body).toEqual({ forges: [], artifactory: { url: t.fake.url, username: "alice", token: "alice-token", expiresAt: "2030-01-01T00:00:00.000Z" } });
 
     await t.alice("DELETE", "/v1/artifactory");
     expect((await t.credentials(access!.token)).body).toEqual({ forges: [] });
-    expect((await t.credentials("hgv_nope")).status).toBe(401);
+    expect((await t.credentials("islv_nope")).status).toBe(401);
 
     await t.bob("POST", "/v1/environments", { template: "default" });
     expect((await t.credentials(t.isletOf()!.token)).body).toEqual({ forges: [] });

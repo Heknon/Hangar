@@ -93,7 +93,7 @@ describe("server start's providers", () => {
       SSL_CERT_FILE: "/etc/ssl/ca.pem",
       NODE_EXTRA_CA_CERTS: "/etc/ssl/ca.pem",
     };
-    const dropped = { ISLET_TOKEN: "hgt_x", ISLET_DOCKER_TOKEN: "t", AWS_SECRET_ACCESS_KEY: "k", GITHUB_TOKEN: "g", ISLET_DOCKER_BUNDLE_IMAGE: "x:1", ISLET_DOCKER_NAME_PREFIX: "p", ISLET_DOCKER_NETWORKS: "{}", NO_PROXY_LIST: "x" };
+    const dropped = { ISLET_TOKEN: "islt_x", ISLET_DOCKER_TOKEN: "t", AWS_SECRET_ACCESS_KEY: "k", GITHUB_TOKEN: "g", ISLET_DOCKER_BUNDLE_IMAGE: "x:1", ISLET_DOCKER_NAME_PREFIX: "p", ISLET_DOCKER_NETWORKS: "{}", NO_PROXY_LIST: "x" };
     expect(providerEnv({ ...kept, ...dropped })).toEqual(kept);
   });
 

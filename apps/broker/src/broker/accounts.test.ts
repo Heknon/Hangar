@@ -49,7 +49,7 @@ describe("sign-in and sessions", () => {
 
     const login = await t.anon<LoginResponse>("POST", "/v1/auth/login", { username: "carol", password: "carol-pass" });
     expect(login.status).toBe(200);
-    expect(login.body.token).toMatch(/^hgs_[\w-]{43}$/);
+    expect(login.body.token).toMatch(/^isls_[\w-]{43}$/);
     expect(login.body.user).toEqual({ id: "carol", name: "Carol C", email: "carol@example.test", admin: false, via: "session" });
     expect(Date.parse(login.body.expiresAt) - Date.now()).toBeGreaterThan(11.9 * 3_600_000);
 
@@ -193,7 +193,7 @@ describe("personal API tokens", () => {
     const created = await carol<ApiToken & { token: string }>("POST", "/v1/me/tokens", { name: "laptop", expiresInDays: 30 });
     expect(created.status).toBe(201);
     // A copy: bun test's toMatchObject writes its asymmetric matchers into the object it checks.
-    expect({ ...created.body }).toMatchObject({ id: expect.stringMatching(/^tok_[0-9a-f]{16}$/), name: "laptop", token: expect.stringMatching(/^hgr_/) });
+    expect({ ...created.body }).toMatchObject({ id: expect.stringMatching(/^tok_[0-9a-f]{16}$/), name: "laptop", token: expect.stringMatching(/^islr_/) });
     expect(Date.parse(created.body.expiresAt!) - Date.now()).toBeGreaterThan(29 * 86_400_000);
     const duplicate = await carol("POST", "/v1/me/tokens", { name: "laptop" });
     expect([duplicate.status, duplicate.body.error?.code]).toEqual([409, "conflict"]);
@@ -222,7 +222,7 @@ describe("personal API tokens", () => {
     expect((await root<Me>("GET", "/v1/me")).body).toEqual({ id: "root", admin: true, via: "static-token" });
     const { body } = await root<{ token: string; id: string }>("POST", "/v1/me/tokens", { name: "ci" });
     expect((await t.as(body.token)<Me>("GET", "/v1/me")).body).toEqual({ id: "root", admin: true, via: "api-token", tokenId: expect.stringMatching(/^tok_/), scopes: ["admin"] });
-    expect((await t.as("hgr_not-a-real-token")("GET", "/v1/me")).status).toBe(401);
+    expect((await t.as("islr_not-a-real-token")("GET", "/v1/me")).status).toBe(401);
   });
 });
 

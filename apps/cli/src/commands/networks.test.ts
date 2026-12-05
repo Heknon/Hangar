@@ -23,7 +23,7 @@ beforeAll(async () => {
   for (const name of ["api", "db"]) {
     const env = (await t.as(TOKENS.alice)<Environment>("POST", "/v1/environments", { template: "default", name, provider: "local" })).body;
     // Paused, with a snapshot uploaded with its credential as init does: a move or a light fork starts from it.
-    credentials[name] = `hgv_${name.padEnd(43, "c")}`;
+    credentials[name] = `islv_${name.padEnd(43, "c")}`;
     await t.broker.store.setEnvToken(env.envId, new Bun.CryptoHasher("sha256").update(credentials[name]!).digest("hex"));
     const upload = await fetch(`${t.url}/v1/environment/snapshot?reason=manual`, { method: "PUT", headers: { authorization: `Bearer ${credentials[name]}`, "content-type": "application/gzip" }, body: "archive" });
     expect(upload.status).toBe(201);
