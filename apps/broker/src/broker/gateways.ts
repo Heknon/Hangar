@@ -11,7 +11,7 @@ import type { Logger } from "@islet/telemetry";
 import { allowList, checkedGet, OutboundRefused } from "./outbound.ts";
 
 /** What a registered gateway's activity token starts with, so it is never taken for a user's API token. */
-export const GATEWAY_TOKEN_PREFIX = "hgw_";
+export const GATEWAY_TOKEN_PREFIX = "islw_";
 /** The audience of the broker's check token: never an envId, so it opens no environment. */
 export const CHECK_AUDIENCE = "islet-gateway-check";
 /** Where a gateway answers the broker's check. */
@@ -39,7 +39,7 @@ export const checkProof = (tokenHash: string, nonce: string) => createHmac("sha2
 /**
  * Gateways people run themselves (next.md section 11, bring-your-own gateway): registered to a user or an
  * org, attached to their own providers, and reached by connect in place of the broker's. Each gets a token
- * (`hgw_…`, shown once, stored hashed) it reports activity with; connect's tokens for its environments carry
+ * (`islw_…`, shown once, stored hashed) it reports activity with; connect's tokens for its environments carry
  * its id as `gw`, so a token minted for one gateway is refused by every other, the broker's included.
  * Connect uses a gateway only after a signed round trip (`:check`) has worked, and stops when one fails.
  */
@@ -130,7 +130,7 @@ export class Gateways {
 
   /** The gateway a token belongs to (a gateway's own calls: activity, self). */
   async byToken(authorization: string | undefined): Promise<GatewayRow> {
-    const token = /^Bearer\s+(hgw_\S+)$/i.exec(authorization ?? "")?.[1];
+    const token = /^Bearer\s+(islw_\S+)$/i.exec(authorization ?? "")?.[1];
     const row = token ? await this.#o.store.gatewayByTokenHash(sha256Hex(token)) : undefined;
     if (!row) throw new IsletError("unauthorized", "invalid gateway token");
     return row;

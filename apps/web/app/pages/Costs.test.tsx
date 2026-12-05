@@ -127,7 +127,7 @@ describe("costs", () => {
 
   it("asks for a month or an org's report, and puts and removes budgets", async () => {
     const fetch = mock(async () => new Response(JSON.stringify(report), { status: 200 }));
-    const client = createClient({ fetch, token: () => "hgs_x" });
+    const client = createClient({ fetch, token: () => "isls_x" });
     await client.costs.report({ month: "2026-11", org: "acme" });
     expect(fetch).toHaveBeenCalledWith("/v1/costs?month=2026-11&org=acme", expect.objectContaining({ method: "GET" }));
     fetch.mockImplementation(async () => new Response(JSON.stringify(budget), { status: 200 }));

@@ -82,7 +82,7 @@ describe("OIDC sign-in (authorization code with PKCE, state and nonce)", () => {
     expect(t.idp.tokenRequests[0]!.get("code_verifier")).toMatch(/^[\w-]{43}$/);
 
     expect([done.status, done.headers.get("location")]).toEqual([302, "/environments"]);
-    expect(session!.value).toMatch(/^hgc_/);
+    expect(session!.value).toMatch(/^islc_/);
     expect(session!.header).toMatch(/; Path=\/(;|$)/);
     expect(session!.header).not.toMatch(/Domain=/i);
     expect(session!.header).toMatch(/HttpOnly/);
@@ -192,7 +192,7 @@ describe("OIDC sign-in (authorization code with PKCE, state and nonce)", () => {
     const t = await setup();
     t.idp.tamper = { claims: { exp: Math.floor(Date.now() / 1000) - 30 } };
     const { session } = await browserSignIn(t);
-    expect(session?.value).toMatch(/^hgc_/);
+    expect(session?.value).toMatch(/^islc_/);
   });
 
   it("only lets in verified addresses at allowed domains", async () => {
@@ -202,7 +202,7 @@ describe("OIDC sign-in (authorization code with PKCE, state and nonce)", () => {
     t.idp.person = { sub: "g-2", preferred_username: "cy", email: "cy@corp.example", email_verified: false };
     expect(decodeURIComponent((await browserSignIn(t)).done.headers.get("location")!)).toContain("only lets in verified addresses");
     t.idp.person = { ...t.idp.person, email_verified: true };
-    expect((await browserSignIn(t)).session?.value).toMatch(/^hgc_/);
+    expect((await browserSignIn(t)).session?.value).toMatch(/^islc_/);
   });
 });
 
@@ -334,7 +334,7 @@ describe("local accounts", () => {
     expect((await t.as(TOKENS.bob)("POST", "/v1/auth/invites", { user: "eve" })).status).toBe(403);
     const invite = await t.as(TOKENS.root)<Invite>("POST", "/v1/auth/invites", { user: "carol", name: "Carol C", email: "carol@example.test" });
     expect(invite.status).toBe(201);
-    expect(invite.body.url).toMatch(/^https:\/\/islet\.test\/invite#hgi_/);
+    expect(invite.body.url).toMatch(/^https:\/\/islet\.test\/invite#isli_/);
     const token = new URL(invite.body.url).hash.slice(1);
 
     // Refused passwords leave the invite usable; the one that is set uses it up.
@@ -347,7 +347,7 @@ describe("local accounts", () => {
     const stale = await t.as(TOKENS.root)<Invite>("POST", "/v1/auth/invites", { user: "dan", expiresInHours: 1 });
     await t.broker.store.db.query("update invites set expires_at = now() - interval '1 minute'");
     expect((await anon("POST", "/v1/auth/invites:accept", { token: new URL(stale.body.url).hash.slice(1), password: "correct horse battery" })).status).toBe(401);
-    expect(cookieOf(ok, SESSION)!.value).toMatch(/^hgc_/);
+    expect(cookieOf(ok, SESSION)!.value).toMatch(/^islc_/);
 
     const hash = (await t.broker.store.db.query<{ hash: string }>("select hash from passwords where user_id = 'carol'")).rows[0]!.hash;
     expect(hash).toMatch(/^\$argon2id\$v=19\$m=19456,t=2,p=1\$/);
@@ -455,7 +455,7 @@ describe("the console's cookie and the gateway's host", () => {
     const ok = await fetch(`${t.url}/v1/auth/invites:accept`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: new URL(invite.body.url).hash.slice(1), password: "correct horse battery" }) });
     const session = cookieOf(ok, SESSION)!.value;
     expect((await fetch(`${t.url}/v1/me`, { headers: { cookie: `${SESSION}=${session}` } })).status).toBe(200);
-    for (const cookie of [`${SESSION}=${session}; ${SESSION}=hgc_someone-elses`, `${SESSION}=hgc_someone-elses; ${SESSION}=${session}`]) {
+    for (const cookie of [`${SESSION}=${session}; ${SESSION}=islc_someone-elses`, `${SESSION}=islc_someone-elses; ${SESSION}=${session}`]) {
       const twice = await fetch(`${t.url}/v1/me`, { headers: { cookie } });
       const body = (await twice.json()) as { error: { code: string; message: string } };
       expect([twice.status, body.error.code]).toEqual([401, "unauthorized"]);
@@ -472,7 +472,7 @@ describe("the console's cookie and the gateway's host", () => {
     const invite = await t.as(TOKENS.root)<Invite>("POST", "/v1/auth/invites", { user: "carol" });
     const ok = await fetch(`${t.url}/v1/auth/invites:accept`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: new URL(invite.body.url).hash.slice(1), password: "correct horse battery" }) });
     const cookie = cookieOf(ok, "islet_session")!;
-    expect(cookie.value).toMatch(/^hgc_/);
+    expect(cookie.value).toMatch(/^islc_/);
     expect(cookie.header).not.toMatch(/Secure|Domain/i);
     expect((await fetch(`${t.url}/v1/me`, { headers: { cookie: `islet_session=${cookie.value}` } })).status).toBe(200);
   });

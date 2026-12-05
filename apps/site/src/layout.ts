@@ -1,13 +1,15 @@
 import { html, raw, type Raw } from "./html.ts";
 import type { TocEntry } from "./markdown.ts";
+import { inlineLockup, inlineMark } from "@islet/brand";
 import { BRAND } from "./site-config.ts";
 
 /** Where the site's own files are served: not under /assets/, which the console's build owns. */
 export const ASSETS = "/_site";
 
-export const LOGO = raw(
-  '<svg class="logo" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M5 16.5c1.6-4.4 4.2-6.5 7-6.5s5.4 2.1 7 6.5"/><path class="logo-sea" d="M2.5 20.5c1.6 0 2.4-1.2 4-1.2s2.4 1.2 4 1.2 2.4-1.2 4-1.2 2.4 1.2 4 1.2 2.4-1.2 3-1.2"/></svg>',
-);
+/** The mark alone (decorative: the name is written beside it). */
+export const LOGO = raw(inlineMark(20).replace('focusable="false">', 'focusable="false"><title>Islet</title>'));
+/** The mark and the wordmark, as the header and footer show them; named for screen readers. */
+export const LOCKUP = raw(inlineLockup(22));
 
 export interface Shell {
   title: string;
@@ -15,10 +17,12 @@ export interface Shell {
   body: Raw;
   /** `landing` or `docs`: the page's class, for the few rules that differ. */
   kind: "landing" | "docs";
+  /** The page's Open Graph card, a path under the site (og.ts). */
+  card?: string | undefined;
 }
 
 /** Every page: no inline script (the broker's CSP forbids it) and nothing from another origin. */
-export function shell({ title, description, body, kind }: Shell): string {
+export function shell({ title, description, body, kind, card }: Shell): string {
   return `<!doctype html>\n${html`<html lang="en">
 <head>
 <meta charset="utf-8">
@@ -26,7 +30,18 @@ export function shell({ title, description, body, kind }: Shell): string {
 <meta name="color-scheme" content="light dark">
 <title>${title}</title>
 <meta name="description" content="${description}">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="${BRAND}">
+<meta property="og:title" content="${title}">
+<meta property="og:description" content="${description}">
+${card ? html`<meta property="og:image" content="${card}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="${card}">` : ""}
 <link rel="stylesheet" href="${ASSETS}/site.css">
 <script src="${ASSETS}/site.js" defer></script>
 </head>
@@ -43,7 +58,7 @@ const searchButton = html`<button class="search-open" type="button" hidden aria-
 export function topbar(kind: "landing" | "docs"): Raw {
   return html`<header class="topbar">
 <div class="topbar-inner">
-<a class="brand" href="/">${LOGO}<span>${BRAND}</span></a>
+<a class="brand" href="/">${LOCKUP}</a>
 ${kind === "docs" ? html`<a class="brand-sub" href="/docs/">Docs</a>` : ""}
 <nav class="topnav" aria-label="Site">
 ${kind === "landing" ? html`<a href="/docs/">Docs</a><a href="/docs/pricing#plans">Pricing</a>` : searchButton}
@@ -81,12 +96,15 @@ export interface DocsPageInput {
   nav: NavGroup[];
   prev?: { href: string; label: string } | undefined;
   next?: { href: string; label: string } | undefined;
+  /** The page's Open Graph card. */
+  card?: string | undefined;
 }
 
 export function docsPage(page: DocsPageInput): string {
   const toc = page.toc.filter((t) => t.level === 2 || page.toc.length < 24);
   return shell({
     kind: "docs",
+    card: page.card,
     title: page.title === `${BRAND} docs` ? page.title : `${page.title} · ${BRAND} docs`,
     description: page.description,
     body: html`${topbar("docs")}

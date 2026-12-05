@@ -186,9 +186,6 @@ kbd {
   font-size: 15px;
   text-decoration: none;
 }
-.logo-sea {
-  stroke: var(--accent);
-}
 .brand-sub {
   color: var(--muted);
   text-decoration: none;

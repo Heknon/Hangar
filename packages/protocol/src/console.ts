@@ -392,7 +392,7 @@ export type ForgeView = z.infer<typeof ForgeView>;
 export const ForgeTokenRequest = z.object({ token: z.string().min(1).max(4096) });
 export const OAuthStartResponse = z.object({ authorizeUrl: z.string() });
 
-/** GET /v1/environment/forge-tokens, authenticated with the environment's own `hgv_` credential. */
+/** GET /v1/environment/forge-tokens, authenticated with the environment's own `islv_` credential. */
 export const EnvironmentForgeToken = z.object({
   host: z.string(),
   kind: ForgeKind,

@@ -18,7 +18,7 @@ mock.module("../lib/api.ts", () => ({
       list: async () => listed,
       expose: async (_env: string, n: number, visibility?: string) => (calls.push(`expose ${n} ${visibility ?? "as-is"}`), port(n, { visibility: (visibility ?? "private") as "private" })),
       close: async (_env: string, n: number) => calls.push(`close ${n}`),
-      link: async (_env: string, n: number, expiresIn: string): Promise<PreviewLink> => (calls.push(`link ${n} ${expiresIn}`), { id: "lnk-1", port: n, createdAt: "2026-12-01T10:00:00Z", expiresAt: "2099-01-01T00:00:00Z", url: `https://env-1--p${n}.envs.test/?islet_link=hgl_secret` }),
+      link: async (_env: string, n: number, expiresIn: string): Promise<PreviewLink> => (calls.push(`link ${n} ${expiresIn}`), { id: "lnk-1", port: n, createdAt: "2026-12-01T10:00:00Z", expiresAt: "2099-01-01T00:00:00Z", url: `https://env-1--p${n}.envs.test/?islet_link=isll_secret` }),
       revokeLinks: async () => ({ revoked: 1 }),
     },
   },
@@ -112,7 +112,7 @@ describe("the Ports section", () => {
       await click([...document.querySelectorAll("[role=menuitem]")].find((item) => item.textContent?.includes("Share a link")));
       await click([...host.querySelectorAll("button")].find((b) => b.textContent === "Create link"));
       expect(calls).toEqual(["expose 3000 link", "link 3000 1h"]);
-      expect(host.textContent).toContain("https://env-1--p3000.envs.test/?islet_link=hgl_secret");
+      expect(host.textContent).toContain("https://env-1--p3000.envs.test/?islet_link=isll_secret");
       expect(host.textContent).toContain("it is not shown again");
     } finally {
       done();

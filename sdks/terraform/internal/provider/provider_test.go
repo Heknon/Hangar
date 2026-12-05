@@ -250,7 +250,7 @@ resource "islet_token" "ci" {
 }
 `, suffix)
 	check := resource.ComposeAggregateTestCheckFunc(
-		resource.TestMatchResourceAttr("islet_token.ci", "token", regexpOf(`^hgr_`)),
+		resource.TestMatchResourceAttr("islet_token.ci", "token", regexpOf(`^islr_`)),
 		resource.TestCheckResourceAttr("islet_token.ci", "scopes.#", "2"),
 		resource.TestCheckResourceAttr("islet_token.ci", "limit_template", "ci"),
 		resource.TestCheckResourceAttrSet("islet_token.ci", "expires_at"),
@@ -394,7 +394,7 @@ resource "islet_gateway" "g" {
 }
 `, suffix, suffix)
 	check := resource.ComposeAggregateTestCheckFunc(
-		resource.TestMatchResourceAttr("islet_gateway.g", "token", regexpOf(`^hgw_`)),
+		resource.TestMatchResourceAttr("islet_gateway.g", "token", regexpOf(`^islw_`)),
 		resource.TestMatchResourceAttr("islet_gateway.g", "command", regexpOf(`islet gateway start`)),
 	)
 	remove := func(id string) { api(t, client.OpDeleteGateway, []string{id}, nil) }

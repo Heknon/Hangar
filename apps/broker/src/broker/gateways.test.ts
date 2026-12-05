@@ -104,7 +104,7 @@ describe("gateways people run", () => {
     const t = await setup();
     // Registered at the address it will listen on: start it first on a port of its own choosing.
     const placeholder = (await t.alice<GatewayCreated>("POST", "/v1/gateways", { url: "http://127.0.0.1:9" })).body;
-    expect(placeholder.token).toStartWith("hgw_");
+    expect(placeholder.token).toStartWith("islw_");
     expect(placeholder.command).toBe("ISLET_GATEWAY_TOKEN=<token> islet gateway start --broker https://islet.test --listen 0.0.0.0:8081");
     const gateway = await registered(t, placeholder.token);
     const real = (await t.alice<GatewayCreated>("POST", "/v1/gateways", { url: gateway.url })).body;
@@ -129,11 +129,11 @@ describe("gateways people run", () => {
     expect((await t.bob("DELETE", `/v1/gateways/${right.id}`)).status).toBe(404);
     expect((await t.alice<{ items: GatewayView[] }>("GET", "/v1/gateways")).body.items.map((g) => g.id)).toEqual([real.id, right.id]);
     // The token never comes back, and never reaches the audit trail.
-    expect(JSON.stringify((await t.alice("GET", "/v1/gateways")).body)).not.toContain("hgw_");
-    expect(JSON.stringify(readAudit(t.dataDir))).not.toContain("hgw_");
+    expect(JSON.stringify((await t.alice("GET", "/v1/gateways")).body)).not.toContain("islw_");
+    expect(JSON.stringify(readAudit(t.dataDir))).not.toContain("islw_");
 
     // A gateway token that is not registered is refused at start.
-    expect(registered(t, "hgw_not-a-registered-token")).rejects.toThrow("does not know this gateway token");
+    expect(registered(t, "islw_not-a-registered-token")).rejects.toThrow("does not know this gateway token");
   });
 
   it("accept only the tokens minted for them, and the broker's gateway none of theirs", async () => {
@@ -319,7 +319,7 @@ describe("gateways people run", () => {
     const [servedAt, otherAt] = [await before(served.envId), await before(other.envId)];
     await Bun.sleep(5);
     const report = (token: string) => fetch(`${t.url}/v1/internal/activity`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ envIds: [served.envId, other.envId] }) });
-    expect((await report("hgw_unknown")).status).toBe(401);
+    expect((await report("islw_unknown")).status).toBe(401);
     expect((await report(gw.token)).status).toBe(200);
     expect(await before(served.envId)).not.toBe(servedAt);
     expect(await before(other.envId)).toBe(otherAt);

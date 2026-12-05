@@ -6,7 +6,11 @@ import { Spec } from "@islet/protocol";
 import { BILLING_DEFAULTS } from "../../broker/src/config.ts";
 import { fullTree } from "../../cli/src/commands/full.ts";
 import { answerText, loadSpec, operationsByTag } from "./api.ts";
-import { buildSite, consoleTokens, type BuildResult } from "./build.ts";
+import { buildSite, cards, consoleTokens, type BuildResult } from "./build.ts";
+import { moveCommandEntry } from "../../cli/src/commands/networks.ts";
+import { billed, MOVE, pauseDiagram } from "./diagrams.ts";
+import { cardName, checkCards } from "./og.ts";
+import { providerRows } from "./providers.ts";
 import { CLI_REFERENCE_PATH, cliReference } from "./cli-reference.ts";
 import { DEMO_IDS, normalize, readDemo, recordDemo } from "./demo.ts";
 import { DOCS_DIR } from "./docs.ts";
@@ -266,6 +270,68 @@ describe("the built site", () => {
     for (const url of css.matchAll(/url\(([^)]+)\)/g)) if (/^["']?(https?:)?\/\//.test(url[1]!)) external.push(`site.css: ${url[1]}`);
     expect(css).not.toContain("@import");
     expect(external).toEqual([]);
+  });
+});
+
+describe("the graphics", () => {
+  const svgsOf = (text: string) => [...text.matchAll(/<svg[\s\S]*?<\/svg>/g)].map((m) => m[0]);
+
+  it("gives every SVG a title, loads nothing into one, and colours it only from the page's tokens", () => {
+    const problems: string[] = [];
+    let count = 0;
+    for (const file of htmlFiles()) {
+      for (const svg of svgsOf(readFileSync(join(out, file), "utf8"))) {
+        count++;
+        const head = svg.slice(0, 80);
+        if (!/<title[^>]*>[^<]+<\/title>/.test(svg)) problems.push(`${file}: no title: ${head}`);
+        if (/(?:href|src)="(?!#)/.test(svg) || /url\((?!#)/.test(svg)) problems.push(`${file}: an outside reference: ${head}`);
+        if (/#[0-9a-f]{3,8}\b(?![\w-])/i.test(svg.replace(/href="#[^"]*"|url\(#[^)]*\)/g, ""))) problems.push(`${file}: a colour of its own: ${head}`);
+      }
+    }
+    expect(count).toBeGreaterThan(40);
+    expect(problems).toEqual([]);
+    // Each diagram says in words what it shows.
+    const landing = readFileSync(join(out, "site", "index.html"), "utf8");
+    for (const id of ["move-diagram", "keep-diagram", "pause-diagram"]) expect(landing).toContain(`<desc id="${id}-w-desc">`);
+    expect(readFileSync(join(out, "docs", "concepts.html"), "utf8")).toContain('<desc id="architecture-diagram-w-desc">');
+  });
+
+  it("draws the move as the command does it: what it keeps, carries and leaves behind", () => {
+    const usage = moveCommandEntry.usage.replace(/\s+/g, " ");
+    for (const kept of ["envId", "name", "shares", "exposed ports", "networks"]) expect(usage).toContain(kept);
+    expect(usage).toContain("light snapshot (the repository's files, uncommitted work included, and agent history)");
+    expect(usage).toContain("deletes it from the source once the target is ready. If the target fails, it stays where it was");
+    expect(usage).toContain("Running programs and anything outside the workspace and the declared state paths are not carried");
+    expect(MOVE.kept.join(" ")).toMatch(/envId.*name.*shares, exposed ports.*networks/);
+  });
+
+  it("draws each provider's pause levels from what the provider declares", async () => {
+    const rows = await providerRows();
+    const hetzner = rows.find((r) => r.name === "hetzner")!;
+    // Hetzner bills a powered-off server; parking it leaves only the volume.
+    expect(billed(hetzner.pauses.find((p) => p.level === "stop")!)).toEqual(["compute", "disk"]);
+    expect(billed(hetzner.pauses.find((p) => p.level === "park")!)).toEqual(["disk"]);
+    expect(billed(rows.find((r) => r.name === "docker")!.pauses[0]!)).toEqual([]);
+    const svg = pauseDiagram(rows);
+    for (const r of rows.filter((r) => r.name !== "ssh")) for (const p of r.pauses) expect(svg).toContain(`>${p.label}`);
+  });
+
+  it("has a card rendered from each page's current title (bun apps/site/scripts/og.ts), linked from the page", () => {
+    const all = cards(built.pages);
+    expect(all.length).toBe(built.pages.length); // the landing page's, and every docs page's but the 404
+    expect(checkCards(all)).toEqual({ missing: [], stale: [] });
+    for (const card of all) expect(statSync(join(out, "_site", "og", cardName(card.url))).size).toBeGreaterThan(5_000);
+    expect(readFileSync(join(out, "site", "index.html"), "utf8")).toContain('<meta property="og:image" content="/_site/og/landing.png">');
+    expect(readFileSync(join(out, "docs", "providers", "aws.html"), "utf8")).toContain('<meta property="og:image" content="/_site/og/docs-providers-aws.png">');
+    // A changed title makes its card stale.
+    expect(checkCards([{ ...all[1]!, title: `${all[1]!.title} (renamed)` }]).stale).toEqual([cardName(all[1]!.url)]);
+  });
+
+  it("links the favicon set from every page", () => {
+    for (const file of htmlFiles()) {
+      const page = readFileSync(join(out, file), "utf8");
+      for (const href of ["/favicon.ico", "/favicon.svg", "/apple-touch-icon.png"]) expect(page).toContain(`href="${href}"`);
+    }
   });
 });
 

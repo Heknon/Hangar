@@ -1133,6 +1133,9 @@ a.cell-main:hover {
 .brand svg {
   flex: none;
 }
+.logo-sea {
+  fill: var(--accent);
+}
 .brand-name {
   font-weight: 650;
   font-size: 15px;

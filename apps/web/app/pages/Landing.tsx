@@ -3,7 +3,7 @@ import type { AuthProviderInfo } from "@islet/protocol";
 import { api, isApiError } from "../lib/api.ts";
 import { navigate } from "../lib/router.tsx";
 import type { Session } from "../lib/session.ts";
-import { Logo } from "../components/icons.tsx";
+import { Lockup } from "../components/icons.tsx";
 import { Button, Callout, Checkbox, Field, Loading, Select, TextInput } from "../components/ui.tsx";
 
 type SignedIn = (session: Session) => void;
@@ -18,8 +18,7 @@ function Frame({ children }: { children: ReactNode }) {
     <div className="landing">
       <header className="landing-top">
         <span className="brand">
-          <Logo size={20} />
-          <span className="brand-name">Islet</span>
+          <Lockup height={24} />
         </span>
       </header>
       <main className="landing-main">{children}</main>

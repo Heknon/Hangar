@@ -119,7 +119,7 @@ async function side(envId: string): Promise<Side> {
   const hosts = join(dir, `hosts-${envId}`);
   writeFileSync(hosts, "127.0.0.1\tlocalhost\n");
   const agent = startNetworkAgent({
-    access: () => ({ url: `http://127.0.0.1:${broker.port}`, token: `hgv_${envId}` }),
+    access: () => ({ url: `http://127.0.0.1:${broker.port}`, token: `islv_${envId}` }),
     stateDir: join(dir, envId, "network"),
     systemHosts: hosts,
     identityDir: join(dir, envId, "identity"),
@@ -201,7 +201,7 @@ beforeAll(async () => {
     port: 0,
     hostname: "127.0.0.1",
     async fetch(request) {
-      const envId = (request.headers.get("authorization") ?? "").replace(/^Bearer hgv_/, "");
+      const envId = (request.headers.get("authorization") ?? "").replace(/^Bearer islv_/, "");
       const path = new URL(request.url).pathname;
       if (path === "/v1/environment/network" && request.method === "PUT") {
         keysSeen.set(envId, ((await request.json()) as { key: string }).key);

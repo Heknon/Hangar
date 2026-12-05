@@ -27,7 +27,7 @@ func TestPath(t *testing.T) {
 
 func TestDo(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer hgs_test" {
+		if r.Header.Get("Authorization") != "Bearer isls_test" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -42,7 +42,7 @@ func TestDo(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	c := New(server.URL+"/", "hgs_test", "test")
+	c := New(server.URL+"/", "isls_test", "test")
 
 	var org Org
 	if err := c.Do(context.Background(), OpCreateOrg, nil, CreateOrgRequest{Slug: "infra", Name: "Infra"}, &org); err != nil {

@@ -52,7 +52,7 @@ describe("islet token", () => {
     const created = await cli(["token", "create", "ci", "--scope", "envs:read,envs:create", "--scope", "envs:run", "--template", "default", "--names", "ci-*", "--expires", "7d"], as(TOKENS.alice));
     expect(created.code).toBe(0);
     const token = created.out.trim();
-    expect(token).toStartWith("hgr_");
+    expect(token).toStartWith("islr_");
     const listed = await cli(["token", "list"], as(TOKENS.alice));
     expect(listed.out).toMatch(/\nt\S+\s+ci\s+envs:read,envs:create,envs:run\s+template default, names ci-\*\s+never\s+\d{4}-\d\d-\d\d\n$/);
 

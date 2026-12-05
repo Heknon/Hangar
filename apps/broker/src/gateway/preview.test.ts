@@ -571,7 +571,7 @@ describe("share links", () => {
     expect((await expose(envId, appPort, "link")).body.visibility).toBe("link");
     const { status, body: link } = await alice()<PreviewLink>("POST", `/v1/environments/${envId}/ports/${appPort}/links`, { expiresIn: "2h" });
     expect(status).toBe(201);
-    expect(link.url).toMatch(new RegExp(`^${previewUrl(envId, appPort).replace(/[.?]/g, "\\$&")}\\?islet_link=hgl_`));
+    expect(link.url).toMatch(new RegExp(`^${previewUrl(envId, appPort).replace(/[.?]/g, "\\$&")}\\?islet_link=isll_`));
     expect(Date.parse(link.expiresAt) - clock).toBe(2 * 3600_000);
     const visit = await at(link.url, { headers: { accept: "text/html" } });
     expect(visit.status).toBe(200);
@@ -586,7 +586,7 @@ describe("share links", () => {
     // Links are listed without their secret.
     const listed = (await alice()<{ items: ExposedPort[] }>("GET", `/v1/environments/${envId}/ports`)).body.items[0]!;
     expect(listed.links).toEqual([{ id: link.id, createdAt: link.createdAt, expiresAt: link.expiresAt }]);
-    expect(JSON.stringify(listed)).not.toContain("hgl_");
+    expect(JSON.stringify(listed)).not.toContain("isll_");
     // A link's visitor holds no token: the link opens this preview, not another of the same environment.
     const sibling = await at(previewUrl(envId, closedPort), { headers: { cookie: cookie.split(";")[0]! } });
     expect(sibling.status).toBe(401);
@@ -711,7 +711,7 @@ describe("share links", () => {
   it("refuses a made-up link like an invalid token", async () => {
     const envId = await environment();
     await expose(envId, appPort, "link");
-    const made = await at(`${previewUrl(envId, appPort)}?islet_link=hgl_madeup000000000000000000`);
+    const made = await at(`${previewUrl(envId, appPort)}?islet_link=isll_madeup000000000000000000`);
     expect([made.status, made.headers["x-islet-gateway"]]).toEqual([401, "token-rejected"]);
   });
 
@@ -720,22 +720,22 @@ describe("share links", () => {
     const asked: string[] = [];
     let answer: () => Response = () => Response.json({ token: "t", tokenExpiresAt: new Date(10 * 60_000).toISOString(), expiresAt: new Date(3600_000).toISOString() });
     const redeem = linkRedeemer({ brokerUrl: "http://broker", gatewaySecret: "s", now: () => now, fetch: (async (_url: string, init: RequestInit) => (asked.push(String(init.body)), answer())) as typeof fetch });
-    await redeem("env-a", 3000, "hgl_one");
+    await redeem("env-a", 3000, "isll_one");
     now = 29_000;
-    await redeem("env-a", 3000, "hgl_one");
+    await redeem("env-a", 3000, "isll_one");
     expect(asked).toHaveLength(1);
     // Past 30 s it asks again: a revoked link stops within that.
     now = 31_000;
     answer = () => new Response("{}", { status: 401 });
-    await expect(redeem("env-a", 3000, "hgl_one")).rejects.toThrow("the share link is not valid");
+    await expect(redeem("env-a", 3000, "isll_one")).rejects.toThrow("the share link is not valid");
     expect(asked).toHaveLength(2);
     now = 33_000;
-    await expect(redeem("env-a", 3000, "hgl_one")).rejects.toThrow("the share link is not valid");
+    await expect(redeem("env-a", 3000, "isll_one")).rejects.toThrow("the share link is not valid");
     expect(asked).toHaveLength(2);
     // A paused environment and a broker that is down are not the link's fault.
     now = 40_000;
     answer = () => new Response("{}", { status: 409 });
-    await expect(redeem("env-a", 3000, "hgl_one")).rejects.toThrow("paused");
+    await expect(redeem("env-a", 3000, "isll_one")).rejects.toThrow("paused");
   });
 });
 

@@ -101,7 +101,7 @@ describe("webhooks page", () => {
   it("calls the webhook routes", async () => {
     const delivery = { id: "whd-1", eventId: "evt-1", type: "webhook.test", state: "delivered", attempts: 1, createdAt: "2026-11-01T09:59:00Z" };
     const fetch = mock(async () => new Response(JSON.stringify(delivery), { status: 200 }));
-    const client = createClient({ fetch, token: () => "hgs_x" });
+    const client = createClient({ fetch, token: () => "isls_x" });
     expect(await client.webhooks.test("wh-1")).toMatchObject({ state: "delivered" });
     expect(fetch).toHaveBeenLastCalledWith("/v1/webhooks/wh-1:test", expect.objectContaining({ method: "POST" }));
     await client.webhooks.redeliver("wh-1", "whd-1");

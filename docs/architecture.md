@@ -197,7 +197,7 @@ installs the bundle as a Dev Container Feature at image build, so there is nothi
   "secrets": { "llm-key": "…" },           // values; written to /run/islet/secrets/<name> mode 0400
   "git": { "username": "oauth2", "secret": "gitlab-token" },  // optional: which secret clones the repo
   "assertion": { "issuer": "https://islet.internal", "jwksUrl": "https://islet.internal/.well-known/jwks.json" },  // optional
-  "islet": { "url": "https://islet.internal", "token": "hgv_…" },  // optional: the environment's credential for its forge and Artifactory tokens
+  "islet": { "url": "https://islet.internal", "token": "islv_…" },  // optional: the environment's credential for its forge and Artifactory tokens
   "telemetry": { "traceparent": "00-…-…-01", "otlpEndpoint": "http://otel.internal:4318" }  // optional: the trace bootstrap continues, and where it sends spans
 }
 ```
@@ -330,7 +330,7 @@ the whole host suffix by a page on a sibling host cannot shadow the gateway's.
 
 **Bring your own gateway.** Someone whose cluster the operator's gateway cannot reach runs a gateway of
 their own: `POST /v1/gateways {url, hostSuffix?, org?}` registers it to them (or to an org, by its admins)
-and answers once with an `hgw_` token (stored as SHA-256) and the command to run,
+and answers once with an `islw_` token (stored as SHA-256) and the command to run,
 `ISLET_GATEWAY_TOKEN=… islet gateway start --broker <publicUrl>`. That gateway asks
 `GET /v1/gateway/self` who it is, trusts the broker's JWKS and issuer like any gateway, and reports
 activity with its token; the broker counts that activity only for environments of providers attached
@@ -535,7 +535,7 @@ running environment. A browser that opens a private preview's URL without a toke
 address (it never sends anyone to an address outside the runtime's). The app gets `X-Islet-User` and the
 assertion. `link`: also anyone with a share link (`POST …/ports/{port}/links` with `{ expiresIn }`, default 1h,
 at most policy's `ports.linkMaxTtl`, 24h by default; `ports.links: false` turns them off). Its URL carries a secret
-(`?islet_link=hgl_…`, kept only as a hash) that the gateway turns into an HttpOnly cookie on the preview's own
+(`?islet_link=isll_…`, kept only as a hash) that the gateway turns into an HttpOnly cookie on the preview's own
 origin and redeems with the broker (`POST /v1/internal/preview-links`, the gateway secret) for a 5-minute token
 the visitor never holds; it asks again every 30 s, so revoking the links (`DELETE …/links`), making the port
 private or closing it (`DELETE …/ports/{port}`) takes effect within that, for open connections too: a link
@@ -579,7 +579,7 @@ upgrade within 30 s (`upgradeTimeoutMs`) gets its channel closed and the visitor
 
 **Telemetry.** A preview's port is the environment's own business: logs and spans call its runtime `preview`,
 never `p<port>`, and carry no hostname, path, query, header, cookie or body. A link visitor has no user id. Share
-link secrets (`hgl_`, `islet_link=`) are redacted like Islet's other tokens. The leak test drives the port
+link secrets (`isll_`, `islet_link=`) are redacted like Islet's other tokens. The leak test drives the port
 routes, both access modes, a WebSocket, refusals and a closed port through the gateway process.
 
 **`islet port forward`** listens on `127.0.0.1:<local port>` and carries each connection over a control
@@ -1325,7 +1325,7 @@ the ID token's email is verified and belongs to exactly one user.
   `/?signin_error=` with a message that never says which secret was wrong. The CLI's device-flow ID
   tokens are accepted as bearer tokens when the provider lists their audience.
 - *Password* (local accounts): argon2id hashes (`Bun.password`), set through one-time invite links that
-  an admin makes (`POST /v1/auth/invites`, `hgi_` tokens stored as SHA-256, 72 hours by default) since self-signup
+  an admin makes (`POST /v1/auth/invites`, `isli_` tokens stored as SHA-256, 72 hours by default) since self-signup
   waits for SMTP. Accepting an invite or changing a password (`PUT /v1/me/password`) ends the account's
   other sessions. A pending invite's id is taken: a new identity (or an org) never gets it while the invite
   can still be used. An invite remembers whether its account existed when it was made (migration 33): one
@@ -1350,14 +1350,30 @@ checked, so a burst cannot all be checked before any is counted (one the directo
 given back); and the username is keyed as a directory compares it (NFKC, trimmed, inner spaces collapsed,
 case folded), so `ALICE`, ` alice` and full-width `ａｌｉｃｅ` share alice's counters.
 
-**Sessions.** A session is an `hgs_` token stored as SHA-256 with its user and expiry
+**Token prefixes.** Every secret Islet mints starts with `isl`, one letter for its kind and `_`, so a
+secret scanner can match the whole family with `\bisl[vscriwlo]_[A-Za-z0-9_-]{6,}` and a log line still says
+which kind of token was redacted (the telemetry keeps the prefix: `islr_[redacted]`). The list is
+`ISLET_TOKEN_KINDS` in packages/telemetry/src/redact.ts; a test fails if the broker mints a prefix it lacks.
+
+| Prefix | What it is | Lives |
+| --- | --- | --- |
+| `islr_` | Personal API token | Until its expiry; stored as SHA-256 |
+| `isls_` | CLI session from `islet login` | `auth.sessionTtlHours`; stored as SHA-256 |
+| `islc_` | Console session, only ever the cookie | As a CLI session; refused as a bearer token |
+| `isli_` | Invite to set a local password | 72 hours by default; stored as SHA-256 |
+| `islv_` | An environment's own credential | Rotated on every start |
+| `islw_` | A registered gateway's token | Stored as SHA-256 |
+| `isll_` | A preview's share link (`?islet_link=`) | Stored as a hash |
+| `islo_` | A local server's admin token (`islet server start --local`) | In the data directory's `local.json` |
+
+**Sessions.** A session is an `isls_` token stored as SHA-256 with its user and expiry
 (`auth.sessionTtlHours`, default 12, not extended by use). The CLI gets the token in the body of
 `POST /v1/auth/login`. The console never sees it: `POST /v1/auth/session` (and the OIDC callback) set it as
 the console's session cookie: `__Host-islet_session` (Secure, Path=/, host-only by its prefix) when
 `publicUrl` is https, `islet_session` (host-only, not Secure) on a plain-http laptop; HttpOnly,
-SameSite=Lax, persistent only with "keep me signed in". A console session (`hgc_`) works only as that
+SameSite=Lax, persistent only with "keep me signed in". A console session (`islc_`) works only as that
 cookie: as a bearer token it is refused, so a copy of it cannot mint API tokens from a script (the CLI's
-sessions, `hgs_`, are bearer tokens). Cookies ignore ports, so **the gateway must be on another host name
+sessions, `isls_`, are bearer tokens). Cookies ignore ports, so **the gateway must be on another host name
 than the console**: the broker refuses to start when `gatewayUrl` and `publicUrl` share one, unless
 `allowSharedHost: true` says nobody signs in to that console (the CLI's single-user `islet server`, whose
 console has no sign-in, and the end-to-end suites set it). A warning was easy to miss, and what it warned of
@@ -1388,7 +1404,7 @@ runs. Their event handlers log what they throw rather than throwing it. `islet s
 keeps serving`) and go on serving. `apps/broker/src/process.test.ts` runs both as a process of their own and
 checks that this last resort is never reached.
 
-**API tokens** are `hgr_` (random 32 bytes, stored as SHA-256) with a required expiry (at most
+**API tokens** are `islr_` (random 32 bytes, stored as SHA-256) with a required expiry (at most
 `tokens.maxExpiry` in policy), scopes and optional limits. Scopes: `envs:read`, `envs:create`, `envs:run`,
 `envs:pause`, `envs:delete`, `snapshots:write`, `zones:request`, `webhooks:manage`, and `admin` (everything
 its user may do). An `envs:create` token can fork an environment it holds the `snapshots` role on, and create one
@@ -1457,7 +1473,7 @@ no role that cannot connect may open previews; `connect`, for someone who could 
 protocol and the gateways honour it). Every gateway asks `GET /v1/internal/revocations?after=<cursor>` every 10 s, in pages of 1000 by the
 revocation's id (which only grows; many made at once share a time; brokers insert them one at a time, under a
 table lock, so ids commit in order and no smaller one can appear behind the cursor), asking again while pages come back full
-(`revocationCheckMs`; the operator's with the gateway secret, a registered one with its `hgw_` token and
+(`revocationCheckMs`; the operator's with the gateway secret, a registered one with its `islw_` token and
 only for environments on its providers), cuts their open tunnels and responses opened with a token issued
 before the revocation, and refuses such tokens for the next 16 minutes. A gateway that starts asks for the
 last 16 minutes. Like a share link's re-check, this fails open: while the broker does not answer, open
@@ -1498,7 +1514,7 @@ account in each replica and under a one-minute lease in the database across repl
 refresh tokens, so two concurrent refreshes would revoke each other). A failed refresh is shown as
 `error` and audited once; the account stays connected until its token expires.
 
-**Delivery.** At create the broker mints `hgv_…` for the environment (when it has forges or policy has
+**Delivery.** At create the broker mints `islv_…` for the environment (when it has forges or policy has
 Artifactory), stores only its hash, rotates it at every start (recovery restarts included) and clears it
 on delete. It reads one thing: `GET /v1/environment/credentials`, the owner's unexpired tokens for
 configured hosts that policy's `forges.allow` and the spec's `customizations.islet.forges` (when set)
@@ -2127,7 +2143,7 @@ removed. Each API request is logged once, when it closes, by route template.
   registered process-wide. Values added in an inner scope do not reach outer spans or logs, so they are added
   in the scope that owns the operation (the request, the background pass), not in one a helper opens for
   itself: the error a call throws is logged by its caller, after the call's own scope has ended. Span names are fixed text or route templates, never built from user input.
-- *Secrets* never leave anywhere: token shapes (bearer and `hgv_`/`hgs_`/`hgr_` tokens, forge, cloud,
+- *Secrets* never leave anywhere: token shapes (bearer and `islv_`/`isls_`/`islr_` tokens, forge, cloud,
   Stripe/Paddle, OAuth and LLM keys, PEM and PGP private keys), credentials in URLs, query strings,
   `key=value` and JSON pairs, headers (`Cookie`, `X-Api-Key`, …) and flags (`--password x`), and known values
   in their URL-encoded, JSON-escaped, base64 and hex forms. Known values are of two kinds: the deployment's

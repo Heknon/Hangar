@@ -623,7 +623,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     }
     if (method === "POST" && path === "/v1/internal/activity") {
       // The operator's gateway (the deployment's secret), or a registered one (its own token, its own environments).
-      const registered = /^Bearer\s+hgw_/i.test(req.headers.authorization ?? "") ? await broker.gateways.byToken(req.headers.authorization) : undefined;
+      const registered = /^Bearer\s+islw_/i.test(req.headers.authorization ?? "") ? await broker.gateways.byToken(req.headers.authorization) : undefined;
       if (!registered && !secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new IsletError("unauthorized", "invalid gateway secret");
       const body = (await readJson(req)) as { envIds?: unknown };
       const envIds = Array.isArray(body.envIds) ? body.envIds.filter((id): id is string => typeof id === "string") : [];
@@ -633,7 +633,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     }
     // Gateways ask every few seconds whose access was taken away, to cut their tunnels and refuse their tokens.
     if (method === "GET" && path === "/v1/internal/revocations") {
-      const registered = /^Bearer\s+hgw_/i.test(req.headers.authorization ?? "") ? await broker.gateways.byToken(req.headers.authorization) : undefined;
+      const registered = /^Bearer\s+islw_/i.test(req.headers.authorization ?? "") ? await broker.gateways.byToken(req.headers.authorization) : undefined;
       if (!registered && !secretMatches(req.headers.authorization, broker.config.gatewaySecret)) throw new IsletError("unauthorized", "invalid gateway secret");
       return sendJson(res, 200, await broker.revocations(url.searchParams.get("after") ?? undefined, registered?.id));
     }
@@ -794,7 +794,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
     const template = routeTemplate(path);
     const who = routeAuth(`${method} ${template}`);
     if (who !== "signed-in") throw new IsletError("internal", `${method} ${template} is ${who} in route-auth.ts, but the router has no answer for it before sign-in`);
-    // The console's session cookie stands in for a bearer token, only when there is none and only for an `hgc_`
+    // The console's session cookie stands in for a bearer token, only when there is none and only for an `islc_`
     // console session; a console session is never taken as a bearer token (accounts.ts, CONSOLE_SESSION_PREFIX).
     const fromCookie = req.headers.authorization ? undefined : cookie(req, sessionCookieName(broker.config.publicUrl));
     const cookieSession = fromCookie?.startsWith(CONSOLE_SESSION_PREFIX) ? fromCookie : undefined;
@@ -825,7 +825,7 @@ export function createBrokerHandler(broker: Broker, options: HttpOptions) {
       if (method === "PUT" && path === "/v1/me/password") {
         const body = (await readJson(req)) as { current?: unknown; password?: unknown } | null;
         addSecrets([body?.current as string | undefined, body?.password as string | undefined]);
-        return (await accounts.changePassword(user, body, cookieSession ?? /^Bearer\s+(hgs_\S+)$/i.exec(authorization ?? "")?.[1], clientAddress(req, broker.config.trustedProxyHops)), sendJson(res, 200, {}));
+        return (await accounts.changePassword(user, body, cookieSession ?? /^Bearer\s+(isls_\S+)$/i.exec(authorization ?? "")?.[1], clientAddress(req, broker.config.trustedProxyHops)), sendJson(res, 200, {}));
       }
       if (method === "GET" && path === "/v1/me") {
       const orgs = [...(await broker.orgs.memberships(user.id))].map(([slug, role]) => ({ slug, role }));

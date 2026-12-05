@@ -60,7 +60,7 @@ describe("connected accounts", () => {
 
   it("puts the Artifactory token with its optional username", async () => {
     const fetch = mock(async () => new Response(JSON.stringify({ configured: true, connected: true, username: "svc" }), { status: 200 }));
-    const client = createClient({ fetch, token: () => "hgs_x" });
+    const client = createClient({ fetch, token: () => "isls_x" });
     expect(await client.artifactory.putToken("art-1", "svc")).toMatchObject({ username: "svc" });
     expect(fetch).toHaveBeenCalledWith("/v1/artifactory/token", expect.objectContaining({ method: "PUT", body: JSON.stringify({ token: "art-1", username: "svc" }) }));
   });
@@ -74,8 +74,8 @@ describe("connected accounts", () => {
 
   it("starts OAuth with a POST to the forge's start route and returns the authorize URL", async () => {
     const fetch = mock(async () => new Response(JSON.stringify({ authorizeUrl: "https://gitlab.internal/oauth/authorize?state=s" }), { status: 200 }));
-    const client = createClient({ fetch, token: () => "hgs_x" });
+    const client = createClient({ fetch, token: () => "isls_x" });
     expect(await client.forges.startOAuth("gitlab.internal:8443")).toEqual({ authorizeUrl: "https://gitlab.internal/oauth/authorize?state=s" });
-    expect(fetch).toHaveBeenCalledWith("/v1/forges/gitlab.internal%3A8443/oauth:start", expect.objectContaining({ method: "POST", headers: expect.objectContaining({ authorization: "Bearer hgs_x" }) }));
+    expect(fetch).toHaveBeenCalledWith("/v1/forges/gitlab.internal%3A8443/oauth:start", expect.objectContaining({ method: "POST", headers: expect.objectContaining({ authorization: "Bearer isls_x" }) }));
   });
 });

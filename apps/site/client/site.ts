@@ -115,8 +115,28 @@ function currentSection(): void {
   for (const h of headings) observer.observe(h);
 }
 
+/**
+ * The move diagram's one motion: the environment travels from the source to the target once, when the diagram
+ * first scrolls into view. Nothing moves under prefers-reduced-motion, and without script the diagram is static.
+ */
+function diagramMotion(): void {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || !("IntersectionObserver" in window)) return;
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        observer.unobserve(entry.target);
+        for (const anim of entry.target.querySelectorAll<SVGAnimationElement>("animate, animateMotion")) anim.beginElement();
+      }
+    },
+    { threshold: 0.5 },
+  );
+  for (const svg of document.querySelectorAll(".dg-move")) observer.observe(svg);
+}
+
 copyButtons();
 tabs();
+diagramMotion();
 currentSection();
 startSearch();
 startLanding();

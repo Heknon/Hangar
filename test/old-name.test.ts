@@ -16,6 +16,8 @@ const ROOT = resolve(import.meta.dirname, "..");
 const SELF = "test/old-name.test.ts";
 const ALLOW_FILE = "test/old-name-allow.txt";
 const OLD = new RegExp(["h", "a", "n", "g", "a", "r"].join(""), "i");
+/** The old name's token prefixes (`hgr_`, `hgv_`, ...): Islet's are `isl` plus a letter (docs/architecture.md). */
+const OLD_PREFIX = new RegExp(`\\b${"hg"}[a-z]_[A-Za-z0-9.…]`);
 
 interface Entry {
   path: string;
@@ -64,5 +66,24 @@ describe("the old name", () => {
     }
     expect(found).toEqual([]);
     expect(entries.filter((e) => e.used === 0).map((e) => `${e.path} ${e.pattern.source}`)).toEqual([]);
+  });
+
+  it("leaves none of its token prefixes in a tracked file", () => {
+    const found: string[] = [];
+    for (const path of trackedFiles()) {
+      if (path === SELF) continue;
+      let text: string;
+      try {
+        text = readFileSync(join(ROOT, path), "utf8");
+      } catch {
+        continue;
+      }
+      if (text.includes("\0")) continue;
+      text.split("\n").forEach((line, index) => {
+        if (OLD_PREFIX.test(line)) found.push(`${path}:${index + 1}: ${line.trim().slice(0, 160)}`);
+      });
+    }
+    expect(found).toEqual([]);
+    expect(OLD_PREFIX.test(["h", "g", "r_abc"].join(""))).toBe(true);
   });
 });

@@ -539,9 +539,9 @@ const deletedEnvs: DeletedEnv[] = [
 ];
 
 const tokens: (ApiToken & { owner: string; secret: string })[] = [
-  { id: "tok-1", owner: "alice", name: "laptop CLI", createdAt: ago(60 * 24 * 40), lastUsedAt: ago(15), secret: "hgr_laptop", scopes: ["admin"] },
-  { id: "tok-2", owner: "alice", name: "T3 Code (desktop)", createdAt: ago(60 * 24 * 9), lastUsedAt: ago(60 * 3), expiresAt: new Date(Date.now() + 86400e3 * 81).toISOString(), secret: "hgr_t3", scopes: ["envs:read", "envs:run"] },
-  { id: "tok-3", owner: "alice", name: "CI: nightly evals", createdAt: ago(60 * 24 * 70), expiresAt: new Date(Date.now() + 86400e3 * 20).toISOString(), secret: "hgr_ci", scopes: ["envs:create", "envs:run", "envs:delete"], limits: { template: "ci" } },
+  { id: "tok-1", owner: "alice", name: "laptop CLI", createdAt: ago(60 * 24 * 40), lastUsedAt: ago(15), secret: "islr_laptop", scopes: ["admin"] },
+  { id: "tok-2", owner: "alice", name: "T3 Code (desktop)", createdAt: ago(60 * 24 * 9), lastUsedAt: ago(60 * 3), expiresAt: new Date(Date.now() + 86400e3 * 81).toISOString(), secret: "islr_t3", scopes: ["envs:read", "envs:run"] },
+  { id: "tok-3", owner: "alice", name: "CI: nightly evals", createdAt: ago(60 * 24 * 70), expiresAt: new Date(Date.now() + 86400e3 * 20).toISOString(), secret: "islr_ci", scopes: ["envs:create", "envs:run", "envs:delete"], limits: { template: "ci" } },
 ];
 const FORGES = [
   { host: "gitlab.corp.internal", kind: "gitlab", label: "GitLab (gitlab.corp.internal)", oauth: true },
@@ -758,7 +758,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   }
   if (method === "GET" && path === "/v1/auth/providers") return send(res, 200, { items: SIGN_IN });
   const startSession = (username: string, remember: boolean) => {
-    const token = `hgc_${randomBytes(24).toString("base64url")}`;
+    const token = `islc_${randomBytes(24).toString("base64url")}`;
     const csrf = randomBytes(32).toString("base64url");
     const expiresAt = Date.now() + 12 * 3600e3;
     sessions.set(token, { user: username, expiresAt, csrf });
@@ -856,7 +856,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     // An existing account's invite resets its password (the real broker asks for reset: true when it signs in elsewhere).
     const reset = input.user in USERS;
     if (!reset && input.reset) return fail("not_found", `there is no account ${input.user} to reset; leave out reset to invite someone new`, "reset");
-    const token = `hgi_${randomBytes(18).toString("base64url")}`;
+    const token = `isli_${randomBytes(18).toString("base64url")}`;
     invites.set(token, input.user);
     USERS[input.user] ??= { password: "", name: input.name ?? input.user, email: input.email ?? "", admin: false };
     return send(res, 201, { user: input.user, url: `${req.headers.origin ?? "http://127.0.0.1:5173"}/invite#${token}`, expiresAt: new Date(Date.now() + 72 * 3600e3).toISOString(), reset });
@@ -1017,7 +1017,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
   if (path === "/v1/me/tokens" && method === "POST") {
     const { name, expiresInDays, scopes, limits } = (await body(req)) as { name?: string; expiresInDays?: number; scopes?: ApiToken["scopes"]; limits?: ApiToken["limits"] };
     if (!name?.trim()) fail("invalid_spec", "name: required", "name");
-    const secret = `hgr_${randomBytes(24).toString("base64url")}`;
+    const secret = `islr_${randomBytes(24).toString("base64url")}`;
     const token = { id: id("tok"), owner: user, name: name!.trim(), createdAt: now(), expiresAt: new Date(Date.now() + (expiresInDays ?? 90) * 86400e3).toISOString(), scopes: scopes ?? ["admin" as const], ...(limits ? { limits } : {}), secret };
     tokens.push(token);
     const { owner: _o, secret: _s, ...rest } = token;

@@ -1,4 +1,5 @@
 import type { SVGProps } from "react";
+import { GRID, ISLAND, lockupArt, lockupLayout, WATER } from "@islet/brand";
 
 /** A handful of stroke icons (24×24, currentColor), drawn for this console. */
 const paths = {
@@ -68,12 +69,20 @@ export function Icon({ name, size = 16, ...rest }: { name: IconName; size?: numb
   );
 }
 
-/** An islet: a small island rising from the water. Takes the text colour. */
+/** Islet's mark (packages/brand): the island in the text colour, the waterline in the accent. Decorative. */
 export function Logo({ size = 24 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round">
-      <path d="M5 16.5c1.6-4.4 4.2-6.5 7-6.5s5.4 2.1 7 6.5" />
-      <path d="M2.5 20.5c1.6 0 2.4-1.2 4-1.2s2.4 1.2 4 1.2 2.4-1.2 4-1.2 2.4 1.2 4 1.2 2.4-1.2 3-1.2" />
+    <svg className="logo" width={size} height={size} viewBox={`0 0 ${GRID} ${GRID}`} aria-hidden="true" focusable="false">
+      <path fill="currentColor" d={ISLAND} />
+      <path className="logo-sea" d={WATER} />
     </svg>
   );
+}
+
+const LOCKUP = lockupArt({ island: "currentColor", ink: "currentColor" });
+
+/** The mark and the wordmark, named "Islet" for screen readers. */
+export function Lockup({ height = 22 }: { height?: number }) {
+  const { width, height: h } = lockupLayout();
+  return <svg className="lockup" width={+((height * width) / h).toFixed(1)} height={height} viewBox={`0 0 ${width} ${h}`} role="img" aria-label="Islet" dangerouslySetInnerHTML={{ __html: `<title>Islet</title>${LOCKUP}` }} />;
 }

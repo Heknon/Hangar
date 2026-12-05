@@ -736,7 +736,7 @@ async function phaseFourB(): Promise<void> {
   const path = (ref: string, suffix = "") => `/v1/environments/${encodeURIComponent(ref)}${suffix}`;
   const idOf = (body: Record<string, unknown>) => String(body.envId);
   const credential = async (envId: string, key: string) => {
-    const token = `hgv_${key}${"x".repeat(32)}`.slice(0, 47);
+    const token = `islv_${key}${"x".repeat(32)}`.slice(0, 47);
     await broker.broker.store.setEnvToken(envId, sha256Hex(token));
     remember(key, token);
     return { authorization: `Bearer ${token}` };
@@ -1018,7 +1018,7 @@ async function phaseFour(): Promise<void> {
   await call("gateway-check", "POST", `/v1/gateways/${String(mine.id)}:check`);
   await call("gateway-list", "GET", "/v1/gateways");
   await call("gateway-self", "GET", "/v1/gateway/self", undefined, { authorization: `Bearer ${String(mine.token)}` });
-  await call("gateway-self-wrong", "GET", "/v1/gateway/self", undefined, { authorization: `Bearer hgw_${LEAK_SECRETS.secretValue}` });
+  await call("gateway-self-wrong", "GET", "/v1/gateway/self", undefined, { authorization: `Bearer islw_${LEAK_SECRETS.secretValue}` });
   await call("gateway-activity", "POST", "/v1/internal/activity", { envIds: [shared, environmentName] }, { authorization: `Bearer ${String(mine.token)}` });
   await call("gateway-delete", "DELETE", `/v1/gateways/${String(misplaced.id)}`);
   // Through it, a token it refuses, at a path of the person's.
@@ -1045,7 +1045,7 @@ async function phaseFour(): Promise<void> {
   await call("gw-run-socket", "GET", path(NAMES.gwEnv, ":run"), undefined, { connection: "Upgrade", upgrade: "websocket", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13" });
   await call("gw-rename", "PATCH", path(NAMES.gwEnv), { name: NAMES.gwRenamed });
   // Two session cookies, two sign-in flow cookies: refused, neither taken.
-  await call("cookie-twice", "GET", "/v1/me", undefined, { authorization: "", cookie: `__Host-islet_session=hgc_${LEAK_SECRETS.session}; __Host-islet_session=hgc_${LEAK_SECRETS.secretValue}` });
+  await call("cookie-twice", "GET", "/v1/me", undefined, { authorization: "", cookie: `__Host-islet_session=islc_${LEAK_SECRETS.session}; __Host-islet_session=islc_${LEAK_SECRETS.secretValue}` });
   await call("oidc-two-flows", "GET", `/v1/auth/oidc/callback?code=${encodeURIComponent(email)}&state=${encodeURIComponent(displayName)}`, undefined, { authorization: "", cookie: `__Host-islet_oidc=${LEAK_SECRETS.secretValue}; __Host-islet_oidc=${LEAK_SECRETS.session}` });
   providers.forEnv = forEnv;
   // Each reached the path it is here for, not an earlier refusal.

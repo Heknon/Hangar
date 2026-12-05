@@ -1,10 +1,14 @@
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { buildApi } from "./api.ts";
 import { buildDocs, type BuiltPage } from "./docs.ts";
-import { buildLanding } from "./landing.ts";
+import { buildLanding, HEADLINE } from "./landing.ts";
+import { NAV } from "./nav.ts";
+import { docsUrl } from "./markdown.ts";
+import { cardName, docsCard, OG_DIR, type Card } from "./og.ts";
+import { architectureDiagram, moveDiagram, pauseDiagram } from "./diagrams.ts";
 import { providerRows, providersMarkdown } from "./providers.ts";
 
 /**
@@ -61,7 +65,23 @@ export function searchIndex(pages: BuiltPage[]): SearchEntry[] {
 
 /** What docs pages ask for with `{{name}}`, generated from the code. */
 export async function generatedDocs(): Promise<Record<string, string>> {
-  return { providers: providersMarkdown(await providerRows()) };
+  const rows = await providerRows();
+  return {
+    providers: providersMarkdown(rows),
+    "diagram-architecture": architectureDiagram(),
+    "diagram-pause": pauseDiagram(rows),
+    "diagram-move": moveDiagram(),
+  };
+}
+
+/** Every page's card: the landing page's, and each docs page's with its title and the nav section it is in. */
+export function cards(pages: BuiltPage[]): Card[] {
+  const sectionOf = new Map<string, string>();
+  for (const section of NAV) for (const page of section.pages) if (page.endsWith(".md")) sectionOf.set(docsUrl(page), section.title);
+  const docs = pages
+    .filter((p) => !p.file.endsWith("404.html"))
+    .map((p) => docsCard(p.url, p.title, sectionOf.get(p.url) ?? (p.url.startsWith("/docs/api") ? "Reference" : "")));
+  return [{ url: "/", title: HEADLINE, kicker: "docker · kubernetes · aws · hetzner", sub: "Your cloud bills you directly; Islet adds nothing to it." }, ...docs];
 }
 
 export interface BuildResult {
@@ -83,7 +103,7 @@ export async function buildSite(out: string): Promise<BuildResult> {
   rmSync(join(out, "site"), { recursive: true, force: true });
   rmSync(join(out, "_site"), { recursive: true, force: true });
 
-  write("_site/site.css", [consoleTokens(), readFileSync(join(HERE, "site.css"), "utf8"), readFileSync(join(HERE, "landing.css"), "utf8")].join("\n"));
+  write("_site/site.css", [consoleTokens(), readFileSync(join(HERE, "site.css"), "utf8"), readFileSync(join(HERE, "landing.css"), "utf8"), readFileSync(join(HERE, "diagrams.css"), "utf8")].join("\n"));
   write("_site/site.js", await clientScript());
   for (const weight of [400, 500]) {
     const name = `jetbrains-mono-latin-${weight}-normal.woff2`;
@@ -95,6 +115,12 @@ export async function buildSite(out: string): Promise<BuildResult> {
   const pages = buildDocs(buildApi(), await generatedDocs());
   for (const page of pages) write(page.file, page.html);
   write("docs/search.json", JSON.stringify(searchIndex(pages)));
+
+  // The cards scripts/og.ts rendered; site.test.ts checks every page has a fresh one.
+  for (const card of cards(pages)) {
+    const name = cardName(card.url);
+    if (existsSync(join(OG_DIR, name))) write(`_site/og/${name}`, readFileSync(join(OG_DIR, name)));
+  }
 
   const landing = await buildLanding();
   write("site/index.html", landing.html);

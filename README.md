@@ -1,6 +1,11 @@
 <div align="center">
 
-# Islet
+<h1>
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="packages/brand/assets/lockup-dark.svg">
+<img src="packages/brand/assets/lockup-light.svg" alt="Islet" height="48">
+</picture>
+</h1>
 
 **Self-hosted cloud environments and deployment zones for coding agents.**
 
@@ -50,7 +55,7 @@ No request leaves your network at runtime. Nothing pulls `latest` or checks for 
 | --- | --- |
 | **Moving across the air gap** | One release manifest ([`islet-release.yaml`](examples/release/islet-release.yaml)) pins every image, OCI artifact, npm package and file by SHA-256 digest. `islet airgap mirror` fetches and verifies them on the connected side into one tar; `islet airgap import` verifies every digest again inside (optionally against a copy of the manifest carried separately) and only then pushes to your internal registries. |
 | **Restricted Kubernetes and OpenShift** | The Kubernetes provider creates plain namespaced objects (Pod, Secret, PVC, NetworkPolicy, Service). No CRDs, no operator, no cluster-admin. It supports OpenShift's `restricted` SCC and Pod Security `restricted` (non-root), a sandboxed `RuntimeClass` such as gVisor, and a default-deny NetworkPolicy per environment. |
-| **Enterprise sign-in** | LDAP password sign-in, OIDC, and personal API tokens (`hgr_…`). Stored credentials, cluster kubeconfigs and the gateway's ES256 signing key are encrypted with AES-256-GCM in Postgres. |
+| **Enterprise sign-in** | LDAP password sign-in, OIDC, and personal API tokens (`islr_…`). Stored credentials, cluster kubeconfigs and the gateway's ES256 signing key are encrypted with AES-256-GCM in Postgres. |
 | **Self-hosted forges** | Users connect GitLab and GitHub accounts once (OAuth with PKCE, or a personal access token). Environments clone as the user and get refreshed, host-scoped tokens on tmpfs, across several forge hosts. |
 | **JFrog Artifactory** | Configure `artifactory` once in `policy.yaml`. Islet points `pip`, `uv`, `npm`, `docker`/`podman`, `apt` and `dnf`/`yum` (and Maven and Go when configured) only at each ecosystem's approved default repository, and never adds extra indexes, so there is no dependency confusion. Users connect an Artifactory token once; environments get it on tmpfs with their forge tokens. |
 | **Packages outside the default repository** | Every agent gets the `artifactory.find_package` MCP tool (and `islet package find`): when a package is missing from the default repository, it searches every repository of that type and returns the exact install command. `islet package setup` and `islet package doctor` repair and inspect the configs inside the environment. |
@@ -254,7 +259,7 @@ See [`examples/local`](examples/local) for a complete broker config, policy and 
 
 - **Default deny.** Images, egress, MCP servers, skills, forge hosts, Artifactory repositories, OS package installs and zones must be allowed in `policy.yaml`.
 - **No secrets on disk.** Runtime secrets, forge and Artifactory tokens and package manager auth live on tmpfs (`/run/islet`), private to the environment's user, and never appear in status, diagnostics or the resolved spec.
-- **Short-lived credentials.** Environment credentials (`hgv_…`) rotate on every start, OAuth tokens refresh under a lease so replicas never race, gateway tokens are 15-minute ES256 JWTs, the SSH provider signs short-lived user certificates, and Kubernetes zones hand out expiring `TokenRequest` kubeconfigs.
+- **Short-lived credentials.** Environment credentials (`islv_…`) rotate on every start, OAuth tokens refresh under a lease so replicas never race, gateway tokens are 15-minute ES256 JWTs, the SSH provider signs short-lived user certificates, and Kubernetes zones hand out expiring `TokenRequest` kubeconfigs.
 - **Encrypted state and an audit log.** Stored credentials, kubeconfigs and the signing key are encrypted at rest (AES-256-GCM); every API call, approval and lifecycle event is audited.
 - **Tight privilege boundaries.** No cluster-admin on Kubernetes, OpenShift restricted SCC supported, and zone manifests cannot escalate privileges, mount host paths, or touch RBAC or network policy.
 

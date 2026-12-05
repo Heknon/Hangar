@@ -295,7 +295,7 @@ describe("environment forge tokens", () => {
     const env = (await t.alice<Environment>("POST", "/v1/environments", { requestId: "e1" })).body;
     const created = t.isletOf("create");
     expect(created.url).toBe("http://10.0.0.5:8080");
-    expect(created.token).toMatch(/^hgv_[\w-]{43}$/);
+    expect(created.token).toMatch(/^islv_[\w-]{43}$/);
     const stored = await t.broker.store.db.query<{ env_token_hash: string }>("select env_token_hash from environments");
     expect(stored.rows[0]!.env_token_hash).not.toContain(created.token);
 

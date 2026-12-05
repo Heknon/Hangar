@@ -145,6 +145,9 @@ function bundleSource(ctx: Ctx, given: string | undefined): { env: Record<string
   return image(PUBLISHED_BUNDLE, "the published one");
 }
 
+/** The local server's own admin token, kept in its data directory's local.json. */
+export const LOCAL_TOKEN_PREFIX = "islo_";
+
 interface LocalState {
   token: string;
   gatewaySecret: string;
@@ -283,7 +286,7 @@ async function startLocal(ctx: Ctx, options: { port?: string | undefined; data?:
     const statePath = join(dataDir, "local.json");
     const state: LocalState = existsSync(statePath)
       ? (JSON.parse(readFileSync(statePath, "utf8")) as LocalState)
-      : { token: `hgl_${randomBytes(24).toString("hex")}`, gatewaySecret: randomBytes(24).toString("hex") };
+      : { token: `${LOCAL_TOKEN_PREFIX}${randomBytes(24).toString("hex")}`, gatewaySecret: randomBytes(24).toString("hex") };
     writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
     const templates = join(dataDir, "templates");
     if (!existsSync(templates)) {

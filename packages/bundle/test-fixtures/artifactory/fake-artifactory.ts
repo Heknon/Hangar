@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 import { crc32, gzipSync } from "node:zlib";
 
 export const TOKENS: Record<string, string> = { "alice-token": "alice", "bob-token": "bob" };
-export const ENV_TOKEN = "hgv_pkg_test";
+export const ENV_TOKEN = "islv_pkg_test";
 
 interface Repo {
   key: string;

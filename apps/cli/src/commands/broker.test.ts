@@ -69,8 +69,8 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
     if (req.path === "/v1/auth/login" && req.method === "POST") {
       const { username, password } = req.body as { username: string; password: string };
       if (username !== "alice" || password !== "s3cret") return sendError(res, 401, "unauthorized", "invalid username or password");
-      tokens.add("hgs_session");
-      return sendJson(res, 200, { token: "hgs_session", expiresAt: "2099-01-01T00:00:00.000Z", user: { id: "alice", admin: false, via: "session" } });
+      tokens.add("isls_session");
+      return sendJson(res, 200, { token: "isls_session", expiresAt: "2099-01-01T00:00:00.000Z", user: { id: "alice", admin: false, via: "session" } });
     }
     const token = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
     if (!token || !tokens.has(token)) return sendError(res, 401, "unauthorized", "invalid token");
@@ -88,7 +88,7 @@ async function fakeBroker(options: FakeBrokerOptions = {}) {
         const body = req.body as { name: string; expiresInDays?: number };
         const created = { id: `tok_${apiTokens.length + 1}`, name: body.name, createdAt: "2026-01-01T00:00:00Z", ...(body.expiresInDays ? { expiresAt: "2026-01-08T00:00:00Z" } : {}) };
         apiTokens.push(created);
-        return sendJson(res, 201, { ...created, token: "hgt_secret_value" });
+        return sendJson(res, 201, { ...created, token: "islt_secret_value" });
       }
       return sendJson(res, 200, { items: apiTokens });
     }
@@ -296,7 +296,7 @@ describe("signing in", () => {
     expect(ok.code).toBe(0);
     expect(broker.requests.filter((r) => r.path === "/v1/auth/login").at(-1)?.body).toEqual({ username: "alice", password: "s3cret" });
     const host = new URL(broker.url).host;
-    expect(loadConfig(env.ISLET_CONFIG).instances[host]).toEqual({ url: broker.url, token: "hgs_session", expiresAt: "2099-01-01T00:00:00.000Z" });
+    expect(loadConfig(env.ISLET_CONFIG).instances[host]).toEqual({ url: broker.url, token: "isls_session", expiresAt: "2099-01-01T00:00:00.000Z" });
     // --provider names who checks the password (an LDAP directory, or Islet's own accounts), and needs --username.
     expect((await cli(["login", broker.url, "--username", "alice", "--password-stdin", "--provider", "ldap"], { env, stdin: "s3cret\n" })).code).toBe(0);
     expect(broker.requests.filter((r) => r.path === "/v1/auth/login").at(-1)?.body).toEqual({ username: "alice", password: "s3cret", provider: "ldap" });
@@ -744,7 +744,7 @@ describe("account and project", () => {
   it("creates, lists and revokes API tokens; the value goes to stdout once", async () => {
     const { env } = await loggedIn();
     const created = await cli(["token", "create", "ci", "--expires", "7d"], { env });
-    expect(created.out).toBe("hgt_secret_value\n");
+    expect(created.out).toBe("islt_secret_value\n");
     expect(created.err).toMatch(/^token tok_1 created, works until 2026-01-08T00:00:00Z; it is not shown again\n/);
     expect(await cli(["token", "create", "ci", "--expires", "soon"], { env })).toMatchObject({ code: 2 });
     expect((await cli(["token", "list"], { env })).out).toMatch(/^ID\s+NAME\s+SCOPES\s+LIMITS\s+LAST USED\s+EXPIRES\ntok_1\s+ci\s+admin\s+-\s+never\s+2026-01-08\n$/);

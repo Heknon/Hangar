@@ -25,6 +25,12 @@ A provider is where environments run. Islet ships five: Docker, SSH hosts, Kuber
 
 Providers speak a small protocol of JSON verbs over stdin and stdout, or HTTP, so you can write your own. `islet provider test` runs the conformance suite against any provider. [Choosing a provider](providers/index.md) compares the built-in ones.
 
+## How the parts connect
+
+You talk to the broker over its HTTPS API, from the CLI, the console, an SDK or Terraform. The broker drives a provider with the provider protocol's JSON verbs, and the provider makes the environment. Your connections into an environment go through the gateway, which checks a short-lived token the broker signed. [Architecture](architecture.md) has the contracts between the parts.
+
+{{diagram-architecture}}
+
 ## Specs and templates
 
 What an environment needs is its spec: a standard `devcontainer.json`, with Islet's own settings under `customizations.islet`. Islet resolves the spec from four layers, each over the one before:
@@ -53,6 +59,10 @@ A paused environment keeps more or less of itself, and costs more or less while 
 | `park` | The whole disk, reattached to a new machine | Storage |
 | `archive` | A light snapshot: the repository, uncommitted work and agent history | Snapshot storage |
 
+What each built-in provider bills while it runs and at each level it offers, from the levels the providers declare:
+
+{{diagram-pause}}
+
 `islet status` shows the levels an environment has. `islet pause --level park` picks one; without `--level` Islet uses the provider's default or your policy's. A spec can also pause in steps as an environment stays idle, for example stop after two hours and archive after three days.
 
 ## Snapshots
@@ -76,6 +86,8 @@ Snapshots go to the broker's disk, an S3 bucket the operator configures, or a bu
 `islet fork` makes a new environment with the same files and agent history. Where the provider can clone a disk (a volume clone on Kubernetes, an EBS snapshot on AWS), it copies the whole disk; elsewhere, and across providers, it copies the light snapshot. Running programs are not copied.
 
 `islet move` puts an environment on another provider and keeps its `envId`, name, shares, exposed ports and networks. Islet starts it on the target from a light snapshot and deletes it from the source only once the target is ready. If the target fails, the environment stays where it was. `islet move --dry-run` says what will and will not be carried.
+
+{{diagram-move}}
 
 ## Ports and previews
 
